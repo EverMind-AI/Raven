@@ -2417,6 +2417,47 @@ fn an_imported_conversation_cannot_be_changed() {
 }
 
 #[test]
+fn every_code_block_carries_its_own_copy_button() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-code-copy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the code copy directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("code-copy.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 700, "x": 600, "y": 300}]}"#,
+    )
+    .expect("write the code copy script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "0.70".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted code copy run must finish");
+    let found = std::fs::read_to_string(dir.join("tree.json")).expect("read the found tree");
+    let found: serde_json::Value =
+        serde_json::from_str(&found).expect("the found tree is valid JSON");
+    assert_eq!(
+        tree_name(&found, "code-copy-9-0").as_deref(),
+        Some("Copy"),
+        "the code block carries a copy button: {:?}",
+        tree_keys(&found)
+    );
+    assert!(
+        tree_has_name(&found, "< SH >"),
+        "the code block names its language: {:?}",
+        tree_keys(&found)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_composer_shows_the_picture_it_carries() {
     let dir = std::env::temp_dir().join(format!("raven-rune-attach-thumb-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the attach thumbnail directory");

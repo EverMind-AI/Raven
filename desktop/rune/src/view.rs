@@ -8,7 +8,7 @@ use rune::{
     Color, Cx, El, GrowthSpec, Icon, Pixels, ScrollSpec, SurfaceFit, TextEdit, TextStyle, col, el,
     row, text, text_input,
 };
-use rune_kit::{Kit, Markdown};
+use rune_kit::{CodeFrame, Kit, Markdown};
 
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
@@ -1642,6 +1642,8 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                 kit.c.layer_01 = color(PANEL);
                 let answer_id = entry.id;
                 let paths = crate::app::PathIndex::of(state);
+                let code_surface = answer_id.to_string();
+                let code_copied = state.code_copied_block(&code_surface);
                 col()
                     .w_full()
                     .gap(9.0)
@@ -1654,6 +1656,8 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .selectable(true)
                             .wrap_code(true)
                             .code_link(color(GOLD), move |code: &str| paths.target(code))
+                            .code_frame(code_copy_frame(code_surface.clone(), code_copied))
+                            .code_frame_key((light_mode(), code_surface, code_copied))
                             .link_pill(path_pill)
                             .link_pill_key(light_mode())
                             .link_help(crate::app::link_help)
@@ -1833,6 +1837,81 @@ fn copy_button(id: u64, prefix: &str, text: String, copied: bool) -> El {
                 },
             );
         })
+}
+
+/// Gives every fenced block its own Copy button and names its language,
+/// the way the web client's code cards carry both. `surface` names the
+/// prose on screen, so only the block copied on it shows the tick.
+fn code_copy_frame(
+    surface: String,
+    copied: Option<usize>,
+) -> impl Fn(El, &CodeFrame<'_>) -> El + 'static {
+    move |card, frame| {
+        let index = frame.index;
+        let source = frame.source.to_owned();
+        let is_copied = copied == Some(index);
+        let title = if is_copied { "Copied" } else { "Copy" };
+        let ink = if is_copied { GREEN } else { MUTED };
+        let mut head = row()
+            .key(format!("code-head-{index}"))
+            .w_full()
+            .center_y()
+            .gap(8.0);
+        if let Some(language) = frame.language {
+            head = head.child(
+                text(format!("< {} >", language.to_uppercase()))
+                    .font(TextStyle::new(11.5, 500.0).mono().lh(18.0))
+                    .color(color(MUTED)),
+            );
+        }
+        let press_surface = surface.clone();
+        head = head.child(el().grow(1.0)).child(
+            row()
+                .key(format!("code-copy-{surface}-{index}"))
+                .role("button")
+                .label(crate::i18n::localize(title.into()))
+                .focusable(true)
+                .h(22.0)
+                .px(7.0)
+                .gap(5.0)
+                .radius(6.0)
+                .hover_fill(color(WASH))
+                .child(glyph(
+                    if is_copied {
+                        &icons::TICK
+                    } else {
+                        &icons::COPY
+                    },
+                    12.0,
+                    ink,
+                ))
+                .child(label(title, 11.0, 550.0, ink))
+                .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+                    let surface = press_surface.clone();
+                    tx.copy_then(
+                        source.clone(),
+                        move |s: &mut State,
+                              res: Result<(), rune::CopyError>,
+                              tx: &mut rune::Tx| {
+                            if res.is_ok() {
+                                s.code_copied = Some((surface.clone(), index));
+                                s.code_copied_at = Some(s.clock_s);
+                                tx.wake_after_key(
+                                    rune::WakeKey::new(1),
+                                    std::time::Duration::from_millis(2100),
+                                );
+                            }
+                        },
+                    );
+                }),
+        );
+        col()
+            .key(format!("code-block-{index}"))
+            .w_full()
+            .gap(4.0)
+            .child(head)
+            .child(card)
+    }
 }
 
 /// How much of the transcript must lie below the reader before the way
@@ -14713,11 +14792,15 @@ fn skill_detail_page(state: &State) -> El {
         kit.c.text_accent = color(GOLD);
         kit.c.bg_base = color(BASE);
         kit.c.layer_01 = color(PANEL);
+        let code_surface = "skill-detail".to_owned();
+        let code_copied = state.code_copied_block(&code_surface);
         body = body.child(
             Markdown::new(&info.body)
                 .key("skill-detail-markdown")
                 .selectable(true)
                 .wrap_code(true)
+                .code_frame(code_copy_frame(code_surface.clone(), code_copied))
+                .code_frame_key((light_mode(), code_surface, code_copied))
                 .build(&kit),
         );
     } else {
@@ -17692,6 +17775,8 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
         let (body, footnotes) = crate::app::split_footnotes(content);
         let headings = crate::app::markdown_headings(&body);
         let paths = crate::app::PathIndex::of(state);
+        let code_surface = format!("file:{path}");
+        let code_copied = state.code_copied_block(&code_surface);
         // The addresses the document gives its own headings: a link that
         // names one takes the reader there.
         let mut anchors: BTreeMap<String, String> = BTreeMap::new();
@@ -17712,6 +17797,8 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
                 .selectable(true)
                 .wrap_code(true)
                 .code_link(color(GOLD), move |code: &str| paths.target(code))
+                .code_frame(code_copy_frame(code_surface.clone(), code_copied))
+                .code_frame_key((light_mode(), code_surface, code_copied))
                 .link_pill(path_pill)
                 .link_pill_key(light_mode())
                 .link_help(crate::app::link_help)
@@ -17731,7 +17818,7 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
                 .build(&kit),
         );
         if !footnotes.is_empty() {
-            document = document.child(footnote_notes(&footnotes, &kit));
+            document = document.child(footnote_notes(state, &footnotes, &kit, path));
         }
         return document;
     }
@@ -18075,7 +18162,7 @@ fn workspace_preview(state: &State) -> El {
 
 /// The notes a document collects at its end: what a reference in the
 /// text sends the reader to.
-fn footnote_notes(footnotes: &[crate::app::Footnote], kit: &Kit) -> El {
+fn footnote_notes(state: &State, footnotes: &[crate::app::Footnote], kit: &Kit, path: &str) -> El {
     let mut notes = col().key("footnotes").w_full().gap(8.0).child(label(
         crate::i18n::localize("Footnotes".into()),
         14.0,
@@ -18084,6 +18171,8 @@ fn footnote_notes(footnotes: &[crate::app::Footnote], kit: &Kit) -> El {
     ));
     for footnote in footnotes {
         let number = footnote.number.to_string();
+        let surface = format!("file:{path}#fn-{}", footnote.number);
+        let copied = state.code_copied_block(&surface);
         notes = notes.child(
             row()
                 .key(format!("footnote-{}", footnote.number))
@@ -18096,6 +18185,8 @@ fn footnote_notes(footnotes: &[crate::app::Footnote], kit: &Kit) -> El {
                         .key(format!("footnote-markdown-{}", footnote.number))
                         .selectable(true)
                         .wrap_code(true)
+                        .code_frame(code_copy_frame(surface.clone(), copied))
+                        .code_frame_key((light_mode(), surface, copied))
                         .build(kit),
                 ),
         );

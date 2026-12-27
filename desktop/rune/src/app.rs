@@ -5460,6 +5460,8 @@ pub struct State {
     pub last_ask: Option<String>,
     pub copied: Option<u64>,
     pub copied_at: Option<f64>,
+    pub code_copied: Option<(String, usize)>,
+    pub code_copied_at: Option<f64>,
     pub branch_notice: Option<String>,
     pub branch_notice_at: Option<f64>,
     pub delivery_open: BTreeSet<u64>,
@@ -6115,6 +6117,8 @@ impl Default for State {
             last_ask: None,
             copied: None,
             copied_at: None,
+            code_copied: None,
+            code_copied_at: None,
             branch_notice: None,
             branch_notice_at: None,
             delivery_open: BTreeSet::new(),
@@ -7282,6 +7286,14 @@ impl State {
         });
     }
 
+    /// The fenced block last copied on this piece of prose, if any.
+    pub fn code_copied_block(&self, surface: &str) -> Option<usize> {
+        match &self.code_copied {
+            Some((on, index)) if on == surface => Some(*index),
+            _ => None,
+        }
+    }
+
     pub fn poll_clock(&mut self, seconds: f64) -> bool {
         self.clock_s = seconds;
         let mut active = false;
@@ -7291,6 +7303,14 @@ impl State {
         {
             self.copied = None;
             self.copied_at = None;
+            active = true;
+        }
+        if self
+            .code_copied_at
+            .is_some_and(|at| seconds - at > COPIED_FLASH_SECONDS)
+        {
+            self.code_copied = None;
+            self.code_copied_at = None;
             active = true;
         }
         if self
@@ -26901,6 +26921,29 @@ mod imported_tests {
             Some("This package was already imported as \"Bug report\".")
         );
         assert!(state.import_again);
+    }
+}
+
+#[cfg(test)]
+mod code_copy_tests {
+    use super::*;
+
+    #[test]
+    fn a_copied_code_block_is_remembered_only_on_its_own_prose() {
+        let mut state = State::default();
+        state.code_copied = Some(("9".into(), 1));
+        state.code_copied_at = Some(10.0);
+        assert_eq!(state.code_copied_block("9"), Some(1));
+        assert_eq!(state.code_copied_block("8"), None);
+    }
+
+    #[test]
+    fn a_copied_code_block_says_so_for_a_moment() {
+        let mut state = State::default();
+        state.code_copied = Some(("9".into(), 0));
+        state.code_copied_at = Some(10.0);
+        assert!(state.poll_clock(12.5));
+        assert_eq!(state.code_copied_block("9"), None);
     }
 }
 
