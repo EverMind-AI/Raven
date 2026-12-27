@@ -6063,6 +6063,8 @@ pub struct State {
     /// The bodies of the blocks that have been read, by the block.
     pub trajectory_blocks: BTreeMap<String, Value>,
     pub trajectory_block_busy: bool,
+    pub trajectory_copied: Option<String>,
+    pub trajectory_copied_at: Option<f64>,
     /// The index the snapshot on screen answers for, and the revision it
     /// ends at: the watermark the change feed starts from.
     pub trajectory_epoch: String,
@@ -6625,6 +6627,8 @@ impl Default for State {
             trajectory_detail_busy: false,
             trajectory_blocks: BTreeMap::new(),
             trajectory_block_busy: false,
+            trajectory_copied: None,
+            trajectory_copied_at: None,
             trajectory_epoch: String::new(),
             trajectory_revision: 0,
             trajectory_poll_at: 0.0,
@@ -7442,6 +7446,14 @@ impl State {
         {
             self.upgrade_copied = false;
             self.upgrade_copied_at = None;
+            active = true;
+        }
+        if self
+            .trajectory_copied_at
+            .is_some_and(|at| seconds - at > COPIED_FLASH_SECONDS)
+        {
+            self.trajectory_copied = None;
+            self.trajectory_copied_at = None;
             active = true;
         }
         let before = self.notices.len();
@@ -12523,6 +12535,8 @@ impl State {
         self.trajectory_detail_busy = true;
         // The blocks on screen belong to the entry that was open before.
         self.trajectory_blocks.clear();
+        self.trajectory_copied = None;
+        self.trajectory_copied_at = None;
         if !self.dispatch(Action::LoadTrajectoryDetail {
             entry_id: entry_id.to_owned(),
             revision,
@@ -26200,6 +26214,10 @@ mod trajectory_block_tests {
         state.trajectory_blocks.insert("block-1".into(), json!({}));
         state.select_trajectory("entry-2", 1);
         assert!(state.trajectory_blocks.is_empty());
+        state.trajectory_copied = Some("block-1".into());
+        state.trajectory_copied_at = Some(10.0);
+        assert!(state.poll_clock(12.5));
+        assert!(state.trajectory_copied.is_none());
     }
 }
 

@@ -1923,6 +1923,9 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
         "trajectory-block-body-block-1",
         "trajectory-block-body-block-3",
         "trajectory-block-body-block-4",
+        "trajectory-block-copy-block-1",
+        "trajectory-block-copy-block-3",
+        "trajectory-block-copy-block-4",
         "trajectory-json",
         "trajectory-kv-0",
         "trajectory-kv-1",
@@ -1933,6 +1936,10 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
             "the trajectory page has no {key}: {keys:?}"
         );
     }
+    assert_eq!(
+        tree_name(&tree, "trajectory-block-copy-block-1").as_deref(),
+        Some("Copy")
+    );
     for said in [
         "model: \"raven-chat\"",
         "tokens: 812",

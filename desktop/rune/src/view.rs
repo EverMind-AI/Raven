@@ -24604,6 +24604,8 @@ fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El 
     }
     // The block read in full, under the preview it replaces.
     if let Some(body) = state.trajectory_blocks.get(&block.id) {
+        let copy = trajectory_block_copy_text(&block.renderer, body);
+        let copied = state.trajectory_copied.as_deref() == Some(block.id.as_str());
         panel = panel.child(
             col()
                 .key(format!("trajectory-block-body-{}", block.id))
@@ -24612,10 +24614,77 @@ fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El 
                 .padding(6.0)
                 .radius(5.0)
                 .fill(color(BASE))
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .child(trajectory_copy_button(&block.id, copy, copied)),
+                )
                 .child(trajectory_block_body(&block.renderer, body)),
         );
     }
     panel
+}
+
+/// What a block's Copy button puts on the clipboard: its body as text, the
+/// JSON the web client copies.
+fn trajectory_block_copy_text(renderer: &str, data: &Value) -> String {
+    let pretty = |value: &Value| serde_json::to_string_pretty(value).unwrap_or_default();
+    match renderer {
+        "text" => match data {
+            Value::String(text) => text.clone(),
+            _ => data
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        },
+        "json" => pretty(data.get("value").unwrap_or(data)),
+        "key_values" | "messages" | "items" | "references" => {
+            pretty(data.get("items").unwrap_or(&Value::Array(Vec::new())))
+        }
+        _ => pretty(data),
+    }
+}
+
+/// The button that copies a block's body and turns into a tick for a moment
+/// after the press.
+fn trajectory_copy_button(block_id: &str, text: String, copied: bool) -> El {
+    let title = if copied { "Copied" } else { "Copy" };
+    let ink = if copied { GREEN } else { MUTED };
+    let id = block_id.to_owned();
+    row()
+        .key(format!("trajectory-block-copy-{block_id}"))
+        .role("button")
+        .label(crate::i18n::localize(title.into()))
+        .focusable(true)
+        .h(22.0)
+        .px(7.0)
+        .gap(5.0)
+        .radius(6.0)
+        .hover_fill(color(WASH))
+        .child(glyph(
+            if copied { &icons::TICK } else { &icons::COPY },
+            12.0,
+            ink,
+        ))
+        .child(label(title, 11.0, 550.0, ink))
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+            let id = id.clone();
+            tx.copy_then(
+                text.clone(),
+                move |s: &mut State, res: Result<(), rune::CopyError>, tx: &mut rune::Tx| {
+                    if res.is_ok() {
+                        s.trajectory_copied = Some(id.clone());
+                        s.trajectory_copied_at = Some(s.clock_s);
+                        tx.wake_after_key(
+                            rune::WakeKey::new(1),
+                            std::time::Duration::from_millis(2100),
+                        );
+                    }
+                },
+            );
+        })
 }
 
 /// A block's body in the shape its renderer names: text as it was written,
@@ -25853,5 +25922,36 @@ mod memory_detail_tests {
         assert_eq!(memory_profile_value(&json!("calm")), "calm");
         assert_eq!(memory_profile_value(&json!(["a", "b"])), "a\nb");
         assert_eq!(memory_profile_value(&json!({"name": "Ada"})), "name: Ada");
+    }
+}
+
+#[cfg(test)]
+mod trajectory_copy_tests {
+    use super::trajectory_block_copy_text;
+    use serde_json::json;
+
+    #[test]
+    fn a_block_copies_as_the_text_it_shows() {
+        assert_eq!(
+            trajectory_block_copy_text("text", &json!({"text": "hello"})),
+            "hello"
+        );
+        assert_eq!(trajectory_block_copy_text("text", &json!("bare")), "bare");
+        assert_eq!(
+            trajectory_block_copy_text("json", &json!({"value": {"a": 1}})),
+            "{\n  \"a\": 1\n}"
+        );
+        assert_eq!(
+            trajectory_block_copy_text("key_values", &json!({"items": [{"key": "a", "value": 1}]})),
+            "[\n  {\n    \"key\": \"a\",\n    \"value\": 1\n  }\n]"
+        );
+        assert_eq!(
+            trajectory_block_copy_text("items", &json!({"items": []})),
+            "[]"
+        );
+        assert_eq!(
+            trajectory_block_copy_text("items", &json!({"other": 1})),
+            "[]"
+        );
     }
 }
