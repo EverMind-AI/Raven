@@ -2368,6 +2368,55 @@ fn the_search_counts_what_it_found() {
 }
 
 #[test]
+fn an_imported_conversation_cannot_be_changed() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-imported-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the imported session directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("imported.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.20, "type": "wheel", "key": "session-list", "dy": -300}, {"t": 0.60, "type": "tap", "key": "session-imported:notes"}]}"#,
+    )
+    .expect("write the imported session script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted imported session run must finish");
+    let found: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.json")).expect("read the found tree"),
+    )
+    .expect("the found tree is valid JSON");
+    let accessibility = found
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let title = a11y_node(accessibility, "session-title").expect("the conversation is named");
+    let actions = title
+        .get("actions")
+        .and_then(serde_json::Value::as_array)
+        .map(|actions| {
+            actions
+                .iter()
+                .filter_map(|action| action.as_str())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    assert!(
+        !actions.iter().any(|action| *action == "click"),
+        "the name of an imported conversation cannot be renamed: {title:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_composer_shows_the_picture_it_carries() {
     let dir = std::env::temp_dir().join(format!("raven-rune-attach-thumb-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the attach thumbnail directory");

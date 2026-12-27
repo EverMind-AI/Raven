@@ -6568,15 +6568,24 @@ impl State {
         self.connection == Connection::Demo || self.can_switch()
     }
 
+    /// Whether the conversation on screen is an imported one: a package
+    /// read back from elsewhere, which nothing here may change.
+    pub fn reads_imported(&self) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|entry| entry.origin() == SessionOrigin::Imported)
+    }
+
     /// Whether a conversation can be renamed: the name is written to the
     /// gateway, and the preview scene writes its own.
     pub fn can_rename(&self) -> bool {
-        self.connection == Connection::Demo || self.can_switch()
+        (self.connection == Connection::Demo || self.can_switch()) && !self.reads_imported()
     }
 
     pub fn can_send(&self) -> bool {
         self.can_switch()
             && self.selected.is_some()
+            && !self.reads_imported()
             && !self.running
             && !self.sending
             && self.has_composer_content()
@@ -7005,6 +7014,9 @@ impl State {
     }
 
     pub fn send(&mut self) {
+        if self.reads_imported() {
+            return;
+        }
         let typed = self.composer.text.trim().to_owned();
         if (typed.is_empty() && self.attachments.is_empty())
             || self.sending
@@ -7815,6 +7827,10 @@ impl State {
     /// Fork the open conversation into a new one, the way the React transcript
     /// branches a reply.
     pub fn branch_session(&mut self) {
+        if self.reads_imported() {
+            self.notify("Not available in an imported session");
+            return;
+        }
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
@@ -21203,6 +21219,59 @@ mod search_state_tests {
                 .all(|entry| entry.hits.is_empty()),
             "the messages of the last term do not answer this one"
         );
+    }
+}
+
+#[cfg(test)]
+mod imported_read_only_tests {
+    use super::*;
+
+    fn imported_state() -> State {
+        let mut state = State::default();
+        state.demo();
+        let imported = state
+            .sessions
+            .iter()
+            .find(|entry| entry.id == "imported:notes")
+            .cloned()
+            .expect("the preview scene holds an imported package");
+        state.selected = Some(imported);
+        state
+    }
+
+    #[test]
+    fn an_imported_conversation_cannot_be_changed() {
+        let state = imported_state();
+        assert!(state.reads_imported());
+        assert!(!state.can_rename());
+        assert!(!state.can_send());
+    }
+
+    #[test]
+    fn an_ordinary_conversation_may_be_renamed() {
+        let mut state = State::default();
+        state.demo();
+        assert!(!state.reads_imported());
+        assert!(state.can_rename());
+    }
+
+    #[test]
+    fn branching_an_imported_conversation_says_it_cannot() {
+        let mut state = imported_state();
+        state.branch_session();
+        assert_eq!(
+            state.notices.last().map(|notice| notice.text.as_str()),
+            Some("Not available in an imported session")
+        );
+    }
+
+    #[test]
+    fn a_slash_command_leaves_an_imported_conversation_alone() {
+        let mut state = imported_state();
+        state.composer = TextEdit::new("/clear");
+        state.send();
+        assert!(!state.composer_confirm_clear);
+        assert_eq!(state.composer.text, "/clear");
     }
 }
 

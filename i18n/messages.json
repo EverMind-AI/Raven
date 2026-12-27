@@ -16201,6 +16201,7 @@
     "{n} messages": "{n} 条消息",
     "Searching messages...": "正在搜索消息...",
     "No conversation matches that.": "没有匹配的会话。",
-    "{sessions} conversations, {hits} messages": "会话 {sessions} 个 · 消息 {hits} 条"
+    "{sessions} conversations, {hits} messages": "会话 {sessions} 个 · 消息 {hits} 条",
+    "Not available in an imported session": "导入会话中不可用"
   }
 }

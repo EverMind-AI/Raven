@@ -1663,7 +1663,13 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             })
                             .build(&kit),
                     )
-                    .child(reply_foot(entry, copied, session.clone(), &now))
+                    .child(reply_foot(
+                        entry,
+                        copied,
+                        session.clone(),
+                        !state.reads_imported(),
+                        &now,
+                    ))
                     .on_secondary_press(
                         move |s: &mut State, point: rune::PointerPress, _tx: &mut rune::Tx| {
                             s.open_ctx_menu(answer_id, point.x, point.y);
@@ -1717,13 +1723,14 @@ fn reply_foot(
     entry: &Entry,
     copied: bool,
     session: Option<String>,
+    branchable: bool,
     now: &crate::clock::Moment,
 ) -> El {
     let id = entry.id;
     let mut acts = row()
         .gap(8.0)
         .child(copy_button(id, "reply-copy", entry.text.clone(), copied));
-    if session.is_some() {
+    if session.is_some() && branchable {
         acts = acts.child(
             row()
                 .key(format!("reply-branch-{id}"))
@@ -9397,7 +9404,7 @@ fn ctx_menu_layer(state: &State, light: bool) -> Vec<El> {
         .open(true)
         .at(x, y)
         .on_close(|s: &mut State| s.close_ctx_menu());
-    if can_branch && state.selected.is_some() {
+    if can_branch && state.selected.is_some() && !state.reads_imported() {
         menu = menu.item(
             rune_kit::MenuItem::new(crate::i18n::localize("Branch".into()))
                 .key("ctx-menu-branch")
