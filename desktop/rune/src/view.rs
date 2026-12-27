@@ -12073,6 +12073,16 @@ fn cron_row(state: &State, job: &CronJob) -> El {
     let selected = state.cron_selected.as_deref() == Some(job.id.as_str());
     let id = job.id.clone();
     let broke = job.last_status.as_deref() == Some("error");
+    let sub = if broke && let Some(at) = job.last_run_at_ms {
+        let failed = crate::i18n::localize("Failed".into());
+        format!(
+            "{failed} · {}",
+            crate::clock::instant_label(at, &crate::clock::now())
+        )
+    } else {
+        schedule_label(job)
+    };
+    let switch_id = job.id.clone();
     let mut item = row()
         .key(format!("cron-{}", job.id))
         .role("button")
@@ -12110,20 +12120,15 @@ fn cron_row(state: &State, job: &CronJob) -> El {
                     .truncate(),
                 )
                 .child(
-                    label(
-                        schedule_label(job).as_str(),
-                        11.0,
-                        450.0,
-                        if broke { ERROR } else { MUTED },
-                    )
-                    .truncate(),
+                    label(sub.as_str(), 11.0, 450.0, if broke { ERROR } else { MUTED }).truncate(),
                 ),
         )
-        .child(label(
-            if job.enabled { "On" } else { "Off" },
-            11.0,
-            500.0,
-            MUTED,
+        .child(switch_control(
+            &format!("cron-switch-{}", job.id),
+            job.enabled,
+            &job.name,
+            !state.cron_busy,
+            move |s: &mut State| s.toggle_cron_id(&switch_id),
         ));
     item = item.on_press(move |s: &mut State| s.select_cron(&id));
     item

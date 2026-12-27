@@ -1213,6 +1213,76 @@ fn the_cron_page_edits_a_schedule_and_shows_its_runs() {
 }
 
 #[test]
+fn a_cron_row_carries_its_own_switch_and_failure_line() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-cron-rows-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the cron rows directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("cron-rows.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.35, "type": "tap", "key": "settings-nav-cron"}]}"#,
+    )
+    .expect("write the cron rows script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted cron rows run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the cron rows tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the cron rows tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["cron-switch-digest", "cron-switch-standup"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the cron row has no {key}: {keys:?}"
+        );
+    }
+    let states = |key: &str| -> Vec<String> {
+        tree.get("accessibility")
+            .and_then(|accessibility| a11y_node(accessibility, key))
+            .and_then(|node| node.get("states"))
+            .and_then(serde_json::Value::as_array)
+            .map(|states| {
+                states
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert!(
+        states("cron-switch-digest")
+            .iter()
+            .any(|state| state == "checked"),
+        "the enabled schedule's switch is on: {:?}",
+        states("cron-switch-digest")
+    );
+    assert!(
+        !states("cron-switch-standup")
+            .iter()
+            .any(|state| state == "checked"),
+        "the paused schedule's switch is off: {:?}",
+        states("cron-switch-standup")
+    );
+    assert!(
+        tree_has_name(&tree, "Failed ·"),
+        "the failing schedule says it failed and when: {:?}",
+        tree_names(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_subagents_page_lists_the_instances_of_the_session() {
     let dir = std::env::temp_dir().join(format!("raven-rune-instances-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the instances directory");

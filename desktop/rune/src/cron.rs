@@ -356,6 +356,7 @@ mod tests {
             tz: String::new(),
             message: "Write the digest.".into(),
             next_run_at_ms: None,
+            last_run_at_ms: None,
             last_status: None,
             last_error: None,
         }

@@ -8546,9 +8546,21 @@ impl State {
     }
 
     pub fn toggle_cron(&mut self) {
-        let (id, enabled) = match self.selected_cron() {
-            Some(job) => (job.id.clone(), !job.enabled),
-            None => return,
+        let Some(id) = self.selected_cron().map(|job| job.id.clone()) else {
+            return;
+        };
+        self.toggle_cron_id(&id);
+    }
+
+    /// Enable or disable the schedule a row names.
+    pub fn toggle_cron_id(&mut self, id: &str) {
+        let Some(enabled) = self
+            .cron
+            .as_ref()
+            .and_then(|jobs| jobs.iter().find(|job| job.id == id))
+            .map(|job| !job.enabled)
+        else {
+            return;
         };
         if self.cron_busy {
             return;
@@ -8558,7 +8570,10 @@ impl State {
         } else {
             "Disabling job...".into()
         });
-        self.cron_busy = self.dispatch(Action::SetCronEnabled { id, enabled });
+        self.cron_busy = self.dispatch(Action::SetCronEnabled {
+            id: id.to_owned(),
+            enabled,
+        });
     }
 
     pub fn run_cron(&mut self) {
@@ -18558,6 +18573,7 @@ impl State {
                 tz: String::new(),
                 message: "Write the release digest.".into(),
                 next_run_at_ms: Some(now_ms + 3_600_000),
+                last_run_at_ms: Some(now_ms - 1_800_000),
                 last_status: Some("ok".into()),
                 last_error: None,
             },
@@ -18572,6 +18588,7 @@ impl State {
                 tz: String::new(),
                 message: "Collect the standup notes.".into(),
                 next_run_at_ms: None,
+                last_run_at_ms: Some(now_ms - 1_800_000),
                 last_status: Some("error".into()),
                 last_error: Some("The gateway refused the job.".into()),
             },
@@ -25870,6 +25887,7 @@ mod cron_tests {
             tz: String::new(),
             message: "Write the digest.".into(),
             next_run_at_ms: None,
+            last_run_at_ms: None,
             last_status: None,
             last_error: None,
         }
@@ -25964,6 +25982,24 @@ mod cron_tests {
         assert_eq!(edit.wd, 3);
         assert_eq!(state.cron_at.text, "09:30");
         assert_eq!(state.cron_name.text, "Digest");
+    }
+
+    #[test]
+    fn a_row_switch_toggles_its_own_schedule() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.cron = Some(vec![
+            job("a", "cron", "0 9 * * *"),
+            job("b", "cron", "0 10 * * *"),
+        ]);
+        state.cron_selected = Some("a".into());
+        state.toggle_cron_id("b");
+        let action = actions.try_recv().expect("the switch dispatches");
+        assert!(matches!(
+            action,
+            Action::SetCronEnabled { id, enabled: false } if id == "b"
+        ));
     }
 }
 

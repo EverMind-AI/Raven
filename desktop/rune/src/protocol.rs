@@ -2775,6 +2775,8 @@ pub struct CronJob {
     #[serde(default)]
     pub next_run_at_ms: Option<u64>,
     #[serde(default)]
+    pub last_run_at_ms: Option<u64>,
+    #[serde(default)]
     pub last_status: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
