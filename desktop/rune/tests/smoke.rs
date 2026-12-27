@@ -1926,6 +1926,9 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
         "trajectory-block-copy-block-1",
         "trajectory-block-copy-block-3",
         "trajectory-block-copy-block-4",
+        "trajectory-block-body-block-5",
+        "trajectory-block-copy-block-5",
+        "trajectory-block-more-block-5",
         "trajectory-json",
         "trajectory-kv-0",
         "trajectory-kv-1",
@@ -1940,6 +1943,10 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
         tree_name(&tree, "trajectory-block-copy-block-1").as_deref(),
         Some("Copy")
     );
+    assert_eq!(
+        tree_name(&tree, "trajectory-block-more-block-5").as_deref(),
+        Some("Load more")
+    );
     for said in [
         "model: \"raven-chat\"",
         "tokens: 812",
@@ -1947,6 +1954,7 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
         "count: 2",
         "kind: \"release\"",
         "The release notes read well.",
+        "release checks",
     ] {
         assert!(
             tree_has_name(&tree, said),

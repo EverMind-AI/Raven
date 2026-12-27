@@ -16273,6 +16273,8 @@
     "Pick a memory on the left": "在左边选一条记忆",
     "No memories yet": "暂无记忆",
     "They build up as you work with Raven.": "和 Raven 一起干点活，这里会慢慢攒起来。",
-    "No memories match \"{q}\"": "没有和「{q}」相关的记忆"
+    "No memories match \"{q}\"": "没有和「{q}」相关的记忆",
+    "Load more": "加载更多",
+    "Loading": "加载中"
   }
 }

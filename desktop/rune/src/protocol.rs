@@ -1275,6 +1275,8 @@ pub struct TrajectoryBlockReply {
     pub reason: Option<String>,
     #[serde(default)]
     pub data: Option<Value>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]

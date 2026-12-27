@@ -24692,21 +24692,33 @@ fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El 
     // The block read in full, under the preview it replaces.
     if let Some(body) = state.trajectory_blocks.get(&block.id) {
         let copied = state.trajectory_copied.as_deref() == Some(block.id.as_str());
-        panel = panel.child(
-            col()
-                .key(format!("trajectory-block-body-{}", block.id))
-                .w_full()
-                .gap(3.0)
-                .padding(6.0)
-                .radius(5.0)
-                .fill(color(BASE))
-                .child(row().w_full().justify_end().child(trajectory_copy_button(
-                    &block.id,
-                    &block.renderer,
-                    copied,
-                )))
-                .child(trajectory_block_body(&block.renderer, body)),
-        );
+        let mut area = col()
+            .key(format!("trajectory-block-body-{}", block.id))
+            .w_full()
+            .gap(3.0)
+            .padding(6.0)
+            .radius(5.0)
+            .fill(color(BASE))
+            .child(row().w_full().justify_end().child(trajectory_copy_button(
+                &block.id,
+                &block.renderer,
+                copied,
+            )))
+            .child(trajectory_block_body(&block.renderer, body));
+        if state.trajectory_block_cursors.contains_key(&block.id) {
+            let id = block.id.clone();
+            area = area.child(row().w_full().child(caption_button(
+                &format!("trajectory-block-more-{}", block.id),
+                if state.trajectory_block_busy {
+                    "Loading"
+                } else {
+                    "Load more"
+                },
+                !state.trajectory_block_busy,
+                move |s: &mut State| s.load_more_trajectory_block(&id),
+            )));
+        }
+        panel = panel.child(area);
     }
     panel
 }

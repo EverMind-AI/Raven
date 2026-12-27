@@ -3719,24 +3719,26 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 entry_revision,
                 epoch,
                 block_id,
+                cursor,
             } => {
-                let reply: TrajectoryBlockReply = self
-                    .rpc
-                    .call(
-                        "trajectory.block",
-                        json!({
-                            "session_key": session_key,
-                            "entry_id": entry_id,
-                            "entry_revision": entry_revision,
-                            "epoch": epoch,
-                            "block_id": block_id,
-                        }),
-                    )
-                    .await?;
+                let append = cursor.is_some();
+                let mut params = json!({
+                    "session_key": session_key,
+                    "entry_id": entry_id,
+                    "entry_revision": entry_revision,
+                    "epoch": epoch,
+                    "block_id": block_id,
+                });
+                if let Some(cursor) = cursor {
+                    params["cursor"] = json!(cursor);
+                }
+                let reply: TrajectoryBlockReply = self.rpc.call("trajectory.block", params).await?;
                 (self.notify)(Update::TrajectoryBlock {
                     block_id,
                     reason: reply.reason,
                     data: reply.data,
+                    next_cursor: reply.next_cursor,
+                    append,
                 });
             }
             Action::LoadModels => self.load_models().await?,

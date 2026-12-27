@@ -2815,6 +2815,8 @@ pub enum Action {
         entry_revision: u64,
         epoch: String,
         block_id: String,
+        /// The page cursor for the next page of a list block, if any.
+        cursor: Option<String>,
     },
     /// Stop the work behind one task of the conversation.
     CancelTask {
@@ -3625,6 +3627,10 @@ pub enum Update {
         block_id: String,
         reason: Option<String>,
         data: Option<Value>,
+        /// The cursor for the page after the one just read, when one is left.
+        next_cursor: Option<String>,
+        /// Whether this page joins the pages already held for the block.
+        append: bool,
     },
     /// One instance's mode override, and the rungs it may take.
     SubagentInstanceMode(SubagentInstanceModeReply),
@@ -4590,6 +4596,24 @@ impl Entry {
         self.tool
             .as_ref()
             .is_some_and(|call| call.name == "spawn" || call.name == "run_subagent_dag")
+    }
+}
+
+/// Joins the next page of a list block onto the pages already held: the
+/// items are appended and the offset stays where the first page began.
+fn merge_block_page(existing: &mut Value, page: Value) {
+    let Some(old) = existing.as_object_mut() else {
+        *existing = page;
+        return;
+    };
+    let Some(incoming) = page.get("items").and_then(Value::as_array) else {
+        return;
+    };
+    match old.get_mut("items").and_then(Value::as_array_mut) {
+        Some(items) => items.extend(incoming.iter().cloned()),
+        None => {
+            old.insert("items".into(), Value::Array(incoming.clone()));
+        }
     }
 }
 
@@ -6064,6 +6088,8 @@ pub struct State {
     pub trajectory_detail_busy: bool,
     /// The bodies of the blocks that have been read, by the block.
     pub trajectory_blocks: BTreeMap<String, Value>,
+    /// The cursor for the next page of a block whose list outgrew one answer.
+    pub trajectory_block_cursors: BTreeMap<String, String>,
     pub trajectory_block_busy: bool,
     pub trajectory_copied: Option<String>,
     pub trajectory_copied_at: Option<f64>,
@@ -6629,6 +6655,7 @@ impl Default for State {
             trajectory_detail: None,
             trajectory_detail_busy: false,
             trajectory_blocks: BTreeMap::new(),
+            trajectory_block_cursors: BTreeMap::new(),
             trajectory_block_busy: false,
             trajectory_copied: None,
             trajectory_copied_at: None,
@@ -12543,6 +12570,7 @@ impl State {
         self.trajectory_detail_busy = true;
         // The blocks on screen belong to the entry that was open before.
         self.trajectory_blocks.clear();
+        self.trajectory_block_cursors.clear();
         self.trajectory_copied = None;
         self.trajectory_copied_at = None;
         if !self.dispatch(Action::LoadTrajectoryDetail {
@@ -12578,8 +12606,34 @@ impl State {
                 entry_revision: detail.entry_revision,
                 epoch: detail.epoch,
                 block_id: block_id.to_owned(),
+                cursor: None,
             });
         }
+    }
+
+    /// Read the next page of a block whose list outgrew one answer: the
+    /// items are joined onto the pages already on screen.
+    pub fn load_more_trajectory_block(&mut self, block_id: &str) {
+        if self.trajectory_block_busy || self.commands.is_none() {
+            return;
+        }
+        let Some(cursor) = self.trajectory_block_cursors.get(block_id).cloned() else {
+            return;
+        };
+        let Some(detail) = self.trajectory_detail.as_ref() else {
+            return;
+        };
+        let Some(session) = self.trajectory_session.clone() else {
+            return;
+        };
+        self.trajectory_block_busy = self.dispatch(Action::LoadTrajectoryBlock {
+            session_key: session,
+            entry_id: detail.entry_id.clone(),
+            entry_revision: detail.entry_revision,
+            epoch: detail.epoch.clone(),
+            block_id: block_id.to_owned(),
+            cursor: Some(cursor),
+        });
     }
 
     pub fn use_system(&mut self) {
@@ -16392,14 +16446,32 @@ impl State {
                 block_id,
                 reason,
                 data,
+                next_cursor,
+                append,
             } => {
                 self.trajectory_block_busy = false;
                 match data {
                     Some(value) => {
-                        self.trajectory_blocks.insert(block_id, value);
+                        if append && let Some(existing) = self.trajectory_blocks.get_mut(&block_id)
+                        {
+                            merge_block_page(existing, value);
+                        } else {
+                            self.trajectory_blocks.insert(block_id.clone(), value);
+                        }
+                        match next_cursor {
+                            Some(cursor) => {
+                                self.trajectory_block_cursors.insert(block_id, cursor);
+                            }
+                            None => {
+                                self.trajectory_block_cursors.remove(&block_id);
+                            }
+                        }
                     }
                     None => {
-                        self.trajectory_blocks.remove(&block_id);
+                        if !append {
+                            self.trajectory_blocks.remove(&block_id);
+                        }
+                        self.trajectory_block_cursors.remove(&block_id);
                         self.trajectory_status = Some(
                             reason.unwrap_or_else(|| "This block has nothing to show.".into()),
                         );
@@ -18657,6 +18729,14 @@ impl State {
                     total_items: None,
                     reason: None,
                 },
+                TrajectoryBlockDescriptor {
+                    id: "block-5".into(),
+                    renderer: "items".into(),
+                    availability: "available".into(),
+                    preview: Some(json!([{"name": "release checks"}])),
+                    total_items: Some(2),
+                    reason: None,
+                },
             ],
             truncated: false,
         });
@@ -18676,6 +18756,12 @@ impl State {
             "block-4".into(),
             json!({"text": "The release notes read well."}),
         );
+        self.trajectory_blocks.insert(
+            "block-5".into(),
+            json!({"items": [{"name": "release checks"}], "offset": 0}),
+        );
+        self.trajectory_block_cursors
+            .insert("block-5".into(), "demo-cursor".into());
         // A task group waiting on the reader, so the board has a card with a
         // question of its own.
         // The work the conversation delegated, so the tasks page has
@@ -26160,12 +26246,14 @@ mod trajectory_block_tests {
                 entry_revision,
                 epoch,
                 block_id,
+                cursor,
             }) => {
                 assert_eq!(session_key, "s1");
                 assert_eq!(entry_id, "entry-1");
                 assert_eq!(entry_revision, 3);
                 assert_eq!(epoch, "epoch-1");
                 assert_eq!(block_id, "block-1");
+                assert!(cursor.is_none());
             }
             _ => panic!("the block read must name the entry it belongs to"),
         }
@@ -26196,6 +26284,8 @@ mod trajectory_block_tests {
                 block_id: "block-1".into(),
                 reason: None,
                 data: Some(json!({"model": "raven-chat", "tokens": 812})),
+                next_cursor: None,
+                append: false,
             },
             &mut Tx::default(),
         );
@@ -26215,6 +26305,8 @@ mod trajectory_block_tests {
                 block_id: "block-1".into(),
                 reason: Some("The gateway kept only a preview of this block.".into()),
                 data: None,
+                next_cursor: None,
+                append: false,
             },
             &mut Tx::default(),
         );
@@ -26237,6 +26329,66 @@ mod trajectory_block_tests {
         state.trajectory_copied_at = Some(10.0);
         assert!(state.poll_clock(12.5));
         assert!(state.trajectory_copied.is_none());
+    }
+
+    #[test]
+    fn a_second_page_joins_the_first() {
+        let mut state = state_with_entry();
+        state.apply(
+            Update::TrajectoryBlock {
+                block_id: "block-1".into(),
+                reason: None,
+                data: Some(json!({"items": ["a", "b"], "offset": 0})),
+                next_cursor: Some("cursor-2".into()),
+                append: false,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .trajectory_block_cursors
+                .get("block-1")
+                .map(String::as_str),
+            Some("cursor-2")
+        );
+        state.apply(
+            Update::TrajectoryBlock {
+                block_id: "block-1".into(),
+                reason: None,
+                data: Some(json!({"items": ["c"], "offset": 2})),
+                next_cursor: None,
+                append: true,
+            },
+            &mut Tx::default(),
+        );
+        let body = state
+            .trajectory_blocks
+            .get("block-1")
+            .expect("the block body is kept");
+        assert_eq!(body["items"], json!(["a", "b", "c"]));
+        assert_eq!(body["offset"], json!(0));
+        assert!(!state.trajectory_block_cursors.contains_key("block-1"));
+    }
+
+    #[test]
+    fn load_more_asks_with_the_cursor_it_holds() {
+        let mut state = state_with_entry();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state
+            .trajectory_block_cursors
+            .insert("block-1".into(), "cursor-2".into());
+        state.load_more_trajectory_block("block-1");
+        assert!(state.trajectory_block_busy);
+        match actions.try_recv() {
+            Ok(Action::LoadTrajectoryBlock {
+                block_id, cursor, ..
+            }) => {
+                assert_eq!(block_id, "block-1");
+                assert_eq!(cursor.as_deref(), Some("cursor-2"));
+            }
+            _ => panic!("the next page must name the block and its cursor"),
+        }
     }
 }
 
