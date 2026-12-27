@@ -9,7 +9,10 @@ these tools always sent; do not tidy them into the others.
 """
 
 import asyncio
+import base64
+import binascii
 import json
+import math
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -74,6 +77,9 @@ DEFAULT_FETCH_PROVIDER = "jina"
 # DeepSeek's Search API accepts 1-128 Unicode characters in ``query``; longer
 # answers HTTP 400, which the status-only error path cannot explain back.
 DEEPSEEK_SEARCH_QUERY_MAX_CHARS = 128
+# Image-search input limits from the same API reference.
+DEEPSEEK_IMAGE_URL_MAX_CHARS = 8192
+DEEPSEEK_IMAGE_MAX_BYTES = 32 * 1024 * 1024
 DIRECT_FETCH_MAX_BYTES = 2 * 1024 * 1024
 DIRECT_FETCH_TIMEOUT_S = 10.0
 # Sofya gives a URL up to 50 seconds before it answers with a per-URL timeout
@@ -707,9 +713,17 @@ IMAGE_MAX_QUERIES = 12
 
 #: The ``web_search`` vendors that also have an image surface. Exa and AnySearch
 #: search pages only; a deployment on one of those searches pictures through the
-#: default vendor's key when it holds one. Tavily answers without dimensions, so
-#: its hits are offered as "size unknown" rather than dropped.
-IMAGE_SEARCH_VENDORS: tuple[str, ...] = ("serper", "serpapi", "brave", "tavily", "firecrawl", "serply")
+#: default vendor's key when it holds one. Tavily and DeepSeek answer without
+#: dimensions, so their hits are offered as "size unknown" rather than dropped.
+IMAGE_SEARCH_VENDORS: tuple[str, ...] = (
+    "serper",
+    "serpapi",
+    "brave",
+    "tavily",
+    "firecrawl",
+    "serply",
+    "deepseek",
+)
 
 
 def image_search_vendor(selected: str, key_for: "Callable[[str], str | None] | None" = None) -> str:
@@ -729,9 +743,10 @@ PPT_IMAGE_SEARCH_VENDORS: tuple[str, ...] = ("serper", "serpapi", "brave", "fire
 """Vendors whose image results can fill a slide.
 
 The host's ``image_search`` also speaks Tavily, which returns picture URLs without
-dimensions and without the page they came from. The deck engine drops both, so a
-Tavily hit can never become a usable deck picture; the deck set is the host set
-minus that one vendor.
+dimensions and without the page they came from, and DeepSeek, which returns no
+dimensions either. The deck engine drops anything whose size nobody reported, so
+a hit from either can never become a usable deck picture; the deck set is the
+host set minus those two vendors.
 """
 
 
@@ -784,6 +799,72 @@ class ImageHit:
     page: str
 
 
+REVERSE_IMAGE_LABEL = "the supplied image"
+
+
+def _deepseek_image(image: Any) -> tuple[dict[str, Any] | None, str]:
+    """The Search API ``image`` object for one reverse-image request, or why it cannot be sent."""
+    if not isinstance(image, Mapping):
+        return None, "image must be an object with url or base64."
+    url = image.get("url")
+    payload = image.get("base64")
+    if bool(url) == bool(payload):
+        return None, "pass exactly one of image.url and image.base64."
+    out: dict[str, Any] = {}
+    if url:
+        if not isinstance(url, str):
+            return None, "image.url must be an HTTP or HTTPS URL with a host."
+        url = url.strip()
+        if len(url) > DEEPSEEK_IMAGE_URL_MAX_CHARS:
+            return None, f"image.url is longer than {DEEPSEEK_IMAGE_URL_MAX_CHARS} characters."
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None, "image.url must be an HTTP or HTTPS URL with a host."
+        if parsed.username is not None or parsed.password is not None:
+            return None, "image.url must not carry credentials in the URL."
+        out["url"] = url
+    else:
+        if not isinstance(payload, str):
+            return None, "image.base64 must be a string."
+        raw = payload.strip()
+        if raw.lower().startswith("data:"):
+            return None, "image.base64 must be raw standard base64, without a data: prefix."
+        compact = "".join(raw.split())
+        if not compact:
+            return None, "image.base64 is empty."
+        limit = DEEPSEEK_IMAGE_MAX_BYTES
+        if len(compact) > ((limit + 2) // 3) * 4:
+            return None, f"image.base64 decodes to more than {limit} bytes."
+        try:
+            decoded = base64.b64decode(compact, validate=True)
+        except (binascii.Error, ValueError):
+            return None, "image.base64 is not valid standard base64."
+        if not decoded:
+            return None, "image.base64 is empty."
+        if len(decoded) > limit:
+            return None, f"image.base64 decodes to more than {limit} bytes."
+        out["base64"] = compact
+    region = image.get("region")
+    if region is not None:
+        if not isinstance(region, Mapping):
+            return None, "image.region must be an object with x_min, y_min, x_max, y_max."
+        unknown = sorted(set(region) - {"x_min", "y_min", "x_max", "y_max"})
+        if unknown:
+            return None, f"image.region has unknown keys: {', '.join(map(str, unknown))}."
+        coords: dict[str, float] = {}
+        for name, default in (("x_min", 0.0), ("y_min", 0.0), ("x_max", 1.0), ("y_max", 1.0)):
+            value = region.get(name, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return None, f"image.region.{name} must be a number between 0 and 1."
+            if not 0 <= value <= 1:
+                return None, f"image.region.{name} must be a number between 0 and 1."
+            coords[name] = float(value)
+        if coords["x_max"] <= coords["x_min"] or coords["y_max"] <= coords["y_min"]:
+            return None, "image.region needs x_max > x_min and y_max > y_min."
+        out["region"] = coords
+    return out, ""
+
+
 class ImageSearchTool(Tool):
     """Search pictures through the selected vendor's image surface.
 
@@ -802,9 +883,11 @@ class ImageSearchTool(Tool):
         "vendor reports one, and the page it came from; anything known to be too small to hold up on a "
         "screen is dropped rather than offered. For a real logo, product shot, photograph or published "
         "chart; image_generate is for pictures that do not exist yet. Pass every picture the task needs "
-        "as queries=[...] in one call -- they run together and come back grouped by query. Download what "
-        "you pick and look at it before placing it: a hit the right size can still be a thumbnail sheet "
-        "or somebody else's slide."
+        "as queries=[...] in one call -- they run together and come back grouped by query. To find pages "
+        "showing a specific image, pass image={url: ...} or image={base64: ...}, optionally with a region "
+        "crop, for reverse-image search; that route needs DeepSeek as the image vendor and text queries "
+        "become optional. Download what you pick and look at it before placing it: a hit the right size "
+        "can still be a thumbnail sheet or somebody else's slide."
     )
     parameters = {
         "type": "object",
@@ -822,6 +905,33 @@ class ImageSearchTool(Tool):
                 "type": "integer",
                 "minimum": 1,
                 "description": f"drop anything known to be narrower than this in pixels (default {IMAGE_MIN_WIDTH})",
+            },
+            "image": {
+                "type": "object",
+                "description": (
+                    "Reverse-image search (DeepSeek only): find pages showing this image. Pass exactly one of "
+                    "url or base64; optional region crops the source before searching."
+                ),
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": f"HTTP(S) URL of the image to search with (at most {DEEPSEEK_IMAGE_URL_MAX_CHARS} chars)",
+                    },
+                    "base64": {
+                        "type": "string",
+                        "description": "Raw standard base64 image data, with no data: prefix (32 MiB decoded at most)",
+                    },
+                    "region": {
+                        "type": "object",
+                        "description": "Optional crop of the source image, as fractions of width and height in [0,1]",
+                        "properties": {
+                            "x_min": {"type": "number", "minimum": 0, "maximum": 1},
+                            "y_min": {"type": "number", "minimum": 0, "maximum": 1},
+                            "x_max": {"type": "number", "minimum": 0, "maximum": 1},
+                            "y_max": {"type": "number", "minimum": 0, "maximum": 1},
+                        },
+                    },
+                },
             },
         },
     }
@@ -882,6 +992,7 @@ class ImageSearchTool(Tool):
         query: str | None = None,
         count: int | None = None,
         min_width: int | None = None,
+        image: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> str:
         vendor, key = self._resolve()
@@ -893,34 +1004,46 @@ class ImageSearchTool(Tool):
                 f"Error: {spec.label} API key not configured. Set it in {get_config_path()} under "
                 f"{spec.config_path} (or export {spec.env_var}), then restart the gateway."
             )
+        image_payload: dict[str, Any] | None = None
+        if image is not None:
+            if vendor != "deepseek":
+                return (
+                    "Error: reverse-image search (image=) is available only through DeepSeek; this tool "
+                    f"is set to {spec.label}. Select DeepSeek as the search vendor with a working key, "
+                    "or search with text instead."
+                )
+            image_payload, problem = _deepseek_image(image)
+            if image_payload is None:
+                return f"Error: {problem}"
         wanted = [said.strip() for said in (queries or ([query] if query else [])) if said and said.strip()]
-        if not wanted:
+        if not wanted and image_payload is None:
             return "Error: pass queries=[...] with the pictures the task needs, or query='...' for one."
         if len(wanted) > IMAGE_MAX_QUERIES:
             return f"Error: {len(wanted)} queries in one call; {IMAGE_MAX_QUERIES} is the most. Split them."
+        subjects: list[tuple[str, str]] = [(said, said) for said in wanted] or [("", REVERSE_IMAGE_LABEL)]
         per_query = min(max(count or self.max_results, 1), 10)
         floor = max(min_width or IMAGE_MIN_WIDTH, 1)
         gate = asyncio.Semaphore(IMAGE_SEARCH_CONCURRENCY)
 
-        async def one(said: str) -> str:
+        async def one(text: str, label: str) -> str:
             async with gate:
                 if (refused := self._refusal.active(vendor, key)) is not None:
                     error, detail = refusal_text(spec, refused, kind="search", sent=False)
-                    return f"Image results for: {said}\n\n{error}. {detail}"
+                    return f"Image results for: {label}\n\n{error}. {detail}"
                 try:
-                    return await self._search_images(said, per_query, floor, vendor, key)
+                    return await self._search_images(text, per_query, floor, vendor, key, image_payload)
                 except httpx.HTTPStatusError as exc:
                     # Status only: httpx puts the request in the message, and SerpApi
                     # carries its key as a query parameter.
                     status = exc.response.status_code
                     if self._refusal.note(status, vendor, key):
                         error, detail = refusal_text(spec, status, kind="search", sent=True)
-                        return f"Image results for: {said}\n\n{error}. {detail}"
-                    return f"Image results for: {said}\n\n{spec.label} answered HTTP {status}."
+                        return f"Image results for: {label}\n\n{error}. {detail}"
+                    return f"Image results for: {label}\n\n{spec.label} answered HTTP {status}."
                 except Exception as exc:  # noqa: BLE001 -- one query's failure is not the batch's
-                    return f"Image results for: {said}\n\nThis search failed ({type(exc).__name__})."
+                    return f"Image results for: {label}\n\nThis search failed ({type(exc).__name__})."
 
-        found = await asyncio.gather(*(one(said) for said in wanted))
+        found = await asyncio.gather(*(one(text, label) for text, label in subjects))
         return found[0] if len(found) == 1 else ("\n\n" + "-" * 60 + "\n\n").join(found)
 
     def _holds_up(self, hit: ImageHit, min_width: int) -> bool:
@@ -935,7 +1058,9 @@ class ImageSearchTool(Tool):
             hit.height is None or hit.height >= int(min_width * 9 / 16)
         )
 
-    async def _search_images(self, query: str, count: int, min_width: int, vendor: str, key: str) -> str:
+    async def _search_images(
+        self, query: str, count: int, min_width: int, vendor: str, key: str, image: Mapping[str, Any] | None = None
+    ) -> str:
         """The vendor's image surface, filtered to what a screen can use.
 
         Dimensions and source page travel with every hit: the caller has two
@@ -943,17 +1068,18 @@ class ImageSearchTool(Tool):
         origin can be cited -- and needs both. A vendor that reports no size
         leaves the first judgement to the caller, and the line says so.
         """
+        subject = query or REVERSE_IMAGE_LABEL
         async with httpx.AsyncClient(proxy=self.proxy) as client:
-            response = await self._provider_request(client, query, max(count, 10), vendor, key)
+            response = await self._provider_request(client, query, max(count, 10), vendor, key, image)
             response.raise_for_status()
         hits = self.normalise_hits(response.json(), vendor)
         usable = [hit for hit in hits if hit.image_url and self._holds_up(hit, min_width)]
         if not usable:
             return (
-                f"No images at least {min_width}px wide for: {query}\n"
+                f"No images at least {min_width}px wide for: {subject}\n"
                 "Try a more specific query, or lower min_width if a smaller image is genuinely enough."
             )
-        lines = [f"Image results for: {query}\n"]
+        lines = [f"Image results for: {subject}\n"]
         for index, hit in enumerate(usable[:count], 1):
             lines.append(f"{index}. {hit.title}")
             lines.append(f"   {hit.image_url}")
@@ -969,7 +1095,13 @@ class ImageSearchTool(Tool):
         return "\n".join(lines)
 
     async def _provider_request(
-        self, client: httpx.AsyncClient, query: str, n: int, vendor: str, key: str
+        self,
+        client: httpx.AsyncClient,
+        query: str,
+        n: int,
+        vendor: str,
+        key: str,
+        image: Mapping[str, Any] | None = None,
     ) -> httpx.Response:
         """One image search, built the way ``vendor``'s image surface expects, carrying ``key``."""
         auth_json = {"Accept": "application/json", "Content-Type": "application/json"}
@@ -1006,6 +1138,19 @@ class ImageSearchTool(Tool):
                 "https://api.serply.io/v1/image",
                 params={"q": query},
                 headers={"Accept": "application/json", "X-Api-Key": key},
+                timeout=15.0,
+            )
+        if vendor == "deepseek":
+            if image is not None:
+                body: dict[str, Any] = {"type": "image_to_image", "image": dict(image), "count": n}
+                if query:
+                    body["query"] = query
+            else:
+                body = {"type": "text_to_image", "query": query, "count": n}
+            return await client.post(
+                "https://api.deepseek.com/v1/tools/search",
+                json=body,
+                headers={**auth_json, "Authorization": f"Bearer {key}"},
                 timeout=15.0,
             )
         return await client.post(
@@ -1100,6 +1245,24 @@ class ImageSearchTool(Tool):
                         width=number(original.get("width")),
                         height=number(original.get("height")),
                         source=str(link.get("domain") or domain(page)),
+                        page=page,
+                    )
+                )
+        elif vendor == "deepseek":
+            # ``image.url`` is DeepSeek's temporary copy (seven days) and more
+            # reliable than the optional ``originurl``; no dimensions are returned.
+            for item in data.get("results") or []:
+                if not isinstance(item, dict):
+                    continue
+                image = item.get("image") if isinstance(item.get("image"), dict) else {}
+                page = str(item.get("url") or "")
+                hits.append(
+                    ImageHit(
+                        title=str(item.get("title") or image.get("image_alt") or ""),
+                        image_url=str(image.get("url") or image.get("originurl") or ""),
+                        width=None,
+                        height=None,
+                        source=str(item.get("site_name") or domain(page)),
                         page=page,
                     )
                 )

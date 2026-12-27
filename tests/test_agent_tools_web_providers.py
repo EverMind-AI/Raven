@@ -1374,7 +1374,7 @@ async def test_registry_image_search_preserves_the_single_query_fallback(monkeyp
     calls = []
     tool = web_mod.ImageSearchTool(api_key="test-image-key")
 
-    async def search(said, count, floor, vendor, key):
+    async def search(said, count, floor, vendor, key, image=None):
         calls.append(said)
         return "picture found"
 

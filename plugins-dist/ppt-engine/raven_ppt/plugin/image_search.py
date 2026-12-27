@@ -32,6 +32,14 @@ class PptImageSearchTool(ImageSearchTool):
         "ppt_fetch, passing the words its page printed about it as the caption, so the ingest reads "
         "it into this deck's evidence."
     )
+    # Reverse-image search is a DeepSeek-only route, and DeepSeek reports no
+    # dimensions, so the deck tool offers the text queries alone.
+    parameters = {
+        **ImageSearchTool.parameters,
+        "properties": {
+            name: schema for name, schema in ImageSearchTool.parameters["properties"].items() if name != "image"
+        },
+    }
 
     def __init__(
         self,
@@ -40,9 +48,8 @@ class PptImageSearchTool(ImageSearchTool):
         proxy: str | None = None,
         provider: str = "serper",
     ) -> None:
-        # Tavily belongs to the host `image_search`: its hits carry neither
-        # dimensions nor a source page, so a deck tool built on it would drop
-        # every result.
+        # Tavily and DeepSeek belong to the host `image_search`: neither reports
+        # dimensions, so a deck tool built on them would drop every result.
         if provider not in PPT_IMAGE_SEARCH_VENDORS:
             raise ValueError(
                 f"unknown ppt_image_search provider {provider!r}; one of {sorted(PPT_IMAGE_SEARCH_VENDORS)}"
