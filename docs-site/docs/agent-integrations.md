@@ -323,8 +323,11 @@ Prefer the installed version's preset instead of reconstructing its flags.
 
 The `mirasim_*` presets run the agents configured in Mira (formerly Mirasim) on
 the accounts and model routes you configure there. Raven reads the roster from
-the running Mira host with `mirasim ui-cli clis` and refreshes it in the
-background, so agents added to or hidden in Mira appear without a Raven update.
+the running Mira host with `mirasim ui-cli clis`, or through the bundled adapter
+(`--clis`) for a host exposed only over an SSH Unix socket, and falls back to
+the agents earlier releases shipped when that read fails; the `echo` test stub
+is left out. The roster refreshes in the background, so agents added to or
+hidden in Mira appear without a Raven update.
 New entries use names such as `Claude Code-Mira`. Existing entries retain their
 configured names. Raven ships the adapter in `raven/acp/mirasim/` and launches
 it with its own Python interpreter. Start the desktop app or `mirasim serve`, or

@@ -260,8 +260,10 @@ Kiro 和 Pi 也有预设。Antigravity 使用已安装 CLI 的 `agy acp`；需�
 ### Mira { #mira }
 
 `mirasim_*` 预设在 Mira（原 Mirasim）中你配置的账号和模型路由上运行你在 Mira 里配置的
-Agent。Raven 通过运行中的 Mira host 执行 `mirasim ui-cli clis` 读取这份列表，并在后台刷新，
-因此在 Mira 中新增或隐藏的 Agent 无需更新 Raven 就会出现。新接入的默认名称形如
+Agent。Raven 对运行中的 Mira host 执行 `mirasim ui-cli clis` 读取这份列表，对仅通过 SSH
+Unix socket 暴露的 host 改经随附适配器（`--clis`）读取，读取失败时回退到早期版本自带的
+Agent 列表并跳过 `echo` 测试桩；列表在后台刷新，因此在 Mira 中新增或隐藏的 Agent 无需更新
+Raven 就会出现。新接入的默认名称形如
 `Claude Code-Mira`，已接入的条目保留配置中的名称。适配器随 Raven 发布（`raven/acp/mirasim/`），
 由 Raven 自己的 Python 解释器启动。打开桌面应用、运行 `mirasim serve`，或从安装远程 host 的
 Mira 应用重新通过 SSH 连接。可从 https://mira.pro/download 下载 Mira。
