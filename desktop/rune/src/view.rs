@@ -24648,7 +24648,6 @@ fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El 
     }
     // The block read in full, under the preview it replaces.
     if let Some(body) = state.trajectory_blocks.get(&block.id) {
-        let copy = trajectory_block_copy_text(&block.renderer, body);
         let copied = state.trajectory_copied.as_deref() == Some(block.id.as_str());
         panel = panel.child(
             col()
@@ -24658,12 +24657,11 @@ fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El 
                 .padding(6.0)
                 .radius(5.0)
                 .fill(color(BASE))
-                .child(
-                    row()
-                        .w_full()
-                        .justify_end()
-                        .child(trajectory_copy_button(&block.id, copy, copied)),
-                )
+                .child(row().w_full().justify_end().child(trajectory_copy_button(
+                    &block.id,
+                    &block.renderer,
+                    copied,
+                )))
                 .child(trajectory_block_body(&block.renderer, body)),
         );
     }
@@ -24692,11 +24690,13 @@ fn trajectory_block_copy_text(renderer: &str, data: &Value) -> String {
 }
 
 /// The button that copies a block's body and turns into a tick for a moment
-/// after the press.
-fn trajectory_copy_button(block_id: &str, text: String, copied: bool) -> El {
+/// after the press. The text is built on the press, not on every rebuild, so
+/// a large block costs nothing until it is copied.
+fn trajectory_copy_button(block_id: &str, renderer: &str, copied: bool) -> El {
     let title = if copied { "Copied" } else { "Copy" };
     let ink = if copied { GREEN } else { MUTED };
     let id = block_id.to_owned();
+    let renderer = renderer.to_owned();
     row()
         .key(format!("trajectory-block-copy-{block_id}"))
         .role("button")
@@ -24713,10 +24713,14 @@ fn trajectory_copy_button(block_id: &str, text: String, copied: bool) -> El {
             ink,
         ))
         .child(label(title, 11.0, 550.0, ink))
-        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            let Some(data) = s.trajectory_blocks.get(&id) else {
+                return;
+            };
+            let text = trajectory_block_copy_text(&renderer, data);
             let id = id.clone();
             tx.copy_then(
-                text.clone(),
+                text,
                 move |s: &mut State, res: Result<(), rune::CopyError>, tx: &mut rune::Tx| {
                     if res.is_ok() {
                         s.trajectory_copied = Some(id.clone());
