@@ -16,6 +16,7 @@ transcripts it rewrites or deletes, since a replacement can keep both fields.
 
 from __future__ import annotations
 
+import bisect
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -135,11 +136,17 @@ def forget_cached_transcript(path: Path) -> None:
 
 
 def _snippet(text: str, needle: str) -> str:
-    at = text.lower().find(needle)
+    lowered = text.lower()
+    at = lowered.find(needle)
     if at < 0:
         return text[: _SNIPPET_BEFORE + _SNIPPET_AFTER]
-    start = max(0, at - _SNIPPET_BEFORE)
-    end = min(len(text), at + len(needle) + _SNIPPET_AFTER)
+    bounds = [0]
+    for char in text:
+        bounds.append(bounds[-1] + len(char.lower()))
+    start_at = bisect.bisect_right(bounds, at) - 1
+    end_at = bisect.bisect_left(bounds, at + len(needle))
+    start = max(0, start_at - _SNIPPET_BEFORE)
+    end = min(len(text), end_at + _SNIPPET_AFTER)
     return (_CUT if start > 0 else "") + text[start:end] + (_CUT if end < len(text) else "")
 
 
