@@ -109,7 +109,9 @@ export function jobToSave(j: CronDraft): CronSaveParams {
   if (j.freq === 'cron') return { ...base, kind: 'cron', expr: j.at.trim() }
   if (j.freq === 'once') {
     if (!j.at_local) throw new Error('no instant')
-    return { ...base, kind: 'at', at_iso: j.at_local }
+    /* An instant, not the control's bare wall time: the server reads a time
+       with no zone in its own, which need not be the reader's. */
+    return { ...base, kind: 'at', at_iso: new Date(j.at_local).toISOString() }
   }
   /* A time the reader typed, and nothing else read back out of prose: the
      weekday is a number the control produced. */
