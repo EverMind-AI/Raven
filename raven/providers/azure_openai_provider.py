@@ -117,7 +117,9 @@ class AzureOpenAIProvider(LLMProvider):
         name = deployment_name.lower()
         if AzureOpenAIProvider._is_gpt5_or_later(name):
             return False
-        return not any(token in name for token in ("o1", "o3", "o4"))
+        # Only match o1/o3/o4 as their own token: a custom deployment name like
+        # "demo1" merely contains "o1" and still supports temperature.
+        return not re.search(r"(?<![a-z0-9])o[134]", name)
 
     def _prepare_request_payload(
         self,
