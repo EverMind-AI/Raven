@@ -105,20 +105,29 @@ RAVEN_RUNE_WEB_HOST=1 "$rune_app/Contents/MacOS/raven-rune"
 "$rune_app/Contents/MacOS/raven-rune"
 ```
 
-需要无头检查原生渲染时，可以生成示例界面的截图和元素树。示例使用内置数据；`--scene` 还提供 `onboard`、`browser`、`dag`、`desk`、`trajectory`、`tasks-sessions` 以及 `memory-*` 等场景，分别预置对应页面或记忆后端的状态。
+可以用内置数据生成原生界面的截图和元素树，无需启动 Gateway 或显示服务器。`--scene` 可选择以下 23 个场景。
+
+| 页面 | 场景 |
+| --- | --- |
+| 主界面和页面预览 | `demo`, `onboard`, `browser`, `dag`, `desk` |
+| 任务 | `tasks-sessions`, `tasks-no-questions` |
+| 记忆 | `memory-cloud`, `memory-everme`, `memory-note`, `memory-error`, `memory-store`, `memory-everme-ready`, `memory-everme-empty`, `memory-everme-session`, `memory-everme-session-page`, `memory-profile`, `memory-switching` |
+| 轨迹 | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations` |
 
 ```sh
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 open /tmp/raven-rune.png
 ```
 
-`cargo test --locked --lib` 只运行共享状态机、协议和视图辅助函数的单元测试。交互冒烟测试直接驱动窗口，需要单独运行：
+`cargo test --locked --lib` 只运行共享状态机、协议和视图辅助函数的单元测试。133 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
 ```
 
-主脚本 `scripts/smoke.json` 点击真实控件：会话菜单与删除确认、折叠侧栏、设置页的每个分区、Browser、Skills（含详情与四个分页）、Workspace、Tasks、Memory、Knowledge、DAG、Subagents、Agents、Trajectory 和 Desk 页面，随后编辑一个定时任务并走一遍智能体与机器表单；每个检查点都会写出一棵元素树供断言。`tests/smoke.rs` 里的页面级用例用各自的脚本和场景覆盖其余状态与交互：Onboard 向导、连接渠道表单、工作区预览与无法绘制的文件、任务看板、记忆后端与分页、轨迹渲染器、Desk 浮窗，以及 Browser、DAG 和 Trajectory 场景。它不需要显示器，因此在 macOS、Linux 和 Windows 上都能以同样方式运行；每个用例各自启动无头图形上下文，所以需要串行运行。
+主脚本 `scripts/smoke.json` 会在 51 个检查点核对元素树。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情和四个分页）、Workspace、Tasks、Memory、Knowledge、DAG、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、文件预览和降级提示、任务看板和列表、记忆后端与分页、轨迹渲染与虚拟滚动、Desk 浮窗以及 Browser 和 DAG。
+
+桌面 CI 在 Linux 上运行单元测试并构建 wasm 包，在 Linux 和 Windows 上渲染示例截图并运行冒烟测试。macOS 任务检查原生目标、构建应用包并用包内程序渲染示例截图。`sh build.sh` 最后的 `--web-host-self-test` 检查旧 WebKit 宿主的导航策略。macOS 菜单和快捷键的实际交互仍需在 Mac 上验证。
 
 目前还没有性能、显存或大转录基准，CI 也不运行这类测量，测试集只检查行为。后续计划是为大转录滚动、长列表布局、窗口显存与首帧耗时补充基准并记录基线，再决定哪些进入 CI 门禁。
 

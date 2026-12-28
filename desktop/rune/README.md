@@ -144,35 +144,39 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 protocol and view helpers. `cargo test --locked` runs those and the scripted
 smoke suite below.
 
-The snapshot renders a preview scene with sample data without a Gateway or a
-display server. `--scene` picks the scene: `demo` is the main fixture, and
-`memory-cloud`, `memory-everme`, `memory-note`, `memory-error`,
-`memory-store`, `memory-everme-ready`, `memory-everme-empty`,
-`memory-everme-session`, `tasks-sessions`, `onboard`, `browser`, `dag`,
-`desk` and `trajectory` preset one page or memory backend.
+The snapshot uses built-in data and runs without a Gateway or a display
+server. Choose one of 23 preview scenes with `--scene`.
 
-`cargo test --locked --test smoke -- --test-threads=1` drives the window
-itself. The main script in `scripts/smoke.json` taps the real controls: it
-opens and closes the session menu and delete confirmation, folds the rail,
-walks every Settings section, opens the browser, skills (with its detail page
-and four tabs), workspace, tasks, memory, knowledge, DAG, subagents, agents,
-trajectory and desk pages, edits a schedule and walks the agent and machine
-forms; each checkpoint writes the element tree the test checks. The
-page-level tests in `tests/smoke.rs` cover the remaining states and
-interactions with their own scripts and preview scenes: onboarding, the
-connections/channels forms, workspace previews including undrawable files,
-the task board, memory backends and pagination, trajectory renderers, desk
-panes, and the browser, DAG and trajectory scenes. The run needs no display,
-so it works the same way on macOS, Linux and Windows. The cases run one at a
-time because each starts its own headless graphics context.
+| Area | Scenes |
+| --- | --- |
+| Main fixture and page previews | `demo`, `onboard`, `browser`, `dag`, `desk` |
+| Tasks | `tasks-sessions`, `tasks-no-questions` |
+| Memory | `memory-cloud`, `memory-everme`, `memory-note`, `memory-error`, `memory-store`, `memory-everme-ready`, `memory-everme-empty`, `memory-everme-session`, `memory-everme-session-page`, `memory-profile`, `memory-switching` |
+| Trajectory | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations` |
 
-`sh build.sh` finishes by running the bundled executable with
-`--web-host-self-test`. That only runs the legacy WebKit host's navigation
-policy matrix (no window and no Rune UI); the Rune view is checked by the
-snapshot and smoke commands above. The desktop CI workflow runs formatting,
-the unit tests, the wasm bundle build, and the headless snapshot and smoke
-tests on Linux and Windows, plus a macOS job that builds the app bundle and
-renders the snapshot.
+The 133 smoke tests drive the window headlessly. Run them serially because
+each starts its own graphics context.
+
+```sh
+cargo test --locked --test smoke -- --test-threads=1
+```
+
+The main script in `scripts/smoke.json` checks the element tree at 51
+checkpoints. It opens the session menu and delete confirmation, folds the
+rail, walks every Settings section and visits Browser, Skills (including
+the detail page and four tabs), Workspace, Tasks, Memory, Knowledge, DAG,
+Subagents, Agents, Trajectory and Desk. It also edits a schedule and walks
+the agent and machine forms. The page tests in `tests/smoke.rs` cover
+onboarding, channel forms, file previews and fallbacks, the task board
+and list, memory backends and pagination, trajectory renderers and
+virtual scrolling, Desk panes, Browser and DAG.
+
+The desktop CI workflow runs unit tests and builds the wasm bundle on
+Linux. Linux and Windows both render the demo and run the smoke suite.
+The macOS job checks native targets, builds the app bundle and renders
+the demo from the packaged binary. The `--web-host-self-test` at the end
+of `sh build.sh` checks the legacy WebKit navigation policy. Interactive
+macOS menu and shortcut checks still need a Mac.
 
 There are no performance, GPU memory or large-transcript benchmarks yet, and
 CI does not measure them; the suite checks behaviour only. Planned work is to
