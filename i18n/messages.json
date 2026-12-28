@@ -16372,6 +16372,14 @@
     "{n} items": "{n} 项",
     "Loading trajectory...": "正在加载轨迹…",
     "No trajectory loaded.": "尚未加载轨迹。",
-    "Loading entry...": "正在加载条目…"
+    "Loading entry...": "正在加载条目…",
+    "That file is no longer there.": "这个文件已经不在了。",
+    "Rendering as PDF...": "正在转成 PDF…",
+    "Reading...": "读取中…",
+    "This file could not be rendered as a PDF.": "这个文件没法转成 PDF。",
+    "This page cannot be drawn here.": "这个页面没法在这里显示。",
+    "Open in browser": "在浏览器打开",
+    "... the rest is only in the source view": "… 其余内容请切换到源码视图",
+    "Show {n} more": "再显示 {n} 行"
   }
 }

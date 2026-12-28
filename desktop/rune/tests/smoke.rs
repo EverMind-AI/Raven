@@ -4315,7 +4315,7 @@ fn a_file_the_client_cannot_draw_wears_its_own_card() {
     let script = dir.join("undrawn.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/guide.pdf"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/bundle.bin"}]}"#,
     )
     .expect("write the undrawn script");
     App::new(raven_rune::headless_spec())
@@ -4341,6 +4341,209 @@ fn a_file_the_client_cannot_draw_wears_its_own_card() {
             "the undrawn tree has no {key}: {keys:?}"
         );
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_pdf_is_drawn_one_page_at_a_time() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-pdf-pages-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the pdf pages directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("pdf-pages.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/guide.pdf"}, {"t": 0.60, "type": "tap", "key": "workspace-page-next"}]}"#,
+    )
+    .expect("write the pdf pages script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.50,1.00".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted pdf pages run must finish");
+    let first: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the first page tree"),
+    )
+    .expect("the first page tree is valid JSON");
+    let keys = tree_keys(&first);
+    for key in [
+        "workspace-page",
+        "workspace-page-image",
+        "workspace-page-prev",
+        "workspace-page-next",
+        "workspace-page-caption",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the pdf tree has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&first, "workspace-page-caption").as_deref(),
+        Some("Page 1 of 3")
+    );
+    assert!(!keys.iter().any(|found| found == "file-undrawn"));
+    let second: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the second page tree"),
+    )
+    .expect("the second page tree is valid JSON");
+    assert_eq!(
+        tree_name(&second, "workspace-page-caption").as_deref(),
+        Some("Page 2 of 3")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_html_file_offers_the_browser_and_its_source() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-html-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the html page directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("html-page.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/report.html"}, {"t": 0.70, "type": "tap", "key": "workspace-source"}]}"#,
+    )
+    .expect("write the html page script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.60,1.10".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted html page run must finish");
+    let rendered: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the rendered html tree"),
+    )
+    .expect("the rendered html tree is valid JSON");
+    let keys = tree_keys(&rendered);
+    for key in [
+        "workspace-html-note",
+        "workspace-html-open",
+        "workspace-source",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the html tree has no {key}: {keys:?}"
+        );
+    }
+    let source: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the html source tree"),
+    )
+    .expect("the html source tree is valid JSON");
+    assert!(tree_keys(&source).iter().any(|found| found == "code-lines"));
+    assert!(
+        !tree_keys(&source)
+            .iter()
+            .any(|found| found == "workspace-html-note")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_json_file_folds_its_tree_from_the_keyboard() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-json-folds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the json folds directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("json-folds.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/config.json"}, {"t": 0.70, "type": "focus_key", "focus_key": "json-node-root.0"}, {"t": 0.90, "type": "key", "name": "Enter"}, {"t": 1.20, "type": "key", "name": " "}]}"#,
+    )
+    .expect("write the json folds script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.60,1.10,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted json folds run must finish");
+    let before: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the open json tree"),
+    )
+    .expect("the open json tree is valid JSON");
+    let after_enter: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the folded json tree"),
+    )
+    .expect("the folded json tree is valid JSON");
+    let after_space: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.2.json")).expect("read the reopened json tree"),
+    )
+    .expect("the reopened json tree is valid JSON");
+    assert!(
+        tree_keys(&before)
+            .iter()
+            .any(|key| key == "json-leaf-root.0.0")
+    );
+    assert!(
+        !tree_keys(&after_enter)
+            .iter()
+            .any(|key| key == "json-leaf-root.0.0")
+    );
+    assert!(
+        tree_keys(&after_space)
+            .iter()
+            .any(|key| key == "json-leaf-root.0.0")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_code_file_asks_before_showing_the_rest() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-code-more-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the code more directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("code-more.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/long.rs"}, {"t": 0.70, "type": "focus_key", "focus_key": "code-lines-more"}, {"t": 0.90, "type": "key", "name": "Enter"}]}"#,
+    )
+    .expect("write the code more script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.60,1.10".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted code more run must finish");
+    let before: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the code tree"),
+    )
+    .expect("the code tree is valid JSON");
+    assert_eq!(
+        tree_name(&before, "code-lines-more").as_deref(),
+        Some("Show 5 more")
+    );
+    let after: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the long code tree"),
+    )
+    .expect("the long code tree is valid JSON");
+    assert!(!tree_keys(&after).iter().any(|key| key == "code-lines-more"));
     std::fs::remove_dir_all(&dir).ok();
 }
 

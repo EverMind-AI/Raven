@@ -20,7 +20,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use url::Url;
 
 use crate::app::{Action, Update};
-use crate::rpc::{Client, Failure, Result, Rpc, Wire, WireMessage};
+use crate::rpc::{Client, Failure, PreviewPage, Result, Rpc, Wire, WireMessage};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
@@ -126,6 +126,68 @@ impl Wire for NativeWire {
             .map_err(|_| Failure::Download("The picture was cut short.".into()))?;
         Ok(crate::rpc::decode_image_bytes(&bytes)
             .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba)))
+    }
+
+    /// One rendered page of a document, drawn by the gateway's file route.
+    async fn fetch_page(&mut self, url: &str) -> Result<PreviewPage> {
+        if !same_gateway_url(&self.origin, url) {
+            return Err(Failure::Download(
+                "The page does not belong to the local gateway.".into(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(200))
+            .build()
+            .map_err(|_| Failure::Download("Could not start the request.".into()))?;
+        let reply = http
+            .get(url)
+            .header(COOKIE, &self.cookie)
+            .header(ORIGIN, &self.origin)
+            .send()
+            .await
+            .map_err(|_| Failure::Download("Could not reach the gateway for the page.".into()))?;
+        let status = reply.status().as_u16();
+        let pages = reply
+            .headers()
+            .get("x-raven-pdf-pages")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u32>().ok());
+        if status == 404 {
+            return Ok(PreviewPage {
+                gone: true,
+                ..PreviewPage::default()
+            });
+        }
+        if !(200..300).contains(&status) {
+            let detail = reply.text().await.unwrap_or_default().trim().to_owned();
+            let error = if detail.is_empty() {
+                format!("The gateway answered {status} for this page.")
+            } else {
+                detail
+            };
+            return Ok(PreviewPage {
+                pages,
+                error: Some(error),
+                ..PreviewPage::default()
+            });
+        }
+        let bytes = reply
+            .bytes()
+            .await
+            .map_err(|_| Failure::Download("The page was cut short.".into()))?;
+        let image = crate::rpc::decode_image_bytes(&bytes)
+            .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba));
+        let error = image
+            .is_none()
+            .then(|| "This file could not be rendered as a PDF.".to_owned());
+        Ok(PreviewPage {
+            pages,
+            image,
+            error,
+            gone: false,
+        })
     }
 }
 

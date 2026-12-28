@@ -524,6 +524,238 @@ pub fn is_image_path(path: &str) -> bool {
     IMAGE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
 }
 
+/// How many more code lines one press of the show-more control adds.
+pub const FILE_LINES_STEP: usize = 2000;
+
+/// The largest file the client asks the gateway to read, matching what the
+/// file route itself will serve.
+pub const MAX_VIEW_BYTES: usize = 25 * 1024 * 1024;
+
+/// Whether a file is HTML: the kind the web client frames with scripts on.
+pub fn is_html_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let extension = name.rsplit('.').next().unwrap_or_default();
+    matches!(extension.to_ascii_lowercase().as_str(), "html" | "htm")
+}
+
+/// Whether a file is a PDF or an Office document: the kinds the gateway draws
+/// as page pictures.
+pub fn is_paged_document(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let extension = name.rsplit('.').next().unwrap_or_default();
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "pdf" | "ppt" | "pptx" | "doc" | "docx" | "xls" | "xlsx" | "odt" | "odp" | "ods" | "rtf"
+    )
+}
+
+/// Whether the gateway serving a page is this very machine. Host-side
+/// actions reach only the desktop that runs beside it.
+pub fn origin_is_local(origin: &str) -> bool {
+    let rest = origin
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(origin);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = if let Some(after) = authority.strip_prefix('[') {
+        after.split(']').next().map(|inner| format!("[{inner}]"))
+    } else {
+        Some(authority.split(':').next().unwrap_or(authority).to_owned())
+    };
+    matches!(
+        host.map(|host| host.to_ascii_lowercase()).as_deref(),
+        Some("127.0.0.1") | Some("localhost") | Some("[::1]")
+    )
+}
+
+/// Whether a link is one the client can offer at all: a folder opens only
+/// where the gateway is this desktop, because the folder itself lives there.
+pub fn link_visible(url: &str, host_is_local: bool) -> bool {
+    !matches!(
+        link_target(url),
+        Some(target) if target.dir && !host_is_local
+    )
+}
+
+/// Rewrite the labels of local links that differ from the file name they
+/// point at, so the chip names both what the author said and what it opens.
+pub fn local_link_edits(src: &str, host_is_local: bool) -> Vec<rune_kit::InputEdit> {
+    let mut edits = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut offset = 0usize;
+    for raw in src.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let trimmed = line.trim_start();
+        if let Some((mark, size)) = fence {
+            let run = trimmed.chars().take_while(|ch| *ch == mark).count();
+            if run >= size && trimmed[run..].trim().is_empty() {
+                fence = None;
+            }
+            offset += raw.len();
+            continue;
+        }
+        if let Some(mark @ ('`' | '~')) = trimmed.chars().next() {
+            let run = trimmed.chars().take_while(|ch| *ch == mark).count();
+            if run >= 3 {
+                fence = Some((mark, run));
+                offset += raw.len();
+                continue;
+            }
+        }
+        collect_link_label_edits(line, offset, host_is_local, &mut edits);
+        offset += raw.len();
+    }
+    edits
+}
+
+fn collect_link_label_edits(
+    line: &str,
+    offset: usize,
+    host_is_local: bool,
+    edits: &mut Vec<rune_kit::InputEdit>,
+) {
+    let bytes = line.as_bytes();
+    let ranges = inline_code_ranges(line);
+    let in_code = |index: usize| ranges.iter().any(|range| range.contains(&index));
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b']' && bytes[i + 1] == b'(' && !in_code(i) {
+            let label_end = i;
+            let mut label_start = None;
+            let mut j = i;
+            while j > 0 {
+                j -= 1;
+                if in_code(j) {
+                    break;
+                }
+                if bytes[j] == b'[' && !escaped_at(bytes, j) {
+                    label_start = Some(j);
+                    break;
+                }
+                if bytes[j] == b']' {
+                    break;
+                }
+            }
+            let dest_start = i + 2;
+            let mut k = dest_start;
+            while k < bytes.len() && !bytes[k].is_ascii_whitespace() && bytes[k] != b')' {
+                k += 1;
+            }
+            if let Some(start) = label_start
+                && bytes.get(k) == Some(&b')')
+            {
+                let dest = line[dest_start..k].trim();
+                if let Some(target) = link_target(dest)
+                    && !(target.dir && !host_is_local)
+                {
+                    let label = &line[start + 1..label_end];
+                    let trimmed = label.trim();
+                    let name = target
+                        .path
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or(&target.path);
+                    let replacement = if trimmed.is_empty() {
+                        Some(escape_link_label(name))
+                    } else if trimmed == name {
+                        None
+                    } else {
+                        Some(format!("{label} \u{00b7} {}", escape_link_label(name)))
+                    };
+                    if let Some(replacement) = replacement
+                        && replacement != label
+                    {
+                        edits.push(rune_kit::InputEdit::new(
+                            offset + start + 1..offset + label_end,
+                            replacement,
+                        ));
+                    }
+                }
+            }
+            i = k;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn escaped_at(bytes: &[u8], index: usize) -> bool {
+    let mut slashes = 0;
+    let mut at = index;
+    while at > 0 && bytes[at - 1] == b'\\' {
+        slashes += 1;
+        at -= 1;
+    }
+    slashes % 2 == 1
+}
+
+fn escape_link_label(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '[' | ']' | '*' | '_' | '`' | '~' | '<' | '>') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn inline_code_ranges(line: &str) -> Vec<Range<usize>> {
+    let bytes = line.as_bytes();
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'`' {
+            let run = byte_run(bytes, i, b'`');
+            if let Some(close) = find_byte_run(bytes, i + run, b'`', run) {
+                ranges.push(i..close + run);
+                i = close + run;
+                continue;
+            }
+            i += run;
+            continue;
+        }
+        i += 1;
+    }
+    ranges
+}
+
+fn byte_run(bytes: &[u8], start: usize, mark: u8) -> usize {
+    let mut run = 0;
+    while start + run < bytes.len() && bytes[start + run] == mark {
+        run += 1;
+    }
+    run
+}
+
+fn find_byte_run(bytes: &[u8], from: usize, mark: u8, len: usize) -> Option<usize> {
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == mark {
+            let run = byte_run(bytes, i, mark);
+            if run == len {
+                return Some(i);
+            }
+            i += run;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
 /// The picture the preview scene shows for an image file: a checkerboard,
 /// drawn from the bytes a picture of that kind is made of.
 fn demo_picture() -> Option<Pixels> {
@@ -2757,6 +2989,10 @@ pub enum Action {
     ReadFile {
         path: String,
     },
+    ReadFilePage {
+        path: String,
+        page: u32,
+    },
     LoadBoards {
         include_completed: bool,
     },
@@ -3548,6 +3784,16 @@ pub enum Update {
     WorkspaceImage {
         path: String,
         image: Option<Pixels>,
+    },
+    /// One page of a rendered PDF or Office document, the page count the
+    /// gateway reported, or the reason it could not be drawn.
+    WorkspacePage {
+        path: String,
+        page: u32,
+        pages: Option<u32>,
+        image: Option<Pixels>,
+        error: Option<String>,
+        gone: bool,
     },
     /// A picture the client asked for, or nothing when it could not be drawn.
     Picture {
@@ -5843,6 +6089,22 @@ pub struct State {
     /// host could draw it.
     pub workspace_image: Option<String>,
     pub workspace_picture: Option<Pixels>,
+    /// The rendered document the preview is showing, one page at a time, and
+    /// what the gateway said about it.
+    pub workspace_page_path: Option<String>,
+    pub workspace_page_image: Option<Pixels>,
+    pub workspace_page_count: Option<u32>,
+    pub workspace_page_number: u32,
+    pub workspace_page_busy: bool,
+    pub workspace_page_error: Option<String>,
+    pub workspace_page_gone: bool,
+    /// JSON nodes the reader folded or unfolded, and how many code lines the
+    /// reader has asked to see.
+    pub workspace_json_flipped: BTreeSet<String>,
+    pub file_lines_limit: usize,
+    /// Whether the gateway is this very machine, the only place its file
+    /// manager and its applications can be reached from.
+    pub host_is_local: bool,
     /// The pictures the client has drawn, by the path they live at: the
     /// ones a tool call made and the ones a question carried.
     pub pictures: BTreeMap<String, Pixels>,
@@ -6537,6 +6799,16 @@ impl Default for State {
             file_source: false,
             workspace_image: None,
             workspace_picture: None,
+            workspace_page_path: None,
+            workspace_page_image: None,
+            workspace_page_count: None,
+            workspace_page_number: 1,
+            workspace_page_busy: false,
+            workspace_page_error: None,
+            workspace_page_gone: false,
+            workspace_json_flipped: BTreeSet::new(),
+            file_lines_limit: FILE_LINES_STEP,
+            host_is_local: false,
             pictures: BTreeMap::new(),
             pictures_asked: BTreeSet::new(),
             dag_zoom: ZoomPan::new(),
@@ -7207,6 +7479,35 @@ impl State {
         self.open_with_menu = false;
         let app = self.app_for(&path);
         self.dispatch(Action::OpenFile { path, app });
+    }
+
+    /// The address the file route serves one file at, the way the web client
+    /// builds the address it frames or opens in a tab.
+    pub fn workspace_file_url(&self, path: &str, run: bool) -> String {
+        let mut raw = format!("/file?path={}", percent_encode(path));
+        if let Some(id) = self.selected.as_ref().map(|entry| entry.id.as_str()) {
+            raw.push_str(&format!("&session={}", percent_encode(id)));
+        }
+        if run {
+            raw.push_str("&run=1");
+        }
+        self.resolve_download_url(&raw)
+    }
+
+    /// Open an HTML file in the browser, where a page can actually be drawn:
+    /// the web build opens a page of its own on the gateway's file route, and
+    /// the desktop build hands the file to the host's browser.
+    pub fn open_workspace_file_in_browser(&mut self, path: &str, tx: &mut Tx) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let url = self.workspace_file_url(path, true);
+            self.open_page(&url, tx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = tx;
+            self.open_file(path.to_owned());
+        }
     }
 
     /// Hand one file to an application the reader names, the way the web
@@ -10282,7 +10583,7 @@ impl State {
     }
 
     pub fn open_dir(&mut self, path: String) {
-        self.workspace_preview = None;
+        self.clear_workspace_file();
         self.load_workspace(path);
     }
 
@@ -10292,7 +10593,7 @@ impl State {
             .rsplit_once('/')
             .map(|(parent, _)| parent.to_owned())
             .unwrap_or_default();
-        self.workspace_preview = None;
+        self.clear_workspace_file();
         self.load_workspace(parent);
     }
 
@@ -10331,28 +10632,93 @@ impl State {
     /// the thing a link hands over.
     pub fn open_link_target(&mut self, target: &LinkTarget) {
         if target.dir {
+            if !self.host_is_local {
+                return;
+            }
             self.reveal_file(target.path.clone());
             return;
         }
         self.open_named_file(&target.path);
     }
 
+    fn clear_workspace_file(&mut self) {
+        self.workspace_preview = None;
+        self.workspace_image = None;
+        self.workspace_picture = None;
+        self.workspace_page_path = None;
+        self.workspace_page_image = None;
+        self.workspace_page_count = None;
+        self.workspace_page_number = 1;
+        self.workspace_page_busy = false;
+        self.workspace_page_error = None;
+        self.workspace_page_gone = false;
+        self.workspace_json_flipped.clear();
+        self.file_lines_limit = FILE_LINES_STEP;
+        self.file_source = false;
+    }
+
     pub fn read_file(&mut self, path: String) {
         if self.workspace_busy {
             return;
         }
+        self.clear_workspace_file();
         if self.connection == Connection::Demo {
             self.demo_read_file(&path);
             return;
         }
-        self.workspace_image = None;
-        self.workspace_picture = None;
         if is_image_path(&path) {
             self.workspace_image = Some(path.clone());
             self.workspace_busy = self.dispatch(Action::ReadImage { path });
             return;
         }
+        if is_paged_document(&path) {
+            self.workspace_page_path = Some(path.clone());
+            self.workspace_page_number = 1;
+            self.workspace_page_busy = true;
+            self.workspace_busy = self.dispatch(Action::ReadFilePage { path, page: 1 });
+            if !self.workspace_busy {
+                self.workspace_page_busy = false;
+            }
+            return;
+        }
         self.workspace_busy = self.dispatch(Action::ReadFile { path });
+    }
+
+    pub fn show_workspace_page(&mut self, page: u32) {
+        let Some(path) = self.workspace_page_path.clone() else {
+            return;
+        };
+        if page == 0 || self.workspace_page_busy {
+            return;
+        }
+        if let Some(count) = self.workspace_page_count
+            && page > count
+        {
+            return;
+        }
+        if self.connection == Connection::Demo {
+            self.workspace_page_number = page;
+            self.workspace_page_error = None;
+            self.workspace_page_gone = false;
+            self.workspace_page_image = demo_picture();
+            return;
+        }
+        self.workspace_page_number = page;
+        self.workspace_page_busy = true;
+        self.workspace_busy = self.dispatch(Action::ReadFilePage { path, page });
+        if !self.workspace_busy {
+            self.workspace_page_busy = false;
+        }
+    }
+
+    pub fn toggle_json_node(&mut self, key: String) {
+        if !self.workspace_json_flipped.remove(&key) {
+            self.workspace_json_flipped.insert(key);
+        }
+    }
+
+    pub fn show_more_file_lines(&mut self) {
+        self.file_lines_limit = self.file_lines_limit.saturating_add(FILE_LINES_STEP);
     }
 
     /// The preview scene reads its own files: the folder it shows has files
@@ -10364,14 +10730,30 @@ impl State {
         };
         self.file_source = false;
         self.workspace_status = None;
+        self.workspace_preview = None;
+        self.workspace_image = None;
+        self.workspace_picture = None;
+        self.workspace_page_path = None;
+        self.workspace_page_image = None;
+        self.workspace_page_count = None;
+        self.workspace_page_number = 1;
+        self.workspace_page_busy = false;
+        self.workspace_page_error = None;
+        self.workspace_page_gone = false;
+        self.workspace_json_flipped.clear();
+        self.file_lines_limit = FILE_LINES_STEP;
         if is_image_path(path) {
-            self.workspace_preview = None;
             self.workspace_image = Some(path.to_owned());
             self.workspace_picture = demo_picture();
             return;
         }
-        self.workspace_image = None;
-        self.workspace_picture = None;
+        if is_paged_document(path) {
+            self.workspace_page_path = Some(path.to_owned());
+            self.workspace_page_number = 1;
+            self.workspace_page_count = Some(3);
+            self.workspace_page_image = demo_picture();
+            return;
+        }
         self.workspace_preview = Some((path.to_owned(), content));
     }
 
@@ -15326,6 +15708,7 @@ impl State {
                 self.approvals.clear();
             }
             Update::Origin(origin) => {
+                self.host_is_local = origin_is_local(&origin);
                 self.origin = origin;
             }
             Update::DownloadSaved(path) => {
@@ -15398,6 +15781,7 @@ impl State {
                 self.skill_uninstall_busy = false;
                 self.mcp_detail_busy = false;
                 self.workspace_busy = false;
+                self.workspace_page_busy = false;
                 self.boards_busy = false;
                 self.dag_busy = false;
                 self.dag_snapshot_busy = false;
@@ -16135,12 +16519,47 @@ impl State {
             } => {
                 self.workspace_preview = Some((path, content));
                 self.file_source = false;
+                self.workspace_json_flipped.clear();
+                self.file_lines_limit = FILE_LINES_STEP;
                 self.workspace_status = if truncated {
                     Some("This file is too large to read here.".into())
                 } else {
                     None
                 };
                 self.workspace_busy = false;
+            }
+            Update::WorkspacePage {
+                path,
+                page,
+                pages,
+                image,
+                error,
+                gone,
+            } => {
+                if self.workspace_page_path.as_deref() != Some(path.as_str()) {
+                    return;
+                }
+                self.workspace_busy = false;
+                self.workspace_page_busy = false;
+                self.workspace_page_number = page;
+                if gone {
+                    self.workspace_page_image = None;
+                    self.workspace_page_count = None;
+                    self.workspace_page_error = None;
+                    self.workspace_page_gone = true;
+                    return;
+                }
+                self.workspace_page_gone = false;
+                if let Some(detail) = error {
+                    self.workspace_page_image = None;
+                    self.workspace_page_error = Some(detail);
+                } else {
+                    self.workspace_page_image = image;
+                    self.workspace_page_error = None;
+                }
+                if pages.is_some() {
+                    self.workspace_page_count = pages;
+                }
             }
             Update::Boards(boards) => {
                 if let Some(session) = &self.tasks_session_filter
@@ -18440,6 +18859,7 @@ impl State {
         // The preview host is a mac: the file actions name the file manager
         // it has, and the applications a file can be handed to.
         self.host_platform = "mac".into();
+        self.host_is_local = true;
         let session = Session::new("demo:checks".into(), "Review the release checks");
         let mut pinned = Session::new("demo:plan".into(), "Plan the next release");
         pinned.pinned = true;
@@ -19742,9 +20162,26 @@ impl State {
         // A file the client cannot draw, so the preview shows what it says
         // about a file of that kind.
         self.demo_files.insert(
+            "/work/raven/bundle.bin".into(),
+            "\u{0}bundle binary payload\n".into(),
+        );
+        self.demo_files.insert(
             "/work/raven/guide.pdf".into(),
             "\u{0}PDF-1.7\n%the bytes of a document\n".into(),
         );
+        self.demo_files.insert(
+            "/work/raven/report.html".into(),
+            "<h1>Release report</h1>\n<p>The checks pass.</p>\n".into(),
+        );
+        self.demo_files.insert(
+            "/work/raven/config.json".into(),
+            "{\n  \"server\": {\"port\": 8080},\n  \"tags\": [\"release\", \"checks\"]\n}".into(),
+        );
+        let long_code: String = (1..=2005)
+            .map(|index| format!("let line_{index} = {index};\n"))
+            .collect();
+        self.demo_files
+            .insert("/work/raven/long.rs".into(), long_code);
         self.workspace_entries = Some(vec![
             FsEntry {
                 name: "notes.md".into(),
@@ -19777,9 +20214,29 @@ impl State {
                 size: 4096,
             },
             FsEntry {
+                name: "report.html".into(),
+                dir: false,
+                size: 64,
+            },
+            FsEntry {
+                name: "bundle.bin".into(),
+                dir: false,
+                size: 512,
+            },
+            FsEntry {
                 name: "docs".into(),
                 dir: true,
                 size: 0,
+            },
+            FsEntry {
+                name: "config.json".into(),
+                dir: false,
+                size: 72,
+            },
+            FsEntry {
+                name: "long.rs".into(),
+                dir: false,
+                size: 24_000,
             },
         ]);
         let notes = self
@@ -29017,6 +29474,195 @@ mod workspace_source_tests {
             &mut Tx::default(),
         );
         assert!(!state.file_source);
+    }
+
+    #[test]
+    fn only_a_local_gateway_is_this_desktop() {
+        assert!(origin_is_local("http://127.0.0.1:18792"));
+        assert!(origin_is_local("https://localhost:3000"));
+        assert!(origin_is_local("http://[::1]:8765"));
+        assert!(!origin_is_local("https://raven.example.com"));
+        assert!(!origin_is_local("http://192.168.1.20:8765"));
+        assert!(!origin_is_local(""));
+    }
+
+    #[test]
+    fn a_folder_link_is_offered_only_on_the_local_host() {
+        assert!(link_visible("file:///work/raven/notes.md", false));
+        assert!(!link_visible("file:///work/raven/docs/", false));
+        assert!(link_visible("file:///work/raven/docs/", true));
+    }
+
+    #[test]
+    fn a_local_link_label_carries_the_file_name_when_they_differ() {
+        let source = "Read [install steps](/work/raven/docs/setup.md), \
+                      [setup.md](/work/raven/setup.md) or [](/work/raven/out/notes.md)";
+        let edits = local_link_edits(source, true);
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0].replacement, "install steps \u{00b7} setup.md");
+        assert_eq!(&source[edits[0].range.clone()], "install steps");
+        assert_eq!(edits[1].replacement, "notes.md");
+        assert_eq!(&source[edits[1].range.clone()], "");
+    }
+
+    #[test]
+    fn link_labels_inside_code_are_left_alone() {
+        let source =
+            "```\n[x](/work/raven/a.md)\n```\n`[y](/work/raven/b.md)`\n[x](/work/raven/a.md)\n";
+        let edits = local_link_edits(source, true);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].replacement, "x \u{00b7} a.md");
+        assert!(edits[0].range.start > source.find("`[y]").unwrap());
+    }
+
+    #[test]
+    fn a_folder_link_is_rewritten_only_where_it_is_offered() {
+        let source = "[the folder](/work/raven/out/)";
+        assert!(local_link_edits(source, false).is_empty());
+        let edits = local_link_edits(source, true);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].replacement, "the folder \u{00b7} out");
+    }
+
+    #[test]
+    fn a_paged_document_and_an_html_page_are_named_by_their_suffix() {
+        assert!(is_paged_document("/work/raven/guide.pdf"));
+        assert!(is_paged_document("/work/raven/slides.PPTX"));
+        assert!(is_paged_document("/work/raven/table.xlsx"));
+        assert!(!is_paged_document("/work/raven/notes.md"));
+        assert!(is_html_path("/work/raven/report.html"));
+        assert!(is_html_path("/work/raven/index.htm"));
+        assert!(!is_html_path("/work/raven/main.rs"));
+    }
+
+    #[test]
+    fn a_paged_document_asks_for_its_first_page() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.read_file("/work/raven/guide.pdf".into());
+        assert_eq!(
+            state.workspace_page_path.as_deref(),
+            Some("/work/raven/guide.pdf")
+        );
+        assert!(state.workspace_page_busy);
+        match actions.try_recv() {
+            Ok(Action::ReadFilePage { path, page }) => {
+                assert_eq!(path, "/work/raven/guide.pdf");
+                assert_eq!(page, 1);
+            }
+            _ => panic!("expected a ReadFilePage action"),
+        }
+        assert!(state.workspace_preview.is_none());
+    }
+
+    #[test]
+    fn the_page_the_gateway_answers_is_the_one_that_is_shown() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.workspace_page_path = Some("/work/raven/guide.pdf".into());
+        state.workspace_page_busy = true;
+        state.apply(
+            Update::WorkspacePage {
+                path: "/work/raven/guide.pdf".into(),
+                page: 1,
+                pages: Some(3),
+                image: demo_picture(),
+                error: None,
+                gone: false,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.workspace_page_count, Some(3));
+        assert!(state.workspace_page_image.is_some());
+        assert!(!state.workspace_page_busy);
+        state.show_workspace_page(2);
+        match actions.try_recv() {
+            Ok(Action::ReadFilePage { page, .. }) => assert_eq!(page, 2),
+            _ => panic!("expected the next page to be asked for"),
+        }
+        state.apply(
+            Update::WorkspacePage {
+                path: "/work/raven/guide.pdf".into(),
+                page: 2,
+                pages: None,
+                image: None,
+                error: None,
+                gone: true,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.workspace_page_gone);
+    }
+
+    #[test]
+    fn a_stale_page_answer_is_ignored() {
+        let mut state = State::default();
+        state.workspace_page_path = Some("/work/raven/guide.pdf".into());
+        state.apply(
+            Update::WorkspacePage {
+                path: "/work/raven/other.pdf".into(),
+                page: 1,
+                pages: Some(9),
+                image: None,
+                error: Some("gone".into()),
+                gone: false,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.workspace_page_count, None);
+        assert!(state.workspace_page_error.is_none());
+    }
+
+    #[test]
+    fn a_folded_json_node_keeps_its_place_across_the_file() {
+        let mut state = State::default();
+        state.toggle_json_node("file\u{1f}root.0".into());
+        assert!(state.workspace_json_flipped.contains("file\u{1f}root.0"));
+        state.show_more_file_lines();
+        assert_eq!(state.file_lines_limit, FILE_LINES_STEP * 2);
+        state.apply(
+            Update::WorkspaceFile {
+                path: "/work/raven/release.json".into(),
+                content: "{}".into(),
+                truncated: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.workspace_json_flipped.is_empty());
+        assert_eq!(state.file_lines_limit, FILE_LINES_STEP);
+    }
+
+    #[test]
+    fn a_folder_link_opens_only_where_the_host_is_local() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        let target = LinkTarget {
+            path: "/work/raven/docs".into(),
+            dir: true,
+        };
+        state.host_is_local = false;
+        state.open_link_target(&target);
+        assert!(actions.try_recv().is_err());
+        state.host_is_local = true;
+        state.open_link_target(&target);
+        match actions.try_recv() {
+            Ok(Action::RevealFile { path }) => assert_eq!(path, "/work/raven/docs"),
+            _ => panic!("expected a RevealFile action"),
+        }
+    }
+
+    #[test]
+    fn a_workspace_file_url_names_the_file_and_asks_for_scripts_when_it_may() {
+        let mut state = State::default();
+        state.origin = "http://127.0.0.1:18792".into();
+        state.selected = Some(Session::new("demo:checks".into(), "Checks"));
+        assert_eq!(
+            state.workspace_file_url("/work/raven/report.html", true),
+            "http://127.0.0.1:18792/file?path=%2Fwork%2Fraven%2Freport.html&session=demo%3Achecks&run=1"
+        );
     }
 }
 

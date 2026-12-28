@@ -299,6 +299,15 @@ pub enum WireMessage {
     Binary(Vec<u8>),
 }
 
+/// One page of a rendered document, read from the gateway's file route.
+#[derive(Default)]
+pub struct PreviewPage {
+    pub pages: Option<u32>,
+    pub image: Option<Pixels>,
+    pub error: Option<String>,
+    pub gone: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct BrowserFramePacket {
     pub url: Option<String>,
@@ -322,6 +331,13 @@ pub trait Wire {
     async fn fetch_image(&mut self, _url: &str) -> Result<Option<Pixels>> {
         Err(Failure::Download(
             "Pictures are not supported on this transport.".into(),
+        ))
+    }
+    /// Read one rendered page of a document: the picture, the page count the
+    /// gateway reported, or why the page could not be drawn.
+    async fn fetch_page(&mut self, _url: &str) -> Result<PreviewPage> {
+        Err(Failure::Download(
+            "Pages are not supported on this transport.".into(),
         ))
     }
 }
@@ -371,6 +387,10 @@ impl<W: Wire> Rpc<W> {
 
     pub async fn fetch_image(&mut self, url: &str) -> Result<Option<Pixels>> {
         self.wire.fetch_image(url).await
+    }
+
+    pub async fn fetch_page(&mut self, url: &str) -> Result<PreviewPage> {
+        self.wire.fetch_page(url).await
     }
 
     /// The handshake, and what the host says about itself: the capabilities
@@ -506,6 +526,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         if let Some(session) = self.current.as_ref().map(|entry| entry.id.as_str()) {
             url.push_str(&format!("&session={}", encode_query(session)));
         }
+        url
+    }
+
+    fn rendered_page_url(&self, path: &str, page: u32) -> String {
+        let mut url = self.file_url(path);
+        url.push_str(&format!("&render=page&p={page}"));
         url
     }
 
@@ -2488,6 +2514,32 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let image = self.rpc.fetch_image(&url).await?;
                 (self.notify)(Update::WorkspaceImage { path, image });
             }
+            Action::ReadFilePage { path, page } => {
+                let url = self.rendered_page_url(&path, page);
+                match self.rpc.fetch_page(&url).await {
+                    Ok(reply) => {
+                        (self.notify)(Update::WorkspacePage {
+                            path,
+                            page,
+                            pages: reply.pages,
+                            image: reply.image,
+                            error: reply.error,
+                            gone: reply.gone,
+                        });
+                    }
+                    Err(Failure::Download(detail)) => {
+                        (self.notify)(Update::WorkspacePage {
+                            path,
+                            page,
+                            pages: None,
+                            image: None,
+                            error: Some(detail),
+                            gone: false,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Action::ReadPicture { path } => {
                 let url = self.file_url(&path);
                 let image = self.rpc.fetch_image(&url).await?;
@@ -2495,7 +2547,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::ReadFile { path } => {
                 let session = self.current.as_ref().map(|entry| entry.id.clone());
-                let mut params = json!({"path": path.clone(), "max_bytes": 20_000});
+                let mut params =
+                    json!({"path": path.clone(), "max_bytes": crate::app::MAX_VIEW_BYTES});
                 if let Some(id) = session {
                     params["session"] = json!(id);
                 }

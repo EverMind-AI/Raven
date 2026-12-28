@@ -44,6 +44,7 @@ const PANEL: &str = "#211d18";
 const RULE: &str = "#3b3329";
 const TEXT: &str = "#f1e9da";
 const MUTED: &str = "#bdb2a0";
+const FAINT: &str = "#8e8374";
 const GOLD: &str = "#f0b94d";
 const WASH: &str = "#332819";
 const GREEN: &str = "#8fc482";
@@ -1519,8 +1520,11 @@ fn open_prose(s: &mut State, url: &str, tx: &mut rune::Tx) {
 
 /// The chip a path in prose wears: the file or the folder it names, drawn
 /// the way the web client draws a thing that is being handed over.
-fn path_pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
+fn path_pill(url: &str, host_is_local: bool) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
     let target = crate::app::link_target(url)?;
+    if target.dir && !host_is_local {
+        return None;
+    }
     let gold = color(GOLD);
     Some((
         rune::PillStyle::new()
@@ -1534,6 +1538,13 @@ fn path_pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
             }),
         None,
     ))
+}
+
+/// Rewrite local link labels so the author's words and the file name both
+/// show, as the web client's deliverable chip does.
+fn chip_transform(host_is_local: bool) -> rune_kit::InputTransform {
+    rune_kit::InputTransform::new(move |slice| crate::app::local_link_edits(slice, host_is_local))
+        .key(host_is_local)
 }
 
 /// One row of the transcript. A row inside a fold is drawn by the same code
@@ -1645,6 +1656,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                 let paths = crate::app::PathIndex::of(state);
                 let code_surface = answer_id.to_string();
                 let code_copied = state.code_copied_block(&code_surface);
+                let host_local = state.host_is_local;
                 col()
                     .w_full()
                     .gap(9.0)
@@ -1656,11 +1668,13 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .streaming(live)
                             .selectable(true)
                             .wrap_code(true)
+                            .input_transform(chip_transform(host_local))
                             .code_link(color(GOLD), move |code: &str| paths.target(code))
                             .code_frame(code_copy_frame(code_surface.clone(), code_copied))
                             .code_frame_key((light_mode(), code_surface, code_copied))
-                            .link_pill(path_pill)
-                            .link_pill_key(light_mode())
+                            .link_pill(move |url| path_pill(url, host_local))
+                            .link_pill_key((light_mode(), host_local))
+                            .link_targets(move |url| crate::app::link_visible(url, host_local))
                             .link_help(crate::app::link_help)
                             .link_help_key(())
                             .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
@@ -4374,6 +4388,7 @@ fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
         .role("button")
         .label(title)
         .focusable(true)
+        .press_on_return()
         .grow(1.0)
         .min_w(0.0)
         .gap(11.0)
@@ -17622,18 +17637,289 @@ fn is_json(path: &str) -> bool {
     file_extension(name) == "json"
 }
 
-/// The lines of a JSON file read as the tree it is: every key, every value,
-/// and the shape between them.
-fn json_lines(content: &str) -> Option<Vec<(usize, String)>> {
+const JSON_NODE_BUDGET: usize = 4000;
+const JSON_PARSE_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JsonLeafKind {
+    Null,
+    Bool,
+    Number,
+    Str,
+}
+
+enum JsonKey {
+    Field(String),
+    Index(usize),
+}
+
+struct JsonNode {
+    key: Option<JsonKey>,
+    value: JsonNodeValue,
+}
+
+enum JsonNodeValue {
+    Leaf {
+        text: String,
+        kind: JsonLeafKind,
+    },
+    Container {
+        array: bool,
+        entries: Vec<JsonNode>,
+        capped: bool,
+    },
+}
+
+fn json_tree(content: &str) -> Option<JsonNode> {
+    if content.len() > JSON_PARSE_MAX_BYTES {
+        return None;
+    }
     let value: serde_json::Value = serde_json::from_str(content).ok()?;
-    let mut lines = Vec::new();
-    let mut nodes = 0usize;
-    json_collect(&value, 0, &mut lines, &mut nodes);
-    Some(lines)
+    let mut remaining = JSON_NODE_BUDGET;
+    Some(json_node(&value, None, &mut remaining))
+}
+
+fn json_node(value: &serde_json::Value, key: Option<JsonKey>, remaining: &mut usize) -> JsonNode {
+    *remaining = remaining.saturating_sub(1);
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries = Vec::new();
+            let mut capped = false;
+            for (name, child) in map {
+                if *remaining == 0 {
+                    capped = true;
+                    break;
+                }
+                entries.push(json_node(
+                    child,
+                    Some(JsonKey::Field(name.clone())),
+                    remaining,
+                ));
+            }
+            JsonNode {
+                key,
+                value: JsonNodeValue::Container {
+                    array: false,
+                    entries,
+                    capped,
+                },
+            }
+        }
+        serde_json::Value::Array(items) => {
+            let mut entries = Vec::new();
+            let mut capped = false;
+            for (index, child) in items.iter().enumerate() {
+                if *remaining == 0 {
+                    capped = true;
+                    break;
+                }
+                entries.push(json_node(child, Some(JsonKey::Index(index)), remaining));
+            }
+            JsonNode {
+                key,
+                value: JsonNodeValue::Container {
+                    array: true,
+                    entries,
+                    capped,
+                },
+            }
+        }
+        serde_json::Value::Null => JsonNode {
+            key,
+            value: JsonNodeValue::Leaf {
+                text: "null".into(),
+                kind: JsonLeafKind::Null,
+            },
+        },
+        serde_json::Value::Bool(flag) => JsonNode {
+            key,
+            value: JsonNodeValue::Leaf {
+                text: flag.to_string(),
+                kind: JsonLeafKind::Bool,
+            },
+        },
+        serde_json::Value::Number(number) => JsonNode {
+            key,
+            value: JsonNodeValue::Leaf {
+                text: number.to_string(),
+                kind: JsonLeafKind::Number,
+            },
+        },
+        serde_json::Value::String(text) => JsonNode {
+            key,
+            value: JsonNodeValue::Leaf {
+                text: serde_json::to_string(text).unwrap_or_else(|_| format!("\"{text}\"")),
+                kind: JsonLeafKind::Str,
+            },
+        },
+    }
+}
+
+fn json_key_text(key: &JsonKey) -> String {
+    match key {
+        JsonKey::Field(name) => {
+            serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""))
+        }
+        JsonKey::Index(index) => index.to_string(),
+    }
+}
+
+fn json_leaf_color(kind: JsonLeafKind) -> &'static str {
+    match kind {
+        JsonLeafKind::Str => GREEN,
+        JsonLeafKind::Number => GOLD,
+        JsonLeafKind::Bool | JsonLeafKind::Null => ERROR,
+    }
+}
+
+fn push_styled(content: &mut String, spans: &mut Vec<rune::Span>, part: &str, ink: &str) {
+    let start = content.len();
+    content.push_str(part);
+    let end = content.len();
+    if end > start {
+        spans.push(rune::Span::new(start, end).color(color(ink)));
+    }
+}
+
+fn json_node_open(depth: usize, flipped: bool) -> bool {
+    (depth < 2) ^ flipped
+}
+
+fn json_view(state: &State, content: &str, path: &str) -> Option<El> {
+    let tree = json_tree(content)?;
+    Some(
+        col()
+            .key("json-tree")
+            .w_full()
+            .gap(1.0)
+            .child(json_node_el(state, path, "root", 0, &tree)),
+    )
+}
+
+fn json_node_el(state: &State, path: &str, node_path: &str, depth: usize, node: &JsonNode) -> El {
+    match &node.value {
+        JsonNodeValue::Leaf { text: leaf, kind } => {
+            let mut line = String::new();
+            let mut spans: Vec<rune::Span> = Vec::new();
+            if let Some(key) = &node.key {
+                push_styled(&mut line, &mut spans, &json_key_text(key), TEXT);
+                push_styled(&mut line, &mut spans, ": ", FAINT);
+            }
+            push_styled(&mut line, &mut spans, leaf, json_leaf_color(*kind));
+            text(line.as_str())
+                .key(format!("json-leaf-{node_path}"))
+                .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
+                .color(color(TEXT))
+                .spans(spans)
+                .px(4.0)
+                .selectable(true)
+                .wrap_anywhere()
+        }
+        JsonNodeValue::Container {
+            array,
+            entries,
+            capped,
+        } => {
+            let flip = format!("{path}\u{1f}{node_path}");
+            let open = json_node_open(depth, state.workspace_json_flipped.contains(&flip));
+            let open_bracket = if *array { "[" } else { "{" };
+            let close_bracket = if *array { "]" } else { "}" };
+            let mut label = String::new();
+            let mut spans: Vec<rune::Span> = Vec::new();
+            push_styled(
+                &mut label,
+                &mut spans,
+                if open { "\u{25be} " } else { "\u{203a} " },
+                FAINT,
+            );
+            if let Some(key) = &node.key {
+                push_styled(&mut label, &mut spans, &json_key_text(key), TEXT);
+                push_styled(&mut label, &mut spans, ": ", FAINT);
+            }
+            push_styled(&mut label, &mut spans, open_bracket, FAINT);
+            if !open {
+                let count = crate::i18n::fill("{n} items", &[("n", &entries.len().to_string())]);
+                push_styled(&mut label, &mut spans, &format!(" {count} "), FAINT);
+                push_styled(&mut label, &mut spans, close_bracket, FAINT);
+            }
+            let summary = row()
+                .key(format!("json-node-{node_path}"))
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .press_on_return()
+                .w_full()
+                .gap(4.0)
+                .px(4.0)
+                .py(1.0)
+                .radius(5.0)
+                .hover_fill(color(WASH))
+                .child(
+                    text(label.as_str())
+                        .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
+                        .color(color(TEXT))
+                        .spans(spans)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .selectable(true),
+                )
+                .on_press({
+                    let flip = flip.clone();
+                    move |s: &mut State| s.toggle_json_node(flip.clone())
+                });
+            let mut wrapper = col().w_full().gap(0.0).child(summary);
+            if open {
+                let mut children = col()
+                    .key(format!("json-children-{node_path}"))
+                    .w_full()
+                    .gap(1.0);
+                if entries.is_empty() {
+                    let empty = if *array { "[]" } else { "{}" };
+                    children = children.child(
+                        text(empty)
+                            .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
+                            .color(color(FAINT))
+                            .px(4.0)
+                            .selectable(true),
+                    );
+                } else {
+                    for (index, child) in entries.iter().enumerate() {
+                        children = children.child(json_node_el(
+                            state,
+                            path,
+                            &format!("{node_path}.{index}"),
+                            depth + 1,
+                            child,
+                        ));
+                    }
+                }
+                if *capped {
+                    children = children.child(
+                        text(
+                            crate::i18n::localize("... the rest is only in the source view".into())
+                                .as_str(),
+                        )
+                        .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
+                        .color(color(FAINT))
+                        .px(4.0)
+                        .selectable(true)
+                        .wrap_anywhere(),
+                    );
+                }
+                wrapper = wrapper.child(
+                    children
+                        .ml(14.0)
+                        .pl(8.0)
+                        .border_sides([0.0, 0.0, 0.0, 1.0], color(FAINT).alpha(0.35)),
+                );
+            }
+            wrapper
+        }
+    }
 }
 
 /// The lines of a JSON value, one for each key and each value, each with the
-/// depth it sits at.
+/// depth it sits at: what a trajectory block reads its data as.
 fn json_collect(
     value: &serde_json::Value,
     depth: usize,
@@ -17659,8 +17945,6 @@ fn json_collect(
     }
 }
 
-/// One entry of a JSON value: a key and what it holds, or a key on its own
-/// line when what it holds is a shape of its own.
 fn json_entry(
     name: String,
     child: &serde_json::Value,
@@ -17677,7 +17961,6 @@ fn json_entry(
     }
 }
 
-/// What a JSON value says for itself.
 fn json_value(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(text) => format!("\"{text}\""),
@@ -17688,10 +17971,10 @@ fn json_value(value: &serde_json::Value) -> String {
 
 /// The kinds of file the web client reads as code: the ones it numbers
 /// the lines of.
-const CODE_EXTENSIONS: [&str; 36] = [
-    "c", "cfg", "conf", "cpp", "css", "diff", "env", "go", "h", "ini", "java", "js", "json",
-    "jsonl", "jsx", "kt", "log", "lua", "patch", "php", "pl", "py", "pyi", "rb", "rs", "sh", "sql",
-    "swift", "toml", "ts", "tsx", "txt", "vue", "yaml", "yml", "zsh",
+const CODE_EXTENSIONS: [&str; 38] = [
+    "c", "cfg", "conf", "cpp", "css", "diff", "env", "go", "h", "htm", "html", "ini", "java", "js",
+    "json", "jsonl", "jsx", "kt", "log", "lua", "patch", "php", "pl", "py", "pyi", "rb", "rs",
+    "sh", "sql", "swift", "toml", "ts", "tsx", "txt", "vue", "yaml", "yml", "zsh",
 ];
 
 /// Whether a file is a code file: the kinds the web client numbers the
@@ -17702,10 +17985,13 @@ fn is_code(path: &str) -> bool {
 }
 
 /// A code file reads as the lines it is: each line numbered, the way the
-/// web client draws it.
-fn code_lines(content: &str) -> El {
+/// web client draws it. A long file starts with the first window of lines and
+/// offers the rest on demand.
+fn code_lines(state: &State, content: &str) -> El {
+    let all: Vec<&str> = content.lines().collect();
+    let shown = all.len().min(state.file_lines_limit);
     let mut lines = col().key("code-lines").w_full().gap(0.0);
-    for (index, line) in content.lines().take(2000).enumerate() {
+    for (index, line) in all.iter().take(shown).enumerate() {
         let number = format!("{:>4}", index + 1);
         lines = lines.child(
             row()
@@ -17718,7 +18004,7 @@ fn code_lines(content: &str) -> El {
                         .w(28.0),
                 )
                 .child(
-                    text(line)
+                    text(*line)
                         .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
                         .color(color(TEXT))
                         .grow(1.0)
@@ -17727,6 +18013,22 @@ fn code_lines(content: &str) -> El {
                         .selectable(true),
                 ),
         );
+    }
+    if all.len() > shown {
+        let more = crate::i18n::fill("Show {n} more", &[("n", &(all.len() - shown).to_string())]);
+        let control = row()
+            .key("code-lines-more")
+            .role("button")
+            .label(more.as_str())
+            .focusable(true)
+            .press_on_return()
+            .mt(4.0)
+            .h(26.0)
+            .px(8.0)
+            .radius(6.0)
+            .hover_fill(color(WASH))
+            .child(label(more.as_str(), 11.5, 600.0, GOLD));
+        lines = lines.child(control.on_press(|s: &mut State| s.show_more_file_lines()));
     }
     lines
 }
@@ -17749,6 +18051,9 @@ fn heading_key(index: usize) -> String {
 /// way the web client reads it, and every other file is shown as the text it
 /// holds.
 fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool) -> El {
+    if !source && crate::app::is_html_path(path) {
+        return html_page_note(state, path);
+    }
     if looks_binary(content) {
         return undrawn_file(state, path);
     }
@@ -17757,18 +18062,8 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
     }
     if !source
         && is_json(path)
-        && let Some(lines) = json_lines(content)
+        && let Some(tree) = json_view(state, content, path)
     {
-        let mut tree = col().key("json-tree").w_full().gap(1.0);
-        for (depth, line) in lines {
-            tree = tree.child(
-                text(line.as_str())
-                    .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
-                    .color(color(MUTED))
-                    .ml(depth as f32 * 14.0)
-                    .selectable(true),
-            );
-        }
         return tree;
     }
     if !source && is_markdown(path) {
@@ -17778,6 +18073,7 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
         kit.c.text_accent = color(GOLD);
         kit.c.bg_base = color(BASE);
         kit.c.layer_01 = color(PANEL);
+        let host_local = state.host_is_local;
         let (body, footnotes) = crate::app::split_footnotes(content);
         let headings = crate::app::markdown_headings(&body);
         let paths = crate::app::PathIndex::of(state);
@@ -17802,11 +18098,13 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
                 )
                 .selectable(true)
                 .wrap_code(true)
+                .input_transform(chip_transform(host_local))
                 .code_link(color(GOLD), move |code: &str| paths.target(code))
                 .code_frame(code_copy_frame(code_surface.clone(), code_copied))
                 .code_frame_key((light_mode(), code_surface, code_copied))
-                .link_pill(path_pill)
-                .link_pill_key(light_mode())
+                .link_pill(move |url| path_pill(url, host_local))
+                .link_pill_key((light_mode(), host_local))
+                .link_targets(move |url| crate::app::link_visible(url, host_local))
                 .link_help(crate::app::link_help)
                 .link_help_key(())
                 .on_link_tx({
@@ -17829,7 +18127,7 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
         return document;
     }
     if is_code(path) {
-        return code_lines(content);
+        return code_lines(state, content);
     }
     if mono {
         return text(content)
@@ -17858,6 +18156,38 @@ fn reveal_label(platform: &str) -> &'static str {
         "windows" => "Show in File Explorer",
         _ => "Show in file manager",
     }
+}
+
+/// The card an HTML file wears where the client cannot draw a page: the
+/// source view still shows its markup, and this says where it can be seen.
+fn html_page_note(state: &State, path: &str) -> El {
+    let open = path.to_owned();
+    col()
+        .key("workspace-html-note")
+        .w_full()
+        .gap(10.0)
+        .padding(14.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            label(
+                crate::i18n::localize("This page cannot be drawn here.".into()).as_str(),
+                13.0,
+                600.0,
+                TEXT,
+            )
+            .wrap_anywhere(),
+        )
+        .child(button_tx(
+            "workspace-html-open",
+            "Open in browser",
+            true,
+            state.can_switch(),
+            move |s: &mut State, tx: &mut rune::Tx| {
+                s.open_workspace_file_in_browser(&open, tx);
+            },
+        ))
 }
 
 /// The card a file the client cannot draw wears: the mark of its kind,
@@ -17913,7 +18243,10 @@ fn is_markdown(path: &str) -> bool {
 
 #[cfg(test)]
 mod workspace_tests {
-    use super::{csv_rows, is_code, is_markdown, is_spreadsheet, json_lines, looks_binary};
+    use super::{
+        JSON_NODE_BUDGET, JsonKey, JsonLeafKind, JsonNode, JsonNodeValue, csv_rows, is_code,
+        is_markdown, is_spreadsheet, json_node_open, json_tree, looks_binary,
+    };
 
     #[test]
     fn a_markdown_file_is_read_as_prose() {
@@ -17933,22 +18266,83 @@ mod workspace_tests {
         assert!(!is_code("/work/raven/README"));
     }
 
+    fn field_names(node: &JsonNode) -> Vec<String> {
+        let JsonNodeValue::Container { entries, .. } = &node.value else {
+            panic!("expected a container");
+        };
+        entries
+            .iter()
+            .map(|entry| match &entry.key {
+                Some(JsonKey::Field(name)) => name.clone(),
+                Some(JsonKey::Index(index)) => format!("[{index}]"),
+                None => "root".into(),
+            })
+            .collect()
+    }
+
+    fn leaf(node: &JsonNode) -> (String, JsonLeafKind) {
+        let JsonNodeValue::Leaf { text, kind } = &node.value else {
+            panic!("expected a leaf");
+        };
+        (text.clone(), *kind)
+    }
+
     #[test]
     fn a_json_file_is_read_as_its_tree() {
-        let lines = json_lines("{\"name\": \"notes.md\", \"tags\": [\"unit\"], \"ready\": true}")
+        let tree = json_tree("{\"name\": \"notes.md\", \"tags\": [\"unit\"], \"ready\": true}")
             .expect("the file parses");
-        // The keys come in the order the catalogue keeps them, which is
-        // the order they are read in.
+        assert_eq!(field_names(&tree), vec!["name", "ready", "tags"]);
+        let JsonNodeValue::Container { entries, .. } = &tree.value else {
+            panic!("the root is a container");
+        };
         assert_eq!(
-            lines,
-            vec![
-                (0, "name: \"notes.md\"".to_string()),
-                (0, "ready: true".to_string()),
-                (0, "tags:".to_string()),
-                (1, "[0]: \"unit\"".to_string()),
-            ]
+            leaf(&entries[0]),
+            ("\"notes.md\"".to_string(), JsonLeafKind::Str)
         );
-        assert!(json_lines("not a json file").is_none());
+        assert_eq!(leaf(&entries[1]), ("true".to_string(), JsonLeafKind::Bool));
+        let tags = &entries[2];
+        assert_eq!(field_names(tags), vec!["[0]"]);
+        let JsonNodeValue::Container {
+            array,
+            entries: items,
+            capped,
+        } = &tags.value
+        else {
+            panic!("tags is an array");
+        };
+        assert!(array);
+        assert!(!capped);
+        assert_eq!(leaf(&items[0]), ("\"unit\"".to_string(), JsonLeafKind::Str));
+        assert!(json_tree("not a json file").is_none());
+    }
+
+    #[test]
+    fn the_first_two_levels_open_and_a_reader_can_flip_any_node() {
+        assert!(json_node_open(0, false));
+        assert!(json_node_open(1, false));
+        assert!(!json_node_open(2, false));
+        assert!(!json_node_open(0, true));
+        assert!(!json_node_open(1, true));
+        assert!(json_node_open(2, true));
+    }
+
+    #[test]
+    fn a_machine_dumped_json_stops_at_the_node_budget() {
+        let values: Vec<String> = (0..JSON_NODE_BUDGET + 100)
+            .map(|index| index.to_string())
+            .collect();
+        let content = format!("[{}]", values.join(","));
+        let tree = json_tree(&content).expect("the file parses");
+        let JsonNodeValue::Container {
+            entries, capped, ..
+        } = &tree.value
+        else {
+            panic!("the root is an array");
+        };
+        assert_eq!(entries.len(), JSON_NODE_BUDGET - 1);
+        assert!(capped);
+        let oversized = format!("[{}]", "1".repeat(2 * 1024 * 1024 + 1));
+        assert!(json_tree(&oversized).is_none());
     }
 
     #[test]
@@ -18026,7 +18420,7 @@ fn preview_header(state: &State, path: &str) -> El {
     let reveal = path.to_owned();
     let open = path.to_owned();
     let copy = path.to_owned();
-    let rendered = is_markdown(path) || is_json(path);
+    let rendered = is_markdown(path) || is_json(path) || crate::app::is_html_path(path);
     let apps = state.open_with_apps();
     let open_label = open_title(state, path);
     // The path takes a line of its own: the actions are wide, and a row that
@@ -18089,9 +18483,181 @@ fn preview_header(state: &State, path: &str) -> El {
         )
 }
 
+fn pager_button(
+    key: &str,
+    title: &str,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let title = title.as_str();
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(24.0)
+        .px(8.0)
+        .center()
+        .radius(5.0)
+        .hover_fill(color(WASH))
+        .child(label(
+            title,
+            11.5,
+            600.0,
+            if enabled { TEXT } else { FAINT },
+        ));
+    if enabled {
+        control.press_on_return().on_press(action)
+    } else {
+        control
+    }
+}
+
+fn render_failed_note(state: &State, path: &str, detail: &str) -> El {
+    let open = path.to_owned();
+    let open_label = open_title(state, path);
+    col()
+        .key("workspace-render-failed")
+        .w_full()
+        .gap(8.0)
+        .padding(12.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(
+            crate::i18n::localize("This file could not be rendered as a PDF.".into()).as_str(),
+            13.0,
+            600.0,
+            TEXT,
+        ))
+        .child(
+            label(
+                crate::i18n::localize(detail.to_owned()).as_str(),
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        )
+        .child(button(
+            "workspace-render-open",
+            open_label.as_str(),
+            false,
+            state.can_switch(),
+            move |s: &mut State| s.open_file(open.clone()),
+        ))
+}
+
+/// A PDF or Office document, drawn one page at a time by the gateway.
+fn workspace_page_preview(state: &State, path: &str) -> El {
+    let head = preview_header(state, path);
+    let body = if state.workspace_page_gone {
+        label(
+            crate::i18n::localize("That file is no longer there.".into()).as_str(),
+            13.0,
+            500.0,
+            MUTED,
+        )
+        .key("workspace-file-gone")
+    } else if let Some(detail) = state.workspace_page_error.as_deref() {
+        render_failed_note(state, path, detail)
+    } else if let Some(pixels) = state.workspace_page_image.as_ref() {
+        let mut pane = col()
+            .key("workspace-page")
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .gap(8.0);
+        if let Some(count) = state.workspace_page_count
+            && count > 1
+        {
+            let page = state.workspace_page_number.max(1);
+            let busy = state.workspace_page_busy;
+            let left = page > 1 && !busy;
+            let right = page < count && !busy;
+            let caption = crate::i18n::fill(
+                "Page {p} of {n}",
+                &[("p", &page.to_string()), ("n", &count.to_string())],
+            );
+            let mut pager = row().key("workspace-pager").w_full().gap(8.0).center_y();
+            if left {
+                pager = pager.child(pager_button(
+                    "workspace-page-prev",
+                    "Previous page",
+                    true,
+                    move |s: &mut State| s.show_workspace_page(page - 1),
+                ));
+            } else {
+                pager = pager.child(pager_button(
+                    "workspace-page-prev",
+                    "Previous page",
+                    false,
+                    |_s: &mut State| {},
+                ));
+            }
+            pager = pager.child(
+                label(caption.as_str(), 12.0, 500.0, MUTED)
+                    .key("workspace-page-caption")
+                    .grow(1.0)
+                    .center(),
+            );
+            if right {
+                pager = pager.child(pager_button(
+                    "workspace-page-next",
+                    "Next page",
+                    true,
+                    move |s: &mut State| s.show_workspace_page(page + 1),
+                ));
+            } else {
+                pager = pager.child(pager_button(
+                    "workspace-page-next",
+                    "Next page",
+                    false,
+                    |_s: &mut State| {},
+                ));
+            }
+            pane = pane.child(pager);
+        }
+        pane = pane.child(
+            el().key("workspace-page-image")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .pixels_fit(pixels, SurfaceFit::Fit),
+        );
+        pane
+    } else {
+        let message = if state.workspace_page_busy {
+            "Rendering as PDF..."
+        } else {
+            "Reading..."
+        };
+        label(
+            crate::i18n::localize(message.into()).as_str(),
+            13.0,
+            500.0,
+            MUTED,
+        )
+        .key("workspace-page-busy")
+    };
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(6.0)
+        .child(head)
+        .child(body)
+}
+
 /// The preview of the file the reader picked: a picture drawn, a file read
 /// in the way its kind is read, and nothing yet when no file is picked.
 fn workspace_preview(state: &State) -> El {
+    if let Some(path) = state.workspace_page_path.as_deref() {
+        return workspace_page_preview(state, path);
+    }
     if let Some(path) = state.workspace_image.as_deref() {
         let head = preview_header(state, path);
         return match state.workspace_picture.as_ref() {
@@ -18191,8 +18757,24 @@ fn footnote_notes(state: &State, footnotes: &[crate::app::Footnote], kit: &Kit, 
                         .key(format!("footnote-markdown-{}", footnote.number))
                         .selectable(true)
                         .wrap_code(true)
+                        .input_transform({
+                            let host_local = state.host_is_local;
+                            chip_transform(host_local)
+                        })
                         .code_frame(code_copy_frame(surface.clone(), copied))
                         .code_frame_key((light_mode(), surface, copied))
+                        .link_pill({
+                            let host_local = state.host_is_local;
+                            move |url: &str| path_pill(url, host_local)
+                        })
+                        .link_pill_key((light_mode(), state.host_is_local))
+                        .link_targets({
+                            let host_local = state.host_is_local;
+                            move |url: &str| crate::app::link_visible(url, host_local)
+                        })
+                        .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
+                            open_prose(s, url, tx)
+                        })
                         .build(kit),
                 ),
         );
@@ -18271,6 +18853,10 @@ fn workspace_file_list(state: &State) -> El {
             .workspace_image
             .as_deref()
             .is_some_and(|path| path == child_path)
+            || state
+                .workspace_page_path
+                .as_deref()
+                .is_some_and(|path| path == child_path)
             || state
                 .workspace_preview
                 .as_ref()
@@ -18617,12 +19203,16 @@ fn workspace_page(state: &State) -> El {
     let shown = if changes {
         state.workspace_change.clone()
     } else {
-        state.workspace_image.clone().or_else(|| {
-            state
-                .workspace_preview
-                .as_ref()
-                .map(|(path, _)| path.clone())
-        })
+        state
+            .workspace_image
+            .clone()
+            .or_else(|| state.workspace_page_path.clone())
+            .or_else(|| {
+                state
+                    .workspace_preview
+                    .as_ref()
+                    .map(|(path, _)| path.clone())
+            })
     };
     if state.open_with_menu
         && !apps.is_empty()

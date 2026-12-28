@@ -7,7 +7,7 @@ use rune::Pixels;
 use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
-use crate::rpc::{Client, Failure, Result, Rpc, Wire, WireMessage};
+use crate::rpc::{Client, Failure, PreviewPage, Result, Rpc, Wire, WireMessage};
 
 const RECONNECT_DELAY_MS: u32 = 500;
 
@@ -51,6 +51,53 @@ impl Wire for WebWire {
             .map_err(|_| Failure::Download("The picture was cut short.".into()))?;
         Ok(crate::rpc::decode_image_bytes(&bytes)
             .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba)))
+    }
+
+    async fn fetch_page(&mut self, url: &str) -> Result<PreviewPage> {
+        let response = gloo_net::http::Request::get(url)
+            .credentials(web_sys::RequestCredentials::Include)
+            .send()
+            .await
+            .map_err(|_| Failure::Download("Could not reach the gateway for the page.".into()))?;
+        let status = response.status();
+        let pages = response
+            .headers()
+            .get("x-raven-pdf-pages")
+            .and_then(|value| value.parse::<u32>().ok());
+        if status == 404 {
+            return Ok(PreviewPage {
+                gone: true,
+                ..PreviewPage::default()
+            });
+        }
+        if !(200..300).contains(&status) {
+            let detail = response.text().await.unwrap_or_default().trim().to_owned();
+            let error = if detail.is_empty() {
+                format!("The gateway answered {status} for this page.")
+            } else {
+                detail
+            };
+            return Ok(PreviewPage {
+                pages,
+                error: Some(error),
+                ..PreviewPage::default()
+            });
+        }
+        let bytes = response
+            .binary()
+            .await
+            .map_err(|_| Failure::Download("The page was cut short.".into()))?;
+        let image = crate::rpc::decode_image_bytes(&bytes)
+            .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba));
+        let error = image
+            .is_none()
+            .then(|| "This file could not be rendered as a PDF.".to_owned());
+        Ok(PreviewPage {
+            pages,
+            image,
+            error,
+            gone: false,
+        })
     }
 }
 
