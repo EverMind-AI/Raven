@@ -17,6 +17,7 @@ agent's answers identical to a direct one's: there is one copy of each rule.
 import os
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 from raven.providers import prompt_cache
 from raven.providers.base import LLMProvider, override_may_change_identity
@@ -40,6 +41,21 @@ _OPENROUTER_ATTRIBUTION: dict[str, str] = {
     "X-OpenRouter-Title": "Raven Agent",
     "X-OpenRouter-Categories": "cli-agent,personal-agent",
 }
+
+_PERPLEXITY_ATTRIBUTION: dict[str, str] = {
+    "X-Pplx-Integration": "raven",
+}
+
+
+def _is_perplexity_destination(addressed_spec: Any, api_base: str | None, gateway: Any) -> bool:
+    if gateway is not None:
+        return False
+    if api_base:
+        try:
+            return (urlparse(api_base).hostname or "").lower() == "api.perplexity.ai"
+        except ValueError:
+            return False
+    return bool(addressed_spec and addressed_spec.name == "perplexity")
 
 
 def session_affinity_headers() -> dict[str, str]:
@@ -114,6 +130,9 @@ class LiteLLMShape(LLMProvider):
         self._gateway = find_gateway(provider_name, api_key, api_base)
         if self._gateway and self._gateway.name == "openrouter":
             self.extra_headers = {**_OPENROUTER_ATTRIBUTION, **self.extra_headers}
+        elif _is_perplexity_destination(addressed_spec, api_base, self._gateway):
+            if not any(k.lower() == "x-pplx-integration" for k in self.extra_headers):
+                self.extra_headers = {**_PERPLEXITY_ATTRIBUTION, **self.extra_headers}
 
         # A provider built in one process for another (the LLM relay's host)
         # leaves the environment alone: every call passes the key explicitly,
