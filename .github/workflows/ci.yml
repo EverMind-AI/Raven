@@ -99,7 +99,7 @@ jobs:
           fetch-depth: 2
 
       # Compare the tested PR merge with its base parent. A push or a missing
-      # base keeps both suites enabled. Git pathspecs also catch deletions.
+      # base keeps all suites enabled. Git pathspecs also catch deletions.
       - &agent_checks
         name: Select local agent checks
         id: agent_checks
@@ -128,6 +128,10 @@ jobs:
             'tests/integration/test_acp*' 'tests/integration/test_subagent*'
           select_checks install raven/security raven/rpc/methods/subagents.py raven/rpc/transports/ws.py \
             'tests/integration/*install*' 'tests/test_*install*' tests/test_acp_npx_fetch.py
+          select_checks models raven/providers raven/rpc/methods/subagents.py \
+            tests/test_subagent_model_reuse.py tests/test_provider_rates.py tests/test_ci_agent_checks.py \
+            'tests/test_acp*' tests/integration/test_agent_model_reuse_real_process.py \
+            tests/integration/install_environment.py
 
       - name: Install uv
         uses: astral-sh/setup-uv@v8.2.0
@@ -481,12 +485,14 @@ jobs:
           -q -n 0 --tb=short
 
       - name: Test connector model profiles and Windows environment isolation
+        if: steps.agent_checks.outputs.models == 'true'
         run: >-
           uv run --frozen --python 3.13 --no-sync pytest
           tests/test_subagent_model_reuse.py tests/test_acp_openclaw.py tests/test_acp_client_launch.py
           -q -n 0 --tb=short --junitxml=${{ runner.temp }}/connector-unit.xml -o junit_family=legacy
 
       - name: Verify the pinned native Antigravity model route
+        if: steps.agent_checks.outputs.models == 'true'
         env:
           RAVEN_VERIFY_MANAGED_ANTIGRAVITY: "1"
         run: >-
