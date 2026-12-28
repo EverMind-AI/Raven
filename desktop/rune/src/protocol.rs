@@ -2044,6 +2044,8 @@ pub struct MemoryList {
     #[serde(default)]
     pub page_size: u64,
     #[serde(default)]
+    pub next_page: Option<u64>,
+    #[serde(default)]
     pub note: Option<String>,
 }
 
@@ -4049,5 +4051,22 @@ mod ext_tests {
         assert!(ext.tools[0].mcp_server.is_none());
         assert!(ext.tools[0].builtin.is_none());
         assert!(ext.mcp[0].auth_url.is_none());
+    }
+
+    #[test]
+    fn a_memory_list_carries_the_next_page_when_the_store_offers_one() {
+        let list: MemoryList = serde_json::from_value(json!({
+            "items": [],
+            "total": 0,
+            "next_page": 3
+        }))
+        .expect("the memory list parses");
+        assert_eq!(list.next_page, Some(3));
+        let last: MemoryList = serde_json::from_value(json!({"items": [], "next_page": null}))
+            .expect("a null next page parses");
+        assert_eq!(last.next_page, None);
+        let bare: MemoryList =
+            serde_json::from_value(json!({"items": []})).expect("a missing next page parses");
+        assert_eq!(bare.next_page, None);
     }
 }

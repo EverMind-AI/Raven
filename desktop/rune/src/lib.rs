@@ -17,6 +17,7 @@ pub mod launch;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod macos;
+pub mod memory_figure;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 pub mod picker;
@@ -226,6 +227,55 @@ fn memory_everme_session_scene(state: &mut State) {
     state.memory_by_session = true;
 }
 
+/// The preview scene in an EverMe session lookup with a page after this one.
+fn memory_everme_session_page_scene(state: &mut State) {
+    memory_everme_ready_scene(state);
+    state.memory_by_session = true;
+    state.memory_query = rune::TextEdit::new("cli:task-A");
+    state.memory_next_page = Some(2);
+}
+
+/// The preview scene with a profile to read: one item and no list column.
+fn memory_profile_scene(state: &mut State) {
+    state.demo();
+    if let Some(stats) = state.memory_stats.as_mut() {
+        stats.local_running = true;
+    }
+    state.memory_kind = "profile".into();
+    let mut data = serde_json::Map::new();
+    data.insert("name".into(), serde_json::Value::String("Ada".into()));
+    data.insert("topics".into(), serde_json::json!(["coffee", "trails"]));
+    state.memory_items = Some(vec![crate::protocol::MemoryItem {
+        id: "pf-1".into(),
+        kind: "profile".into(),
+        subject: "Your profile".into(),
+        summary: String::new(),
+        body: String::new(),
+        key_insight: String::new(),
+        timestamp: Some("2026-12-27 09:30".into()),
+        score: None,
+        session_id: None,
+        profile_data: Some(data),
+        quality_score: None,
+        confidence: None,
+        maturity_score: None,
+    }]);
+    state.memory_total = 1;
+}
+
+/// The preview scene in the middle of a backend switch: the old store's rows
+/// are gone and the pane draws the wait.
+fn memory_switching_scene(state: &mut State) {
+    state.demo();
+    if let Some(stats) = state.memory_stats.as_mut() {
+        stats.backend = Some("everos-cloud".into());
+        stats.cloud_key_set = true;
+    }
+    state.memory_switching = true;
+    state.memory_switch_busy = true;
+    state.memory_items = None;
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -240,6 +290,12 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("tasks-sessions", tasks_sessions_scene),
             ("memory-everme-empty", memory_everme_empty_scene),
             ("memory-everme-session", memory_everme_session_scene),
+            (
+                "memory-everme-session-page",
+                memory_everme_session_page_scene,
+            ),
+            ("memory-profile", memory_profile_scene),
+            ("memory-switching", memory_switching_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),

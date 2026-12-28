@@ -19955,9 +19955,9 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
 
 fn memory_kind_label(kind: &str) -> &'static str {
     match kind {
-        "profile" => "Profiles",
-        "agent_case" => "Agent cases",
-        "agent_skill" => "Agent skills",
+        "profile" => "Profile",
+        "agent_case" => "Cases",
+        "agent_skill" => "Skills",
         _ => "Episodes",
     }
 }
@@ -19972,10 +19972,27 @@ fn memory_kind_hint(kind: &str) -> &'static str {
     }
 }
 
+/// A count as the web client's number format writes it: grouped by thousands.
+fn memory_number(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// A counter on the memory page: the number when the store answered, or a
 /// dash when its counts cannot be read as counts.
 fn memory_count(ok: bool, value: u64) -> String {
-    if ok { value.to_string() } else { "—".into() }
+    if ok {
+        memory_number(value)
+    } else {
+        "\u{2014}".into()
+    }
 }
 
 fn memory_row(state: &State, item: &MemoryItem) -> El {
@@ -20084,14 +20101,6 @@ fn memory_detail(item: &MemoryItem) -> El {
         let caption = crate::i18n::localize("Session".into());
         detail = detail.child(label(
             format!("{caption} · {session}").as_str(),
-            11.0,
-            450.0,
-            MUTED,
-        ));
-    }
-    if let Some(score) = item.score {
-        detail = detail.child(label(
-            crate::i18n::fill("Score: {value}", &[("value", &format!("{score:.3}"))]),
             11.0,
             450.0,
             MUTED,
@@ -20311,39 +20320,247 @@ enum MemoryPane {
     CloudKey,
     EverMeSetup,
     Note,
+    Switching,
+    Error,
 }
 
 fn memory_pane(
     stats: Option<&MemoryStats>,
     cloud_rejected: bool,
     cloud_editing: bool,
+    switching: bool,
+    has_error: bool,
 ) -> MemoryPane {
-    let Some(stats) = stats else {
-        return MemoryPane::Store;
-    };
-    if stats.backend.as_deref() == Some("everme") && stats.everme_status.as_deref() != Some("ready")
-    {
-        return MemoryPane::EverMeSetup;
+    if switching {
+        return MemoryPane::Switching;
     }
-    if stats.backend.as_deref() == Some("everos")
-        && stats.available_backends.iter().any(|name| name == "everos")
-        && !stats.local_running
-    {
-        return MemoryPane::LocalStart;
+    if let Some(stats) = stats {
+        if stats.backend.as_deref() == Some("everme")
+            && stats.everme_status.as_deref() != Some("ready")
+        {
+            return MemoryPane::EverMeSetup;
+        }
+        if stats.backend.as_deref() == Some("everos-cloud")
+            && stats
+                .available_backends
+                .iter()
+                .any(|name| name == "everos-cloud")
+            && (!stats.cloud_key_set || cloud_rejected || cloud_editing)
+        {
+            return MemoryPane::CloudKey;
+        }
+        if stats.backend.as_deref() == Some("everos")
+            && stats.available_backends.iter().any(|name| name == "everos")
+            && !stats.local_running
+        {
+            return MemoryPane::LocalStart;
+        }
+        if stats.note.is_some() {
+            return MemoryPane::Note;
+        }
     }
-    if stats.backend.as_deref() == Some("everos-cloud")
-        && stats
-            .available_backends
-            .iter()
-            .any(|name| name == "everos-cloud")
-        && (!stats.cloud_key_set || cloud_rejected || cloud_editing)
-    {
-        return MemoryPane::CloudKey;
-    }
-    if stats.note.is_some() {
-        return MemoryPane::Note;
+    if has_error {
+        return MemoryPane::Error;
     }
     MemoryPane::Store
+}
+
+/// The backend's catalogue word, when this install knows it.
+fn memory_backend_label(backend: Option<&str>) -> Option<&'static str> {
+    match backend {
+        Some("everos") => Some("Local EverOS"),
+        Some("everos-cloud") => Some("EverOS Cloud"),
+        Some("everme") => Some("EverMe"),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MemoryHeroState {
+    counts: bool,
+    switchable: bool,
+    source: Option<&'static str>,
+    shape: &'static str,
+}
+
+fn memory_hero_state(stats: Option<&MemoryStats>, kind: &str, pane: MemoryPane) -> MemoryHeroState {
+    let switchable = pane == MemoryPane::Store;
+    MemoryHeroState {
+        counts: switchable && stats.is_some_and(|stats| stats.ok),
+        switchable,
+        source: memory_backend_label(stats.and_then(|stats| stats.backend.as_deref())),
+        shape: if switchable {
+            crate::memory_figure::kind_shape(kind)
+        } else {
+            "nebula"
+        },
+    }
+}
+
+fn memory_figure(shape: &str) -> El {
+    const WIDTH: f32 = 300.0;
+    const HEIGHT: f32 = 200.0;
+    let mut figure = col()
+        .key("memory-figure")
+        .w(WIDTH)
+        .h_full()
+        .min_w(0.0)
+        .role("presentation")
+        .a11y_hidden();
+    for letter in crate::memory_figure::letters(shape, WIDTH, HEIGHT) {
+        let tone = match letter.tone {
+            1 => "#FFE9A6",
+            2 => "#A8E6CF",
+            3 => "#F4C4DE",
+            _ => "#FCF8EB",
+        };
+        figure = figure.child(
+            text(letter.glyph.to_string())
+                .font(
+                    TextStyle::new(letter.size, 500.0)
+                        .mono()
+                        .lh(letter.size + 2.0),
+                )
+                .color(color(tone))
+                .opacity(letter.alpha.clamp(0.05, 1.0))
+                .absolute(letter.x - letter.size * 0.32, letter.y - letter.size * 0.5),
+        );
+    }
+    figure
+}
+
+fn memory_title() -> El {
+    let raw = crate::i18n::localize("What Raven {accent}".into());
+    let (content, accent_span) = match raw.split_once("{accent}") {
+        Some((before, after)) => {
+            let accent = crate::i18n::localize("remembers".into());
+            let content = format!("{before}{accent}{after}");
+            let span = if accent.is_empty() {
+                None
+            } else {
+                Some(
+                    rune::Span::new(before.len(), before.len() + accent.len())
+                        .italic()
+                        .color(color(GOLD)),
+                )
+            };
+            (content, span)
+        }
+        None => (raw, None),
+    };
+    let title = if let Some(span) = accent_span {
+        rune::rich(content, vec![span])
+    } else {
+        text(content)
+    };
+    title
+        .key("memory-hero-title")
+        .font(TextStyle::new(30.0, 500.0).lh(34.0))
+        .color(color("#FFFDF5"))
+}
+
+fn memory_hero(state: &State, pane: MemoryPane) -> El {
+    let stats = state.memory_stats.as_ref();
+    let hero = memory_hero_state(stats, &state.memory_kind, pane);
+    let everme = stats.is_some_and(|stats| stats.backend.as_deref() == Some("everme"));
+    let mut text_col = col().grow(1.0).min_w(0.0).h_full().padding(18.0).gap(3.0);
+    if everme {
+        let connected = !state.memory_switching
+            && stats.is_some_and(|stats| stats.everme_status.as_deref() == Some("ready"));
+        let said = if connected {
+            "Connected to EverMe"
+        } else {
+            "EverMe"
+        };
+        text_col = text_col.child(
+            row()
+                .key("memory-hero-eyebrow")
+                .role("status")
+                .child(label(said, 12.0, 500.0, "#FFE9A6")),
+        );
+    } else if let Some(source) = hero.source {
+        let source = crate::i18n::localize(source.to_owned());
+        let said = crate::i18n::fill("[ Kept by {source} ]", &[("source", &source)]);
+        text_col = text_col.child(row().key("memory-hero-eyebrow").child(label(
+            said.as_str(),
+            12.0,
+            500.0,
+            "#FFE9A6",
+        )));
+    }
+    text_col = text_col.child(memory_title());
+    let sub = if everme {
+        "Search your memories, read your profile, or look up episodes and cases by session."
+    } else {
+        "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them."
+    };
+    text_col = text_col.child(
+        label(sub, 13.0, 450.0, "#FFFDF5")
+            .max_w(520.0)
+            .wrap_anywhere(),
+    );
+    text_col = text_col.child(rune::spacer());
+    let mut kpis = row().key("memory-kpis").w_full().max_w(540.0);
+    for kind in ["episode", "profile", "agent_case", "agent_skill"] {
+        let word = crate::i18n::localize(memory_kind_label(kind).to_owned());
+        let pressed = hero.switchable && state.memory_kind == kind;
+        let mut inner = col().w_full().min_w(0.0).gap(1.0);
+        if !everme {
+            let count = stats.map(|stats| match kind {
+                "profile" => stats.profiles,
+                "agent_case" => stats.agent_cases,
+                "agent_skill" => stats.agent_skills,
+                _ => stats.episodes,
+            });
+            let value = if hero.counts {
+                memory_count(true, count.unwrap_or(0))
+            } else {
+                "\u{2014}".to_owned()
+            };
+            inner = inner.child(label(value.as_str(), 20.0, 500.0, "#FFFDF5"));
+        }
+        inner = inner.child(label(word.as_str(), 12.5, 450.0, "#F5EBD4"));
+        let mut kpi = col()
+            .key(format!("memory-kind-{kind}"))
+            .role("button")
+            .label(word.clone())
+            .checked(pressed)
+            .focusable(hero.switchable)
+            .disabled(!hero.switchable)
+            .grow(1.0)
+            .min_w(0.0)
+            .px(14.0)
+            .py(4.0)
+            .radius(6.0)
+            .child(inner);
+        if pressed {
+            kpi = kpi.border_sides([0.0, 0.0, 2.0, 0.0], color("#FFE9A6"));
+        }
+        if hero.switchable {
+            kpi = kpi
+                .hover_fill(color("#9a7b36"))
+                .on_press(move |s: &mut State| s.set_memory_kind(kind));
+        }
+        kpis = kpis.child(kpi);
+    }
+    text_col = text_col.child(kpis);
+    row()
+        .key("memory-hero")
+        .w_full()
+        .h(200.0)
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(color("#7E6328"))
+        .linear_gradient(
+            100f32.to_radians(),
+            [
+                (0.0, color("#7E6328")),
+                (0.42, color("#7E6328")),
+                (1.0, color("#A3884A")),
+            ],
+        )
+        .child(text_col)
+        .child(memory_figure(hero.shape))
 }
 
 /// A pane the memory page shows in place of the store: a title, the
@@ -20605,7 +20822,265 @@ fn memory_error_panel(detail: &str) -> El {
     col().w_full().grow(1.0).center().child(inner)
 }
 
+fn memory_switching_panel() -> El {
+    col()
+        .key("memory-switching")
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .center()
+        .gap(6.0)
+        .child(
+            row()
+                .role("status")
+                .child(label("Switching...", 15.0, 600.0, TEXT)),
+        )
+}
+
+fn memory_pager(state: &State) -> Option<El> {
+    let query = state.memory_query.text.trim();
+    let pages = state.memory_page_count();
+    if state.memory_by_session {
+        if state.memory_page == 1 && state.memory_next_page.is_none() {
+            return None;
+        }
+    } else if !query.is_empty() || pages <= 1 {
+        return None;
+    }
+    let position = if state.memory_by_session {
+        crate::i18n::fill("Page {p}", &[("p", &state.memory_page.to_string())])
+    } else {
+        crate::i18n::fill(
+            "Page {p} of {n}",
+            &[
+                ("p", &state.memory_page.to_string()),
+                ("n", &pages.to_string()),
+            ],
+        )
+    };
+    let next_enabled = !state.memory_busy
+        && if state.memory_by_session {
+            state.memory_next_page.is_some()
+        } else {
+            state.memory_page < pages
+        };
+    Some(
+        row()
+            .key("memory-pager")
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(caption_button(
+                "memory-prev",
+                "Previous page",
+                !state.memory_busy && state.memory_page > 1,
+                |s: &mut State| s.memory_page_by(-1),
+            ))
+            .child(label(position.as_str(), 11.0, 450.0, MUTED))
+            .child(caption_button(
+                "memory-next",
+                "Next page",
+                next_enabled,
+                |s: &mut State| s.memory_page_by(1),
+            )),
+    )
+}
+
+fn memory_side(state: &State) -> El {
+    let items = state.memory_items.as_deref().unwrap_or(&[]);
+    let query = state.memory_query.text.trim();
+    let loading = state.memory_busy || state.memory_items.is_none();
+    let mut side = col()
+        .key("memory-side")
+        .w(360.0)
+        .h_full()
+        .min_h(0.0)
+        .gap(6.0)
+        .child(label(
+            memory_kind_hint(&state.memory_kind),
+            11.5,
+            450.0,
+            MUTED,
+        ));
+    let can_read_session = state
+        .memory_stats
+        .as_ref()
+        .is_some_and(|stats| stats.backend.as_deref() == Some("everme"))
+        && (state.memory_kind == "episode" || state.memory_kind == "agent_case");
+    if can_read_session {
+        side = side.child(
+            row()
+                .key("memory-lookup")
+                .role("group")
+                .label(crate::i18n::localize("Find memories by".into()))
+                .gap(4.0)
+                .child(button(
+                    "memory-lookup-search",
+                    "Search",
+                    !state.memory_by_session,
+                    true,
+                    |s| s.set_memory_by_session(false),
+                ))
+                .child(button(
+                    "memory-lookup-session",
+                    "By session",
+                    state.memory_by_session,
+                    true,
+                    |s| s.set_memory_by_session(true),
+                )),
+        );
+    }
+    let search_name = if state.memory_by_session {
+        "Raven session ID"
+    } else {
+        "Search memories"
+    };
+    let mut search = text_input(&state.memory_query, TextStyle::new(12.5, 450.0))
+        .key("memory-search")
+        .label(crate::i18n::localize(search_name.into()))
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize(search_name.into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.memory_query)
+        .on_submit(|s: &mut State, _| s.search_memory());
+    if state.memory_busy {
+        search = search.disabled(true);
+    }
+    side = side.child(search);
+    let mut list = col()
+        .key("memory-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(3.0);
+    if items.is_empty() {
+        if loading {
+            let mut wait = col().key("memory-list-wait").w_full().gap(6.0);
+            for _ in 0..3 {
+                wait = wait.child(el().w_full().h(34.0).radius(6.0).fill(color(PANEL)));
+            }
+            list = list.child(wait);
+        } else if let Some(note) = state.memory_note.as_deref().filter(|note| !note.is_empty()) {
+            list = list.child(label(note, 12.0, 450.0, MUTED).wrap_anywhere());
+        } else if !query.is_empty() {
+            let said = crate::i18n::fill("No memories match \"{q}\"", &[("q", query)]);
+            list = list.child(label(said.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+        }
+    }
+    for item in items {
+        list = list.child(memory_row(state, item));
+    }
+    side = side.child(list);
+    if let Some(pager) = memory_pager(state) {
+        side = side.child(pager);
+    }
+    if !state.memory_by_session && !items.is_empty() {
+        let total = state.memory_total.to_string();
+        let said = if !query.is_empty() {
+            crate::i18n::fill("{n} matches", &[("n", &total)])
+        } else {
+            crate::i18n::fill("{n} total", &[("n", &total)])
+        };
+        side = side.child(
+            row()
+                .key("memory-count")
+                .role("status")
+                .w_full()
+                .child(label(said.as_str(), 11.0, 450.0, MUTED)),
+        );
+    }
+    side
+}
+
+fn memory_empty_none(state: &State) -> El {
+    let everme = state
+        .memory_stats
+        .as_ref()
+        .is_some_and(|stats| stats.backend.as_deref() == Some("everme"));
+    if everme && state.memory_kind != "profile" {
+        col()
+            .key("memory-empty")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .child(label(
+                if state.memory_by_session {
+                    "Enter the Raven session ID used to save the conversation."
+                } else {
+                    "Enter a topic to search EverMe."
+                },
+                13.0,
+                500.0,
+                MUTED,
+            ))
+    } else {
+        col()
+            .key("memory-empty")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .gap(6.0)
+            .child(label("No memories yet", 15.0, 620.0, TEXT))
+            .child(label(
+                "They build up as you work with Raven.",
+                12.0,
+                450.0,
+                MUTED,
+            ))
+    }
+}
+
+fn memory_profile_pane(item: &MemoryItem) -> El {
+    let data = item.profile_data.clone().unwrap_or_default();
+    col()
+        .key("memory-profile-pane")
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .scroll(ScrollSpec::default())
+        .child(memory_profile_card(&data))
+}
+
+fn memory_main(state: &State, items: &[MemoryItem], query: &str) -> El {
+    let loading = state.memory_busy || state.memory_items.is_none();
+    if state.memory_kind == "profile" {
+        return match items.first() {
+            Some(item) => memory_profile_pane(item),
+            None if loading => col().w_full().grow(1.0),
+            None => memory_empty_none(state),
+        };
+    }
+    if let Some(item) = state
+        .memory_selected
+        .as_deref()
+        .and_then(|id| items.iter().find(|item| item.id == id))
+    {
+        return memory_detail(item);
+    }
+    if items.is_empty() && query.is_empty() && !loading {
+        return memory_empty_none(state);
+    }
+    if items.is_empty() && loading {
+        return col().w_full().grow(1.0);
+    }
+    col()
+        .w_full()
+        .grow(1.0)
+        .center()
+        .child(label("Pick a memory on the left", 13.0, 500.0, MUTED))
+}
+
 fn memory_page(state: &State) -> El {
+    let pane = memory_pane(
+        state.memory_stats.as_ref(),
+        state.memory_cloud_rejected,
+        state.memory_cloud_editing,
+        state.memory_switching,
+        state.memory_error.is_some(),
+    );
     let mut panel = col()
         .key("memory-page")
         .w_full()
@@ -20687,12 +21162,12 @@ fn memory_page(state: &State) -> El {
                 .child(label(error, 12.0, 450.0, ERROR).wrap_anywhere()),
         );
     }
-    let cloud_change = state.memory_stats.as_ref().is_some_and(|stats| {
-        stats.backend.as_deref() == Some("everos-cloud")
-            && stats.cloud_key_set
-            && !state.memory_cloud_rejected
-            && !state.memory_cloud_editing
-    });
+    let cloud_change = pane == MemoryPane::Store
+        && state.memory_stats.as_ref().is_some_and(|stats| {
+            stats.backend.as_deref() == Some("everos-cloud")
+                && stats.cloud_key_set
+                && !state.memory_cloud_rejected
+        });
     if cloud_change {
         panel = panel.child(caption_button(
             "memory-cloud-change",
@@ -20704,247 +21179,33 @@ fn memory_page(state: &State) -> El {
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
-    if let Some(stats) = &state.memory_stats {
-        panel = panel.child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .child(usage_tile(
-                    "Episodes",
-                    &memory_count(stats.ok, stats.episodes),
-                ))
-                .child(usage_tile(
-                    "Profiles",
-                    &memory_count(stats.ok, stats.profiles),
-                ))
-                .child(usage_tile(
-                    "Agent cases",
-                    &memory_count(stats.ok, stats.agent_cases),
-                ))
-                .child(usage_tile(
-                    "Agent skills",
-                    &memory_count(stats.ok, stats.agent_skills),
-                )),
-        );
-        let mut meta = Vec::new();
-        if let Some(backend) = &stats.backend {
-            meta.push(crate::i18n::fill("Backend: {name}", &[("name", &backend)]));
-        }
-        if !stats.ok {
-            meta.push("Memory store is not available.".to_string());
-        }
-        if !meta.is_empty() {
-            panel = panel.child(label(meta.join("  "), 12.0, 450.0, MUTED).wrap_anywhere());
-        }
-    }
-    match memory_pane(
-        state.memory_stats.as_ref(),
-        state.memory_cloud_rejected,
-        state.memory_cloud_editing,
-    ) {
+    panel = panel.child(memory_hero(state, pane));
+    match pane {
         MemoryPane::LocalStart => return panel.child(memory_local_panel(state)),
         MemoryPane::CloudKey => return panel.child(memory_cloud_panel(state)),
         MemoryPane::EverMeSetup => return panel.child(memory_everme_panel(state)),
         MemoryPane::Note => return panel.child(memory_note_panel(state)),
-        MemoryPane::Store => {}
+        MemoryPane::Error => {
+            return panel.child(memory_error_panel(
+                state.memory_error.as_deref().unwrap_or(""),
+            ));
+        }
+        MemoryPane::Switching | MemoryPane::Store => {}
     }
-    if let Some(detail) = &state.memory_error {
-        return panel.child(memory_error_panel(detail));
-    }
-    let kinds = ["episode", "profile", "agent_case", "agent_skill"];
-    let mut tabs = row().w_full().gap(6.0);
-    for kind in kinds {
-        tabs = tabs.child(button(
-            &format!("memory-kind-{kind}"),
-            memory_kind_label(kind),
-            state.memory_kind == kind,
-            !state.memory_busy,
-            move |s: &mut State| s.set_memory_kind(kind),
-        ));
-    }
-    panel = panel.child(tabs);
-    panel = panel.child(label(
-        memory_kind_hint(&state.memory_kind),
-        11.5,
-        450.0,
-        MUTED,
-    ));
-    let can_read_session = state
-        .memory_stats
-        .as_ref()
-        .is_some_and(|stats| stats.backend.as_deref() == Some("everme"))
-        && (state.memory_kind == "episode" || state.memory_kind == "agent_case");
-    if can_read_session {
-        panel = panel.child(
-            row()
-                .key("memory-lookup")
-                .role("group")
-                .label(crate::i18n::localize("Find memories by".into()))
-                .gap(4.0)
-                .child(button(
-                    "memory-lookup-search",
-                    "Search",
-                    !state.memory_by_session,
-                    !state.memory_busy,
-                    |s| s.set_memory_by_session(false),
-                ))
-                .child(button(
-                    "memory-lookup-session",
-                    "By session",
-                    state.memory_by_session,
-                    !state.memory_busy,
-                    |s| s.set_memory_by_session(true),
-                )),
-        );
-    }
-    let search_name = if state.memory_by_session {
-        "Raven session ID"
-    } else {
-        "Search memories"
-    };
-    let mut search = text_input(&state.memory_query, TextStyle::new(12.5, 450.0))
-        .key("memory-search")
-        .label(crate::i18n::localize(search_name.into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize(search_name.into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.memory_query)
-        .on_submit(|s: &mut State, _| s.search_memory());
-    if state.memory_busy {
-        search = search.disabled(true);
-    }
-    panel = panel.child(search);
-    let Some(items) = &state.memory_items else {
-        return panel.child(label(
-            if state.memory_busy {
-                "Loading memories..."
-            } else {
-                "No memories loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
-    };
+    let items = state.memory_items.as_deref().unwrap_or(&[]);
     let query = state.memory_query.text.trim();
-    let mut list = col()
-        .key("memory-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(3.0);
-    if items.is_empty() {
-        if let Some(note) = state.memory_note.as_deref().filter(|note| !note.is_empty()) {
-            list = list.child(label(note, 12.0, 450.0, MUTED).wrap_anywhere());
-        } else if !query.is_empty() {
-            let said = crate::i18n::fill("No memories match \"{q}\"", &[("q", query)]);
-            list = list.child(label(said.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
-        }
-    }
-    for item in items {
-        list = list.child(memory_row(state, item));
-    }
-    let mut side = col()
-        .key("memory-side")
-        .w(360.0)
-        .h_full()
-        .gap(6.0)
-        .child(list);
-    let searching = !query.is_empty();
-    if !items.is_empty() && !state.memory_by_session {
-        let total = state.memory_total.to_string();
-        let said = if searching {
-            crate::i18n::fill("{n} matches", &[("n", &total)])
-        } else {
-            crate::i18n::fill("{n} total", &[("n", &total)])
-        };
-        side = side.child(
-            row()
-                .key("memory-count")
-                .role("status")
-                .w_full()
-                .child(label(said.as_str(), 11.0, 450.0, MUTED)),
-        );
-    }
-    let pages = state.memory_page_count();
-    if !searching && !state.memory_by_session && pages > 1 {
-        let position = crate::i18n::fill(
-            "Page {p} of {n}",
-            &[
-                ("p", &state.memory_page.to_string()),
-                ("n", &pages.to_string()),
-            ],
-        );
-        side = side.child(
-            row()
-                .key("memory-pager")
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(caption_button(
-                    "memory-prev",
-                    "Previous page",
-                    !state.memory_busy && state.memory_page > 1,
-                    |s: &mut State| s.memory_page_by(-1),
-                ))
-                .child(label(position.as_str(), 11.0, 450.0, MUTED))
-                .child(caption_button(
-                    "memory-next",
-                    "Next page",
-                    !state.memory_busy && state.memory_page < pages,
-                    |s: &mut State| s.memory_page_by(1),
-                )),
-        );
-    }
-    let detail = match state
-        .memory_selected
-        .as_deref()
-        .and_then(|id| items.iter().find(|item| item.id == id))
-    {
-        Some(item) => memory_detail(item),
-        None if can_read_session && items.is_empty() && query.is_empty() => {
-            col().grow(1.0).center().child(label(
-                if state.memory_by_session {
-                    "Enter the Raven session ID used to save the conversation."
-                } else {
-                    "Enter a topic to search EverMe."
-                },
-                13.0,
-                500.0,
-                MUTED,
-            ))
-        }
-        None if items.is_empty() && query.is_empty() => col()
-            .grow(1.0)
-            .center()
-            .gap(6.0)
-            .child(label("No memories yet", 15.0, 620.0, TEXT))
-            .child(label(
-                "They build up as you work with Raven.",
-                12.0,
-                450.0,
-                MUTED,
-            )),
-        None => {
-            col()
-                .grow(1.0)
-                .center()
-                .child(label("Pick a memory on the left", 13.0, 500.0, MUTED))
-        }
+    let main = if pane == MemoryPane::Switching {
+        memory_switching_panel()
+    } else {
+        memory_main(state, items, query)
     };
-    panel.child(
-        row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(18.0)
-            .child(side)
-            .child(el().w(1.0).h_full().fill(color(RULE)))
-            .child(detail),
-    )
+    let mut body = row().w_full().grow(1.0).min_h(0.0).gap(18.0);
+    if state.memory_kind != "profile" {
+        body = body
+            .child(memory_side(state))
+            .child(el().w(1.0).h_full().fill(color(RULE)));
+    }
+    panel.child(body.child(main))
 }
 
 fn knowledge_base_row(state: &State, base: &KnowledgeBase) -> El {
@@ -26175,7 +26436,7 @@ fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk)
 
 #[cfg(test)]
 mod memory_pane_tests {
-    use super::{MemoryPane, memory_pane};
+    use super::{MemoryHeroState, MemoryPane, memory_hero_state, memory_pane};
     use crate::protocol::MemoryStats;
 
     fn stats(
@@ -26187,10 +26448,10 @@ mod memory_pane_tests {
         MemoryStats {
             ok: true,
             backend: Some(backend.into()),
-            episodes: 0,
-            profiles: 0,
-            agent_cases: 0,
-            agent_skills: 0,
+            episodes: 3,
+            profiles: 1,
+            agent_cases: 2,
+            agent_skills: 4,
             note: None,
             available_backends: available.iter().map(|name| (*name).into()).collect(),
             local_running,
@@ -26204,28 +26465,49 @@ mod memory_pane_tests {
     fn a_local_store_without_its_server_offers_to_start_it() {
         let down = stats("everos", &["everos", "everos-cloud"], false, false);
         assert_eq!(
-            memory_pane(Some(&down), false, false),
+            memory_pane(Some(&down), false, false, false, false),
             MemoryPane::LocalStart
         );
         let up = stats("everos", &["everos"], true, false);
-        assert_eq!(memory_pane(Some(&up), false, false), MemoryPane::Store);
+        assert_eq!(
+            memory_pane(Some(&up), false, false, false, false),
+            MemoryPane::Store
+        );
     }
 
     #[test]
     fn a_cloud_store_without_a_key_asks_for_one() {
         let bare = stats("everos-cloud", &["everos", "everos-cloud"], false, false);
-        assert_eq!(memory_pane(Some(&bare), false, false), MemoryPane::CloudKey);
+        assert_eq!(
+            memory_pane(Some(&bare), false, false, false, false),
+            MemoryPane::CloudKey
+        );
         let keyed = stats("everos-cloud", &["everos", "everos-cloud"], false, true);
-        assert_eq!(memory_pane(Some(&keyed), false, false), MemoryPane::Store);
-        assert_eq!(memory_pane(Some(&keyed), true, false), MemoryPane::CloudKey);
-        assert_eq!(memory_pane(Some(&keyed), false, true), MemoryPane::CloudKey);
+        assert_eq!(
+            memory_pane(Some(&keyed), false, false, false, false),
+            MemoryPane::Store
+        );
+        assert_eq!(
+            memory_pane(Some(&keyed), true, false, false, false),
+            MemoryPane::CloudKey
+        );
+        assert_eq!(
+            memory_pane(Some(&keyed), false, true, false, false),
+            MemoryPane::CloudKey
+        );
     }
 
     #[test]
     fn an_uninstalled_or_absent_store_leaves_the_list() {
         let missing = stats("everos-cloud", &["everos"], false, false);
-        assert_eq!(memory_pane(Some(&missing), false, false), MemoryPane::Store);
-        assert_eq!(memory_pane(None, false, false), MemoryPane::Store);
+        assert_eq!(
+            memory_pane(Some(&missing), false, false, false, false),
+            MemoryPane::Store
+        );
+        assert_eq!(
+            memory_pane(None, false, false, false, false),
+            MemoryPane::Store
+        );
     }
 
     #[test]
@@ -26233,26 +26515,122 @@ mod memory_pane_tests {
         let mut down = stats("everme", &["everos", "everme"], false, false);
         down.everme_status = Some("unavailable".into());
         assert_eq!(
-            memory_pane(Some(&down), false, false),
+            memory_pane(Some(&down), false, false, false, false),
             MemoryPane::EverMeSetup
         );
         let mut ready = stats("everme", &["everos", "everme"], false, false);
         ready.everme_status = Some("ready".into());
-        assert_eq!(memory_pane(Some(&ready), false, false), MemoryPane::Store);
+        assert_eq!(
+            memory_pane(Some(&ready), false, false, false, false),
+            MemoryPane::Store
+        );
     }
 
     #[test]
     fn a_store_with_a_note_says_where_the_memories_live() {
         let mut noted = stats("everos", &["everos"], true, false);
         noted.note = Some("The memory plugin is not installed.".into());
-        assert_eq!(memory_pane(Some(&noted), false, false), MemoryPane::Note);
+        assert_eq!(
+            memory_pane(Some(&noted), false, false, false, false),
+            MemoryPane::Note
+        );
+    }
+
+    #[test]
+    fn a_switch_in_flight_stands_over_the_panels_the_old_store_left() {
+        let bare = stats("everos-cloud", &["everos", "everos-cloud"], false, false);
+        assert_eq!(
+            memory_pane(Some(&bare), false, false, true, false),
+            MemoryPane::Switching
+        );
+        assert_eq!(
+            memory_pane(None, false, false, true, false),
+            MemoryPane::Switching
+        );
+    }
+
+    #[test]
+    fn a_failed_read_takes_the_pane_when_no_panel_claims_it_first() {
+        let up = stats("everos", &["everos"], true, false);
+        assert_eq!(
+            memory_pane(Some(&up), false, false, false, true),
+            MemoryPane::Error
+        );
+        assert_eq!(
+            memory_pane(None, false, false, false, true),
+            MemoryPane::Error
+        );
+        let mut noted = stats("everos", &["everos"], true, false);
+        noted.note = Some("The memory plugin is not installed.".into());
+        assert_eq!(
+            memory_pane(Some(&noted), false, false, false, true),
+            MemoryPane::Note
+        );
+    }
+
+    #[test]
+    fn the_hero_counts_answer_only_while_the_store_is_shown() {
+        let up = stats("everos", &["everos"], true, false);
+        assert_eq!(
+            memory_hero_state(Some(&up), "episode", MemoryPane::Store),
+            MemoryHeroState {
+                counts: true,
+                switchable: true,
+                source: Some("Local EverOS"),
+                shape: "helix",
+            }
+        );
+        assert_eq!(
+            memory_hero_state(Some(&up), "profile", MemoryPane::Store).shape,
+            "bust"
+        );
+        assert_eq!(
+            memory_hero_state(Some(&up), "agent_case", MemoryPane::Store).shape,
+            "cube"
+        );
+        assert_eq!(
+            memory_hero_state(Some(&up), "agent_skill", MemoryPane::Store).shape,
+            "crystal"
+        );
+        let hidden = memory_hero_state(Some(&up), "episode", MemoryPane::LocalStart);
+        assert_eq!(
+            hidden,
+            MemoryHeroState {
+                counts: false,
+                switchable: false,
+                source: Some("Local EverOS"),
+                shape: "nebula",
+            }
+        );
+        let mut failed = stats("everos", &["everos"], true, false);
+        failed.ok = false;
+        let failed = memory_hero_state(Some(&failed), "episode", MemoryPane::Store);
+        assert!(!failed.counts);
+        assert!(failed.switchable);
+        assert_eq!(failed.shape, "helix");
+        let cloud = stats("everos-cloud", &["everos-cloud"], false, true);
+        assert_eq!(
+            memory_hero_state(Some(&cloud), "episode", MemoryPane::Store).source,
+            Some("EverOS Cloud")
+        );
+        let mut odd = stats("mem0", &["mem0"], true, false);
+        odd.backend = Some("mem0".into());
+        assert_eq!(
+            memory_hero_state(Some(&odd), "episode", MemoryPane::Store).source,
+            None
+        );
+        assert_eq!(
+            memory_hero_state(None, "episode", MemoryPane::Store).counts,
+            false
+        );
     }
 }
 
 #[cfg(test)]
 mod memory_detail_tests {
     use super::{
-        memory_count, memory_kind_hint, memory_profile_value, memory_when, score_band, score_share,
+        memory_count, memory_kind_hint, memory_kind_label, memory_number, memory_profile_value,
+        memory_when, score_band, score_share,
     };
     use serde_json::json;
 
@@ -26275,7 +26653,13 @@ mod memory_detail_tests {
             memory_kind_hint("episode"),
             "What happened in your sessions"
         );
+        assert_eq!(memory_kind_label("episode"), "Episodes");
+        assert_eq!(memory_kind_label("profile"), "Profile");
+        assert_eq!(memory_kind_label("agent_case"), "Cases");
+        assert_eq!(memory_kind_label("agent_skill"), "Skills");
         assert_eq!(memory_count(true, 18), "18");
+        assert_eq!(memory_count(true, 2329), "2,329");
+        assert_eq!(memory_number(1_000_000), "1,000,000");
         assert_eq!(memory_count(false, 0), "—");
     }
 

@@ -5489,7 +5489,7 @@ fn the_local_memory_start_says_it_is_down() {
         tree_names(&tree)
     );
     assert!(
-        !keys.iter().any(|found| found == "memory-kind-episode"),
+        !keys.iter().any(|found| found == "memory-side"),
         "the start panel takes the place of the list: {keys:?}"
     );
     let after = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the tapped tree");
@@ -5552,7 +5552,7 @@ fn the_cloud_memory_store_asks_for_a_key() {
         tree_names(&tree)
     );
     assert!(
-        !keys.iter().any(|found| found == "memory-kind-episode"),
+        !keys.iter().any(|found| found == "memory-side"),
         "the key panel takes the place of the list: {keys:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -5682,14 +5682,14 @@ fn the_memory_page_says_when_the_store_could_not_be_read() {
         );
     }
     assert!(
-        !keys.iter().any(|found| found == "memory-kind-episode"),
+        !keys.iter().any(|found| found == "memory-side"),
         "the error panel takes the place of the list: {keys:?}"
     );
     let retried = read(1);
     let keys = tree_keys(&retried);
     assert!(
         !keys.iter().any(|found| found == "memory-error-panel")
-            && keys.iter().any(|found| found == "memory-kind-episode"),
+            && keys.iter().any(|found| found == "memory-side"),
         "a retry reads the store again: {keys:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -5962,6 +5962,283 @@ fn everme_lookup_hints_say_what_to_enter() {
         ),
         "the by-session lookup says what to enter: {:?}",
         tree_names(&session)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn memory_states(tree: &serde_json::Value, key: &str) -> Vec<String> {
+    tree.get("accessibility")
+        .and_then(|accessibility| a11y_node(accessibility, key))
+        .and_then(|node| node.get("states"))
+        .and_then(serde_json::Value::as_array)
+        .map(|states| {
+            states
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read_memory_scene(dir: &std::path::Path, scene: &str) -> serde_json::Value {
+    let tree = dir.join(format!("{scene}.json"));
+    let script = dir.join("open-memory.json");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            scene.to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .unwrap_or_else(|err| panic!("the scripted {scene} run must finish: {err}"));
+    let raw =
+        std::fs::read_to_string(&tree).unwrap_or_else(|err| panic!("read the {scene} tree: {err}"));
+    serde_json::from_str(&raw).expect("the tree is valid JSON")
+}
+
+fn write_open_memory_script(dir: &std::path::Path) {
+    std::fs::write(
+        dir.join("open-memory.json"),
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}]}"#,
+    )
+    .expect("write the memory script");
+}
+
+#[test]
+fn the_memory_hero_names_its_store_and_switches_kind() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-hero-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory hero directory");
+    write_open_memory_script(&dir);
+    let tree = read_memory_scene(&dir, "memory-store");
+    let keys = tree_keys(&tree);
+    for key in [
+        "memory-hero",
+        "memory-hero-title",
+        "memory-kind-episode",
+        "memory-kind-profile",
+        "memory-kind-agent_case",
+        "memory-kind-agent_skill",
+        "memory-side",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the memory hero has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "[ Kept by Local EverOS ]",
+        "What Raven remembers",
+        "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them.",
+        "Episodes",
+        "Profile",
+        "Cases",
+        "Skills",
+    ] {
+        assert!(
+            tree_has_name(&tree, said),
+            "the memory hero does not say {said:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    let names = tree_names(&tree);
+    for count in ["18", "2", "4", "1"] {
+        assert!(
+            names.iter().any(|name| name == count),
+            "the hero counts its store ({count} missing): {names:?}"
+        );
+    }
+    assert!(
+        memory_states(&tree, "memory-kind-episode")
+            .iter()
+            .any(|state| state == "checked"),
+        "the picked kind is marked: {:?}",
+        memory_states(&tree, "memory-kind-episode")
+    );
+    assert!(
+        !memory_states(&tree, "memory-kind-profile")
+            .iter()
+            .any(|state| state == "checked")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_everme_hero_marks_the_connection_and_hides_its_counts() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-memory-everme-hero-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the everme hero directory");
+    write_open_memory_script(&dir);
+    let tree = read_memory_scene(&dir, "memory-everme-ready");
+    let keys = tree_keys(&tree);
+    for key in [
+        "memory-hero",
+        "memory-kind-episode",
+        "memory-lookup",
+        "memory-ev-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the everme hero has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&tree, "Connected to EverMe"),
+        "the everme banner says it is connected: {:?}",
+        tree_names(&tree)
+    );
+    assert!(
+        tree_has_name(
+            &tree,
+            "Search your memories, read your profile, or look up episodes and cases by session."
+        ),
+        "the everme banner tells what the page reads: {:?}",
+        tree_names(&tree)
+    );
+    assert!(
+        !tree_has_name(&tree, "[ Kept by"),
+        "an everme banner does not name a second store: {:?}",
+        tree_names(&tree)
+    );
+    let names = tree_names(&tree);
+    for count in ["18", "2", "4", "1"] {
+        assert!(
+            !names.iter().any(|name| name == count),
+            "an everme banner hides its counts ({count} shown): {names:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_memory_profile_takes_the_whole_pane() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-memory-profile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory profile directory");
+    write_open_memory_script(&dir);
+    let tree = read_memory_scene(&dir, "memory-profile");
+    let keys = tree_keys(&tree);
+    for key in ["memory-page", "memory-profile", "memory-profile-pane"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the profile pane has no {key}: {keys:?}"
+        );
+    }
+    for absent in ["memory-side", "memory-list", "memory-search"] {
+        assert!(
+            !keys.iter().any(|found| found == absent),
+            "the profile has no list column ({absent}): {keys:?}"
+        );
+    }
+    for said in ["Ada", "name", "coffee"] {
+        assert!(
+            tree_has_name(&tree, said),
+            "the profile does not show {said:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    assert!(
+        memory_states(&tree, "memory-kind-profile")
+            .iter()
+            .any(|state| state == "checked"),
+        "the profile kind is marked: {:?}",
+        memory_states(&tree, "memory-kind-profile")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_memory_switch_in_flight_draws_its_wait() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-memory-switching-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the memory switching directory");
+    write_open_memory_script(&dir);
+    let tree = read_memory_scene(&dir, "memory-switching");
+    let keys = tree_keys(&tree);
+    for key in [
+        "memory-page",
+        "memory-hero",
+        "memory-switching",
+        "memory-side",
+        "memory-list-wait",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the switching page has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "memory-cloud-panel"),
+        "the wait stands over the cloud key panel: {keys:?}"
+    );
+    assert!(
+        tree_has_name(&tree, "Switching..."),
+        "the pane says it is switching: {:?}",
+        tree_names(&tree)
+    );
+    assert!(
+        tree_has_name(&tree, "[ Kept by EverOS Cloud ]"),
+        "the hero follows the picked backend: {:?}",
+        tree_names(&tree)
+    );
+    assert!(
+        memory_states(&tree, "memory-kind-episode")
+            .iter()
+            .any(|state| state == "disabled"),
+        "the kind switch waits during a switch: {:?}",
+        memory_states(&tree, "memory-kind-episode")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn everme_session_pages_follow_the_next_page() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-next-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory next directory");
+    write_open_memory_script(&dir);
+    let page = read_memory_scene(&dir, "memory-everme-session-page");
+    let keys = tree_keys(&page);
+    for key in ["memory-pager", "memory-prev", "memory-next", "memory-ev-1"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the session pager has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&page, "Page 1"),
+        "the session pager counts its page: {:?}",
+        tree_names(&page)
+    );
+    assert!(
+        memory_states(&page, "memory-prev")
+            .iter()
+            .any(|state| state == "disabled"),
+        "the first session page has no page before it: {:?}",
+        memory_states(&page, "memory-prev")
+    );
+    assert!(
+        !memory_states(&page, "memory-next")
+            .iter()
+            .any(|state| state == "disabled"),
+        "a next page is offered: {:?}",
+        memory_states(&page, "memory-next")
+    );
+    let first = read_memory_scene(&dir, "memory-everme-session");
+    assert!(
+        !tree_keys(&first)
+            .iter()
+            .any(|found| found == "memory-pager"),
+        "a first session page with no next page draws no pager: {:?}",
+        tree_keys(&first)
     );
     std::fs::remove_dir_all(&dir).ok();
 }

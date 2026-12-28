@@ -167,7 +167,21 @@ mod tests {
 
     #[test]
     fn the_new_words_are_in_the_catalogue() {
-        for word in ["Task steps", "Steps: {number}", "Outline"] {
+        for word in [
+            "Task steps",
+            "Steps: {number}",
+            "Outline",
+            "What Raven {accent}",
+            "[ Kept by {source} ]",
+            "Connected to EverMe",
+            "Switching...",
+            "Episodes",
+            "Profile",
+            "Cases",
+            "Page {p}",
+            "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them.",
+            "Search your memories, read your profile, or look up episodes and cases by session.",
+        ] {
             let chinese = super::table()
                 .get(word)
                 .expect("the word is in the catalogue");

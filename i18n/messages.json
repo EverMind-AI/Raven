@@ -16334,6 +16334,16 @@
     "events {n}": "事件 {n}",
     "subagents {n}": "子智能体 {n}",
     "Enter a topic to search EverMe.": "输入关键词，在 EverMe 中搜索记忆。",
-    "Enter the Raven session ID used to save the conversation.": "输入保存这段对话时使用的 Raven 会话 ID。"
+    "Enter the Raven session ID used to save the conversation.": "输入保存这段对话时使用的 Raven 会话 ID。",
+    "What Raven {accent}": "Raven 记得什么",
+    "[ Kept by {source} ]": "[ 由{source} 保存 ]",
+    "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them.": "每次会话都会留下痕迹：经历、你的画像，以及从中学到的经验和技能。",
+    "Search your memories, read your profile, or look up episodes and cases by session.": "搜索记忆、查看个人画像，或按会话查找经历和案例。",
+    "Connected to EverMe": "已连接 EverMe",
+    "Switching...": "切换中...",
+    "Episodes": "经历",
+    "Profile": "画像",
+    "Cases": "经验",
+    "Page {p}": "第 {p} 页"
   }
 }

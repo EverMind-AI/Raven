@@ -3529,12 +3529,17 @@ pub enum Update {
     MemoryList {
         items: Vec<MemoryItem>,
         total: u64,
+        next_page: Option<u64>,
         note: Option<String>,
     },
     /// The memory store could not be read: the gateway's sentence.
     MemoryFailed(String),
     /// The switch waits for a running turn; the reader may still go ahead.
     MemorySwitchWaits {
+        backend: String,
+    },
+    /// The switch write is out: the old store's rows and counts go away.
+    MemorySwitchStarted {
         backend: String,
     },
     /// The gateway wrote the new memory backend, with its warning if any.
@@ -5816,6 +5821,8 @@ pub struct State {
     pub memory_note: Option<String>,
     pub memory_total: u64,
     pub memory_page: u64,
+    /// The next page the store offers, for the session lookup that has no total.
+    pub memory_next_page: Option<u64>,
     pub memory_kind: String,
     /// Whether EverMe is read by session id instead of by topic.
     pub memory_by_session: bool,
@@ -5823,6 +5830,8 @@ pub struct State {
     pub memory_busy: bool,
     pub memory_selected: Option<String>,
     pub memory_switch_busy: bool,
+    /// A backend switch's reads are out: the page draws the wait.
+    pub memory_switching: bool,
     /// The backend the reader picked while a running turn makes the switch
     /// wait for their answer.
     pub memory_switch_confirm: Option<String>,
@@ -6454,12 +6463,14 @@ impl Default for State {
             memory_note: None,
             memory_total: 0,
             memory_page: 1,
+            memory_next_page: None,
             memory_kind: "episode".into(),
             memory_by_session: false,
             memory_query: TextEdit::new(""),
             memory_busy: false,
             memory_selected: None,
             memory_switch_busy: false,
+            memory_switching: false,
             memory_switch_confirm: None,
             memory_switch_notice: None,
             memory_switch_error: None,
@@ -10617,12 +10628,34 @@ impl State {
             return;
         }
         self.memory_error = None;
+        self.memory_note = None;
         let typed = self.memory_query.text.trim().to_owned();
         let (query, conversation_id) = if self.memory_by_session {
-            (String::new(), Some(typed))
+            (String::new(), Some(typed.clone()))
         } else {
-            (typed, None)
+            (typed.clone(), None)
         };
+        let everme = self
+            .memory_stats
+            .as_ref()
+            .is_some_and(|stats| stats.backend.as_deref() == Some("everme"));
+        if everme {
+            let ready = self
+                .memory_stats
+                .as_ref()
+                .is_some_and(|stats| stats.everme_status.as_deref() == Some("ready"));
+            if !ready || (typed.is_empty() && self.memory_kind != "profile") {
+                self.memory_items = Some(Vec::new());
+                self.memory_total = 0;
+                self.memory_next_page = None;
+                self.memory_selected = None;
+                self.memory_busy = false;
+                self.memory_error = None;
+                self.memory_switching = false;
+                self.memory_switch_busy = false;
+                return;
+            }
+        }
         self.memory_busy = self.dispatch(Action::LoadMemory {
             kind: self.memory_kind.clone(),
             query,
@@ -10631,14 +10664,25 @@ impl State {
         });
     }
 
+    fn reset_memory_results(&mut self) {
+        self.memory_page = 1;
+        self.memory_next_page = None;
+        self.memory_query = TextEdit::new("");
+        self.memory_by_session = false;
+        self.memory_selected = None;
+        self.memory_items = None;
+        self.memory_total = 0;
+        self.memory_note = None;
+        self.memory_error = None;
+        self.memory_busy = false;
+    }
+
     pub fn set_memory_kind(&mut self, kind: &str) {
         if self.memory_kind == kind {
             return;
         }
         self.memory_kind = kind.to_owned();
-        self.memory_selected = None;
-        self.memory_items = None;
-        self.memory_page = 1;
+        self.reset_memory_results();
         self.load_memory();
     }
 
@@ -10647,11 +10691,9 @@ impl State {
         if self.memory_by_session == on {
             return;
         }
+        self.reset_memory_results();
         self.memory_by_session = on;
-        self.memory_selected = None;
-        self.memory_items = None;
-        self.memory_page = 1;
-        self.load_memory();
+        self.memory_items = Some(Vec::new());
     }
 
     /// How many pages the memory list spans, at least one.
@@ -10664,7 +10706,14 @@ impl State {
         if self.memory_busy {
             return;
         }
-        let target = (self.memory_page as i64 + delta).clamp(1, self.memory_page_count() as i64);
+        let target = if self.memory_by_session {
+            if delta > 0 && self.memory_next_page.is_none() {
+                return;
+            }
+            (self.memory_page as i64 + delta).max(1)
+        } else {
+            (self.memory_page as i64 + delta).clamp(1, self.memory_page_count() as i64)
+        };
         if target as u64 == self.memory_page {
             return;
         }
@@ -10752,6 +10801,7 @@ impl State {
     pub fn search_memory(&mut self) {
         self.memory_selected = None;
         self.memory_page = 1;
+        self.memory_next_page = None;
         self.load_memory();
     }
 
@@ -15042,6 +15092,7 @@ impl State {
                 self.dag_snapshot_busy = false;
                 self.memory_busy = false;
                 self.memory_switch_busy = false;
+                self.memory_switching = false;
                 self.memory_local_busy = false;
                 self.memory_cloud_busy = false;
                 self.knowledge_busy = false;
@@ -15861,22 +15912,54 @@ impl State {
                 self.dag_busy = false;
             }
             Update::MemoryStats(stats) => {
+                let changed = self
+                    .memory_stats
+                    .as_ref()
+                    .is_some_and(|old| old.backend != stats.backend);
+                if changed {
+                    self.reset_memory_results();
+                }
+                self.memory_note = stats.note.clone();
                 self.memory_stats = Some(stats);
             }
-            Update::MemoryList { items, total, note } => {
+            Update::MemoryList {
+                items,
+                total,
+                next_page,
+                note,
+            } => {
                 self.memory_items = Some(items);
                 self.memory_total = total;
+                self.memory_next_page = next_page;
                 self.memory_note = note;
                 self.memory_busy = false;
+                self.memory_switching = false;
+                self.memory_switch_busy = false;
                 self.memory_error = None;
             }
             Update::MemoryFailed(detail) => {
                 self.memory_busy = false;
+                self.memory_switching = false;
+                self.memory_switch_busy = false;
                 self.memory_error = Some(detail);
             }
             Update::MemorySwitchWaits { backend } => {
                 self.memory_switch_busy = false;
                 self.memory_switch_confirm = Some(backend);
+            }
+            Update::MemorySwitchStarted { backend } => {
+                self.memory_switching = true;
+                self.memory_switch_busy = true;
+                self.memory_switch_notice = None;
+                self.memory_switch_error = None;
+                self.memory_cloud_rejected = false;
+                self.memory_cloud_error = None;
+                self.memory_cloud_editing = false;
+                self.memory_local_error = None;
+                if let Some(stats) = &mut self.memory_stats {
+                    stats.backend = Some(backend);
+                }
+                self.reset_memory_results();
             }
             Update::MemorySwitched { backend, warning } => {
                 self.memory_switch_busy = false;
@@ -15885,14 +15968,16 @@ impl State {
                 if let Some(stats) = &mut self.memory_stats {
                     stats.backend = Some(backend);
                 }
-                self.memory_items = None;
-                self.memory_selected = None;
-                self.memory_page = 1;
-                self.memory_busy = false;
+                self.reset_memory_results();
                 self.dispatch(Action::LoadMemoryStats);
                 self.load_memory();
+                if !self.memory_busy {
+                    self.memory_switching = false;
+                    self.memory_switch_busy = false;
+                }
             }
             Update::MemorySwitchFailed(detail) => {
+                self.memory_switching = false;
                 self.memory_switch_busy = false;
                 self.memory_switch_notice = None;
                 self.memory_switch_error = Some(detail);
@@ -28475,6 +28560,7 @@ mod memory_switch_tests {
     fn a_refused_switch_says_why() {
         let (mut state, _actions) = wired();
         state.memory_switch_busy = true;
+        state.memory_switching = true;
         state.apply(
             Update::MemorySwitchFailed("unknown memory backend: 'gone'; installed: everos".into()),
             &mut Tx::default(),
@@ -28483,6 +28569,88 @@ mod memory_switch_tests {
             state.memory_switch_error.as_deref(),
             Some("unknown memory backend: 'gone'; installed: everos")
         );
+        assert!(!state.memory_switch_busy);
+        assert!(!state.memory_switching);
+    }
+
+    #[test]
+    fn starting_a_switch_clears_the_old_store_and_marks_the_new_backend() {
+        let (mut state, _actions) = wired();
+        state.memory_items = Some(Vec::new());
+        state.memory_selected = Some("one".into());
+        state.memory_query = TextEdit::new("coffee");
+        state.memory_by_session = true;
+        state.memory_page = 2;
+        state.memory_next_page = Some(3);
+        state.memory_switch_notice = Some("old notice".into());
+        state.memory_switch_error = Some("old error".into());
+        state.memory_cloud_rejected = true;
+        state.memory_cloud_editing = true;
+        state.apply(
+            Update::MemorySwitchStarted {
+                backend: "everos-cloud".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.memory_switching);
+        assert!(state.memory_switch_busy);
+        assert_eq!(
+            state
+                .memory_stats
+                .as_ref()
+                .and_then(|stats| stats.backend.as_deref()),
+            Some("everos-cloud")
+        );
+        assert!(state.memory_query.text.is_empty());
+        assert!(!state.memory_by_session);
+        assert_eq!(state.memory_page, 1);
+        assert!(state.memory_next_page.is_none());
+        assert!(state.memory_selected.is_none());
+        assert!(state.memory_items.is_none());
+        assert!(state.memory_switch_notice.is_none());
+        assert!(state.memory_switch_error.is_none());
+        assert!(!state.memory_cloud_rejected);
+        assert!(!state.memory_cloud_editing);
+    }
+
+    #[test]
+    fn the_switch_wait_lasts_until_the_new_list_answers() {
+        let (mut state, mut actions) = wired();
+        state.memory_switching = true;
+        state.memory_switch_busy = true;
+        state.apply(
+            Update::MemorySwitched {
+                backend: "everos-cloud".into(),
+                warning: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.memory_switching);
+        assert!(state.memory_busy);
+        let mut reread = Vec::new();
+        while let Ok(action) = actions.try_recv() {
+            reread.push(action);
+        }
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemoryStats))
+        );
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemory { .. }))
+        );
+        state.apply(
+            Update::MemoryList {
+                items: Vec::new(),
+                total: 0,
+                next_page: None,
+                note: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.memory_switching);
         assert!(!state.memory_switch_busy);
     }
 }
@@ -28647,6 +28815,7 @@ mod memory_local_tests {
             Update::MemoryList {
                 items: Vec::new(),
                 total: 0,
+                next_page: None,
                 note: None,
             },
             &mut Tx::default(),
@@ -28835,9 +29004,14 @@ mod memory_paging_tests {
     #[test]
     fn reading_by_session_sends_the_conversation_instead_of_a_query() {
         let (mut state, mut actions) = wired();
-        state.memory_query = TextEdit::new("conv-7");
         state.set_memory_by_session(true);
         assert!(state.memory_by_session);
+        assert!(
+            actions.try_recv().is_err(),
+            "switching the lookup clears the field without reading"
+        );
+        state.memory_query = TextEdit::new("conv-7");
+        state.search_memory();
         let action = actions.try_recv().expect("the session read is sent");
         assert!(matches!(
             action,
@@ -28850,6 +29024,9 @@ mod memory_paging_tests {
         ));
         state.memory_busy = false;
         state.set_memory_by_session(false);
+        assert!(state.memory_query.text.is_empty());
+        state.memory_query = TextEdit::new("coffee");
+        state.search_memory();
         let action = actions.try_recv().expect("the topic search is sent");
         assert!(matches!(
             action,
@@ -28857,8 +29034,214 @@ mod memory_paging_tests {
                 query,
                 conversation_id: None,
                 ..
-            } if query == "conv-7"
+            } if query == "coffee"
         ));
+    }
+
+    #[test]
+    fn switching_kind_clears_the_query_and_the_session_lookup() {
+        let (mut state, mut actions) = wired();
+        state.memory_query = TextEdit::new("coffee");
+        state.memory_by_session = true;
+        state.memory_page = 2;
+        state.memory_next_page = Some(3);
+        state.set_memory_kind("agent_case");
+        assert_eq!(state.memory_kind, "agent_case");
+        assert!(state.memory_query.text.is_empty());
+        assert!(!state.memory_by_session);
+        assert_eq!(state.memory_page, 1);
+        assert!(state.memory_next_page.is_none());
+        assert!(state.memory_selected.is_none());
+        assert!(state.memory_items.is_none());
+        let action = actions.try_recv().expect("the new kind is read");
+        assert!(matches!(
+            action,
+            Action::LoadMemory {
+                kind,
+                query,
+                conversation_id: None,
+                page: 1,
+                ..
+            } if kind == "agent_case" && query.is_empty()
+        ));
+    }
+
+    #[test]
+    fn switching_session_mode_clears_the_results_without_reading() {
+        let (mut state, mut actions) = wired();
+        state.memory_query = TextEdit::new("coffee");
+        state.memory_page = 2;
+        state.memory_next_page = Some(3);
+        state.set_memory_by_session(true);
+        assert!(state.memory_by_session);
+        assert!(state.memory_query.text.is_empty());
+        assert_eq!(state.memory_page, 1);
+        assert!(state.memory_next_page.is_none());
+        assert!(state.memory_selected.is_none());
+        assert!(
+            state
+                .memory_items
+                .as_deref()
+                .is_some_and(|items| items.is_empty())
+        );
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn session_pages_turn_by_the_next_page_the_store_offers() {
+        let (mut state, mut actions) = wired();
+        state.memory_by_session = true;
+        state.memory_total = 0;
+        state.memory_query = TextEdit::new("cli:task-A");
+        state.memory_next_page = Some(2);
+        state.memory_page_by(1);
+        assert_eq!(state.memory_page, 2);
+        let action = actions.try_recv().expect("the next session page is read");
+        assert!(matches!(
+            action,
+            Action::LoadMemory {
+                conversation_id: Some(id),
+                page: 2,
+                ..
+            } if id == "cli:task-A"
+        ));
+        state.memory_busy = false;
+        state.memory_next_page = None;
+        state.memory_page_by(1);
+        assert_eq!(state.memory_page, 2);
+        assert!(actions.try_recv().is_err());
+        state.memory_page_by(-1);
+        assert_eq!(state.memory_page, 1);
+        let action = actions
+            .try_recv()
+            .expect("the previous session page is read");
+        assert!(matches!(action, Action::LoadMemory { page: 1, .. }));
+    }
+
+    #[test]
+    fn everme_reads_wait_for_a_ready_topic_or_profile() {
+        let (mut state, mut actions) = wired();
+        state.memory_items = None;
+        state.memory_stats = Some(MemoryStats {
+            ok: false,
+            backend: Some("everme".into()),
+            episodes: 0,
+            profiles: 0,
+            agent_cases: 0,
+            agent_skills: 0,
+            note: None,
+            available_backends: vec!["everos".into(), "everme".into()],
+            local_running: true,
+            local_startable: true,
+            cloud_key_set: false,
+            everme_status: Some("ready".into()),
+        });
+        state.open_memory();
+        assert!(actions.try_recv().is_err());
+        assert!(
+            state
+                .memory_items
+                .as_deref()
+                .is_some_and(|items| items.is_empty())
+        );
+        assert!(!state.memory_busy);
+
+        state.set_memory_kind("profile");
+        let action = actions.try_recv().expect("a profile needs no query");
+        assert!(matches!(
+            action,
+            Action::LoadMemory { kind, query, .. } if kind == "profile" && query.is_empty()
+        ));
+
+        state.memory_busy = false;
+        state.set_memory_kind("episode");
+        assert!(actions.try_recv().is_err());
+        state.memory_query = TextEdit::new("coffee");
+        state.search_memory();
+        let action = actions.try_recv().expect("a topic query reads");
+        assert!(matches!(action, Action::LoadMemory { query, .. } if query == "coffee"));
+
+        let (mut state, mut actions) = wired();
+        state.memory_stats = Some(MemoryStats {
+            ok: false,
+            backend: Some("everme".into()),
+            episodes: 0,
+            profiles: 0,
+            agent_cases: 0,
+            agent_skills: 0,
+            note: None,
+            available_backends: vec!["everos".into(), "everme".into()],
+            local_running: true,
+            local_startable: true,
+            cloud_key_set: false,
+            everme_status: Some("unavailable".into()),
+        });
+        state.memory_query = TextEdit::new("coffee");
+        state.recheck_memory();
+        assert!(
+            actions
+                .try_recv()
+                .is_ok_and(|action| matches!(action, Action::LoadMemoryStats))
+        );
+        assert!(
+            actions.try_recv().is_err(),
+            "an unconnected EverMe is not read"
+        );
+    }
+
+    #[test]
+    fn a_stats_read_from_another_backend_clears_the_old_results() {
+        let (mut state, _actions) = wired();
+        let mut stats = MemoryStats {
+            ok: true,
+            backend: Some("everos".into()),
+            episodes: 1,
+            profiles: 0,
+            agent_cases: 0,
+            agent_skills: 0,
+            note: None,
+            available_backends: vec!["everos".into(), "everos-cloud".into()],
+            local_running: true,
+            local_startable: true,
+            cloud_key_set: true,
+            everme_status: None,
+        };
+        state.memory_stats = Some(stats.clone());
+        state.memory_query = TextEdit::new("coffee");
+        state.memory_by_session = true;
+        state.memory_page = 2;
+        state.memory_next_page = Some(3);
+        state.apply(Update::MemoryStats(stats.clone()), &mut Tx::default());
+        assert_eq!(state.memory_query.text, "coffee");
+        assert!(state.memory_by_session);
+        stats.backend = Some("everos-cloud".into());
+        state.apply(Update::MemoryStats(stats), &mut Tx::default());
+        assert!(state.memory_query.text.is_empty());
+        assert!(!state.memory_by_session);
+        assert_eq!(state.memory_page, 1);
+        assert!(state.memory_next_page.is_none());
+        assert!(state.memory_items.is_none());
+    }
+
+    #[test]
+    fn a_list_answer_records_the_next_page_and_ends_the_switch_wait() {
+        let mut state = State::default();
+        state.memory_switching = true;
+        state.memory_switch_busy = true;
+        state.memory_busy = true;
+        state.apply(
+            Update::MemoryList {
+                items: Vec::new(),
+                total: 0,
+                next_page: Some(4),
+                note: None,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.memory_next_page, Some(4));
+        assert!(!state.memory_switching);
+        assert!(!state.memory_switch_busy);
+        assert!(!state.memory_busy);
     }
 }
 

@@ -705,6 +705,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     /// Write the memory page's backend through settings; the page reads the
     /// store again when the update lands.
     async fn set_memory_backend(&mut self, backend: String) -> Result<()> {
+        (self.notify)(Update::MemorySwitchStarted {
+            backend: backend.clone(),
+        });
         match self
             .rpc
             .call::<SettingsSet>(
@@ -2646,6 +2649,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Ok(reply) => (self.notify)(Update::MemoryList {
                         items: reply.items,
                         total: reply.total,
+                        next_page: reply.next_page,
                         note: reply.note,
                     }),
                     Err(error @ Failure::Rejected { .. }) => {
