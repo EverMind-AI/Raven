@@ -149,6 +149,7 @@ class TestFrameLoop:
             return {}
 
         monkeypatch.setattr(OllamaModelInfo, "get_model_info", info)
+        monkeypatch.setattr(OllamaModelInfo, "look_up_model_info", info, raising=False)
 
         async def subscribe(params):
             return {"subscription_id": "sub-1"}

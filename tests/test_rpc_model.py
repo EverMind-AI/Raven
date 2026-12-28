@@ -2394,6 +2394,7 @@ async def test_options_read_cached_windows_without_asking_the_ollama_daemon(fake
         return {}
 
     monkeypatch.setattr(OllamaModelInfo, "get_model_info", info)
+    monkeypatch.setattr(OllamaModelInfo, "look_up_model_info", info, raising=False)
 
     result = await model_options({})
 

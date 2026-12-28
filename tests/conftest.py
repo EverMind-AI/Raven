@@ -1034,6 +1034,7 @@ def _no_ollama_model_info(monkeypatch):
         )
 
     monkeypatch.setattr(OllamaModelInfo, "get_model_info", unreachable)
+    monkeypatch.setattr(OllamaModelInfo, "look_up_model_info", unreachable, raising=False)
     yield
 
 
