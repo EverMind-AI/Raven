@@ -3375,7 +3375,9 @@ pub enum Action {
         vendor: String,
         key: String,
     },
-    LoadDesk,
+    LoadDesk {
+        include_completed: bool,
+    },
     LoadArtifacts {
         seed: bool,
     },
@@ -14333,7 +14335,9 @@ impl State {
         if self.desk_busy {
             return;
         }
-        self.desk_busy = self.dispatch(Action::LoadDesk);
+        self.desk_busy = self.dispatch(Action::LoadDesk {
+            include_completed: self.tasks_show_completed,
+        });
     }
 
     fn desk_push(&mut self, mut pane: DeskPane) -> u64 {
@@ -27708,6 +27712,15 @@ mod task_board_tests {
         reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
         assert_eq!(reopened.task_board_view, TaskBoardView::List);
         assert!(reopened.tasks_show_completed);
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        reopened.commands = Some(sender);
+        reopened.refresh_desk();
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadDesk {
+                include_completed: true
+            })
+        ));
         std::fs::remove_dir_all(&dir).ok();
     }
 

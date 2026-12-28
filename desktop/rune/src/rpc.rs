@@ -1872,7 +1872,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     emit: !seed,
                 });
             }
-            Action::LoadDesk => {
+            Action::LoadDesk { include_completed } => {
                 let session = self
                     .current
                     .as_ref()
@@ -1883,6 +1883,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("deliverables.list", json!({"session_key": session}))
                     .await?;
                 (self.notify)(Update::DeskDeliverables(reply.files));
+                self.include_completed = include_completed;
                 self.load_boards().await?;
             }
             Action::LoadDeskFile { pane_id, path } => {
