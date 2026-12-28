@@ -107,13 +107,12 @@ class AzureOpenAIProvider(LLMProvider):
 
         Any name containing ``gpt-5`` keeps the legacy substring protection from
         main, including glued names such as ``mygpt-5`` or ``mygpt-50``. Every
-        standalone ``gpt-<number>`` token is also parsed for its generation.
+        ``gpt-<number>`` token not preceded by a letter or digit is also parsed
+        for its generation, even with a trailing suffix such as ``gpt-6x``.
         Legacy ``gpt-35*`` names are GPT-3.5, and two-digit 40-49 names such as
         ``gpt-40`` or ``gpt-41`` are GPT-4.x shorthands; those tokens are skipped
-        individually so a later newer-generation token still matches. The token
-        must start at a word boundary (not preceded by a letter or digit), and the
-        hyphen is required: ``notgpt-6`` and ``gpt6`` are not recognized as
-        generations.
+        individually so a later newer-generation token still matches. The hyphen
+        is required: ``notgpt-6`` and ``gpt6`` are not recognized as generations.
         """
         name = deployment_name.lower()
         if "gpt-5" in name:

@@ -578,6 +578,9 @@ All notable changes to Raven are documented here.
   `o1`/`o3`/`o4` now match only when not preceded by a letter or digit, so custom
   names such as `demo1` and glued o-series names such as `myo1` now keep
   `temperature`; previously any name containing `o1`, `o3` or `o4` omitted it.
+  This boundary narrowing is an accepted tradeoff to avoid misclassifying names
+  such as `demo1` as o-series; a follow-up should consider a clearer
+  model-family check instead of boundary matching.
 
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
