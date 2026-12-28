@@ -188,6 +188,25 @@ fn memory_everme_ready_scene(state: &mut State) {
     state.memory_total = 1;
 }
 
+/// The preview scene whose task board spans two conversations, so the
+/// board's session filter has something to narrow.
+fn tasks_sessions_scene(state: &mut State) {
+    state.demo();
+    if let Some(boards) = state.boards.as_mut() {
+        boards.cards.push(crate::protocol::TaskBoardCard {
+            session_key: "demo:notes".into(),
+            session_title: "Sort the project notes".into(),
+            group_id: "g1".into(),
+            title: "Sort the notes".into(),
+            summary: "Group the project notes by topic.".into(),
+            status: "idle".into(),
+            category: "idle".into(),
+            events: 1,
+            sub_agents: 0,
+        });
+    }
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -199,6 +218,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("memory-error", memory_error_scene),
             ("memory-store", memory_store_scene),
             ("memory-everme-ready", memory_everme_ready_scene),
+            ("tasks-sessions", tasks_sessions_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),

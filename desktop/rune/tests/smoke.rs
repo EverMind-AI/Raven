@@ -2167,6 +2167,82 @@ fn the_task_board_counts_its_cards_and_folds_completed() {
 }
 
 #[test]
+fn the_task_board_narrows_to_one_conversation() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-board-sessions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the board sessions directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("board-sessions.json");
+    std::fs::write(
+        &script,
+        concat!(
+            r#"{"events": ["#,
+            r#"{"t": 0.30, "type": "tap", "key": "tasks"},"#,
+            r#"{"t": 0.80, "type": "tap", "key": "task-session-demo:notes"},"#,
+            r#"{"t": 1.30, "type": "tap", "key": "task-session-all"}"#,
+            r#"]}"#,
+        ),
+    )
+    .expect("write the board sessions script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "tasks-sessions".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.20,1.70".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted board sessions run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let all = read(0);
+    let keys = tree_keys(&all);
+    for key in [
+        "task-sessions",
+        "task-session-all",
+        "task-session-demo:checks",
+        "task-session-demo:notes",
+        "task-open-demo:checks-g1",
+        "task-open-demo:notes-g1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the board has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&all, "task-session-all").as_deref(),
+        Some("All sessions")
+    );
+    assert_eq!(
+        tree_name(&all, "task-session-demo:notes").as_deref(),
+        Some("Sort the project notes")
+    );
+    let narrowed = read(1);
+    let keys = tree_keys(&narrowed);
+    assert!(
+        keys.iter().any(|found| found == "task-open-demo:notes-g1")
+            && !keys.iter().any(|found| found == "task-open-demo:checks-g1"),
+        "one conversation shows only its own cards: {keys:?}"
+    );
+    let back = read(2);
+    let keys = tree_keys(&back);
+    assert!(
+        keys.iter().any(|found| found == "task-open-demo:notes-g1")
+            && keys.iter().any(|found| found == "task-open-demo:checks-g1"),
+        "all sessions brings every conversation back: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_task_group_names_the_message_that_moves_it_on() {
     let dir = std::env::temp_dir().join(format!("raven-rune-move-on-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the move-on directory");

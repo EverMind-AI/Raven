@@ -5796,6 +5796,8 @@ pub struct State {
     pub board_cards_open: BTreeSet<String>,
     pub task_board_busy: bool,
     pub tasks_filter: String,
+    /// The conversation whose cards the board shows, or all of them.
+    pub tasks_session_filter: Option<String>,
     /// Whether the completed cards are unfolded under the board's All view.
     pub tasks_completed_open: bool,
     pub dag_open: bool,
@@ -6435,6 +6437,7 @@ impl Default for State {
             board_cards_open: BTreeSet::new(),
             task_board_busy: false,
             tasks_filter: "all".into(),
+            tasks_session_filter: None,
             tasks_completed_open: false,
             dag_open: false,
             dag_runs: None,
@@ -10268,6 +10271,11 @@ impl State {
 
     pub fn set_tasks_filter(&mut self, filter: &str) {
         self.tasks_filter = filter.to_owned();
+    }
+
+    /// Narrow the board to one conversation's cards, or back to all of them.
+    pub fn set_tasks_session_filter(&mut self, session: Option<String>) {
+        self.tasks_session_filter = session;
     }
 
     /// Fold or unfold the completed cards under the board's All view.
@@ -15773,6 +15781,11 @@ impl State {
                 self.workspace_busy = false;
             }
             Update::Boards(boards) => {
+                if let Some(session) = &self.tasks_session_filter
+                    && !boards.cards.iter().any(|card| card.session_key == *session)
+                {
+                    self.tasks_session_filter = None;
+                }
                 self.boards = Some(boards);
                 self.boards_busy = false;
             }
@@ -26579,6 +26592,31 @@ mod task_board_tests {
         assert!(state.tasks_completed_open);
         state.toggle_tasks_completed();
         assert!(!state.tasks_completed_open);
+    }
+
+    #[test]
+    fn a_session_filter_is_dropped_when_its_conversation_leaves_the_board() {
+        let mut state = State::default();
+        state.set_tasks_session_filter(Some("demo:notes".into()));
+        let board = |session: &str| TaskBoards {
+            cards: vec![TaskBoardCard {
+                session_key: session.into(),
+                session_title: session.into(),
+                group_id: "g1".into(),
+                title: String::new(),
+                summary: String::new(),
+                status: String::new(),
+                category: String::new(),
+                events: 0,
+                sub_agents: 0,
+            }],
+            completed_count: 0,
+            needs_you_count: 0,
+        };
+        state.apply(Update::Boards(board("demo:notes")), &mut Tx::default());
+        assert_eq!(state.tasks_session_filter.as_deref(), Some("demo:notes"));
+        state.apply(Update::Boards(board("demo:checks")), &mut Tx::default());
+        assert!(state.tasks_session_filter.is_none());
     }
 }
 

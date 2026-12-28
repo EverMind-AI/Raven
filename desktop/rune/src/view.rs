@@ -19339,11 +19339,47 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         500.0,
         MUTED,
     ));
+    let mut sessions: Vec<(&str, &str)> = Vec::new();
+    for card in &boards.cards {
+        if !sessions
+            .iter()
+            .any(|(key, _)| *key == card.session_key.as_str())
+        {
+            sessions.push((card.session_key.as_str(), card.session_title.as_str()));
+        }
+    }
+    let mut session_row = row()
+        .key("task-sessions")
+        .role("group")
+        .label(crate::i18n::localize("Session".into()))
+        .gap(6.0)
+        .child(button(
+            "task-session-all",
+            "All sessions",
+            state.tasks_session_filter.is_none(),
+            true,
+            |s| s.set_tasks_session_filter(None),
+        ));
+    for (key, title) in &sessions {
+        let key_owned = (*key).to_owned();
+        session_row = session_row.child(button(
+            &format!("task-session-{key}"),
+            title,
+            state.tasks_session_filter.as_deref() == Some(*key),
+            true,
+            move |s: &mut State| s.set_tasks_session_filter(Some(key_owned.clone())),
+        ));
+    }
+    panel = panel.child(session_row);
     let completed_count = count_of("completed");
     let completed_fold = state.tasks_filter == "all" && completed_count > 0;
     let cards: Vec<&TaskBoardCard> = boards
         .cards
         .iter()
+        .filter(|card| match &state.tasks_session_filter {
+            Some(session) => card.session_key == *session,
+            None => true,
+        })
         .filter(|card| {
             if state.tasks_filter == "all" {
                 card.category != "completed"

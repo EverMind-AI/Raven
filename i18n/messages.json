@@ -16325,6 +16325,7 @@
     "Not recorded": "未记录",
     "Over the read limit; only part is shown": "超过读取上限，仅展示部分",
     "The recorded file could not be read": "记录文件无法读取",
-    "Not supported for this entry": "此条目不支持"
+    "Not supported for this entry": "此条目不支持",
+    "All sessions": "全部会话"
   }
 }
