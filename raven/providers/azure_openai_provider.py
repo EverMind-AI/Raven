@@ -102,6 +102,11 @@ class AzureOpenAIProvider(LLMProvider):
         }
 
     @staticmethod
+    def _is_gpt5_or_later(deployment_name: str) -> bool:
+        """Return True for GPT-5 and newer generations, excluding legacy gpt-35 (GPT-3.5)."""
+        return bool(re.search(r"gpt-(?!35(?:[.-]|$))(?:[5-9]|\d{2,})", deployment_name.lower()))
+
+    @staticmethod
     def _supports_temperature(
         deployment_name: str,
         reasoning_effort: str | None = None,
@@ -110,7 +115,7 @@ class AzureOpenAIProvider(LLMProvider):
         if reasoning_effort:
             return False
         name = deployment_name.lower()
-        if re.search(r"gpt-(?:[5-9]|\d{2,})", name):
+        if AzureOpenAIProvider._is_gpt5_or_later(name):
             return False
         return not any(token in name for token in ("o1", "o3", "o4"))
 
@@ -125,6 +130,9 @@ class AzureOpenAIProvider(LLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Prepare the request payload with Azure OpenAI 2024-10-21 compliance."""
+        # The configured deployment can carry the real model family while the
+        # model id is a generic alias, so check both names.
+        names = (deployment_name, self.wire_model_id(deployment_name))
         payload: dict[str, Any] = {
             "messages": self._sanitize_request_messages(
                 self._sanitize_empty_content(convert_context_for_model(messages)),
@@ -137,7 +145,7 @@ class AzureOpenAIProvider(LLMProvider):
         if max_tokens is not None:
             payload["max_completion_tokens"] = max(1, max_tokens)
 
-        if self._supports_temperature(deployment_name, reasoning_effort):
+        if all(self._supports_temperature(name, reasoning_effort) for name in names):
             payload["temperature"] = temperature
 
         if reasoning_effort:
@@ -146,8 +154,8 @@ class AzureOpenAIProvider(LLMProvider):
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice or "auto"
-            if "gpt-5" in deployment_name.lower():
-                # GPT-5.x Chat Completions reject tools under any reasoning effort but "none".
+            if any(self._is_gpt5_or_later(name) for name in names):
+                # GPT-5 and later Chat Completions reject tools under any reasoning effort but "none".
                 payload["reasoning_effort"] = "none"
 
         return payload

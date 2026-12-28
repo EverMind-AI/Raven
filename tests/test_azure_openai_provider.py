@@ -296,8 +296,13 @@ def _gpt_payload(
     *,
     tools: bool,
     reasoning_effort: str | None = None,
+    configured_deployment: str = "",
 ) -> dict[str, Any]:
-    provider = AzureOpenAIProvider(api_key="k", api_base="https://x.openai.azure.com")
+    provider = AzureOpenAIProvider(
+        api_key="k",
+        api_base="https://x.openai.azure.com",
+        deployment=configured_deployment,
+    )
     tool_list = [{"type": "function", "function": {"name": "f", "parameters": {}}}] if tools else None
     return provider._prepare_request_payload(
         deployment,
@@ -317,6 +322,20 @@ def test_gpt5_with_tools_defaults_to_no_reasoning() -> None:
 def test_gpt5_tools_force_none_over_configured_effort() -> None:
     payload = _gpt_payload("gpt-5.6-sol", tools=True, reasoning_effort="medium")
     assert payload["reasoning_effort"] == "none"
+
+
+@pytest.mark.parametrize("deployment", ["gpt-6", "gpt-6.1-sol", "gpt-10"])
+def test_gpt6_and_later_with_tools_default_to_no_reasoning(deployment: str) -> None:
+    """GPT-5.x chat completions 400 on tools without reasoning_effort=none; newer generations follow it."""
+    payload = _gpt_payload(deployment, tools=True)
+    assert payload["reasoning_effort"] == "none"
+    assert "temperature" not in payload
+
+
+def test_gpt6_tools_force_none_over_configured_effort() -> None:
+    payload = _gpt_payload("gpt-6.1-sol", tools=True, reasoning_effort="medium")
+    assert payload["reasoning_effort"] == "none"
+    assert "temperature" not in payload
 
 
 def test_gpt5_without_tools_keeps_configured_effort() -> None:
@@ -390,3 +409,90 @@ def test_later_gpt_generations_get_no_temperature(deployment: str) -> None:
 def test_gpt4_family_keeps_temperature(deployment: str) -> None:
     payload = _gpt_payload(deployment, tools=False)
     assert payload["temperature"] == 0.7
+
+
+@pytest.mark.parametrize("deployment", ["gpt-35-turbo", "gpt-35-turbo-16k"])
+def test_legacy_gpt35_family_keeps_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
+
+
+def test_legacy_gpt35_with_tools_stays_untouched() -> None:
+    payload = _gpt_payload("gpt-35-turbo", tools=True)
+    assert payload["temperature"] == 0.7
+    assert "reasoning_effort" not in payload
+
+
+@pytest.mark.parametrize(
+    ("configured_deployment", "model_id", "keeps_temperature"),
+    [
+        ("gpt-6-eu", "azure_openai/gpt-4o", False),
+        ("my-prod-deployment", "azure_openai/gpt-6.1-sol", False),
+        ("gpt-4-eu", "azure_openai/gpt-4o", True),
+        ("gpt-35-turbo", "azure_openai/gpt-35-turbo", True),
+    ],
+)
+def test_the_effective_deployment_decides_temperature(
+    configured_deployment: str,
+    model_id: str,
+    keeps_temperature: bool,
+) -> None:
+    payload = _gpt_payload(model_id, tools=False, configured_deployment=configured_deployment)
+    if keeps_temperature:
+        assert payload["temperature"] == 0.7
+    else:
+        assert "temperature" not in payload
+
+
+def test_a_configured_gpt6_deployment_with_tools_forces_no_reasoning() -> None:
+    payload = _gpt_payload("azure_openai/gpt-4o", tools=True, configured_deployment="gpt-6-eu")
+    assert payload["reasoning_effort"] == "none"
+    assert "temperature" not in payload
+
+
+class _OkJsonResponse:
+    """httpx.Response stand-in carrying just what the success branch reads."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.status_code = 200
+        self._body = body
+
+    def json(self) -> dict[str, Any]:
+        return self._body
+
+
+@pytest.mark.asyncio
+async def test_chat_gates_temperature_on_the_configured_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    class _Client:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *args: Any) -> bool:
+            return False
+
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, Any]) -> _OkJsonResponse:
+            seen["url"] = url
+            seen["body"] = json
+            return _OkJsonResponse({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    monkeypatch.setattr("raven.providers.azure_openai_provider.httpx.AsyncClient", _Client)
+    provider = AzureOpenAIProvider(
+        api_key="k",
+        api_base="https://x.openai.azure.com",
+        default_model="azure_openai/gpt-4o",
+        deployment="gpt-6-eu",
+    )
+
+    response = await provider.chat(
+        messages=[{"role": "user", "content": "hi"}],
+        model="azure_openai/gpt-4o",
+    )
+
+    assert response.finish_reason == "stop"
+    assert "/deployments/gpt-6-eu/chat/completions" in seen["url"]
+    assert "temperature" not in seen["body"]
