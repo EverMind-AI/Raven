@@ -3,6 +3,8 @@
 Set RAVEN_MODEL_REUSE_BINARIES to a JSON file mapping each preset to its
 ``command`` argv and optional ``path`` entries. No packages are installed and
 only synthetic credentials and loopback model endpoints are used.
+The Windows native-install case downloads the pinned executable only when
+RAVEN_VERIFY_MANAGED_ANTIGRAVITY=1 is explicitly set.
 """
 
 from __future__ import annotations
@@ -517,6 +519,17 @@ async def _assert_provider_default_restored(preset, supports_effort, backend, re
     ), primary
 
 
+def _windows_environment(home: Path) -> dict[str, str]:
+    if sys.platform != "win32":
+        return {}
+    return {
+        **{name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT") if name in os.environ},
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData/Roaming"),
+        "LOCALAPPDATA": str(home / "AppData/Local"),
+    }
+
+
 @pytest.mark.parametrize(("preset", "protocol"), _CASES)
 @pytest.mark.parametrize("reasoning", [False, True])
 async def test_vendor_routes_tools_auxiliary_calls_resume_and_key_rotation(
@@ -697,6 +710,7 @@ async def test_vendor_routes_tools_auxiliary_calls_resume_and_key_rotation(
         project_config.write_text('{"model":"user-owned/project-model"}')
         originals[project_config] = project_config.read_bytes()
     environment = {
+        **_windows_environment(home),
         "HOME": str(home),
         "USER": "local-test",
         "LOGNAME": "local-test",
