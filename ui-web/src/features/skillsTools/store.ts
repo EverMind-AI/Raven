@@ -98,6 +98,7 @@ export interface SkillsToolsState {
   hubDetailId: string
   hubDetail: HubDetail | null
   hubInstallId: string
+  hubInstallErr: string
   hubScope: HubScope
   hubOverwrite: boolean
   hubEnable: boolean
@@ -164,6 +165,7 @@ const initial = (): SkillsToolsState => ({
   hubDetailId: '',
   hubDetail: null,
   hubInstallId: '',
+  hubInstallErr: '',
   hubScope: 'global',
   hubOverwrite: false,
   hubEnable: true,
@@ -609,6 +611,7 @@ export const HUB_PAGE = 8
 export const HUB_QUERY_DELAY_MS = 280
 
 let hubEpoch = 0
+let hubStatsEpoch = 0
 let hubTimer: ReturnType<typeof setTimeout> | null = null
 let hubDetailEpoch = 0
 
@@ -620,10 +623,18 @@ const errorText = (e: unknown): string =>
 export function setView(view: SkillsView): void {
   if (get().view === view) return
   closePicker()
-  set({ view, hubDetailId: '', hubDetail: null, hubInstallId: '', hubOverwrite: false, hubEnable: true })
+  set({
+    view,
+    hubDetailId: '',
+    hubDetail: null,
+    hubInstallId: '',
+    hubInstallErr: '',
+    hubOverwrite: false,
+    hubEnable: true,
+  })
   if (view !== 'hub') return
-  void hubStatsLoad()
   if (!get().hubLoaded) void hubLoad()
+  else void hubStatsLoad()
 }
 
 export async function hubLoad(more = false): Promise<void> {
@@ -664,6 +675,7 @@ export async function hubLoad(more = false): Promise<void> {
     if (epoch !== hubEpoch) return
     set({ hubLoading: false, hubLoaded: true, hubErr: errorText(e) })
   }
+  await hubStatsLoad()
 }
 
 export function hubQuery(q: string): void {
@@ -692,8 +704,10 @@ export function hubReset(): void {
 }
 
 export async function hubStatsLoad(): Promise<void> {
+  const epoch = ++hubStatsEpoch
   try {
-    set({ hubStats: await source().hubStats() })
+    const stats = await source().hubStats()
+    if (epoch === hubStatsEpoch) set({ hubStats: stats })
   } catch {
     /* The counts decorate the routing box; a gateway that cannot answer them
        leaves the box without numbers rather than failing the shelf. */
@@ -730,6 +744,7 @@ export function openHubInstall(id: string, scope?: HubScope): void {
     hubDetailId: '',
     hubOverwrite: false,
     hubEnable: true,
+    hubInstallErr: '',
     /* Project stays the remembered choice only while a directory is chosen:
        without one the control is disabled, so a remembered Project would open
        a dialog whose own button cannot be pressed. */
@@ -739,7 +754,7 @@ export function openHubInstall(id: string, scope?: HubScope): void {
 
 export function closeHubInstall(): void {
   closePicker()
-  set({ hubInstallId: '', hubOverwrite: false, hubEnable: true })
+  set({ hubInstallId: '', hubInstallErr: '', hubOverwrite: false, hubEnable: true })
 }
 
 export function chooseHubScope(scope: HubScope): void {
@@ -810,7 +825,7 @@ export async function installHubSkill(enable = true): Promise<boolean> {
   if (!item) return false
   if (cur.hubScope === 'project' && !cur.projectDir) return false
   const key = `hub:install:${item.id}`
-  set({ busy: [...get().busy, key], err: '' })
+  set({ busy: [...get().busy, key], err: '', hubInstallErr: '' })
   try {
     const out = await source().hubInstall({
       id: item.id,
@@ -818,7 +833,7 @@ export async function installHubSkill(enable = true): Promise<boolean> {
       ...(cur.hubScope === 'project' && cur.projectDir ? { projectDir: cur.projectDir } : {}),
       ...(cur.hubOverwrite ? { overwrite: true } : {}),
     })
-    set({ hubInstallId: '', hubOverwrite: false, hubEnable: true })
+    set({ hubInstallId: '', hubInstallErr: '', hubOverwrite: false, hubEnable: true })
     if (cur.hubScope === 'global') {
       clearHubInstalled(out.name, item.id)
       patchHubItem(item.id, { installed: true, installed_name: out.name })
@@ -833,7 +848,9 @@ export async function installHubSkill(enable = true): Promise<boolean> {
     return true
   } catch (e) {
     if (!(e as { handled?: boolean }).handled) {
-      toast(t('gui.plug.op_failed', { err: errorText(e) }))
+      const msg = t('gui.plug.op_failed', { err: errorText(e) })
+      if (get().hubInstallId) set({ hubInstallErr: msg })
+      else toast(msg)
     }
     return false
   } finally {
@@ -881,6 +898,7 @@ export function _resetForTests(): void {
   if (hubTimer) clearTimeout(hubTimer)
   hubTimer = null
   hubEpoch += 1
+  hubStatsEpoch += 1
   hubDetailEpoch += 1
   loading = null
   pkgsLoading = null

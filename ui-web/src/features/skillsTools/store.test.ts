@@ -379,6 +379,58 @@ describe('the Skillhub shelf', () => {
     expect(hubSearch).toHaveBeenCalledWith({ query: 'review', category: '', page: 1, limit: store.HUB_PAGE })
   })
 
+  it('does not read the searched count before the first shelf search lands', async () => {
+    let searched = 0
+    let release!: (answer: HubSearch) => void
+    const hubSearch = vi.fn(() => new Promise<HubSearch>((resolve) => { release = resolve }))
+    const hubStats = vi.fn(async () => ({ searched, used: 0 }))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubStats }) })
+
+    store.setView('hub')
+    expect(hubSearch).toHaveBeenCalledTimes(1)
+    expect(hubStats).not.toHaveBeenCalled()
+
+    searched = 2
+    release(hubAnswer([hubRow('a'), hubRow('b')]))
+    await vi.waitFor(() => expect(store.get().hubStats).toEqual({ searched: 2, used: 0 }))
+    expect(hubStats).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes the searched count after search, category, refresh, and pagination', async () => {
+    const searched = new Set<string>()
+    const batches = [
+      [hubRow('a'), hubRow('b')],
+      [hubRow('c')],
+      [hubRow('d')],
+      [hubRow('e')],
+      [hubRow('f')],
+    ]
+    let request = 0
+    const hubSearch = vi.fn(async () => {
+      const rows = batches[request] ?? []
+      request += 1
+      for (const row of rows) searched.add(row.id)
+      return hubAnswer(rows, { total: 99 })
+    })
+    const hubStats = vi.fn(async () => ({ searched: searched.size, used: 0 }))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubStats }) })
+
+    await store.hubLoad()
+    expect(store.get().hubStats).toEqual({ searched: 2, used: 0 })
+
+    store.hubCategory('SECURITY')
+    await vi.waitFor(() => expect(store.get().hubStats).toEqual({ searched: 3, used: 0 }))
+
+    store.hubReset()
+    await vi.waitFor(() => expect(store.get().hubStats).toEqual({ searched: 4, used: 0 }))
+
+    await store.hubLoad()
+    expect(store.get().hubStats).toEqual({ searched: 5, used: 0 })
+
+    await store.hubLoad(true)
+    expect(store.get().hubStats).toEqual({ searched: 6, used: 0 })
+  })
+
   it('appends the next page to the rows the first one answered', async () => {
     const hubSearch = vi.fn(async (query: HubQuery) => hubAnswer(
       query.page === 1 ? [hubRow('a')] : [hubRow('b')],
@@ -434,6 +486,22 @@ describe('the Skillhub shelf', () => {
     expect(store.get().hubItems[0]).toMatchObject({ installed: true, installed_name: 'code-review' })
     expect(hubSearch).toHaveBeenCalledTimes(1)
     expect(store.get().hubInstallId).toBe('')
+  })
+
+  it('keeps a failed install error on the dialog and clears it when closed', async () => {
+    const hubInstall = vi.fn(async () => { throw new Error('disk full') })
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('sh-code-review', { name: 'code-review' })]))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubInstall }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-code-review')
+    expect(await store.installHubSkill(true)).toBe(false)
+
+    expect(store.get().hubInstallId).toBe('sh-code-review')
+    expect(store.get().hubInstallErr).toContain('disk full')
+
+    store.closeHubInstall()
+    expect(store.get().hubInstallErr).toBe('')
   })
 
   /* `project_list` names a skill's SKILL.md, so the directory a removal has to

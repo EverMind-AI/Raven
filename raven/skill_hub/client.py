@@ -18,6 +18,7 @@ Design split (see docs/skill-hub-integration-design.md):
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import logging
@@ -33,6 +34,7 @@ from urllib.parse import quote, quote_plus, urlencode
 
 import httpx
 
+from raven.skill_hub import usage
 from raven.skill_hub.locking import InstallLockError, install_lock
 from raven.skill_hub.staging import (
     is_owned_staging_tree,
@@ -178,12 +180,14 @@ class SkillHubClient:
         timeout_s: float = _DEFAULT_TIMEOUT_S,
         source: str = "raven",
         cache_dir: Path | None = None,
+        usage_root: Path | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._base = endpoint.rstrip("/")
         self._api_key = api_key
         self._source = source
         self._cache_dir = cache_dir or (Path.home() / ".raven" / "skills" / "hub")
+        self._usage_root = usage_root
         self._owns_client = client is None
         self._timeout = httpx.Timeout(timeout_s)
         self._client = client or httpx.AsyncClient(timeout=self._timeout)
@@ -260,7 +264,11 @@ class SkillHubClient:
         )
         r.raise_for_status()
         result = self._result(r.json() or {})
-        return list(result.get("items", []))
+        items = list(result.get("items", []))
+        if self._usage_root is not None:
+            ids = [str(item.get("id") or item.get("skill_id") or "") for item in items if isinstance(item, dict)]
+            await asyncio.to_thread(usage.record_searched, ids, root=self._usage_root)
+        return items
 
     @staticmethod
     def _id_segment(skill_id: str) -> str:

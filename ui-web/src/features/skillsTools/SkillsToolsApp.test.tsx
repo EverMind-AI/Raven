@@ -455,6 +455,30 @@ describe('SkillsToolsApp', () => {
     expect(document.querySelector('.skillsTools-hub-card')!.getAttribute('data-installed')).toBe('false')
   })
 
+  it('puts the searched count the first search recorded on the routing box', async () => {
+    const order: string[] = []
+    let searched = 0
+    setup(snap(), {
+      hubSearch: async () => {
+        order.push('search')
+        searched = HUB_ROWS.length
+        return hubPage(HUB_ROWS)
+      },
+      hubStats: async () => {
+        order.push('stats')
+        return { searched, used: 3 }
+      },
+    })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    await waitFor(() => {
+      expect([...document.querySelectorAll('.skillsTools-hub-stat-n')].map((el) => el.textContent))
+        .toEqual([String(HUB_ROWS.length), '3'])
+    })
+    expect(order[0]).toBe('search')
+  })
+
   it('offers every category before the first page contains it', async () => {
     const categories = [
       'AI-ML',
@@ -535,6 +559,34 @@ describe('SkillsToolsApp', () => {
     /* The row is patched to what the write said, so the card reads as installed
        without the shelf being refetched. */
     expect(store.get().hubItems[0]!.installed).toBe(true)
+  })
+
+  it('shows a failed install inline inside the open dialog and clears it when reopened', async () => {
+    setup(snap(), {
+      hubInstall: async () => { throw new Error('disk full') },
+    })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const dialog = openDialog()
+    await act(async () => {
+      fireEvent.click(dialog.querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn-primary')!)
+    })
+
+    await waitFor(() => {
+      expect(dialog.querySelector<HTMLElement>('.skillsTools-err[role="alert"]')?.textContent)
+        .toContain('disk full')
+    })
+    expect(store.get().hubInstallId).toBe('sh-code-review')
+    expect(toastCalls.some((msg) => msg.includes('disk full'))).toBe(false)
+
+    await act(async () => {
+      fireEvent.click(dialog.querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn')!)
+    })
+    expect(store.get().hubInstallId).toBe('')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+    expect(openDialog().querySelector('.skillsTools-err')).toBeNull()
   })
 
   it('refuses a name clash until overwrite is asked for', async () => {

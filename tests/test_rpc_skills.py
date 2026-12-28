@@ -378,6 +378,33 @@ async def test_search_adds_hub_hits_that_are_not_installed() -> None:
     assert "canary" in names
 
 
+async def test_skills_search_and_browse_record_searched_usage(tmp_path: Path) -> None:
+    import httpx
+
+    from raven.skill_hub import usage
+    from raven.skill_hub.client import SkillHubClient
+
+    items = [
+        {"id": "uuid-1", "skill_id": "acme/deploy", "slug": "deploy", "name": "deploy", "description": "ship"},
+        {"id": "uuid-2", "skill_id": "acme/canary", "slug": "canary", "name": "canary", "description": "rollout"},
+    ]
+    client = SkillHubClient(
+        "https://hub.test",
+        usage_root=tmp_path,
+        client=httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"error": "ok", "status": 0, "result": {"items": items}})
+            )
+        ),
+    )
+    factory = _factory(_Registry(_METAS), client)
+
+    await skills_manage({"action": "search", "query": "deploy"}, agent_loop_factory=factory)
+    await skills_manage({"action": "browse", "page": 1}, agent_loop_factory=factory)
+
+    assert usage.counts(root=tmp_path) == {"searched": 2, "used": 0}
+
+
 async def test_a_dead_hub_does_not_take_the_local_results_with_it() -> None:
     hub = _Hub(raises=RuntimeError("connection refused"))
     result = await skills_manage(

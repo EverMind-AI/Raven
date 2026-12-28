@@ -24,7 +24,7 @@ import { t } from '../../i18n/t'
 import * as confirm from '../../state/confirm'
 import { stripFrontmatter } from './helpers'
 import { fmtCount, globalSkillNames, hubConflict, hubCopies, hubSorted, HUB_CATEGORIES, HUB_SORTS } from './hub'
-import { IconTile, Pill, SearchBox, Switch } from './Parts'
+import { IconTile, InlineErr, Pill, SearchBox, Switch } from './Parts'
 import { PickerPopover } from './ProjectSection'
 import * as store from './store'
 
@@ -564,6 +564,7 @@ function InstallDialog(): JSX.Element {
           </div>
           <Switch on={s.hubEnable} label={t('gui.skillsTools.hub.enable_label')} onChange={store.setHubEnable} />
         </div>
+        <InlineErr text={s.hubInstallErr} />
       </div>
 
       <footer className="skillsTools-dlg-foot">

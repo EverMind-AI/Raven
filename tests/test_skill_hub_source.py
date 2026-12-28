@@ -8,6 +8,7 @@ RouterHits; a body is fetched when the model reads the skill.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -45,11 +46,12 @@ def _item(id_: str, name: str, *, score=0.9, safety=None) -> dict:
     return it
 
 
-def _client(handler) -> SkillHubClient:
+def _client(handler, *, usage_root: Path | None = None) -> SkillHubClient:
     transport = httpx.MockTransport(handler)
     return SkillHubClient(
         "https://hub.test",
         api_key="k",
+        usage_root=usage_root,
         client=httpx.AsyncClient(transport=transport),
     )
 
@@ -147,6 +149,22 @@ class TestClientSearch:
             await c.search("q")
         await c.aclose()
 
+    async def test_search_records_each_returned_skill_once_for_usage(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        def handler(req):
+            return httpx.Response(
+                200,
+                json=_envelope({"items": [_item("id1", "Alpha"), {"skill_id": "acme/legacy"}]}),
+            )
+
+        c = _client(handler, usage_root=tmp_path)
+        await c.search("calendar")
+        await c.search("calendar")
+        await c.aclose()
+
+        assert usage.counts(root=tmp_path) == {"searched": 2, "used": 0}
+
 
 # ---------------------------------------------------------------------------
 # HubSkillSource.search → RouterHit
@@ -182,6 +200,21 @@ class TestHubSource:
         assert h.meta["skill_id"] == "acme/calendar-scheduling"
         assert h.meta["tags"] == ["x"]
         assert src.weight == 0.85
+
+    async def test_search_records_the_items_it_returns_for_usage(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        def handler(req):
+            return httpx.Response(
+                200,
+                json=_envelope({"items": [_item("id1", "Alpha"), _item("id2", "Beta")]}),
+            )
+
+        src = HubSkillSource(_client(handler, usage_root=tmp_path))
+        hits = await src.search("schedule", [], k=10)
+
+        assert len(hits) == 2
+        assert usage.counts(root=tmp_path) == {"searched": 2, "used": 0}
 
     async def test_filters_below_min_safety(self) -> None:
         def handler(req):

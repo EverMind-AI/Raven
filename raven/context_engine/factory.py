@@ -279,6 +279,7 @@ def _build_router(
                 api_key=hub_api_key(hub_cfg),
                 timeout_s=hub_cfg.timeout_s,
                 source=hub_cfg.source,
+                usage_root=builder.workspace,
             )
     if client is not None:
         sources.append(

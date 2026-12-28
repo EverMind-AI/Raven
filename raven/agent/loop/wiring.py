@@ -2595,6 +2595,7 @@ class WiringMixin:
             timeout_s=float(getattr(hub_cfg, "timeout_s", 2.0)),
             source=str(getattr(hub_cfg, "source", "raven")),
             cache_dir=workspace / "skills" / "hub",
+            usage_root=workspace,
         )
 
     def session_workdir(self, session_key: str) -> Path:
