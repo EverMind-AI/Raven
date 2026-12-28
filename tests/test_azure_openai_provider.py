@@ -408,7 +408,24 @@ def test_later_gpt_generations_get_no_temperature(deployment: str) -> None:
     assert "temperature" not in payload
 
 
-@pytest.mark.parametrize("deployment", ["gpt6", "notgpt-6", "agpt-10", "mygpt-50"])
+@pytest.mark.parametrize("deployment", ["mygpt-5", "prodgpt-5", "notgpt-5", "agpt-5.6-sol", "mygpt-50"])
+def test_gpt5_glued_substring_names_get_no_temperature(deployment: str) -> None:
+    """The main substring protection for names containing gpt-5 is preserved."""
+    payload = _gpt_payload(deployment, tools=False)
+    assert "temperature" not in payload
+
+
+@pytest.mark.parametrize(
+    "deployment",
+    ["gpt-4o-gpt-6", "gpt-35-turbo-gpt-6", "gpt-40-gpt-6", "gpt-4o-gpt-10", "gpt-49-gpt-20"],
+)
+def test_any_gpt5_or_later_token_gets_no_temperature(deployment: str) -> None:
+    """Every standalone gpt-<number> token is inspected, past legacy tokens."""
+    payload = _gpt_payload(deployment, tools=False)
+    assert "temperature" not in payload
+
+
+@pytest.mark.parametrize("deployment", ["gpt6", "notgpt-6", "agpt-10"])
 def test_gpt_names_without_a_token_boundary_or_hyphen_keep_temperature(deployment: str) -> None:
     """Only a standalone ``gpt-<number>`` token is recognized as a generation."""
     payload = _gpt_payload(deployment, tools=False)
@@ -465,6 +482,12 @@ def test_legacy_gpt35_with_tools_stays_untouched(deployment: str) -> None:
     payload = _gpt_payload(deployment, tools=True)
     assert payload["temperature"] == 0.7
     assert "reasoning_effort" not in payload
+
+
+@pytest.mark.parametrize("deployment", ["gpt-4o-gpt-35-turbo", "gpt-35-turbo-gpt-4o", "gpt-40-gpt-49"])
+def test_names_with_only_gpt4_or_gpt35_tokens_keep_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
 
 
 @pytest.mark.parametrize(

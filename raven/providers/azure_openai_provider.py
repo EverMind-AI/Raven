@@ -105,19 +105,26 @@ class AzureOpenAIProvider(LLMProvider):
     def _is_gpt5_or_later(deployment_name: str) -> bool:
         """Return True for GPT-5 and newer generations.
 
-        The leading number after ``gpt-`` is the generation. Legacy ``gpt-35*``
-        names are GPT-3.5, and two-digit 40-49 names such as ``gpt-40`` or
-        ``gpt-41`` are GPT-4.x shorthands; both keep temperature. The token must
-        start at a word boundary (not preceded by a letter or digit), and the
-        hyphen is required: ``notgpt-6`` and ``gpt6`` are not recognized.
+        Any name containing ``gpt-5`` keeps the legacy substring protection from
+        main, including glued names such as ``mygpt-5`` or ``mygpt-50``. Every
+        standalone ``gpt-<number>`` token is also parsed for its generation.
+        Legacy ``gpt-35*`` names are GPT-3.5, and two-digit 40-49 names such as
+        ``gpt-40`` or ``gpt-41`` are GPT-4.x shorthands; those tokens are skipped
+        individually so a later newer-generation token still matches. The token
+        must start at a word boundary (not preceded by a letter or digit), and the
+        hyphen is required: ``notgpt-6`` and ``gpt6`` are not recognized as
+        generations.
         """
-        match = re.search(r"(?<![a-z0-9])gpt-(\d+)", deployment_name.lower())
-        if match is None:
-            return False
-        generation = int(match.group(1))
-        if generation == 35 or 40 <= generation <= 49:
-            return False
-        return generation >= 5
+        name = deployment_name.lower()
+        if "gpt-5" in name:
+            return True
+        for match in re.finditer(r"(?<![a-z0-9])gpt-(\d+)", name):
+            generation = int(match.group(1))
+            if generation == 35 or 40 <= generation <= 49:
+                continue
+            if generation >= 5:
+                return True
+        return False
 
     @staticmethod
     def _supports_temperature(

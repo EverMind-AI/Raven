@@ -561,19 +561,23 @@ All notable changes to Raven are documented here.
 
 - An Azure OpenAI deployment for `gpt-6` or a newer generation (such as `gpt-6.x`,
   `gpt-10` or `gpt-20`) no longer gets a `temperature` in its chat request, which
-  those models reject with a 400. The leading number after a standalone `gpt-`
-  token is the generation: legacy `gpt-35*` deployments (GPT-3.5) and two-digit
-  `40`-`49` names such as `gpt-41` (GPT-4.x) still keep `temperature`, while
-  names without the standalone `gpt-` prefix such as `notgpt-6` or `gpt6` are
-  not recognized. The check covers both the model id and the effective
-  deployment, while the existing tools rule that forces `reasoning_effort` to
-  `none` is unchanged: it still applies only when the passed model id contains
-  `gpt-5` (so `gpt-50` also matches, and a separately configured `deployment`
-  is not consulted). `o1`/`o3`/`o4` are now recognized only when not preceded by
-  a letter or digit, so custom names such as `demo1` keep `temperature` while
-  glued o-series names such as `myo1` are no longer treated as o-series;
-  previously any name containing `gpt-5`, `o1`, `o3` or `o4` omitted
-  `temperature`.
+  those models reject with a 400. The existing protection for any name containing
+  `gpt-5` is preserved, so custom names with it glued to letters or digits (such
+  as `mygpt-5`, `notgpt-5` or `mygpt-50`) still omit `temperature`. For other
+  names, every standalone `gpt-<number>` token is checked and the generation is
+  its trailing number: legacy `gpt-35*` deployments (GPT-3.5) and two-digit
+  `40`-`49` names such as `gpt-41` (GPT-4.x) are skipped token by token, so
+  `gpt-4o-gpt-6` and `gpt-35-turbo-gpt-6` omit `temperature` while names with
+  only legacy or GPT-4 tokens keep it. Generation tokens require a hyphen and a
+  boundary before `gpt-`, so `notgpt-6`, `agpt-10` and `gpt6` are not recognized
+  (while `notgpt-5` still matches through the preserved `gpt-5` substring check).
+  The check covers both the model id and the effective deployment, while the
+  existing tools rule that forces `reasoning_effort` to `none` is unchanged: it
+  still applies only when the passed model id contains `gpt-5` (so `gpt-50` also
+  matches, and a separately configured `deployment` is not consulted).
+  `o1`/`o3`/`o4` now match only when not preceded by a letter or digit, so custom
+  names such as `demo1` and glued o-series names such as `myo1` now keep
+  `temperature`; previously any name containing `o1`, `o3` or `o4` omitted it.
 
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
