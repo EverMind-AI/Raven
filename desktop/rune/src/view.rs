@@ -18016,49 +18016,6 @@ fn json_node_el(state: &State, path: &str, node_path: &str, depth: usize, node: 
     }
 }
 
-/// The lines of a JSON value, one for each key and each value, each with the
-/// depth it sits at: what a trajectory block reads its data as.
-fn json_collect(
-    value: &serde_json::Value,
-    depth: usize,
-    lines: &mut Vec<(usize, String)>,
-    nodes: &mut usize,
-) {
-    *nodes += 1;
-    if *nodes > 2000 {
-        return;
-    }
-    match value {
-        serde_json::Value::Object(map) => {
-            for (key, child) in map {
-                json_entry(key.clone(), child, depth, lines, nodes);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                json_entry(format!("[{index}]"), item, depth, lines, nodes);
-            }
-        }
-        other => lines.push((depth, json_value(other))),
-    }
-}
-
-fn json_entry(
-    name: String,
-    child: &serde_json::Value,
-    depth: usize,
-    lines: &mut Vec<(usize, String)>,
-    nodes: &mut usize,
-) {
-    match child {
-        serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
-            lines.push((depth, format!("{name}:")));
-            json_collect(child, depth + 1, lines, nodes);
-        }
-        other => lines.push((depth, format!("{name}: {}", json_value(other)))),
-    }
-}
-
 fn json_value(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(text) => format!("\"{text}\""),
