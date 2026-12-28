@@ -968,7 +968,11 @@ async def test_antigravity_native_model_registrations(model, tmp_path, monkeypat
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires the native Windows Antigravity executable")
-async def test_managed_windows_antigravity_model_binding(tmp_path, monkeypatch, record_property):
+@pytest.mark.parametrize(
+    ("model", "reasoning"),
+    [("gemini-3.1-flash-lite", False), ("gemini-3.1-pro-preview", True), ("gemini-3.8-flash", False)],
+)
+async def test_managed_windows_antigravity_model_binding(model, reasoning, tmp_path, monkeypatch, record_property):
     import asyncio
     from dataclasses import asdict
 
@@ -998,8 +1002,9 @@ async def test_managed_windows_antigravity_model_binding(tmp_path, monkeypatch, 
         )
     )
     monkeypatch.setenv("RAVEN_MODEL_REUSE_BINARIES", str(manifest))
+    monkeypatch.setitem(_TEST_MODELS, "gemini", model)
     await test_vendor_routes_tools_auxiliary_calls_resume_and_key_rotation(
-        "antigravity", "gemini", True, tmp_path, monkeypatch, record_property
+        "antigravity", "gemini", reasoning, tmp_path, monkeypatch, record_property
     )
 
 

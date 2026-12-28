@@ -48,13 +48,15 @@ The first supported builds are:
 | CodeBuddy | 2.191.3 | Chat Completions, Responses |
 | MiniMax Code | 0.8.8 | Chat Completions, Responses, Anthropic Messages |
 | OpenClaw | 2026.12.13 | Chat Completions, Responses, Anthropic Messages; isolated Gateway on Linux/macOS |
-| Antigravity | 1.5.32 | Partial: native Gemini API; verified 3.1 Flash-Lite, 3.1 Pro Preview and 3.8 Flash |
+| Antigravity | 1.5.32 on Linux/macOS; 1.6.1 on Windows | Partial: native Gemini API; verified 3.1 Flash-Lite, 3.1 Pro Preview and 3.8 Flash |
 
 Installed package metadata or an unchanged executable's recorded ACP handshake
 identifies a native build without a model prompt or native login. Windows npm
 launchers are matched to their declared package entry and checked with the same
 package-integrity reader used by installation; an unrelated launcher is refused. Pi also needs
 its installed CLI package version because its ACP handshake identifies the shim.
+Windows Antigravity aliases are copies, so their build is read through the
+installer's verified receipt rather than inferred from the alias's parent directories.
 Pinned Claude/Codex commands identify their adapters. DSH additionally needs its
 installed CLI package, since its ACP build field is fixed. Hermes must match both
 the bundle manifest commit and install stamp. Grok reports its runtime build in
@@ -143,7 +145,8 @@ and uses offline BYOK mode, so its GitHub sign-in and hosted features are not
 inherited by this profile. The native source retains the Agent's own setup.
 
 Explicit Agent environment settings that conflict with the selected connection
-are refused. Shared connection-pool configuration stays separate from private
+are refused, including names differing only in case on Windows. Child environment
+merges follow the same platform-specific name rules. Shared connection-pool configuration stays separate from private
 spawn overlays. Public session identities contain an opaque connection identity,
 never the credential. New model connections, credential rotation and header or
 capacity changes cannot rewrite a sibling connection's private profile.
@@ -237,11 +240,17 @@ picker, draft selection and installation state.
 
 `tests/integration/test_agent_model_reuse_real_process.py` accepts
 `RAVEN_MODEL_REUSE_BINARIES`, a JSON map of existing executable argv and PATH
-entries. It never installs an Agent. Real vendor processes call synthetic
+entries. These matrix cases never install an Agent. Real vendor processes call synthetic
 loopback APIs; assertions cover a file tool result, native title traffic,
 new/load or resume, key rotation, live sibling connections and unchanged user
 configuration. Cloud availability, model quality, additional versions and
 cross-platform execution require separate acceptance.
+
+The Windows CI native-install case explicitly sets `RAVEN_VERIFY_MANAGED_ANTIGRAVITY=1`
+to download and verify the installer's pinned 1.6.1 executable in a sandbox. It
+checks the same request, tool, session and credential assertions for all three
+supported Gemini registrations. Only required Windows system environment variables
+are retained; user profile and application-data paths remain isolated.
 
 ## Agents retaining native model management
 
