@@ -51,6 +51,7 @@ _REAL_FETCH = rates._fetch_openrouter_models
 # guard replaces it with an offline stub, and ``litellm.utils`` reads the class
 # at call time, so a test that wants the request path has to put it back.
 _REAL_OLLAMA_INFO = _OllamaModelInfo.get_model_info
+_REAL_OLLAMA_LOOKUP_INFO = getattr(_OllamaModelInfo, "look_up_model_info", None)
 
 
 def _hide_litellm_entry(monkeypatch, *models: str) -> None:
@@ -1653,6 +1654,8 @@ def _serve_ollama_window(monkeypatch, window: "int | dict[str, int]") -> list[st
     litellm.get_model_info.cache_clear()
     rates.reset_openrouter_cache()
     monkeypatch.setattr(_OllamaModelInfo, "get_model_info", _REAL_OLLAMA_INFO)
+    if _REAL_OLLAMA_LOOKUP_INFO is not None:
+        monkeypatch.setattr(_OllamaModelInfo, "look_up_model_info", _REAL_OLLAMA_LOOKUP_INFO)
     return hits
 
 

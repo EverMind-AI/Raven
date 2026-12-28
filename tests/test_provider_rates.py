@@ -42,6 +42,7 @@ _REAL_FETCH = rates._fetch_openrouter_models
 from litellm.llms.ollama.common_utils import OllamaModelInfo as _OllamaModelInfo
 
 _REAL_OLLAMA_INFO = _OllamaModelInfo.get_model_info
+_REAL_OLLAMA_LOOKUP_INFO = getattr(_OllamaModelInfo, "look_up_model_info", None)
 
 
 @pytest.fixture(autouse=True)
@@ -1108,7 +1109,7 @@ def test_no_fetch_metadata_reads_an_ollama_model_litellm_answers_from_its_table(
     litellm = import_litellm()
     row = {"max_input_tokens": 16384, "max_output_tokens": 4096, "litellm_provider": "ollama"}
     _patch_table(monkeypatch, {"ollama/raven-cached-model": row}, info=litellm.get_model_info)
-    daemon = OllamaModelInfo.get_model_info
+    daemon = _REAL_OLLAMA_INFO
     asked = []
 
     def ask(self, model, api_base=None, api_key=None):
@@ -1116,6 +1117,7 @@ def test_no_fetch_metadata_reads_an_ollama_model_litellm_answers_from_its_table(
         return daemon(self, model, api_base, api_key)
 
     monkeypatch.setattr(OllamaModelInfo, "get_model_info", ask)
+    monkeypatch.setattr(OllamaModelInfo, "look_up_model_info", ask, raising=False)
 
     assert lookup(model, allow_fetch=False) == expected
     assert asked == []
@@ -1126,7 +1128,7 @@ def test_no_fetch_metadata_falls_back_to_the_ollama_segment_without_litellms_own
     id with an Ollama segment -- and for no other id."""
     from litellm import utils as litellm_utils
 
-    monkeypatch.delattr(litellm_utils, "_is_potential_model_name_in_model_cost")
+    monkeypatch.delattr(litellm_utils, "_get_potential_model_names")
 
     assert rates._may_query_endpoint("litellm_proxy/ollama-chat/llama3")
     assert rates._try_litellm_context_window("litellm_proxy/ollama/llama3", allow_fetch=False) is None
@@ -1167,6 +1169,7 @@ def test_no_fetch_metadata_does_not_reach_the_ollama_daemon(monkeypatch, model):
         return {"max_input_tokens": 16384, "max_output_tokens": 4096}
 
     monkeypatch.setattr(OllamaModelInfo, "get_model_info", info)
+    monkeypatch.setattr(OllamaModelInfo, "look_up_model_info", info, raising=False)
 
     assert rates.resolve_context_window(model, allow_fetch=False) is None
     assert rates.declared_max_output_tokens(model, allow_fetch=False) is None
@@ -1688,6 +1691,8 @@ def _serve_ollama(monkeypatch, window: int | None = None, *, payload: dict | Non
     from litellm.llms.ollama.common_utils import OllamaModelInfo
 
     monkeypatch.setattr(OllamaModelInfo, "get_model_info", _REAL_OLLAMA_INFO)
+    if _REAL_OLLAMA_LOOKUP_INFO is not None:
+        monkeypatch.setattr(OllamaModelInfo, "look_up_model_info", _REAL_OLLAMA_LOOKUP_INFO)
     return hits
 
 

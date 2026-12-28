@@ -120,11 +120,13 @@ def test_a_route_that_declares_no_reasoning_has_no_levels(table):
 
 
 def test_the_pinned_table_declares_the_models_the_spec_names():
-    """The real 1.108.0 table, not a fixture: these are the values the design
+    """The real 1.115.1 table, not a fixture: these are the values the design
     measured. A LiteLLM upgrade that moves them must fail here and be re-read.
 
     1.108 added ``zai/glm-5.3-flash`` with ``supports_reasoning: True`` (it had
-    no row before), so the ``zhipu/`` route now derives effort levels.
+    no row before), so the ``zhipu/`` route now derives effort levels. 1.115
+    adds an explicit ``reasoning_effort_levels`` list to that row, so the route
+    now takes the declared ladder rather than the derived default.
     """
     effort_levels.reset()
     assert effort_levels.levels_for("openai/gpt-5") == ("minimal", "low", "medium", "high")
@@ -139,7 +141,7 @@ def test_the_pinned_table_declares_the_models_the_spec_names():
         "max",
     )
     assert effort_levels.levels_for("zai/glm-5") == ("minimal", "low", "medium", "high")
-    assert effort_levels.levels_for("zhipu/glm-5.3-flash") == ("minimal", "low", "medium", "high")
+    assert effort_levels.levels_for("zhipu/glm-5.3-flash") == ("low", "high", "max")
     assert effort_levels.levels_for("deepseek/deepseek-flash") == ("low", "high", "max")
     assert effort_levels.levels_for("deepseek/deepseek-reasoner") == ("low", "high", "max")
     assert effort_levels.levels_for("deepseek/deepseek-chat") == ()

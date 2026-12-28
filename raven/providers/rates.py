@@ -355,15 +355,14 @@ def _may_query_endpoint(model: str) -> bool:
     what a cache-only lookup still needs.
 
     Ollama's driver is asked only when the id routes to Ollama and no name
-    LiteLLM derives from it is in the table, compared without case (LiteLLM's
-    own potential-names check). So ``ollama/Llama3``
-    reads the ``ollama/llama3`` row, and ``litellm_proxy/ollama/llama3`` never
-    reaches the driver at all. The check is LiteLLM's own, put to it rather
-    than copied. A release that does not ship it gets the cautious answer for
-    an id with an Ollama segment, and only for one: LiteLLM reads Ollama off
-    the first segment, or off an ``api_base`` this module never passes, so an
-    id without one is answered here without the check -- which also spares it
-    a provider parse.
+    LiteLLM derives from it is in the table, compared without case. So
+    ``ollama/Llama3`` reads the ``ollama/llama3`` row, and
+    ``litellm_proxy/ollama/llama3`` never reaches the driver at all. The name
+    resolution and the case-insensitive key lookup are LiteLLM's own. A release
+    that does not ship them gets the cautious answer for an id with an Ollama
+    segment, and only for one: LiteLLM reads Ollama off the first segment, or
+    off an ``api_base`` this module never passes, so an id without one is
+    answered here without the check -- which also spares it a provider parse.
 
     Asked of the id the caller passed, so the ``openrouter/`` alias of a model
     the daemon would be asked about is skipped too: its row, if the table has
@@ -372,11 +371,14 @@ def _may_query_endpoint(model: str) -> bool:
     if not _names_endpoint_vendor(model):
         return False
     try:
-        from litellm.utils import _get_potential_model_names, _is_potential_model_name_in_model_cost
+        from litellm.utils import _get_potential_model_names, get_model_cost_key
 
         names = _get_potential_model_names(model=model, custom_llm_provider=None)
         routed_to_ollama = names["custom_llm_provider"] in _ENDPOINT_METADATA_VENDORS
-        return routed_to_ollama and not _is_potential_model_name_in_model_cost(names)
+        # LiteLLM 1.115 dropped _is_potential_model_name_in_model_cost, the
+        # wrapper around this lookup; its key resolver is still shipped.
+        in_table = any(get_model_cost_key(str(name)) is not None for name in names.values())
+        return routed_to_ollama and not in_table
     except Exception:
         return True
 

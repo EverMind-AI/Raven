@@ -7,7 +7,7 @@ This snapshot lets the read-only paths answer "does LiteLLM route to this name?"
 for free; a name absent from it still falls through to LiteLLM itself wherever
 the answer has to be authoritative.
 
-Generated from litellm 1.112.1. A guard test compares it against the installed
+Generated from litellm 1.115.1. A guard test compares it against the installed
 LiteLLM, so a version bump that adds or drops a provider fails there rather than
 silently hiding a vendor from `provider list`. Regenerate with:
 
@@ -97,6 +97,7 @@ LITELLM_PROVIDER_NAMES: frozenset[str] = frozenset(
         "heroku",
         "hosted_vllm",
         "hostinger_router",
+        "huawei_maas",
         "huggingface",
         "humanloop",
         "hyperbolic",
@@ -116,6 +117,7 @@ LITELLM_PROVIDER_NAMES: frozenset[str] = frozenset(
         "litellm_proxy",
         "llamafile",
         "lm_studio",
+        "lyceum",
         "manus",
         "maritalk",
         "meta",
@@ -215,5 +217,6 @@ LITELLM_PROVIDER_NAMES: frozenset[str] = frozenset(
         "xinference",
         "zai",
         "zerogpu",
+        "zoom_ai",
     )
 )
