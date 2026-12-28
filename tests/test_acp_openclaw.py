@@ -1,11 +1,16 @@
-"""Private OpenClaw control checks validate the resolved route and own only their processes."""
+"""Private OpenClaw startup and control checks own their processes and validate the resolved route."""
 
 from __future__ import annotations
 
+import asyncio
+import itertools
 import json
+import signal
 import subprocess
+from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
+from urllib.error import URLError
 
 import pytest
 
@@ -83,3 +88,131 @@ def test_gateway_cleanup_reaps_only_the_owned_process():
     process.terminate.assert_called_once_with()
     process.kill.assert_called_once_with()
     assert process.wait.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "outcome", ["healthy", "gateway_exit", "not_ready", "client_error", "interrupted", "gateway_dies"]
+)
+def test_gateway_startup_and_shutdown_keep_authentication_and_process_ownership(outcome, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCLAW_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(gateway.secrets, "token_urlsafe", lambda size: "synthetic-owned-token")
+    lock = Mock(return_value=nullcontext())
+    monkeypatch.setattr(gateway.portalocker, "Lock", lock)
+    reservation = MagicMock()
+    reservation.__enter__.return_value = reservation
+    reservation.getsockname.return_value = ("127.0.0.1", 32123)
+    monkeypatch.setattr(gateway, "socket", SimpleNamespace(socket=lambda: reservation))
+    handlers = {}
+    monkeypatch.setattr(
+        gateway,
+        "signal",
+        SimpleNamespace(SIGTERM=signal.SIGTERM, SIGINT=signal.SIGINT, signal=handlers.__setitem__),
+    )
+
+    def process(pid):
+        owned = Mock(pid=pid, returncode=None)
+        owned.poll.side_effect = lambda: owned.returncode
+        owned.terminate.side_effect = lambda: setattr(owned, "returncode", -15)
+        return owned
+
+    server, client = process(123), process(456)
+    if outcome == "gateway_exit":
+        server.returncode = 1
+    calls = []
+
+    def spawn(argv, **kwargs):
+        calls.append(argv)
+        assert kwargs["env"]["OPENCLAW_GATEWAY_TOKEN"] == "synthetic-owned-token"
+        assert "synthetic-owned-token" not in repr(argv)
+        if len(calls) == 1:
+            return server
+        assert json.loads((tmp_path / "connector-gateway.json").read_text()) == {"port": 32123, "pid": 123}
+        assert (tmp_path / "connector-gateway.token").read_text() == "synthetic-owned-token"
+        if outcome == "client_error":
+            raise OSError("Synthetic client refusal")
+        return client
+
+    monkeypatch.setattr(
+        gateway,
+        "subprocess",
+        SimpleNamespace(Popen=spawn, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired),
+    )
+    monkeypatch.setattr(gateway, "resolve_program", lambda argv, env, **kwargs: argv)
+    attempts = 0
+
+    def health(url, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        assert url == "http://127.0.0.1:32123/health"
+        if attempts == 1 and outcome == "healthy":
+            raise URLError("Synthetic startup delay")
+        return nullcontext(SimpleNamespace(status=503 if outcome == "not_ready" else 200))
+
+    monkeypatch.setattr(gateway.urllib.request, "urlopen", health)
+
+    def advance(_delay):
+        if len(calls) == 2:
+            if outcome == "interrupted":
+                handlers[signal.SIGTERM](signal.SIGTERM, None)
+            elif outcome == "gateway_dies":
+                server.returncode = 1
+            else:
+                client.returncode = 0
+
+    clock = iter([0, 0, 61]) if outcome == "not_ready" else itertools.repeat(0)
+    monkeypatch.setattr(gateway, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=advance))
+    if outcome in {"gateway_exit", "not_ready", "client_error"}:
+        with pytest.raises(
+            (RuntimeError, OSError), match="failed to start|did not become ready|Synthetic client refusal"
+        ):
+            gateway.main()
+    else:
+        assert gateway.main() == (0 if outcome == "healthy" else 1)
+    lock.assert_called_once_with(tmp_path / "connector-gateway.lock", timeout=0)
+    reservation.bind.assert_called_once_with(("127.0.0.1", 0))
+    assert not (tmp_path / "connector-gateway.token").exists()
+    assert not (tmp_path / "connector-gateway.json").exists()
+    server.wait.assert_called_once_with(timeout=5)
+    if outcome in {"healthy", "interrupted", "gateway_dies"}:
+        client.wait.assert_called_once_with(timeout=5)
+    else:
+        client.wait.assert_not_called()
+    if outcome in {"interrupted", "gateway_dies"}:
+        client.terminate.assert_called_once_with()
+
+
+@pytest.mark.parametrize("filename", ["connector-gateway.lock", "connector-gateway.token"])
+def test_gateway_refuses_private_state_links_before_starting_a_process(filename, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv("OPENCLAW_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path.name == filename)
+    monkeypatch.setattr(gateway.portalocker, "Lock", lambda *args, **kwargs: nullcontext())
+    spawning = Mock(side_effect=AssertionError("Untrusted state must not start a process"))
+    monkeypatch.setattr(gateway.subprocess, "Popen", spawning)
+    with pytest.raises(ValueError, match="symbolic link"):
+        gateway.main()
+    spawning.assert_not_called()
+
+
+def test_gateway_cleanup_reaps_a_child_that_exited_during_termination():
+    process = Mock()
+    process.poll.return_value = None
+    process.terminate.side_effect = ProcessLookupError
+    gateway._finish(process)
+    process.wait.assert_called_once_with(timeout=5)
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, asyncio.CancelledError])
+async def test_model_control_cancellation_reaps_its_own_client(failure, tmp_path, monkeypatch):
+    (tmp_path / "connector-gateway.json").write_text(json.dumps({"port": 12345}))
+    (tmp_path / "connector-gateway.token").write_text("synthetic-private-control-token")
+    process = SimpleNamespace(
+        returncode=None, communicate=AsyncMock(side_effect=failure), kill=Mock(), wait=AsyncMock()
+    )
+    monkeypatch.setattr("asyncio.create_subprocess_exec", AsyncMock(return_value=process))
+    monkeypatch.setattr("raven.agent.subagent.backends.env.login_shell_env", lambda: {"PATH": "/unused"})
+    with pytest.raises(failure):
+        await gateway.confirm_model("session", {"OPENCLAW_STATE_DIR": str(tmp_path)}, "raven-test/gpt-4.1", 1)
+    process.kill.assert_called_once_with()
+    process.wait.assert_awaited_once_with()
