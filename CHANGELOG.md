@@ -559,12 +559,17 @@ All notable changes to Raven are documented here.
   split on those characters, so the event holding the reply did not parse, and a
   Claude run that reported an error with exit code 0 was taken as a success.
 
-- An Azure OpenAI deployment for `gpt-6` or a newer generation (such as `gpt-6.x`
-  or `gpt-10`) no longer gets a `temperature` in its chat request, which those
-  models reject with a 400, and with tools it forces `reasoning_effort` to `none`
-  like GPT-5; legacy `gpt-35*` deployments still keep `temperature`. The check
-  covers both the model id and the effective deployment; it used to cover only
-  `gpt-5`, `o1`, `o3` and `o4`.
+- An Azure OpenAI deployment for `gpt-6` or a newer generation (such as `gpt-6.x`,
+  `gpt-10` or `gpt-20`) no longer gets a `temperature` in its chat request, which
+  those models reject with a 400. The leading number after `gpt-` is the
+  generation: legacy `gpt-35*` deployments (GPT-3.5) and two-digit `40`-`49`
+  names such as `gpt-41` (GPT-4.x) still keep `temperature`. The check covers both
+  the model id and the effective deployment, while the existing tools rule that
+  forces `reasoning_effort` to `none` still applies only to `gpt-5` deployment
+  names. `o1`/`o3`/`o4` are now recognized only when not preceded by a letter or
+  digit, so custom names such as `demo1` keep `temperature` while glued o-series
+  names such as `myo1` are no longer treated as o-series; previously any name
+  containing `gpt-5`, `o1`, `o3` or `o4` omitted `temperature`.
 
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read

@@ -325,16 +325,16 @@ def test_gpt5_tools_force_none_over_configured_effort() -> None:
 
 
 @pytest.mark.parametrize("deployment", ["gpt-6", "gpt-6.1-sol", "gpt-10"])
-def test_gpt6_and_later_with_tools_default_to_no_reasoning(deployment: str) -> None:
-    """GPT-5.x chat completions 400 on tools without reasoning_effort=none; newer generations follow it."""
+def test_gpt6_and_later_with_tools_keep_reasoning_setting(deployment: str) -> None:
+    """The gpt-5 tools rule does not extend to newer generations."""
     payload = _gpt_payload(deployment, tools=True)
-    assert payload["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in payload
     assert "temperature" not in payload
 
 
-def test_gpt6_tools_force_none_over_configured_effort() -> None:
+def test_gpt6_tools_keep_configured_effort() -> None:
     payload = _gpt_payload("gpt-6.1-sol", tools=True, reasoning_effort="medium")
-    assert payload["reasoning_effort"] == "none"
+    assert payload["reasoning_effort"] == "medium"
     assert "temperature" not in payload
 
 
@@ -399,26 +399,30 @@ def test_cached_write_tokens_are_kept() -> None:
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={"cache_write_tokens": "100"})
 
 
-@pytest.mark.parametrize("deployment", ["gpt-6", "gpt-6.1-sol", "GPT-6.x", "gpt-10"])
+@pytest.mark.parametrize(
+    "deployment",
+    ["gpt-5", "gpt-5.6-sol", "gpt-6", "gpt-6.1-sol", "GPT-6.x", "gpt-10", "gpt-20", "gpt-36", "gpt-50"],
+)
 def test_later_gpt_generations_get_no_temperature(deployment: str) -> None:
     payload = _gpt_payload(deployment, tools=False)
     assert "temperature" not in payload
 
 
-@pytest.mark.parametrize("deployment", ["gpt-4o", "gpt-4.1", "my-gpt-4-deployment"])
+@pytest.mark.parametrize("deployment", ["gpt-4", "gpt-4o", "gpt-4.1", "gpt-4.5", "my-gpt-4-deployment"])
 def test_gpt4_family_keeps_temperature(deployment: str) -> None:
     payload = _gpt_payload(deployment, tools=False)
     assert payload["temperature"] == 0.7
 
 
-@pytest.mark.parametrize("deployment", ["gpt-40", "gpt-41"])
+@pytest.mark.parametrize("deployment", ["gpt-40", "gpt-41", "gpt-49"])
 def test_gpt4_generation_numbers_keep_temperature_without_reasoning_effort(deployment: str) -> None:
+    """Two-digit 40-49 names are GPT-4.x shorthands, so they keep temperature."""
     payload = _gpt_payload(deployment, tools=False)
     assert payload["temperature"] == 0.7
     assert "reasoning_effort" not in payload
 
 
-@pytest.mark.parametrize("deployment", ["gpt-40", "gpt-41"])
+@pytest.mark.parametrize("deployment", ["gpt-40", "gpt-41", "gpt-49"])
 def test_gpt4_generation_numbers_with_tools_stay_untouched(deployment: str) -> None:
     payload = _gpt_payload(deployment, tools=True)
     assert payload["temperature"] == 0.7
@@ -460,6 +464,7 @@ def test_legacy_gpt35_with_tools_stays_untouched(deployment: str) -> None:
     ("configured_deployment", "model_id", "keeps_temperature"),
     [
         ("gpt-6-eu", "azure_openai/gpt-4o", False),
+        ("gpt-20-eu", "azure_openai/gpt-4o", False),
         ("my-prod-deployment", "azure_openai/gpt-6.1-sol", False),
         ("gpt-4-eu", "azure_openai/gpt-4o", True),
         ("gpt-35-turbo", "azure_openai/gpt-35-turbo", True),
@@ -477,9 +482,9 @@ def test_the_effective_deployment_decides_temperature(
         assert "temperature" not in payload
 
 
-def test_a_configured_gpt6_deployment_with_tools_forces_no_reasoning() -> None:
+def test_a_configured_gpt6_deployment_with_tools_stays_untouched_by_gpt5_rule() -> None:
     payload = _gpt_payload("azure_openai/gpt-4o", tools=True, configured_deployment="gpt-6-eu")
-    assert payload["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in payload
     assert "temperature" not in payload
 
 

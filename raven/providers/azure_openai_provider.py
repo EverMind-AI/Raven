@@ -103,8 +103,19 @@ class AzureOpenAIProvider(LLMProvider):
 
     @staticmethod
     def _is_gpt5_or_later(deployment_name: str) -> bool:
-        """Return True for GPT-5 and newer generations, excluding legacy gpt-35 (GPT-3.5)."""
-        return bool(re.search(r"gpt-(?!35(?!\d))(?:[5-9]\d*|1\d+)", deployment_name.lower()))
+        """Return True for GPT-5 and newer generations.
+
+        The leading number after ``gpt-`` is the generation. Legacy ``gpt-35*``
+        names are GPT-3.5, and two-digit 40-49 names such as ``gpt-40`` or
+        ``gpt-41`` are GPT-4.x shorthands; both keep temperature.
+        """
+        match = re.search(r"gpt-(\d+)", deployment_name.lower())
+        if match is None:
+            return False
+        generation = int(match.group(1))
+        if generation == 35 or 40 <= generation <= 49:
+            return False
+        return generation >= 5
 
     @staticmethod
     def _supports_temperature(
@@ -158,8 +169,8 @@ class AzureOpenAIProvider(LLMProvider):
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice or "auto"
-            if any(self._is_gpt5_or_later(name) for name in names):
-                # GPT-5 and later Chat Completions reject tools under any reasoning effort but "none".
+            if "gpt-5" in deployment_name.lower():
+                # GPT-5.x Chat Completions reject tools under any reasoning effort but "none".
                 payload["reasoning_effort"] = "none"
 
         return payload
