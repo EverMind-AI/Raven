@@ -62,6 +62,9 @@ def _denied_traversal_root(base: Path) -> bool:
 # grep
 # ---------------------------------------------------------------------------
 
+# How rg reports one path it could not read; a bad pattern or glob has no OS error.
+_RG_PATH_ERROR = re.compile(r"^rg: (.+): .+ \(os error \d+\)$", re.MULTILINE)
+
 
 class GrepTool(_FsTool):
     """Search file contents by regex, ripgrep-backed with a pure-Python fallback."""
@@ -69,6 +72,7 @@ class GrepTool(_FsTool):
     _MAX_CHARS = 30_000
     _DEFAULT_LIMIT = 100
     _RG_TIMEOUT = 30
+    _MAX_SKIPPED = 5
 
     @property
     def name(self) -> str:
@@ -221,8 +225,14 @@ class GrepTool(_FsTool):
             return f"Error: grep timed out after {self._RG_TIMEOUT}s"
 
         # rg exits 1 when there are no matches — that is a normal empty result.
+        # It exits 2 on any error, including one unreadable path in a tree it
+        # otherwise searched in full.
+        skipped: list[str] = []
         if proc.returncode not in (0, 1):
-            return f"Error running rg: {err.decode('utf-8', 'replace').strip()}"
+            message = err.decode("utf-8", "replace").strip()
+            skipped = _RG_PATH_ERROR.findall(message)
+            if proc.returncode != 2 or not skipped or base in map(Path, skipped):
+                return f"Error running rg: {message}"
 
         text = out.decode("utf-8", "replace")
         # Make paths relative to the search root for compact, readable output.
@@ -231,11 +241,17 @@ class GrepTool(_FsTool):
         base_str = str(base).replace(os.sep, "/")
         text = text.replace(base_str + "/", "").replace(base_str, base.name or ".")
         lines = [ln for ln in text.splitlines() if ln]
-        if not lines:
-            return "No matches found."
-
         unit = "matching lines" if output_mode == "content" else "files"
-        return self._format_lines(lines, cap, unit)
+        result = self._format_lines(lines, cap, unit) if lines else "No matches found."
+        if skipped:
+            return f"{self._skipped_warning(skipped, base)}\n\n{result}"
+        return result
+
+    def _skipped_warning(self, skipped: list[str], base: Path) -> str:
+        names = ", ".join(self._relpath(Path(p), base) for p in skipped[: self._MAX_SKIPPED])
+        if len(skipped) > self._MAX_SKIPPED:
+            names += f" and {len(skipped) - self._MAX_SKIPPED} more"
+        return f"Warning: search incomplete; these paths could not be read and were skipped: {names}"
 
     # ── pure-Python fallback ────────────────────────────────────────────
 
