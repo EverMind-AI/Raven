@@ -14945,30 +14945,46 @@ impl State {
         };
         match chord {
             'k' | 'f' => {
-                self.show_conversation();
-                self.rail_open = true;
-                tx.focus("session-search", true);
+                self.menu_search(tx);
                 true
             }
             '\\' => {
-                self.rail_open = !self.rail_open;
+                self.menu_toggle_rail(tx);
                 true
             }
             'n' if !tx.text_focused() => {
-                if self.can_open() {
-                    self.toggle_new_session_menu();
-                }
+                self.menu_new_conversation(tx);
                 true
             }
             ',' => {
-                if self.settings_open {
-                    self.close_settings();
-                } else {
-                    self.open_settings();
-                }
+                self.menu_toggle_settings(tx);
                 true
             }
             _ => false,
+        }
+    }
+
+    pub fn menu_new_conversation(&mut self, tx: &mut Tx) {
+        if !tx.text_focused() && self.can_open() {
+            self.toggle_new_session_menu();
+        }
+    }
+
+    pub fn menu_search(&mut self, tx: &mut Tx) {
+        self.show_conversation();
+        self.rail_open = true;
+        tx.focus("session-search", true);
+    }
+
+    pub fn menu_toggle_rail(&mut self, _tx: &mut Tx) {
+        self.rail_open = !self.rail_open;
+    }
+
+    pub fn menu_toggle_settings(&mut self, _tx: &mut Tx) {
+        if self.settings_open {
+            self.close_settings();
+        } else {
+            self.open_settings();
         }
     }
 

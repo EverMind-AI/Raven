@@ -87,6 +87,7 @@ pub fn run() {
     };
     let app = App::new(spec)
         .app_id("ai.evermind.raven.rune")
+        .standard_menus()
         .titlebar(Titlebar::new(38.0));
     let handle = app.handle();
     app.on_ready(move |_| {

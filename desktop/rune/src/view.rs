@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Color, Cx, El, GrowthSpec, HasPopup, Icon, Pixels, ScrollSpec, SurfaceFit, TextEdit, TextStyle,
-    col, el, row, text, text_input,
+    Color, Cx, El, GrowthSpec, HasPopup, Icon, LoopSpec, Pixels, ScrollSpec, SurfaceFit, TextEdit,
+    TextStyle, Transition, col, el, row, text, text_input,
 };
 use rune_kit::{CodeFrame, Kit, Markdown};
 use serde_json::{Map, Value};
@@ -16,8 +16,8 @@ use crate::app::{
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
     ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn, PERMISSION_TIERS, Role,
     RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb,
-    SubagentsTab, TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH, TaskBoardView, TasksView, Theme,
-    UpgradeCard, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
+    SubagentsTab, TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH, TaskBoardView, TasksView,
+    Theme, UpgradeCard, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
     channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
     is_image_path, role_clearable, role_everos_missing, role_everos_section, role_follows_chat,
     role_kind, role_locked, role_media_kind, role_name, role_offered_models, role_optional,
@@ -257,6 +257,16 @@ fn glyph(icon: &'static Icon, size: f32, ink: &str) -> El {
     rune::icon(icon, size).color(color(ink))
 }
 
+fn spinner(size: f32, ink: &str) -> El {
+    rune::icon(&icons::LOADING, size)
+        .color(color(ink))
+        .looping(LoopSpec::rotation(1.1))
+}
+
+fn appear() -> Transition {
+    Transition::offset(0.0, -4.0).combined(Transition::opacity())
+}
+
 /// A square button that carries only its mark: the name and the tooltip keep
 /// it usable without a caption.
 fn icon_button(
@@ -446,17 +456,16 @@ fn session_row(state: &State, entry: &Session) -> El {
             Color::TRANSPARENT
         })
         .hover_fill(color(WASH))
-        .child(
+        .child(if entry.running {
             el().size(5.0, 5.0)
                 .radius(3.0)
-                .fill(color(if entry.running {
-                    GREEN
-                } else if selected {
-                    GOLD
-                } else {
-                    RULE
-                })),
-        )
+                .fill(color(GREEN))
+                .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0))
+        } else {
+            el().size(5.0, 5.0)
+                .radius(3.0)
+                .fill(color(if selected { GOLD } else { RULE }))
+        })
         .child(title);
     if pinned {
         item = item.child(glyph(&icons::PIN, 11.0, GOLD));
@@ -524,6 +533,7 @@ fn session_row_menu(entry: &Session) -> El {
         .radius(7.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
+        .transition(appear())
         .child(menu_button(
             &format!("session-menu-rename-{id}"),
             "Rename",
@@ -564,6 +574,7 @@ fn session_row_delete(entry: &Session) -> El {
         .radius(7.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
+        .transition(appear())
         .child(label(&ask, 11.5, 600.0, ERROR).grow(1.0))
         .child(caption_button(
             &format!("session-delete-cancel-{id}"),
@@ -661,7 +672,7 @@ fn rail_group_heading(state: &State, group: &str, title: &str, action: Option<El
     let caret = rune::icon(&icons::CHEVRON_DOWN, 12.0)
         .color(color(MUTED))
         .icon_rotation(if folded {
-            std::f32::consts::FRAC_PI_2
+            -std::f32::consts::FRAC_PI_2
         } else {
             0.0
         });
@@ -3289,6 +3300,8 @@ fn attachment_chip(id: u64, index: usize, path: &str) -> El {
         .fill(color(WASH))
         .border_sides([1.0; 4], color(RULE))
         .hover_fill(color(PANEL))
+        .transition(appear())
+        .child(glyph(&icons::FILE_01, 12.0, MUTED))
         .child(label(name.as_str(), 12.0, 600.0, TEXT).shrink().truncate())
         .child(
             label(path, 10.5, 450.0, MUTED)
@@ -3314,7 +3327,7 @@ fn ask_files_button(id: u64, count: usize) -> El {
         .gap(5.0)
         .radius(6.0)
         .hover_fill(color(WASH))
-        .child(glyph(&icons::FOLDER, 12.0, MUTED))
+        .child(glyph(&icons::FILE_01, 12.0, MUTED))
         .child(label(text.as_str(), 12.0, 550.0, MUTED))
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
             s.toggle_ask_files(id);
@@ -3363,7 +3376,11 @@ fn composer_slash_rows(text: &str) -> Vec<(&'static str, &'static str)> {
 }
 
 fn templates_panel(state: &State) -> El {
-    let mut panel = col().key("templates-panel").w_full().gap(8.0);
+    let mut panel = col()
+        .key("templates-panel")
+        .w_full()
+        .gap(8.0)
+        .transition(appear());
     let selected = state.template_selected.as_ref().and_then(|name| {
         state
             .templates
@@ -3714,7 +3731,12 @@ fn live_meter(state: &State) -> El {
         .pb(4.0)
         .center_y()
         .gap(8.0)
-        .child(el().size(7.0, 7.0).radius(4.0).fill(color(GOLD)))
+        .child(
+            el().size(7.0, 7.0)
+                .radius(4.0)
+                .fill(color(GOLD))
+                .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0)),
+        )
         .child(label(text, 12.0, 500.0, MUTED).w(150.0).truncate());
     if let Some(orbs) = subagent_orbs(&state.subagent_orbs()) {
         line = line.child(orbs);
@@ -3943,6 +3965,7 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
     };
     let mut body = col().w_full().gap(6.0);
     let mut head = row().w_full().gap(8.0).center_y();
+    head = head.child(glyph(tool_call_icon(&call.name, call.ok), 13.0, GOLD));
     // A call says what it did, the way the shared catalogue words it.
     if let Some(verb) = crate::app::tool_verb(&call.name) {
         head = head.child(label(verb.as_str(), 12.5, 600.0, GOLD));
@@ -4842,6 +4865,7 @@ fn model_picker(state: &State) -> El {
         .radius(9.0)
         .fill(color(BASE))
         .border_sides([1.0; 4], color(RULE))
+        .transition(appear())
         .child(search);
     if !state.tier_options.is_empty() {
         let mut options = row().gap(6.0);
@@ -4963,7 +4987,11 @@ fn queued_rows(state: &State) -> Option<El> {
     if queue.is_empty() {
         return None;
     }
-    let mut list = col().key("queued-messages").w_full().gap(3.0);
+    let mut list = col()
+        .key("queued-messages")
+        .w_full()
+        .gap(3.0)
+        .transition(appear());
     for (index, item) in queue.iter().enumerate() {
         let text = &item.text;
         if state.queue_edit_index == Some(index) {
@@ -5074,7 +5102,8 @@ fn knowledge_menu(state: &State) -> El {
         .gap(7.0)
         .radius(9.0)
         .fill(color(BASE))
-        .border_sides([1.0; 4], color(RULE));
+        .border_sides([1.0; 4], color(RULE))
+        .transition(appear());
     let Some(bases) = state.knowledge_bases.as_ref() else {
         return panel.child(label(
             crate::i18n::tr("Reading the bases..."),
@@ -5142,6 +5171,7 @@ fn permission_menu(state: &State) -> El {
         .radius(9.0)
         .fill(color(BASE))
         .border_sides([1.0; 4], color(RULE))
+        .transition(appear())
         .child(label(crate::i18n::tr("Permission"), 12.5, 600.0, MUTED));
     for tier in PERMISSION_TIERS.iter() {
         let id = tier.id.to_owned();
@@ -6239,6 +6269,7 @@ fn move_on_bar(held: &MoveOn) -> El {
         .radius(8.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(GOLD))
+        .transition(appear())
         .child(label("Move on", 11.5, 650.0, GOLD))
         .child(label(title.as_str(), 12.5, 620.0, TEXT))
         .child(label(group.as_str(), 11.0, 500.0, MUTED))
@@ -6278,6 +6309,15 @@ fn composer_grip(state: &State) -> El {
                 s.resize_composer(start, d.dy);
             }
         })
+}
+
+fn composer_working(state: &State, pending: usize) -> bool {
+    !state.tools.is_empty()
+        || state.opening
+        || state.stopping
+        || state.running
+        || state.sending
+        || pending > 0
 }
 
 fn composer(state: &State, limit: f32) -> El {
@@ -6343,6 +6383,7 @@ fn composer(state: &State, limit: f32) -> El {
                 .w_full()
                 .max_h(360.0)
                 .scroll(ScrollSpec::default())
+                .transition(appear())
                 .child(asks),
         );
     }
@@ -6378,6 +6419,7 @@ fn composer(state: &State, limit: f32) -> El {
                 .radius(9.0)
                 .fill(color(WASH))
                 .border_sides([1.0; 4], color("#71542b"))
+                .transition(appear())
                 .child(label("Clear this conversation?", 13.0, 650.0, GOLD))
                 .child(
                     label(
@@ -6444,6 +6486,7 @@ fn composer(state: &State, limit: f32) -> El {
         editor = editor.disabled(true);
     }
     let pending = state.attachments_pending();
+    let working = composer_working(state, pending);
     let note = if let Some(tool) = state.tools.values().next() {
         crate::i18n::tr("Running {tool}").replace("{tool}", &tool.name)
     } else if state.opening {
@@ -6494,6 +6537,10 @@ fn composer(state: &State, limit: f32) -> El {
     } else {
         button("send", "Send", true, state.can_send(), State::send)
     };
+    let note_el = label(note, 12.0, 500.0, MUTED)
+        .key("composer-note")
+        .shrink_by(4.0)
+        .truncate();
     let mut panel = col()
         .key("composer-panel")
         .w_full()
@@ -6508,7 +6555,7 @@ fn composer(state: &State, limit: f32) -> El {
     }
     let slash_rows = composer_slash_rows(&state.composer.text);
     if !slash_rows.is_empty() {
-        let mut list = col().w_full().gap(4.0);
+        let mut list = col().w_full().gap(4.0).transition(appear());
         for (command, help) in slash_rows {
             list = list.child(
                 button(
@@ -6556,6 +6603,7 @@ fn composer(state: &State, limit: f32) -> El {
             col()
                 .w_full()
                 .gap(4.0)
+                .transition(appear())
                 .child(label("Attach by path", 12.0, 600.0, MUTED))
                 .child(
                     col()
@@ -6747,12 +6795,15 @@ fn composer(state: &State, limit: f32) -> El {
                         // the left: the web client's bar keeps its meter there
                         // and gives the right of the bar to the chips that say
                         // what runs the session.
-                        .child(
-                            label(note, 12.0, 500.0, MUTED)
-                                .key("composer-note")
-                                .shrink_by(4.0)
-                                .truncate(),
-                        ),
+                        .child(if working {
+                            row()
+                                .center_y()
+                                .gap(6.0)
+                                .child(spinner(12.0, GOLD))
+                                .child(note_el)
+                        } else {
+                            note_el
+                        }),
                 )
                 .child(permission_chip(state))
                 .child(model_chip(state))
@@ -9168,7 +9219,7 @@ fn conversation_menu(state: &State) -> El {
     let kit = Kit::neutral(!light_mode());
     let button = icon_button(
         "conversation-menu",
-        &icons::MORE,
+        &icons::MORE_VERTICAL,
         "Conversation menu",
         false,
         state.selected.is_some(),
@@ -13822,8 +13873,9 @@ fn import_export_page(state: &State) -> El {
             row()
                 .w_full()
                 .gap(8.0)
-                .child(button(
+                .child(button_with_icon(
                     "import-package",
+                    &icons::FILE_IMPORT,
                     "Add a package...",
                     true,
                     !state.import_upload_busy,
@@ -14441,7 +14493,7 @@ fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El 
                         .center()
                         .radius(7.0)
                         .fill(color(skill_scope_ink(scope)).alpha(0.14))
-                        .child(glyph(&icons::CUBE, 14.0, skill_scope_ink(scope))),
+                        .child(glyph(&icons::AI_CONTENT, 14.0, skill_scope_ink(scope))),
                 )
                 .child(body),
         )
@@ -14489,7 +14541,7 @@ fn skill_hub_card(state: &State) -> El {
                 .center()
                 .radius(8.0)
                 .fill(color(GOLD).alpha(0.14))
-                .child(glyph(&icons::CUBE, 16.0, GOLD)),
+                .child(glyph(&icons::SPARKLES, 16.0, GOLD)),
         )
         .child(
             col()
@@ -14795,6 +14847,8 @@ fn skill_detail_page(state: &State) -> El {
                             .py(1.0)
                             .radius(4.0)
                             .hover_fill(color(WASH))
+                            .gap(4.0)
+                            .child(glyph(&icons::LINK_SQUARE, 11.0, GOLD))
                             .child(label("Open", 10.5, 600.0, GOLD))
                             .on_press(move |s: &mut State| s.open_skill_file(&open_file)),
                     ),
@@ -14939,29 +14993,33 @@ fn skills_tab_row(state: &State) -> El {
         .key("skills-tabs")
         .w_full()
         .gap(8.0)
-        .child(button(
+        .child(button_with_icon(
             "skills-tab-skills",
+            &icons::AI_CONTENT,
             "Skills",
             state.skills_tab == SkillsTab::Skills,
             true,
             |s: &mut State| s.set_skills_tab(SkillsTab::Skills),
         ))
-        .child(button(
+        .child(button_with_icon(
             "skills-tab-tools",
+            &icons::TOOLS,
             "Tools",
             state.skills_tab == SkillsTab::Tools,
             true,
             |s: &mut State| s.set_skills_tab(SkillsTab::Tools),
         ))
-        .child(button(
+        .child(button_with_icon(
             "skills-tab-mcp",
+            &icons::PLUG,
             "MCP",
             state.skills_tab == SkillsTab::Mcp,
             true,
             |s: &mut State| s.set_skills_tab(SkillsTab::Mcp),
         ))
-        .child(button(
+        .child(button_with_icon(
             "skills-tab-plugins",
+            &icons::PLUGINS,
             "Plugins",
             state.skills_tab == SkillsTab::Plugins,
             true,
@@ -14977,7 +15035,8 @@ fn project_folder_menu(state: &State) -> El {
         .padding(8.0)
         .radius(8.0)
         .fill(color(BASE))
-        .border_sides([1.0; 4], color(RULE));
+        .border_sides([1.0; 4], color(RULE))
+        .transition(appear());
     let mut dirs: Vec<String> = Vec::new();
     if let Some(session) = state.selected.as_ref()
         && let Some(dir) = session
@@ -15064,7 +15123,8 @@ fn project_browser_panel(state: &State) -> El {
         .padding(8.0)
         .radius(8.0)
         .fill(color(BASE))
-        .border_sides([1.0; 4], color(RULE));
+        .border_sides([1.0; 4], color(RULE))
+        .transition(appear());
     let parent = state
         .project_browser
         .as_ref()
@@ -15074,15 +15134,17 @@ fn project_browser_panel(state: &State) -> El {
         .w_full()
         .center_y()
         .gap(6.0)
-        .child(button(
+        .child(button_with_icon(
             "skill-project-home",
+            &icons::HOME,
             "Home",
             false,
             !state.project_browser_busy,
             |s: &mut State| s.browse_project_dir(None),
         ))
-        .child(button(
+        .child(button_with_icon(
             "skill-project-up",
+            &icons::ARROW_UP_01,
             "Up",
             false,
             parent.is_some() && !state.project_browser_busy,
@@ -15135,6 +15197,11 @@ fn project_browser_panel(state: &State) -> El {
                         .fill(color(PANEL))
                         .border_sides([1.0; 4], color(RULE))
                         .hover_fill(color(WASH))
+                        .child(glyph(
+                            &icons::HARD_DRIVE,
+                            12.0,
+                            if root.ok { MUTED } else { ERROR },
+                        ))
                         .child(label(
                             root.name.as_str(),
                             11.5,
@@ -15641,8 +15708,31 @@ fn tool_group_title(group: &str) -> &'static str {
 
 fn tool_icon(tool: &str) -> &'static Icon {
     match tool {
-        "web_search" | "web_fetch" => &icons::SEARCH,
-        "image_generate" | "text_to_speech" | "video_generate" => &icons::PLAY,
+        "web_search" | "web_fetch" => &icons::BROWSER,
+        "image_generate" => &icons::IMAGE,
+        "text_to_speech" => &icons::VOLUME_HIGH,
+        "video_generate" => &icons::VIDEO,
+        "understand_media" => &icons::MEMORY,
+        _ => &icons::TOOLS,
+    }
+}
+
+/// The glyph a tool call's transcript row wears: the web client's call
+/// catalogue, with a failed call wearing the error mark instead.
+fn tool_call_icon(name: &str, ok: bool) -> &'static Icon {
+    if !ok {
+        return &icons::ALERT_CIRCLE;
+    }
+    match name {
+        "web_search" | "grep" | "find" | "tool_search" | "tool_call" => &icons::AI_SEARCH,
+        "read_file" | "read_skill" => &icons::KNOWLEDGE,
+        "use_skill" => &icons::TOOLS,
+        "exec" => &icons::DOCUMENT_CODE,
+        "write_file" | "edit_file" => &icons::PENCIL_EDIT,
+        "web_fetch" => &icons::INTERNET,
+        "image_generate" => &icons::IMAGE,
+        "text_to_speech" => &icons::VOLUME_HIGH,
+        "video_generate" => &icons::VIDEO,
         "understand_media" => &icons::MEMORY,
         _ => &icons::TOOLS,
     }
@@ -16103,7 +16193,7 @@ fn tool_picture_callout(state: &State, vendor: &str) -> Option<El> {
             .radius(8.0)
             .fill(color(ink).alpha(0.12))
             .border_sides([1.0; 4], color(ink).alpha(0.5))
-            .child(glyph(&icons::INFO, 13.0, ink))
+            .child(glyph(&icons::ALERT, 13.0, ink))
             .child(
                 label(message.as_str(), 12.0, 500.0, ink)
                     .wrap_anywhere()
@@ -17079,13 +17169,21 @@ fn plugins_list(state: &State) -> El {
         ));
         for problem in &state.ext_package_problems {
             list = list.child(
-                label(
-                    format!("{}: {}", problem.path, problem.reason),
-                    11.5,
-                    450.0,
-                    ERROR,
-                )
-                .wrap_anywhere(),
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(glyph(&icons::ALERT, 13.0, ERROR))
+                    .child(
+                        label(
+                            format!("{}: {}", problem.path, problem.reason),
+                            11.5,
+                            450.0,
+                            ERROR,
+                        )
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                    ),
             );
         }
     }
@@ -18793,7 +18891,22 @@ fn document_outline(headings: &[crate::app::MarkdownHeading]) -> El {
         .w(180.0)
         .h_full()
         .gap(1.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default())
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(5.0)
+                .px(6.0)
+                .py(2.0)
+                .child(glyph(&icons::LIST_BULLET, 12.0, MUTED))
+                .child(label(
+                    crate::i18n::localize("Outline".into()).as_str(),
+                    11.5,
+                    600.0,
+                    MUTED,
+                )),
+        );
     for (index, heading) in headings.iter().enumerate() {
         let key = heading_key(index);
         list = list.child(
@@ -19356,7 +19469,12 @@ fn task_mark(card: &TaskBoardCard) -> (El, &'static str) {
         "idle" => GREEN,
         _ => MUTED,
     };
-    (el().size(8.0, 8.0).radius(4.0).fill(color(ink)), ink)
+    let mark = if card.category == "running" {
+        spinner(12.0, ink)
+    } else {
+        el().size(8.0, 8.0).radius(4.0).fill(color(ink))
+    };
+    (mark, ink)
 }
 
 fn task_counters(card: &TaskBoardCard) -> String {
@@ -19376,11 +19494,12 @@ fn task_move_on_button(state: &State, card: &TaskBoardCard) -> El {
     let summary = card.summary.clone();
     let word =
         crate::i18n::shared("gui.tasks.board.move_on").unwrap_or_else(|| "Move on".to_owned());
-    caption_button(
+    task_action_button(
         &format!("task-move-on-{}-{}", card.session_key, card.group_id),
+        Some(&icons::ARROW_RIGHT_02),
         word.as_str(),
         !state.boards_busy,
-        move |s: &mut State| s.hold_move_on(&session, &group, &title, &summary),
+        move |s: &mut State, _tx: &mut rune::Tx| s.hold_move_on(&session, &group, &title, &summary),
     )
 }
 
@@ -19536,6 +19655,7 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
                 .child(
                     label(card.session_title.as_str(), 11.0, 450.0, MUTED)
                         .grow(1.0)
+                        .min_w(0.0)
                         .truncate(),
                 ),
         )
@@ -19582,6 +19702,7 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
         .radius(10.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
+        .transition(appear())
         .child(face)
         .child(foot);
     if open {
@@ -19651,6 +19772,7 @@ fn task_card_row(state: &State, card: &TaskBoardCard) -> El {
         .radius(8.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
+        .transition(appear())
         .child(
             row()
                 .w_full()
@@ -19678,7 +19800,8 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
         .gap(4.0)
         .padding(8.0)
         .radius(6.0)
-        .fill(color(BASE));
+        .fill(color(BASE))
+        .transition(appear());
     let Some(group) = state.board_group(&card.session_key, &card.group_id) else {
         return thread.child(label(
             "This card's board has not come yet.",
@@ -19761,7 +19884,11 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
     .unwrap_or_default();
     let mut actions = row().w_full().gap(8.0).center_y().child(task_action_button(
         &format!("task-toggle-{}-{}", card.session_key, card.group_id),
-        Some(if reopen { &icons::RELOAD } else { &icons::TICK }),
+        Some(if reopen {
+            &icons::ARROW_TURN_BACKWARD
+        } else {
+            &icons::TICK_02
+        }),
         toggle_word.as_str(),
         !state.boards_busy,
         move |s: &mut State, _tx: &mut rune::Tx| {
@@ -20098,7 +20225,11 @@ fn task_fork_card(task: &TaskRow, node: &TaskNode) -> El {
             row()
                 .w_full()
                 .gap(6.0)
-                .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
+                .child(match node.status.as_str() {
+                    "completed" => glyph(&icons::TICK_02, 12.0, ink),
+                    "running" => spinner(12.0, ink),
+                    _ => el().size(6.0, 6.0).radius(3.0).fill(color(ink)),
+                })
                 .child(
                     label(title.as_str(), 11.5, 600.0, TEXT)
                         .grow(1.0)
@@ -20471,7 +20602,13 @@ fn task_completed_fold(state: &State, cards: &[&TaskBoardCard], count: usize) ->
             .gap(8.0)
             .center_y()
             .hover_fill(color(WASH))
-            .child(glyph(&icons::CHEVRON_DOWN, 14.0, MUTED))
+            .child(glyph(&icons::CHEVRON_DOWN, 14.0, MUTED).icon_rotation(
+                if state.tasks_completed_open {
+                    0.0
+                } else {
+                    -std::f32::consts::FRAC_PI_2
+                },
+            ))
             .child(label(word.as_str(), 12.5, 600.0, TEXT))
             .child(label(count.to_string().as_str(), 12.5, 600.0, MUTED))
             .on_press(State::toggle_tasks_completed),
@@ -20504,15 +20641,17 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
             .child(
                 row()
                     .gap(8.0)
-                    .child(button(
+                    .child(button_with_icon(
                         "tasks-view-groups",
+                        &icons::TASKS,
                         "Groups",
                         state.tasks_view == TasksView::Groups,
                         true,
                         |s| s.set_tasks_view(TasksView::Groups),
                     ))
-                    .child(button(
+                    .child(button_with_icon(
                         "tasks-view-tasks",
+                        &icons::LIST_VIEW,
                         "Tasks",
                         state.tasks_view == TasksView::Tasks,
                         true,
@@ -28686,5 +28825,31 @@ mod task_board_view_tests {
         let counts = task_counts(&all);
         assert_eq!(counts.completed, 1);
         assert_eq!(counts.needs_you + counts.running + counts.idle, 3);
+    }
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::{tool_call_icon, tool_icon};
+
+    #[test]
+    fn tool_rows_draw_the_web_clients_marks() {
+        assert_eq!(tool_icon("web_search").name, "globe02");
+        assert_eq!(tool_icon("web_fetch").name, "globe02");
+        assert_eq!(tool_icon("image_generate").name, "image02");
+        assert_eq!(tool_icon("text_to_speech").name, "volumehigh");
+        assert_eq!(tool_icon("video_generate").name, "video01");
+        assert_eq!(tool_icon("understand_media").name, "brain");
+        assert_eq!(tool_icon("other").name, "wrench01");
+    }
+
+    #[test]
+    fn a_call_row_wears_its_tools_mark_or_the_error_mark() {
+        assert_eq!(tool_call_icon("web_search", true).name, "aisearch02");
+        assert_eq!(tool_call_icon("exec", true).name, "documentcode");
+        assert_eq!(tool_call_icon("write_file", true).name, "penciledit01");
+        assert_eq!(tool_call_icon("web_fetch", true).name, "internet");
+        assert_eq!(tool_call_icon("read_file", true).name, "bookopen02");
+        assert_eq!(tool_call_icon("exec", false).name, "alertcircle");
     }
 }

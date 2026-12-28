@@ -509,3 +509,13 @@ pub fn start() {
     })
     .run();
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_native_window_uses_the_embedded_inter_faces() {
+        let spec = crate::spec();
+        assert!(spec.fonts.is_empty());
+        assert_eq!(spec.families, ("Inter", "ui-monospace"));
+    }
+}

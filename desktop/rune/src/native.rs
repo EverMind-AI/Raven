@@ -6,6 +6,48 @@ use tokio::sync::mpsc;
 use crate::app::{Connection, Update};
 use crate::gateway;
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const MACOS_MENU_SHORTCUTS: [&str; 4] = ["mod+n", "mod+k", "mod+backslash", "mod+comma"];
+
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_menus(app: App<crate::app::State>) -> App<crate::app::State> {
+    let shortcut = |source: &str| {
+        rune::Shortcut::parse_on(source, rune::KeyPlatform::Mac)
+            .expect("a macOS menu shortcut parses")
+    };
+    app.standard_menus()
+        .menu_item(
+            rune::MenuItem::new("New Conversation", crate::app::State::menu_new_conversation)
+                .id("file-new")
+                .menu("File")
+                .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[0]))
+                .keys_first(),
+        )
+        .menu_item(rune::MenuItem::separator().menu("File"))
+        .menu_item(
+            rune::MenuItem::new("Search...", crate::app::State::menu_search)
+                .id("view-search")
+                .menu("View")
+                .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[1]))
+                .keys_first(),
+        )
+        .menu_item(
+            rune::MenuItem::new("Toggle Sidebar", crate::app::State::menu_toggle_rail)
+                .id("view-toggle-sidebar")
+                .menu("View")
+                .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[2]))
+                .keys_first(),
+        )
+        .menu_item(
+            rune::MenuItem::new("Settings...", crate::app::State::menu_toggle_settings)
+                .id("app-settings")
+                .menu("File")
+                .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[3]))
+                .keys_first(),
+        )
+}
+
 pub fn run() {
     #[cfg(target_os = "macos")]
     {
@@ -36,6 +78,8 @@ pub fn run() {
     }
 
     let app = App::new(crate::spec()).app_id(crate::app::PREFS_APP_ID);
+    #[cfg(target_os = "macos")]
+    let app = macos_menus(app);
     let handle = app.handle();
     app.on_ready(move |_| {
         let worker = handle.clone();
@@ -69,4 +113,14 @@ pub fn run() {
         });
     })
     .run();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_macos_menu_shortcuts_parse() {
+        for source in super::MACOS_MENU_SHORTCUTS {
+            rune::Shortcut::parse_on(source, rune::KeyPlatform::Mac).expect(source);
+        }
+    }
 }
