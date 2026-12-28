@@ -6,9 +6,10 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { gone, resetCapabilities } from '../../rpc/capabilities'
 import { FixtureTransport } from '../../rpc/fixtureTransport'
 import { setGateway } from '../../rpc/gateway'
-import { resetExtAgentsSeen, extAgentsFetch, extAgentRowOf, extAgentsSource, isFound, remeasures, sectionOf, stageOf, wizardSection } from './source'
+import { resetExtAgentsSeen, extAgentsFetch, extAgentRowOf, extAgentsSource, hasInstallationService, isFound, remeasures, sectionOf, stageOf, wizardSection } from './source'
 
 import type { ExtAgentRowWire, Section } from './source'
 import type { ExtAgentRow } from './types'
@@ -53,7 +54,42 @@ function listing(...answers: ExtAgentRowWire[][]): { probes: boolean[]; sent: Ar
 
 beforeEach(() => {
   resetExtAgentsSeen()
+  resetCapabilities()
   vi.restoreAllMocks()
+})
+
+describe('installation contract compatibility', () => {
+  const installation = {
+    availability: 'blocked',
+    reason: 'execution_unavailable',
+    method: 'npm',
+    candidate_version: '0.30.5',
+    prepared: null,
+    operation: null,
+  } as const
+
+  it('keeps installation preparation independent of the availability verdict', () => {
+    const row = extAgentRowOf(wire({ installation, probe_status: 'attention' }))
+    expect(row.installation).toEqual(installation)
+    expect(row.probe_status).toBe('attention')
+    expect(hasInstallationService(row)).toBe(true)
+  })
+
+  it('leaves older gateways without an installation field on the manual path', () => {
+    for (const response of [wire({}), wire({ installation: null })]) {
+      const row = extAgentRowOf(response)
+      expect(row.installation).toBeUndefined()
+      expect(hasInstallationService(row)).toBe(false)
+    }
+  })
+
+  it('falls back after method-not-found but not after a connection failure', () => {
+    const row = extAgentRowOf(wire({ installation }))
+    gone('subagents.install', { code: -1 })
+    expect(hasInstallationService(row)).toBe(true)
+    gone('subagents.install', { code: -32601 })
+    expect(hasInstallationService(row)).toBe(false)
+  })
 })
 
 describe('one agent row', () => {

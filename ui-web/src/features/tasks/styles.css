@@ -63,9 +63,11 @@
 /* Stop: quiet until pointed at, since stopping a run is rarely what the reader
    came to the pane to do. This is a destructive control, not a failure state,
    so it keeps the warning colour on hover. */
-.tkhalt:hover:not(:disabled) {
-  color: var(--clay);
-  background: color-mix(in oklab, var(--clay) 8%, transparent);
+@media (hover: hover) {
+  .tkhalt:hover:not(:disabled) {
+    color: var(--clay);
+    background: color-mix(in oklab, var(--clay) 8%, transparent);
+  }
 }
 .tkhalt:disabled {
   opacity: .5;
@@ -218,8 +220,10 @@
   text-underline-offset: 3px;
   cursor: pointer;
 }
-.tkretry:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .tkretry:hover {
+    color: var(--text);
+  }
 }
 .tktrunc {
   margin-top: 2px;
@@ -294,8 +298,10 @@
   text-underline-offset: 3px;
   cursor: pointer;
 }
-.tkfix:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .tkfix:hover {
+    color: var(--text);
+  }
 }
 .tkhd {
   margin-left: 6px;
@@ -333,9 +339,11 @@
   cursor: pointer;
 }
 .tkspeccopy svg { width: 13px; height: 13px; }
-.tkspeccopy:hover {
-  color: var(--text);
-  background: var(--surface);
+@media (hover: hover) {
+  .tkspeccopy:hover {
+    color: var(--text);
+    background: var(--surface);
+  }
 }
 /* One tag per skill or MCP, quiet and separate -- the prototype's own
    `.tag`. */
@@ -395,7 +403,9 @@
    border out of the clip and the card read as three-sided under the cursor,
    with only the corner arcs left. The border's own colour carries both cues
    instead, and a colour survives the clip where a translate cannot. */
-.tkfork .nd:hover .tkrun { border-color: var(--faint); }
+@media (hover: hover) {
+  .tkfork .nd:hover .tkrun { border-color: var(--faint); }
+}
 /* The ring draws inward. Outside the border box it fell entirely outside the
    clip, which left selection saying no more than hover did; `--elev-up` went
    with it, a drop shadow being outward by definition. */
@@ -643,7 +653,9 @@
   background: transparent;
   border-color: var(--line-soft);
 }
-.tkfold:hover { color: var(--text); background: var(--raised); border-color: var(--line); }
+@media (hover: hover) {
+  .tkfold:hover { color: var(--text); background: var(--raised); border-color: var(--line); }
+}
 .tkfold svg,
 .tkless svg {
   flex: none;
@@ -662,7 +674,9 @@
   color: var(--faint);
   transition: color .14s ease;
 }
-.tkless:hover { color: var(--text); }
+@media (hover: hover) {
+  .tkless:hover { color: var(--text); }
+}
 .tkless:focus-visible { outline: 1.5px solid var(--focus-warm); outline-offset: -1px; }
 .tkless svg { transform: rotate(180deg); }
 
@@ -686,7 +700,9 @@
 }
 /* The edge is drawn inside and only under the pointer: at rest the step from
    the ground to the card is the whole separation. */
-.tkgcard:hover { box-shadow: inset 0 0 0 1px var(--line); }
+@media (hover: hover) {
+  .tkgcard:hover { box-shadow: inset 0 0 0 1px var(--line); }
+}
 /* Still going: a short sky line on the card's top edge, the sky the pill turns
    in. It holds still, so a column of running work is not a column of motion. */
 .tkgcard[data-cat="running"]::before {
@@ -774,11 +790,12 @@
   cursor: pointer;
   transition: background .14s ease, border-color .14s ease, color .14s ease;
 }
-.tkqignore:hover,
-.tkaskbtn[data-kind="ignore"]:hover {
-  border-color: var(--faint);
-  background: var(--raised);
-  color: var(--text);
+@media (hover: hover) {
+  .tkqignore:hover, .tkaskbtn[data-kind="ignore"]:hover {
+    border-color: var(--faint);
+    background: var(--raised);
+    color: var(--text);
+  }
 }
 .tkqignore:active,
 .tkaskbtn[data-kind="ignore"]:active { background: var(--line-soft); }
@@ -796,9 +813,13 @@
   font-size: 12px;
   cursor: pointer;
 }
-.tkaskbtn:hover { border-color: var(--faint); }
+@media (hover: hover) {
+  .tkaskbtn:hover { border-color: var(--faint); }
+}
 .tkaskbtn[data-kind="answer"] { border-color: var(--amber); background: var(--amber); color: var(--ink-on-amber); }
-.tkaskbtn[data-kind="answer"]:hover { border-color: var(--amber-dp); background: var(--amber-dp); }
+@media (hover: hover) {
+  .tkaskbtn[data-kind="answer"]:hover { border-color: var(--amber-dp); background: var(--amber-dp); }
+}
 /* The card's foot, under the head and outside it: the meta, the counters,
    and Move on at the right. */
 .tkgfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 22px; margin: 4px 12px 9px; font-size: 11px; color: var(--faint); }
@@ -807,7 +828,9 @@
    pointer. On a narrow card whose counts fill the line it wraps to the right
    of a second one (scripts/gates/group-card-move-on-css.test.mjs). */
 .tkgfoot .tkmove { margin-left: auto; border-color: transparent; background: none; color: var(--text); font-weight: 500; }
-.tkgfoot .tkmove:hover { border-color: transparent; background: var(--raised); }
+@media (hover: hover) {
+  .tkgfoot .tkmove:hover { border-color: transparent; background: var(--raised); }
+}
 /* Move on: a quiet button whose arrow says the next message goes on with the
    group -- in a folded card's foot, in an open thread's last row, and at the
    end of a Task Board page card or row. */
@@ -827,7 +850,9 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.tkmove:hover { border-color: var(--faint); color: var(--text); }
+@media (hover: hover) {
+  .tkmove:hover { border-color: var(--faint); color: var(--text); }
+}
 /* The Move on bar, at the top of the composer card: what the next message
    moves on, under a quiet rule -- the title with its id, then the summary, one
    line each -- and a cross that puts it away. */
@@ -863,7 +888,9 @@
   color: var(--faint);
   cursor: pointer;
 }
-.tkmoveonx:hover { background: var(--line-soft); color: var(--text); }
+@media (hover: hover) {
+  .tkmoveonx:hover { background: var(--line-soft); color: var(--text); }
+}
 .tkgsep { width: 1px; height: 11px; background: var(--line); }
 
 /* A group's type in words on a tinted pill, the Task Board page's four and
@@ -987,7 +1014,9 @@
   text-align: left;
   cursor: pointer;
 }
-.tksteptext:hover .tkstept { text-decoration: underline; text-underline-offset: 2px; }
+@media (hover: hover) {
+  .tksteptext:hover .tkstept { text-decoration: underline; text-underline-offset: 2px; }
+}
 /* The summary of the event its group waits on: a tinted block under the
    title, inside the same button, so it too takes the reader to the reply. Its
    amber line is the rail beside it, not an edge of its own. A summary is
@@ -1030,7 +1059,9 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.tkchip:hover { border-color: var(--line); color: var(--text); }
+@media (hover: hover) {
+  .tkchip:hover { border-color: var(--line); color: var(--text); }
+}
 .tkchipk { font-family: var(--mono); font-size: 10.5px; color: var(--sky); }
 .tkchip[data-st="running"] .tkchipk { color: var(--moss); }
 .tkchip[data-gone] { border-style: dashed; color: var(--faint); cursor: default; }
@@ -1064,7 +1095,9 @@
   font-size: 12px;
   cursor: pointer;
 }
-.tkgroupact:hover { border-color: var(--faint); }
+@media (hover: hover) {
+  .tkgroupact:hover { border-color: var(--faint); }
+}
 
 /* The two folds: the Tasks no step places, at the top, and the finished
    groups, at the bottom -- quiet rows whose arrow turns as they open. */
@@ -1083,8 +1116,9 @@
   text-align: left;
   cursor: pointer;
 }
-.tkunassigned:hover,
-.tkdonefold:hover { color: var(--text); }
+@media (hover: hover) {
+  .tkunassigned:hover, .tkdonefold:hover { color: var(--text); }
+}
 .tkunassigned svg,
 .tkdonefold svg { flex: none; transition: transform .15s; }
 .tkunassigned[aria-expanded="true"] svg,
@@ -1152,7 +1186,9 @@
   box-shadow: 0 1px 2px var(--ring-2);
 }
 .tkbcard:last-child { margin-bottom: 0; }
-.tkbcard:hover { border-color: var(--line); }
+@media (hover: hover) {
+  .tkbcard:hover { border-color: var(--line); }
+}
 .tkbface {
   display: block;
   width: 100%;
@@ -1244,7 +1280,9 @@
   font-size: 12.5px;
   cursor: pointer;
 }
-.tkbchip:hover { color: var(--text); }
+@media (hover: hover) {
+  .tkbchip:hover { color: var(--text); }
+}
 .tkbchip[aria-pressed="true"] { background: var(--raised); color: var(--text); font-weight: 500; }
 .tkbchipn { margin-left: 4px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .tkbsec { margin-bottom: 18px; }
@@ -1275,7 +1313,9 @@
   padding: 11px 14px;
   border-radius: 0;
 }
-.tkbrow > .tkbface:hover { background: var(--surface); }
+@media (hover: hover) {
+  .tkbrow > .tkbface:hover { background: var(--surface); }
+}
 /* Under the title, past the mark's column, across the Move on column too. */
 .tkbrow > .tkthread { grid-column: 1 / -1; margin: 0 14px 0 42px; }
 .tkbmark { display: flex; justify-content: center; flex: none; width: 16px; padding-top: 4px; }
@@ -1318,7 +1358,9 @@
   text-align: left;
   cursor: pointer;
 }
-.tkbfold:hover { color: var(--text); }
+@media (hover: hover) {
+  .tkbfold:hover { color: var(--text); }
+}
 .tkbfold svg { flex: none; transform: rotate(-90deg); transition: transform .15s; }
 .tkbfold[aria-expanded="true"] { margin-bottom: 8px; }
 .tkbfold[aria-expanded="true"] svg { transform: none; }
@@ -1351,7 +1393,9 @@
   font-size: 12.5px;
   cursor: pointer;
 }
-.tkbswitch:hover { color: var(--text); }
+@media (hover: hover) {
+  .tkbswitch:hover { color: var(--text); }
+}
 /* The house switch (styles/page.css's .swi) at the toolbar's size. */
 .tkbknob {
   position: relative;

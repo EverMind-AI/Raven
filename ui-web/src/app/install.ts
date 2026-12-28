@@ -431,6 +431,7 @@ async function afterReconnect(): Promise<void> {
   await gateway().call('system.hello', {
     client_version: '0.1.0', surface: surface(), client_capabilities: [TASK_BOARD_DELTA_CAPABILITY],
   }).catch(() => {})
+  if (sources.extAgents) void extAgentsStore.resumeInstallations()
   redrawWorkdir()
   await reconnect()
   /* A gateway that comes back said nothing about the runs it lost while it

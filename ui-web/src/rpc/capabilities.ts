@@ -20,6 +20,14 @@
 
 /** Names a call answered -32601 with. Absent, not merely unusable right now. */
 const absent = new Set<string>()
+let installSession = 0
+
+export const installationSession = (): number => installSession
+
+export function resetInstallationCapability(): void {
+  forget('subagents.install')
+  installSession++
+}
 
 export const TASK_BOARD_DELTA_CAPABILITY = 'task-board-delta-v1'
 
@@ -29,6 +37,7 @@ let announced: ReadonlySet<string> = new Set()
 /** Take the handshake's list. Called again on every reconnect's handshake. */
 export function absorb(serverCapabilities: readonly string[] | null | undefined): void {
   announced = new Set(serverCapabilities ?? [])
+  resetInstallationCapability()
 }
 
 /** Whether the handshake announced a capability by name. */
@@ -70,6 +79,7 @@ export function forget(name: string): void {
 /** Back to the state a fresh page starts in. For tests. */
 export function resetCapabilities(): void {
   absent.clear()
+  installSession++
   announced = new Set()
 }
 

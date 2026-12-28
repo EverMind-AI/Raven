@@ -235,20 +235,29 @@ html[data-theme="dark"] {
   flex: none; height: 26px; min-width: 26px; padding: 0 8px; border-radius: 7px; color: var(--muted);
   font-size: 12px; display: grid; place-items: center;
 }
-.trajectory-close:hover { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .trajectory-close:hover { color: var(--text); background: var(--hover); }
+}
 /* The pin for the tab on screen: hollow and faint until that tab is the
    pinned one, then solid in the colour the selected tab is underlined in. */
 .trajectory-pin {
   flex: none; width: 26px; height: 26px; border-radius: 7px; color: var(--faint); display: grid; place-items: center;
 }
-.trajectory-pin:hover { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .trajectory-pin:hover { color: var(--text); background: var(--hover); }
+}
 /* The way to the sub-agent tab the entry leads to. */
 .trajectory-scope-jump {
   flex: none; max-width: 45%; height: 26px; padding: 0 8px; border-radius: 7px; font-size: 12px; color: var(--link);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.trajectory-scope-jump:hover { background: var(--hover); }
-.trajectory-pin[aria-pressed='true'], .trajectory-pin[aria-pressed='true']:hover { color: var(--amber); }
+@media (hover: hover) {
+  .trajectory-scope-jump:hover { background: var(--hover); }
+}
+.trajectory-pin[aria-pressed='true'] { color: var(--amber); }
+@media (hover: hover) {
+  .trajectory-pin[aria-pressed='true']:hover { color: var(--amber); }
+}
 .trajectory-pin[aria-pressed='true'] svg path, .trajectory-tab-pin svg path { fill: currentColor; }
 
 /* The strip and, when it overflows, an arrow at either end to move it. */
@@ -260,14 +269,21 @@ html[data-theme="dark"] {
 .trajectory-tab-arrow {
   flex: none; width: 22px; color: var(--muted); font-size: 16px; line-height: 1; display: grid; place-items: center;
 }
-.trajectory-tab-arrow:hover { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .trajectory-tab-arrow:hover { color: var(--text); background: var(--hover); }
+}
 .trajectory-tab-arrow:disabled { color: var(--faint); background: none; }
 .trajectory-tab {
   flex: none; padding: 6px 10px 7px; font-size: 12px; color: var(--muted); border-bottom: 2px solid transparent;
   border-radius: 6px 6px 0 0; display: inline-flex; align-items: center; gap: 5px;
 }
-.trajectory-tab:hover { color: var(--text); background: var(--hover); }
-.trajectory-tab-on, .trajectory-tab-on:hover { color: var(--text); border-bottom-color: var(--focus-warm); background: transparent; }
+@media (hover: hover) {
+  .trajectory-tab:hover { color: var(--text); background: var(--hover); }
+}
+.trajectory-tab-on { color: var(--text); border-bottom-color: var(--focus-warm); background: transparent; }
+@media (hover: hover) {
+  .trajectory-tab-on:hover { color: var(--text); border-bottom-color: var(--focus-warm); background: transparent; }
+}
 .trajectory-tab:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 .trajectory-tab-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }
 .trajectory-tab-pin { display: inline-grid; place-items: center; color: var(--amber); }
@@ -301,13 +317,17 @@ html[data-theme="dark"] {
 .trajectory-sec { min-width: 0; }
 .trajectory-h-row { margin: 0 0 8px; display: flex; align-items: baseline; gap: 10px; font-size: 16px; font-weight: 600; }
 .trajectory-h { font: inherit; color: var(--text); text-align: left; border-radius: 4px; }
-.trajectory-h:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .trajectory-h:hover { text-decoration: underline; }
+}
 .trajectory-h:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .trajectory-h-from { font-size: 11px; font-weight: 400; color: var(--faint); }
 .trajectory-sec-note, .trajectory-tool-note { margin: 0; color: var(--muted); font-size: 11.5px; }
 .trajectory-sec-body { min-width: 0; }
 .trajectory-link { color: var(--link); font-size: 12px; text-align: left; border-radius: 4px; }
-.trajectory-link:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .trajectory-link:hover { text-decoration: underline; }
+}
 .trajectory-link:disabled { color: var(--faint); text-decoration: none; }
 .trajectory-see-all { margin-top: 6px; }
 
@@ -322,7 +342,9 @@ html[data-theme="dark"] {
   flex: none; height: 24px; padding: 0 10px; border-radius: 6px; font-size: 11.5px; color: var(--muted);
   border: 1px solid var(--line); background: var(--ink);
 }
-.trajectory-copy:hover { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .trajectory-copy:hover { color: var(--text); background: var(--hover); }
+}
 .trajectory-fault { margin: 0 0 8px; color: var(--clay); font-size: 12px; }
 .trajectory-more { margin-top: 10px; display: flex; gap: 10px; align-items: center; }
 
@@ -344,7 +366,9 @@ html[data-theme="dark"] {
 .trajectory-json-k { color: var(--muted); margin-right: 6px; }
 .trajectory-json-k::after { content: ':'; }
 .trajectory-json-fold { font: inherit; color: inherit; text-align: left; border-radius: 3px; display: inline-flex; gap: 4px; align-items: baseline; }
-.trajectory-json-fold:hover { background: var(--hover); }
+@media (hover: hover) {
+  .trajectory-json-fold:hover { background: var(--hover); }
+}
 .trajectory-json-caret { color: var(--faint); width: 10px; display: inline-block; }
 .trajectory-json-shape { color: var(--faint); }
 /* The rest of a long node, a page at a time, on the line its next child would take. */
@@ -386,7 +410,9 @@ html[data-theme="dark"] {
   width: 100%; display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 10px; align-items: baseline;
   padding: 4px 10px; border: 1px solid var(--line-soft); border-radius: 6px; text-align: left; font-size: 12px; color: var(--text);
 }
-.trajectory-msg-fold:hover { background: var(--hover); }
+@media (hover: hover) {
+  .trajectory-msg-fold:hover { background: var(--hover); }
+}
 .trajectory-msg-role { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .trajectory-msg-first { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .trajectory-msg-size { font-family: var(--mono); font-size: 10.5px; color: var(--faint); white-space: nowrap; }
@@ -398,7 +424,9 @@ html[data-theme="dark"] {
 .trajectory-file { min-width: 0; }
 .trajectory-file-h { margin: 0; font-size: 14px; font-weight: 600; }
 .trajectory-file-toggle { font: inherit; color: var(--text); text-align: left; border-radius: 4px; word-break: break-all; }
-.trajectory-file-toggle:hover { background: var(--hover); }
+@media (hover: hover) {
+  .trajectory-file-toggle:hover { background: var(--hover); }
+}
 .trajectory-file-path { margin: 2px 0 6px; font-family: var(--mono); font-size: 11px; color: var(--muted); word-break: break-all; }
 .trajectory-file-body { min-width: 0; }
 .trajectory-file-cut { margin-bottom: 4px; }
@@ -409,7 +437,9 @@ html[data-theme="dark"] {
   position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; border-radius: 4px; color: var(--faint); font-size: 12px;
   display: grid; place-items: center;
 }
-.trajectory-msg-close:hover { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .trajectory-msg-close:hover { color: var(--text); background: var(--hover); }
+}
 .trajectory-items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .trajectory-item { padding: 6px 8px; border: 1px solid var(--line-soft); border-radius: 6px; min-width: 0; }
 .trajectory-item-head { font-weight: 500; margin-bottom: 2px; }
@@ -436,7 +466,9 @@ html[data-theme="dark"] {
 .trajectory-wf-rows { position: relative }
 .trajectory-wf-row { position: absolute; left: 0; right: 0; display: grid;
   grid-template-columns: 188px minmax(0, 1fr); gap: 8px; align-items: center; cursor: default }
-.trajectory-wf-row:hover { background: var(--hover) }
+@media (hover: hover) {
+  .trajectory-wf-row:hover { background: var(--hover) }
+}
 .trajectory-wf-label { display: flex; align-items: center; gap: 6px; min-width: 0;
   font: 11px/1 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .trajectory-wf-agent .trajectory-wf-label { font-weight: 600; color: var(--text) }
@@ -499,7 +531,9 @@ html[data-theme="dark"] {
 
 .trajectory-wf-scroll { background: var(--paper) }
 .trajectory-wf-row { grid-template-columns: var(--wf-gutter) minmax(0, 1fr); gap: 0 }
-.trajectory-wf-row:hover { background: var(--trajectory-wf-hover) }
+@media (hover: hover) {
+  .trajectory-wf-row:hover { background: var(--trajectory-wf-hover) }
+}
 .trajectory-wf-label { font: 12px/1.25 var(--sans); color: var(--text); gap: 6px }
 .trajectory-wf-agent .trajectory-wf-label { font-weight: 600 }
 .trajectory-wf-name { font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -660,7 +694,9 @@ html[data-theme="dark"] {
   font-variant-numeric: tabular-nums }
 .trajectory-wf-jump { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--clay);
   font-weight: 500; cursor: pointer }
-.trajectory-wf-jump:hover { text-decoration: underline }
+@media (hover: hover) {
+  .trajectory-wf-jump:hover { text-decoration: underline }
+}
 .trajectory-wf-jump:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; border-radius: 3px }
 /* While a replay runs, each figure sits over hidden copies of the whole
    session's, which set its cell's width (`Held`): the figure fills that
@@ -698,7 +734,9 @@ html[data-theme="dark"] {
 .trajectory-wf-chev { width: 18px; height: 18px; display: grid; place-items: center;
   border-radius: 6px; color: var(--faint); flex: none; transition: background 120ms ease }
 button.trajectory-wf-chev { border: 0; padding: 0; margin: 0; background: none; font: inherit; cursor: pointer }
-.trajectory-wf-row:hover .trajectory-wf-chev { background: var(--trajectory-wf-soft); color: var(--muted) }
+@media (hover: hover) {
+  .trajectory-wf-row:hover .trajectory-wf-chev { background: var(--trajectory-wf-soft); color: var(--muted) }
+}
 .trajectory-wf-chev svg { width: 14px; height: 14px; display: block }
 
 /* The strip scrolls sideways under its arrows, but shows no scrollbar of its
@@ -714,7 +752,9 @@ button.trajectory-wf-chev { border: 0; padding: 0; margin: 0; background: none; 
   border: 0; border-radius: 6px; background: none; cursor: pointer;
   font: 12px/1 var(--sans); color: var(--trajectory-wf-quiet);
 }
-.trajectory-wf-label .trajectory-scope-opens:hover { background: var(--trajectory-wf-soft); color: var(--muted) }
+@media (hover: hover) {
+  .trajectory-wf-label .trajectory-scope-opens:hover { background: var(--trajectory-wf-soft); color: var(--muted) }
+}
 
 /* Selecting an interval on the axis, drawn the way the network panel's
    timeline draws one: what is outside is dimmed, the interval is left at the
@@ -732,7 +772,9 @@ button.trajectory-wf-chev { border: 0; padding: 0; margin: 0; background: none; 
   pointer-events: auto; cursor: ew-resize; z-index: 2 }
 .trajectory-ruler-grip::before { content: ''; position: absolute; top: 9px; bottom: 9px; left: 2px; right: 2px;
   border: 1px solid var(--trajectory-ruler-grip-line); border-radius: 4px; background: var(--trajectory-ruler-grip-bg) }
-.trajectory-ruler-grip:hover::before { border-color: var(--trajectory-ruler-grip-line-hover); background: var(--trajectory-ruler-grip-bg-hover) }
+@media (hover: hover) {
+  .trajectory-ruler-grip:hover::before { border-color: var(--trajectory-ruler-grip-line-hover); background: var(--trajectory-ruler-grip-bg-hover) }
+}
 
 /* The labels own the column in front of the axis, and the axis starts where
    they end: a bar's position is a fraction of that track, never of the whole
@@ -768,13 +810,15 @@ html[data-traj] .trajectory-wf,
 html[data-traj] .trajectory-wf-scroll,
 html[data-traj] .trajectory-wf-head,
 html[data-traj] .trajectory-ruler { background: transparent }
-html[data-traj] .trajectory-wf-row:hover { background: var(--traj-hover) }
+@media (hover: hover) {
+  html[data-traj] .trajectory-wf-row:hover { background: var(--traj-hover) }
+}
 /* The selected row: the reader's place, for the eye as aria-selected is for a
    screen reader. It holds over the hover, on the glass and off it. */
-.trajectory-wf-span[aria-selected="true"],
-.trajectory-wf-span[aria-selected="true"]:hover,
-html[data-traj] .trajectory-wf-span[aria-selected="true"],
-html[data-traj] .trajectory-wf-span[aria-selected="true"]:hover { background: var(--selected, var(--raised)) }
+.trajectory-wf-span[aria-selected="true"], html[data-traj] .trajectory-wf-span[aria-selected="true"] { background: var(--selected, var(--raised)) }
+@media (hover: hover) {
+  .trajectory-wf-span[aria-selected="true"]:hover, html[data-traj] .trajectory-wf-span[aria-selected="true"]:hover { background: var(--selected, var(--raised)) }
+}
 html[data-traj] .trajectory-wf-guide,
 html[data-traj] .trajectory-ruler-tick,
 html[data-traj] .trajectory-wf-grid { background: var(--traj-rule) }
@@ -828,7 +872,9 @@ html[data-traj] .trajectory-wf-head, html[data-traj] .trajectory-wf-stats, html[
 .trajectory-wf-zoom button { padding: 6px 11px; border: 0; border-left: 1px solid var(--line); background: none;
   font: 500 12px/1 var(--sans); color: var(--muted); cursor: pointer; white-space: nowrap }
 .trajectory-wf-zoom button:first-child { border-left: 0 }
-.trajectory-wf-zoom button:hover { color: var(--text) }
+@media (hover: hover) {
+  .trajectory-wf-zoom button:hover { color: var(--text) }
+}
 .trajectory-wf-zoom button[aria-pressed='true'] { background: var(--text); color: var(--paper) }
 .trajectory-wf-zoom button:focus-visible, .trajectory-wf-foldall:focus-visible, .trajectory-wf-replay:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px }
 .trajectory-wf-foldall { white-space: nowrap }

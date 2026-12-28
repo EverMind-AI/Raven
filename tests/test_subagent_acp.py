@@ -1299,7 +1299,12 @@ def _through_npx(tmp_path: Path, mode: str, **kw: Any) -> ThirdPartyAcpSubagentC
         "      npm_*) ;;\n"
         "      *)\n"
         '        sleep "${STAND_IN_DELAY:-0}"\n'
-        '        if [ -n "$STAND_IN_ENTRY" ]; then mkdir -p "$STAND_IN_ENTRY" && echo "{}" > "$STAND_IN_ENTRY/package.json"; fi\n'
+        '        entry="${STAND_IN_ENTRY:-$npm_config_cache/_npx/523186a76b483a0d}"\n'
+        '        package="$entry/node_modules/@agentclientprotocol/claude-agent-acp"\n'
+        '        mkdir -p "$package"\n'
+        '        echo \'{"name":"@agentclientprotocol/claude-agent-acp","version":"0.79.0","bin":{"adapter":"index.js"}}\' > "$package/package.json"\n'
+        '        echo "// Fake cached adapter entry." > "$package/index.js"\n'
+        '        echo "{}" > "$entry/package.json"\n'
         "        exit 0 ;;\n"
         "    esac ;;\n"
         "esac\n"
@@ -5547,30 +5552,25 @@ async def test_a_long_run_writes_its_steps_without_holding_the_event_loop(
     its timer fires, which is when a burst would be written whole."""
     from raven.tracing import spans as tracing_spans
 
+    loop = asyncio.get_running_loop()
     ticks = 0
-    running = True
 
-    async def ticker() -> None:
+    def tick() -> None:
         nonlocal ticks
-        while running:
-            ticks += 1
-            await asyncio.sleep(0)
+        ticks += 1
 
     at_emit: list[tuple[str | None, int]] = []
     emit = tracing_spans.emit
 
     def counted(record: dict) -> None:
         at_emit.append((record.get("parentSpanId"), ticks))
+        # A queued callback marks a yield without spinning while the agent or trace writer is busy.
+        loop.call_soon(tick)
         emit(record)
 
     monkeypatch.setattr(tracing_spans, "emit", counted)
     backend = build_third_party_backend(stub_config("a", mode=mode))
-    turning = asyncio.create_task(ticker())
-    try:
-        await backend.run("ping", task_id="t1", workspace=tmp_path, executor=None)
-    finally:
-        running = False
-        await turning
+    await backend.run("ping", task_id="t1", workspace=tmp_path, executor=None)
 
     run, steps = _steps_of_the_run(trace_dir)
     assert len(steps) == 202

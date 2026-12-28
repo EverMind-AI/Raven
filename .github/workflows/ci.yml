@@ -77,11 +77,8 @@ jobs:
       - name: Type check (call correctness)
         run: make lint-types
 
-  # Four runners, each collecting and running a quarter of the test files
-  # (`--shard`, dealt round-robin in tests/conftest.py), each writing coverage
-  # data and no report; the `coverage` job below combines the four and runs
-  # the gates once. Measured before the split: 12 minutes on one runner, of
-  # which two were the four xdist workers importing every test module.
+  # Shard before importing test modules. The coverage job combines all
+  # shards and renders reports once. The page job owns the served web build.
   unit:
     name: unit (py${{ matrix.python }} / ${{ matrix.os }} / ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
@@ -95,11 +92,42 @@ jobs:
         python: ["3.12"]
         # K/N in one place: the denominator is not derived from the matrix size,
         # which would silently drop files if another dimension were added.
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        shard: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
+
+      # Compare the tested PR merge with its base parent. A push or a missing
+      # base keeps both suites enabled. Git pathspecs also catch deletions.
+      - &agent_checks
+        name: Select local agent checks
+        id: agent_checks
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          common=(
+            .github/workflows/ci.yml Makefile pyproject.toml uv.lock
+            raven/acp_client raven/agent/subagent raven/cli/agents_commands.py
+            raven/config raven/contracts/path_policy.py raven/home.py raven/utils
+            tests/conftest.py tests/_home.py
+          )
+          select_checks() {
+            local suite=$1
+            shift
+            if [[ -n "$BASE" ]] && git diff --quiet --no-renames "$BASE" HEAD -- "${common[@]}" "$@"; then
+              echo "$suite=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "$suite=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          select_checks launch agents raven/acp raven/agent/workdir.py raven/cli/acp_commands.py \
+            raven/__main__.py raven/cli/commands.py raven/core raven/templates \
+            'tests/test_acp*' 'tests/test_agents*' \
+            'tests/integration/test_acp*' 'tests/integration/test_subagent*'
+          select_checks install raven/security raven/rpc/methods/subagents.py raven/rpc/transports/ws.py \
+            'tests/integration/*install*' 'tests/test_*install*' tests/test_acp_npx_fetch.py
 
       - name: Install uv
         uses: astral-sh/setup-uv@v8.2.0
@@ -128,18 +156,6 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --all-extras --dev --python ${{ matrix.python }}
 
-      # Stdlib only. The dedicated gate is the `page` job below; this step
-      # keeps the build honest inside the test matrix too, because
-      # `ui-web/build.py` matches exact literal markers in the page sources and
-      # hard-exits on a miss, so an edit that reflows a source or drops a
-      # marker leaves CI green and blocks the release at `git push v1.2.3`.
-      - name: Build served page
-        run: |
-          npm ci --prefix ui-web
-          npm run --prefix ui-web build
-          python3 ui-web/build.py
-          test -f ui-web/dist/index.html
-
       - name: Unit tests, this shard, with line and branch coverage data
         # TERM=dumb: typer's rich_utils force-enables colour when GITHUB_ACTIONS is
         # set, and the highlighter then splits option names with escape codes, so
@@ -148,19 +164,24 @@ jobs:
         # out a production sleep waits the same seconds on every machine, so the
         # verdict is portable; the flag stays off addopts because the Windows
         # job runs pytest with --noconftest, where the option does not exist.
-        run: make coverage-shard COVERAGE_SHARD=${{ matrix.shard }} PYTEST_ARGS=--idle-ceiling-strict
+        # Let idle workers take pending cases from a long parametrized suite.
+        run: make coverage-shard COVERAGE_SHARD=${{ matrix.shard }} PYTEST_ARGS="--idle-ceiling-strict --dist=worksteal"
 
-      # The unit shards leave tests/integration out, and this file is the only
-      # check that asks the shipped launcher which workspace its child holds a
-      # session to: it spawns the real launcher and reads the real handshake.
-      # It needs no LLM and takes about fifteen seconds, so it runs in one
-      # shard rather than four.
       - name: Test the ACP workspace handshake against the shipped launcher
-        if: matrix.shard == '1/4'
+        if: matrix.shard == '1/6' && steps.agent_checks.outputs.launch == 'true'
         run: >-
           uv run --frozen --python ${{ matrix.python }} --no-sync pytest
           tests/integration/test_acp_workspace_e2e.py -m integration
           -q -n 0 --tb=short
+
+      - name: Test installer lifecycle and npm repair with local fixtures
+        if: matrix.shard == '3/6' && steps.agent_checks.outputs.install == 'true'
+        run: >-
+          uv run --frozen --python ${{ matrix.python }} --no-sync pytest
+          tests/integration/test_agent_install_real_process.py
+          tests/integration/test_install_process_real_process.py
+          tests/integration/test_agent_install_real_npm.py -m integration
+          -q -n 0 --tb=short --cov=raven --cov-branch --cov-append --cov-report=
 
       - name: Name the data file after the shard
         run: mv .coverage .coverage.shard-${{ strategy.job-index }}
@@ -303,18 +324,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
 
       - name: Decide whether an installer changed
         id: changed
         shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- install.sh install.ps1 | grep -q .; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
+          if [[ -n "$BASE" ]] && git diff --quiet --no-renames "$BASE" HEAD -- install.sh install.ps1; then
             echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
       # Node 22 up front: the script would otherwise fetch a private runtime,
@@ -400,6 +421,10 @@ jobs:
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - *agent_checks
 
       - name: Install uv
         uses: astral-sh/setup-uv@v8.2.0
@@ -407,100 +432,75 @@ jobs:
       - name: Install the test environment
         run: uv sync --frozen --python 3.13 --extra dev
 
-      - name: Test that the suite keeps out of the runner's own home
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_conftest_home.py -q -n 0 --tb=short
-
-      - name: Test SSH probes and configuration with portable subprocesses
+      # Share interpreter startup and collection across related Windows checks.
+      - name: Test home isolation, file tools, path detection and SSH probes
         run: >-
           uv run --frozen --python 3.13 --no-sync pytest
+          tests/test_conftest_home.py tests/test_filesystem_tools.py tests/test_rpc_input.py
           tests/test_ops_connection_add.py::test_a_machine_that_answers_and_then_goes_silent_is_given_up_on
           tests/test_ops_connection_add.py::test_a_machine_that_refuses_says_what_ssh_said
           tests/test_ops_connection_add.py::test_ssh_defaults_reads_what_ssh_resolves_and_keeps_only_keys_that_exist
           tests/test_ops_connection_add.py::test_ssh_defaults_is_empty_when_ssh_cannot_answer
           -q -n 0 --tb=short
 
-      # The file tools force their Windows branches by patching the converter,
-      # so the ubuntu shards run them against a substitute. Here the converter
-      # is the platform's own, and a path it hands back is a real one.
-      - name: Test the file tools on Windows
+      - name: Test ACP handshakes, bundled launchers and local process trees
+        if: steps.agent_checks.outputs.launch == 'true'
         run: >-
-          uv run --frozen --python 3.13 --no-sync pytest tests/test_filesystem_tools.py
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/integration/test_acp_stdio_smoke.py
+          tests/integration/test_subagent_connect_windows_real_process.py
+          tests/integration/test_subagent_cli_launcher_windows_real_process.py
+          -m integration -q -n 0 --tb=short
+
+      - name: Test ACP workspaces, launcher registration and Windows job objects
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/test_acp_backend_cwd.py
+          tests/test_cli_agents_commands.py::test_register_pins_the_resolved_row_into_the_host_roster
+          tests/test_acp_windows.py tests/test_agents_oncall_flow_windows_backend.py
           -q -n 0 --tb=short
-
-      - name: Test ACP handshakes and bundled launchers
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/integration/test_acp_stdio_smoke.py -m integration -q -n 0 --tb=short
-
-      # The lane fallback is where the Windows branches live: the owner record
-      # carries a creation time there, and the tests read the identity they
-      # need rather than the one the platform can give.
-      - name: Test the ACP workspace fallback on Windows
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_acp_backend_cwd.py -q -n 0 --tb=short
-
-      - name: Test the registered launcher command
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_cli_agents_commands.py::test_register_pins_the_resolved_row_into_the_host_roster -q -n 0 --tb=short
-
-      - name: Test a connect's checks against a live process tree
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/integration/test_subagent_connect_windows_real_process.py -m integration -q -n 0 --tb=short
-
-      - name: Test a relative launcher in the row's own directory
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/integration/test_subagent_cli_launcher_windows_real_process.py -m integration -q -n 0 --tb=short
-
-      - name: Test Windows ACP teardown
-        run: >-
-          uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_acp.py
-          -k 'close_without_killpg or acp_interrupt' -q -n 0 --tb=short
-
-      # The composer's drop detector runs on the host the terminal runs on, so
-      # its file-URI and path candidates are Windows-shaped there. The cases
-      # that were not portable have been fixed or marked POSIX-only, which
-      # leaves a file the ubuntu shards cannot judge: this runs it on Windows.
-      - name: Test the composer's path detection on Windows
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_rpc_input.py -q -n 0 --tb=short
 
       # The launcher digest is a Windows rule, and the ubuntu shards cannot
       # measure it: they fake os.name, which leaves os.path on posixpath,
       # where a drive-letter path is neither absolute nor directory-named.
       # This job is the only place those rules are the real ones.
-      - name: Test the launcher digest on Windows
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_acp.py -k 'launcher or digest or configured_cwd' -q -n 0 --tb=short
+      - name: Test Windows ACP teardown and launcher digests
+        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_acp.py -k 'close_without_killpg or acp_interrupt or launcher or digest or configured_cwd' -q -n 0 --tb=short
 
-      # The job object is the only thing that ends an agent's tree on host
-      # exit, and Git Bash is the runtime that exercises a breakaway leak. The
-      # Ubuntu shards skip the Windows-only cases, so they run here.
-      - name: Test the Windows job object and the on-call hand-off
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_acp_windows.py tests/test_agents_oncall_flow_windows_backend.py -q -n 0 --tb=short
+      - name: Test installer receipts and portable installation checks
+        if: steps.agent_checks.outputs.install == 'true'
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest tests/test_install_process.py
+          tests/test_native_installer.py tests/test_subagent_installer.py tests/test_acp_npx_fetch.py
+          -q -n 0 --tb=short
 
-      - name: Test conditional DAG paths
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_dag_core.py -k at_nodes -q -n 0 --tb=short
-
-      - name: Test DAG finish-text paths
-        run: |
-          $env:PATH = (Join-Path $env:ProgramFiles 'Git\usr\bin') + ';' + $env:PATH
-          uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_dag_runner.py -k 'test_the_finish_text or test_branch_e2e_one_tool_call' -q -n 0 --tb=short
+      - name: Test installer batch output, cleanup and native npm repair
+        if: ${{ !cancelled() && steps.agent_checks.outputs.install == 'true' }}
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/integration/test_install_process_real_process.py
+          tests/integration/test_agent_install_real_npm.py -m integration
+          -q -n 0 --tb=short
 
       # A file reference is confined with the host's path rules -- a backslash
       # separates and a drive anchors -- which the Linux shards never exercise.
       # One pytest call: a failing native command earlier in a PowerShell step
       # does not fail the step.
-      - name: Test DAG file-reference confinement
+      - name: Test DAG paths, finish text and file-reference confinement
         run: |
           $env:PATH = (Join-Path $env:ProgramFiles 'Git\usr\bin') + ';' + $env:PATH
-          uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_prompt_template.py tests/test_playbook_validate.py tests/test_subagent_dag_core.py tests/test_subagent_dag_runner.py -k 'template or validate or reference or node_root or nodes_prefix or may_not_execute or both_ref_forms or history or addressable or reachable_by_path' -q -n 0 --tb=short
-
-      # A launch rewrites the agents' prompt files. Keeping a private file's
-      # DACL and recovering from a read-only one are Windows facts the Linux
-      # shards skip.
-      - name: Test regenerated prompt files
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_config_product_render.py tests/test_atomic_io.py::test_a_failed_replace_takes_its_tmp_with_it tests/test_atomic_io.py::test_a_read_only_tmp_a_dead_writer_left_does_not_block_the_replace -q -n 0 --tb=short
+          uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_prompt_template.py tests/test_playbook_validate.py tests/test_subagent_dag_core.py tests/test_subagent_dag_runner.py -k 'at_nodes or test_the_finish_text or test_branch_e2e_one_tool_call or template or validate or reference or node_root or nodes_prefix or may_not_execute or both_ref_forms or history or addressable or reachable_by_path' -q -n 0 --tb=short
 
       # The path and mode assertions in these files now read the platform's own
       # answer, and only a native Windows host executes that branch. The
       # concurrency test is a known Windows lock-contention failure that also
       # fails at the base, so it is deselected rather than left to redden a job
       # this change did not break.
-      - name: Test platform-specific path and mode assertions
+      - name: Test Windows paths, regenerated prompts and file permissions
         run: >-
           uv run --frozen --python 3.13 --no-sync pytest
+          tests/test_config_product_render.py
+          tests/test_tool_output_store.py
           tests/test_atomic_io.py
           tests/test_gateway_lock.py
           tests/test_mcp_oauth.py
@@ -509,27 +509,19 @@ jobs:
           --deselect tests/test_atomic_io.py::test_atomic_update_concurrent_increments_lose_nothing
           -q -n 0 --tb=short
 
-      # The read-side sharing retry and the same-process RLock exist for
-      # Windows: an unlocked read racing os.replace raises errno 13, and two
-      # same-process handles contending on one lock file raise EDEADLK. The
-      # ubuntu shards cannot exercise either natively.
-      - name: Test the atomic read retry and thread-lock ordering on Windows
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_atomic_io.py::TestAtomicReadRetry tests/test_atomic_io.py::TestSameProcessLockSerialization -q -n 0 --tb=short
-
-      # The managed tool-output directory and its file carry a protected
-      # owner-only DACL. That is an NTFS fact the Linux shards skip: they run
-      # only the POSIX branch, so nothing else would notice the DACL breaking.
-      - name: Test managed tool output DACLs
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_tool_output_store.py -q -n 0 --tb=short
-
       # On Windows the Mira desktop host is reached over the loopback port
       # and its token file, never a unix socket, and the unit shards run on
       # Linux only -- so the adapter's own road is exercised natively here.
       - name: Test the Mira adapter over the loopback port
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_acp_mirasim_host.py tests/test_acp_mirasim_server.py tests/test_acp_mirasim_store.py tests/test_subagent_mirasim.py tests/test_acp_client_teardown.py -q -n 0 --tb=short
 
-      - name: Test Raven-Code file diagnostics and worker limits on Windows
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_agents_code_diagnostic_workers.py tests/test_agents_code_tools_plugin.py -q -n 0 --tb=short
+      - name: Test Raven-Code diagnostics, report paths and trajectory logs
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/test_agents_code_diagnostic_workers.py tests/test_agents_code_tools_plugin.py
+          tests/test_agents_research_report_page.py
+          tests/test_trajectory_entries.py tests/test_trajectory_index.py
+          -q -n 0 --tb=short
 
       - name: Test Raven-Code exec diagnostics with the native Windows executor
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_agents_code_flow_exec.py -k test_exec_ -q -n 0 --tb=short
@@ -539,18 +531,6 @@ jobs:
 
       - name: Test Windows MCP transports against real servers
         run: uv run --frozen --python 3.13 --no-sync pytest tests/integration/test_mcp_bridge_e2e.py tests/integration/test_mcp_streamable_http_e2e.py -m integration -q -n 0 --tb=short
-
-      # Which sub-agent a trajectory entry belongs to is read from span ancestry
-      # in a log the trace store writes with CRLF line ends here, and the unit
-      # shards run on Linux only.
-      - name: Test the trajectory projection and index on Windows
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_trajectory_entries.py tests/test_trajectory_index.py -q -n 0 --tb=short
-
-      # Runs the whole report page test file natively on Windows: the hard-link
-      # identity test runs here too, while the case-variant stranger test skips
-      # where the filesystem folds `report.html` and `Report.html` together.
-      - name: Test the report page on Windows
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_agents_research_report_page.py -q -n 0 --tb=short
 
   core-wheel:
     name: kernel wheel smoke

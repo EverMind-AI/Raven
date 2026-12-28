@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 from pydantic import ValidationError
 
+from code_flow.completion_gates import gate_round_budget
 from code_flow.config import FlowConfig
 from code_flow.manifest import build_manifest
 from code_flow.sessions import LEDGER, SessionLedger
@@ -77,17 +78,24 @@ DELIVERABLE_GUIDANCE = (
     "For tasks that change files or deliver artifacts, identify the requested outputs, entry points, formats, "
     "and explicit constraints before implementing. For multi-step work, use the todo checklist if available "
     "to keep the requirements and their checks visible. Leave a check open until it has evidence.\n"
-    "Before finishing, check the current artifacts against the original request. When permitted, "
-    "run the smallest useful end-to-end check through the requested entry point. Use representative inputs "
-    "for general behavior and compare against reference behavior provided with the task or project when relevant. "
-    "After a change, re-run the checks it affects. "
-    "Reuse evidence for unchanged artifacts. Report any requirement you could not verify."
+    "Decide the expected behavior independently of the implementation. When permitted, test through the "
+    "requested entry point. For nontrivial behavior, choose one check that can distinguish a plausible "
+    "wrong solution from a correct one. Consider an intermediate state, a change to an input assumption, "
+    "or a comparison with a simpler reference or the actual consumer. Reuse evidence for unchanged "
+    "artifacts and rerun affected checks after edits. Report requirements you could not verify."
 )
 DELIVERABLE_REVIEW = (
     "Before sending the final reply, compare the current deliverables with the original request, including "
-    "explicit constraints on format and how to run them. Use results already obtained for the current artifacts. "
-    "Run a targeted check for any missing or stale evidence when feasible and permitted. Correct any issue you find. "
-    "Update the checklist if one is in use. State what you could not verify."
+    "explicit constraints on format and how to run them. For nontrivial changes, identify a counterexample "
+    "that could reveal a defect missed by the current checks. Derive the expected outcome from the "
+    "requirements or an independent reference. If the evidence is missing or stale, run the smallest "
+    "discriminating check that is feasible and permitted. Fix any discrepancy and retest. "
+    "If existing evidence covers the risk, finish. State any verification gaps."
+)
+DELIVERABLE_RECHECK = (
+    "Files changed after review. Check the latest version against the original requirements. "
+    "Reuse checks that still apply. Rerun affected checks when feasible and permitted, including "
+    "the counterexample that motivated a fix. Report what passed and any remaining uncertainty."
 )
 DELIVERABLE_REVIEW_MIN_SECONDS = 60
 
@@ -174,9 +182,9 @@ class CodeParticipant(AgentParticipant):
         self._instructions: tuple[Any, str] | None = None
         self._pending_note: str | None = None
         self._verify_deliverables = verify_deliverables
-        self._checklist_writes = 0
         self._verification_due = False
-        self._verification_requested = False
+        self._reviews_requested = 0
+        self._review_limit = min(2, gate_round_budget())
 
     async def intake(self, text: str, step: StepView) -> Answer | None:
         # Commands return before iteration or after_send, so they must not
@@ -243,24 +251,24 @@ class CodeParticipant(AgentParticipant):
         )
 
     async def review(self, step: StepView) -> Answer | None:
-        if not self._verify_deliverables or self._verification_requested or not step.tools_ran:
+        if not self._verify_deliverables or not step.tools_ran or self._reviews_requested >= self._review_limit:
             return None
         response = step.response
         if response is None:
             return None
-        todos = self._todos
-        writes, items = (
-            (todos.writes, todos.items) if todos is not None and todos.session_key == step.session_key else (0, [])
-        )
         if response.tool_calls:
             if _tool_batch_changed_files(step):
                 self._verification_due = True
-            elif writes > self._checklist_writes and items and all(item["status"] == "completed" for item in items):
-                self._verification_due = False
-            self._checklist_writes = writes
             return None
 
-        open_checklist = writes > 0 and any(item["status"] in ("pending", "in_progress") for item in items)
+        todos = self._todos
+        open_checklist = (
+            self._reviews_requested == 0
+            and todos is not None
+            and todos.session_key == step.session_key
+            and todos.writes > 0
+            and any(item["status"] in ("pending", "in_progress") for item in todos.items)
+        )
         if not (self._verification_due or open_checklist) or not str(response.content or "").strip():
             return None
         if step.max_iterations is not None and step.iteration >= step.max_iterations:
@@ -268,7 +276,9 @@ class CodeParticipant(AgentParticipant):
         remaining = turn_clock.remaining()
         if remaining is not None and remaining < DELIVERABLE_REVIEW_MIN_SECONDS:
             return None
-        self._verification_requested = True
+        reminder = DELIVERABLE_RECHECK if self._reviews_requested else DELIVERABLE_REVIEW
+        self._verification_due = False
+        self._reviews_requested += 1
         # Marked synthetic like the loop's own recovery rows: this is an
         # instruction for the re-sample, not something the reader said, so it
         # is not filed as a reader message. It still rides the preceding kept
@@ -278,7 +288,7 @@ class CodeParticipant(AgentParticipant):
             inject=[
                 {
                     "role": "user",
-                    "content": f"<system-reminder>\n{DELIVERABLE_REVIEW}\n</system-reminder>",
+                    "content": f"<system-reminder>\n{reminder}\n</system-reminder>",
                     "_recovery_synthetic": True,
                 }
             ],

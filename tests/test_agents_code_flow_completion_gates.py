@@ -1,13 +1,4 @@
-"""Completion-gate guardrail (empty-diff falsification): pure decision logic.
-
-Ported from the fork's tests/test_completion_gates.py against the plugin's
-completion-gates module. Written test-first (2026-08-10). Evidence base:
-trajectory error analysis (two independent model rounds; the evidence chain
-lives in the guardrail design notes). Design constraints inherited from the
-fork's guardrail design notes: opt-in via env (default OFF, behavior
-byte-identical when unset), one-shot per turn, facts only,
-innocent-until-proven, never inject on the last iteration.
-"""
+"""Exercise deliverable review and empty-diff checks in the code-flow plugin."""
 
 import os
 import subprocess
@@ -29,6 +20,11 @@ from code_flow.sessions import SessionLedger  # noqa: E402
 from code_flow.tools.todo import TodoStore  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _default_review_budget(monkeypatch):
+    monkeypatch.delenv(cg.GATE_MAX_ROUNDS_ENV, raising=False)
+
+
 def _tool_step(ctx, name, **change):
     ctx.response = LLMResponse(content="", tool_calls=[ToolCallRequest(id="tool", name=name, arguments={})])
     ctx.messages = [
@@ -38,8 +34,7 @@ def _tool_step(ctx, name, **change):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("edit_after_verification", [False, True])
-async def test_deliverable_checks_expire_after_a_new_file_change(edit_after_verification):
+async def test_checklist_completion_cannot_discharge_a_file_change():
     todos = TodoStore()
     hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
     ctx = AgentHookContext(session_key="cli:deliverable", iteration=1)
@@ -50,16 +45,58 @@ async def test_deliverable_checks_expire_after_a_new_file_change(edit_after_veri
     todos.replace([{"content": "Check the delivered report", "status": "completed"}])
     _tool_step(ctx, "todo")
     assert not (await hook.after_iteration(ctx)).rollback
-    if edit_after_verification:
-        _tool_step(ctx, "exec", _file_written=[{"path": "report.csv"}])
-        assert not (await hook.after_iteration(ctx)).rollback
-        # A read-only batch must not clear the review the new file change made due.
-        _tool_step(ctx, "read_file", content="The report is unchanged.")
-        assert not (await hook.after_iteration(ctx)).rollback
-
     ctx.response = LLMResponse(content="The report is ready.")
     outcome = await hook.after_iteration(ctx)
-    assert outcome.rollback is edit_after_verification
+    assert outcome.rollback
+    assert "counterexample" in outcome.rollback_inject[0]["content"]
+    assert not (await hook.after_iteration(ctx)).rollback
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("budget", "reviews"), [(0, 0), (1, 1), (2, 2), (5, 2)])
+async def test_review_reopens_only_for_new_changes_within_budget(monkeypatch, budget, reviews):
+    monkeypatch.setenv(cg.GATE_MAX_ROUNDS_ENV, str(budget))
+    hook = CodeFlowHook(ledger=SessionLedger(), verify_deliverables=True)
+    ctx = AgentHookContext(session_key="cli:deliverable", iteration=1)
+    await hook.before_user_inbound(ctx)
+    for i in range(3):
+        _tool_step(ctx, "exec", _file_written=[{"path": "report.csv"}])
+        assert not (await hook.after_iteration(ctx)).rollback
+        _tool_step(ctx, "read_file", content="The report is present.")
+        assert not (await hook.after_iteration(ctx)).rollback
+        ctx.response = LLMResponse(content="The report is ready.")
+        outcome = await hook.after_iteration(ctx)
+        assert outcome.rollback is (i < reviews)
+        if i == 1 and reviews == 2:
+            assert "changed after review" in outcome.rollback_inject[0]["content"]
+        assert not (await hook.after_iteration(ctx)).rollback
+
+
+@pytest.mark.asyncio
+async def test_review_of_a_correction_yields_to_the_deadline(monkeypatch):
+    from raven.agent import turn_clock
+
+    hook = CodeFlowHook(ledger=SessionLedger(), verify_deliverables=True)
+    ctx = AgentHookContext(session_key="cli:deliverable", iteration=1)
+    await hook.before_user_inbound(ctx)
+    for remaining, expected in [(60, True), (59, False)]:
+        monkeypatch.setattr(turn_clock, "remaining", lambda left=remaining: left)
+        _tool_step(ctx, "edit_file", _diff="correct output")
+        assert not (await hook.after_iteration(ctx)).rollback
+        ctx.response = LLMResponse(content="Done.")
+        assert (await hook.after_iteration(ctx)).rollback is expected
+
+
+@pytest.mark.asyncio
+async def test_completed_checklist_without_edits_does_not_start_a_review():
+    todos = TodoStore()
+    hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
+    ctx = AgentHookContext(session_key="cli:deliverable", iteration=1)
+    await hook.before_user_inbound(ctx)
+    todos.replace([{"content": "Inspect the report", "status": "completed"}])
+    _tool_step(ctx, "todo")
+    assert not (await hook.after_iteration(ctx)).rollback
+    ctx.response = LLMResponse(content="The report is present.")
     assert not (await hook.after_iteration(ctx)).rollback
 
 

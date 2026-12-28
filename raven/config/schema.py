@@ -1,5 +1,6 @@
 """Configuration schema using Pydantic."""
 
+import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast, get_args
 from urllib.parse import urlparse
@@ -2581,6 +2582,15 @@ class ThirdPartyAcpSubagentConfig(Base):
     @model_validator(mode="after")
     def _resolve_preset(self) -> "ThirdPartyAcpSubagentConfig":
         self.preset = _resolve_preset_provenance(self.name, self.preset)
+        # The first Windows launch bootstraps the vendor binary before answering initialize.
+        if (
+            sys.platform == "win32"
+            and self.preset == "grok"
+            and self.command == "grok agent stdio"
+            and not self.machine
+            and "ready_timeout_ms" not in self.model_fields_set
+        ):
+            self.ready_timeout_ms = 60000
         return self
 
 

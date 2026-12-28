@@ -296,8 +296,13 @@ def _gpt_payload(
     *,
     tools: bool,
     reasoning_effort: str | None = None,
+    configured_deployment: str = "",
 ) -> dict[str, Any]:
-    provider = AzureOpenAIProvider(api_key="k", api_base="https://x.openai.azure.com")
+    provider = AzureOpenAIProvider(
+        api_key="k",
+        api_base="https://x.openai.azure.com",
+        deployment=configured_deployment,
+    )
     tool_list = [{"type": "function", "function": {"name": "f", "parameters": {}}}] if tools else None
     return provider._prepare_request_payload(
         deployment,
@@ -317,6 +322,20 @@ def test_gpt5_with_tools_defaults_to_no_reasoning() -> None:
 def test_gpt5_tools_force_none_over_configured_effort() -> None:
     payload = _gpt_payload("gpt-5.6-sol", tools=True, reasoning_effort="medium")
     assert payload["reasoning_effort"] == "none"
+
+
+@pytest.mark.parametrize("deployment", ["gpt-6", "gpt-6.1-sol", "gpt-10"])
+def test_gpt6_and_later_with_tools_keep_reasoning_setting(deployment: str) -> None:
+    """The gpt-5 tools rule does not extend to newer generations."""
+    payload = _gpt_payload(deployment, tools=True)
+    assert "reasoning_effort" not in payload
+    assert "temperature" not in payload
+
+
+def test_gpt6_tools_keep_configured_effort() -> None:
+    payload = _gpt_payload("gpt-6.1-sol", tools=True, reasoning_effort="medium")
+    assert payload["reasoning_effort"] == "medium"
+    assert "temperature" not in payload
 
 
 def test_gpt5_without_tools_keeps_configured_effort() -> None:
@@ -378,3 +397,241 @@ def test_cached_write_tokens_are_kept() -> None:
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={})
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={"cache_write_tokens": None})
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={"cache_write_tokens": "100"})
+
+
+@pytest.mark.parametrize(
+    "deployment",
+    ["gpt-5", "gpt-5.6-sol", "gpt-6", "gpt-6.1-sol", "GPT-6.x", "gpt-10", "gpt-20", "gpt-36", "gpt-50"],
+)
+def test_later_gpt_generations_get_no_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert "temperature" not in payload
+
+
+@pytest.mark.parametrize("deployment", ["mygpt-5", "prodgpt-5", "notgpt-5", "agpt-5.6-sol", "mygpt-50"])
+def test_gpt5_glued_substring_names_get_no_temperature(deployment: str) -> None:
+    """The main substring protection for names containing gpt-5 is preserved."""
+    payload = _gpt_payload(deployment, tools=False)
+    assert "temperature" not in payload
+
+
+@pytest.mark.parametrize(
+    "deployment",
+    ["gpt-4o-gpt-6", "gpt-35-turbo-gpt-6", "gpt-40-gpt-6", "gpt-4o-gpt-10", "gpt-49-gpt-20"],
+)
+def test_any_gpt5_or_later_token_gets_no_temperature(deployment: str) -> None:
+    """Every standalone gpt-<number> token is inspected, past legacy tokens."""
+    payload = _gpt_payload(deployment, tools=False)
+    assert "temperature" not in payload
+
+
+@pytest.mark.parametrize("deployment", ["gpt6", "notgpt-6", "agpt-10"])
+def test_gpt_names_without_a_token_boundary_or_hyphen_keep_temperature(deployment: str) -> None:
+    """Only a standalone ``gpt-<number>`` token is recognized as a generation."""
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
+
+
+@pytest.mark.parametrize("deployment", ["gpt-4", "gpt-4o", "gpt-4.1", "gpt-4.5", "my-gpt-4-deployment"])
+def test_gpt4_family_keeps_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
+
+
+@pytest.mark.parametrize("deployment", ["gpt-40", "gpt-41", "gpt-49"])
+def test_gpt4_generation_numbers_keep_temperature_without_reasoning_effort(deployment: str) -> None:
+    """Two-digit 40-49 names are GPT-4.x shorthands, so they keep temperature."""
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
+    assert "reasoning_effort" not in payload
+
+
+@pytest.mark.parametrize("deployment", ["gpt-40", "gpt-41", "gpt-49"])
+def test_gpt4_generation_numbers_with_tools_stay_untouched(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=True)
+    assert payload["temperature"] == 0.7
+    assert "reasoning_effort" not in payload
+
+
+@pytest.mark.parametrize("deployment", ["o1", "o3", "o4", "o1-mini", "O4-mini", "azure_openai/o3-mini"])
+def test_o_series_names_get_no_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert "temperature" not in payload
+
+
+@pytest.mark.parametrize("configured_deployment", ["demo1", "demo3", "demo4"])
+def test_o_series_substrings_in_a_deployment_keep_temperature(configured_deployment: str) -> None:
+    payload = _gpt_payload("azure_openai/gpt-4o", tools=False, configured_deployment=configured_deployment)
+    assert payload["temperature"] == 0.7
+
+
+@pytest.mark.parametrize("deployment", ["myo1", "prodo3", "teamo4"])
+def test_o_series_tokens_glued_to_letters_keep_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
+
+
+@pytest.mark.parametrize("deployment", ["gpt-35-turbo", "gpt-35-turbo-16k", "gpt-35turbo"])
+def test_legacy_gpt35_family_keeps_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
+
+
+@pytest.mark.parametrize("deployment", ["gpt-35-turbo", "gpt-35turbo"])
+def test_legacy_gpt35_with_tools_stays_untouched(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=True)
+    assert payload["temperature"] == 0.7
+    assert "reasoning_effort" not in payload
+
+
+@pytest.mark.parametrize("deployment", ["gpt-4o-gpt-35-turbo", "gpt-35-turbo-gpt-4o", "gpt-40-gpt-49"])
+def test_names_with_only_gpt4_or_gpt35_tokens_keep_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
+
+
+@pytest.mark.parametrize(
+    ("configured_deployment", "model_id", "keeps_temperature"),
+    [
+        ("gpt-6-eu", "azure_openai/gpt-4o", False),
+        ("gpt-20-eu", "azure_openai/gpt-4o", False),
+        ("my-prod-deployment", "azure_openai/gpt-6.1-sol", False),
+        ("gpt-4-eu", "azure_openai/gpt-4o", True),
+        ("gpt-35-turbo", "azure_openai/gpt-35-turbo", True),
+    ],
+)
+def test_the_effective_deployment_decides_temperature(
+    configured_deployment: str,
+    model_id: str,
+    keeps_temperature: bool,
+) -> None:
+    payload = _gpt_payload(model_id, tools=False, configured_deployment=configured_deployment)
+    if keeps_temperature:
+        assert payload["temperature"] == 0.7
+    else:
+        assert "temperature" not in payload
+
+
+def test_a_configured_gpt6_deployment_with_tools_stays_untouched_by_gpt5_rule() -> None:
+    payload = _gpt_payload("azure_openai/gpt-4o", tools=True, configured_deployment="gpt-6-eu")
+    assert "reasoning_effort" not in payload
+    assert "temperature" not in payload
+
+
+def test_gpt5_tools_rule_ignores_a_configured_deployment() -> None:
+    """The tools rule checks only the passed model id, not the configured deployment."""
+    payload = _gpt_payload("azure_openai/gpt-4o", tools=True, configured_deployment="gpt-5-eu")
+    assert "reasoning_effort" not in payload
+    assert "temperature" not in payload
+
+
+def test_gpt50_matches_the_existing_gpt5_tools_rule() -> None:
+    """The substring check also matches gpt-50; the tools gate is unchanged from main."""
+    payload = _gpt_payload("gpt-50", tools=True)
+    assert payload["reasoning_effort"] == "none"
+    assert "temperature" not in payload
+
+
+class _OkJsonResponse:
+    """httpx.Response stand-in carrying just what the success branch reads."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.status_code = 200
+        self._body = body
+
+    def json(self) -> dict[str, Any]:
+        return self._body
+
+
+@pytest.mark.asyncio
+async def test_chat_gates_temperature_on_the_configured_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    class _Client:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *args: Any) -> bool:
+            return False
+
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, Any]) -> _OkJsonResponse:
+            seen["url"] = url
+            seen["body"] = json
+            return _OkJsonResponse({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    monkeypatch.setattr("raven.providers.azure_openai_provider.httpx.AsyncClient", _Client)
+    provider = AzureOpenAIProvider(
+        api_key="k",
+        api_base="https://x.openai.azure.com",
+        default_model="azure_openai/gpt-4o",
+        deployment="gpt-6-eu",
+    )
+
+    response = await provider.chat(
+        messages=[{"role": "user", "content": "hi"}],
+        model="azure_openai/gpt-4o",
+    )
+
+    assert response.finish_reason == "stop"
+    assert "/deployments/gpt-6-eu/chat/completions" in seen["url"]
+    assert "temperature" not in seen["body"]
+
+
+def test_refusal_sets_content_and_finish_reason() -> None:
+    """Chat Completions returns a model refusal in ``message.refusal`` with
+    ``content: null`` and ``finish_reason: "stop"``; surface the refusal text
+    and mark ``finish_reason="refusal"`` like LiteLLM and Responses."""
+    provider = AzureOpenAIProvider(api_key="k", api_base="https://x.openai.azure.com")
+
+    for content in (None, ""):
+        response = provider._parse_response(
+            {
+                "choices": [
+                    {
+                        "message": {"content": content, "refusal": "I cannot assist with that."},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+        )
+        assert response.content == "I cannot assist with that."
+        assert response.finish_reason == "refusal"
+
+
+def test_refusal_preserves_existing_content_and_marks_refusal() -> None:
+    provider = AzureOpenAIProvider(api_key="k", api_base="https://x.openai.azure.com")
+
+    response = provider._parse_response(
+        {
+            "choices": [
+                {
+                    "message": {"content": "Partial answer", "refusal": "Cannot continue."},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+    )
+
+    assert response.content == "Partial answer"
+    assert response.finish_reason == "refusal"
+
+
+def test_empty_or_non_string_refusal_is_ignored() -> None:
+    provider = AzureOpenAIProvider(api_key="k", api_base="https://x.openai.azure.com")
+
+    for refusal in (None, "", 123):
+        response = provider._parse_response(
+            {
+                "choices": [
+                    {
+                        "message": {"content": "hi", "refusal": refusal},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+        )
+        assert response.content == "hi"
+        assert response.finish_reason == "stop"

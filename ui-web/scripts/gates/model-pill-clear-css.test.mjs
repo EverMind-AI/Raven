@@ -33,8 +33,10 @@ const PILLS = [
     button: '.settings-mpill .settings-pm',
     chevron: '.settings-mpill .settings-ch',
     control: '.settings-mpill .settings-px',
-    hoverButton: '.settings-mpill.settings-clearable:hover .settings-pm,.settings-mpill.settings-clearable:focus-within .settings-pm',
-    hoverChevron: '.settings-mpill.settings-clearable:hover .settings-ch,.settings-mpill.settings-clearable:focus-within .settings-ch',
+    hoverButton: '.settings-mpill.settings-clearable:hover .settings-pm',
+    focusButton: '.settings-mpill.settings-clearable:focus-within .settings-pm',
+    hoverChevron: '.settings-mpill.settings-clearable:hover .settings-ch',
+    focusChevron: '.settings-mpill.settings-clearable:focus-within .settings-ch',
   },
   {
     name: 'agents',
@@ -42,8 +44,10 @@ const PILLS = [
     button: '.extAgents-pm',
     chevron: '.extAgents-mch',
     control: '.extAgents-mx',
-    hoverButton: '.extAgents-pill-clearable:hover .extAgents-pm, .extAgents-pill-clearable:focus-within .extAgents-pm',
-    hoverChevron: '.extAgents-pill-clearable:hover .extAgents-mch, .extAgents-pill-clearable:focus-within .extAgents-mch',
+    hoverButton: '.extAgents-pill-clearable:hover .extAgents-pm',
+    focusButton: '.extAgents-pill-clearable:focus-within .extAgents-pm',
+    hoverChevron: '.extAgents-pill-clearable:hover .extAgents-mch',
+    focusChevron: '.extAgents-pill-clearable:focus-within .extAgents-mch',
   },
 ]
 
@@ -52,6 +56,7 @@ describe('a clearable model pill on hover', () => {
     const sheet = readFileSync(new URL(p.sheet, import.meta.url), 'utf8')
     it(`${p.name}: takes the chevron out of the row rather than hiding it in place`, () => {
       expect(decls(p.hoverChevron, sheet).get('display')).toBe('none')
+      expect(decls(p.focusChevron, sheet).get('display')).toBe('none')
     })
 
     it(`${p.name}: pads the button by exactly what the chevron took, at least the control's width`, () => {
@@ -59,6 +64,7 @@ describe('a clearable model pill on hover', () => {
       const chevron = decls(p.chevron, sheet)
       const took = px(button.get('gap')) + px(chevron.get('margin-left')) + px(chevron.get('width')) + rightOf(button.get('padding'))
       const padded = px(decls(p.hoverButton, sheet).get('padding-right'))
+      expect(px(decls(p.focusButton, sheet).get('padding-right'))).toBe(padded)
       expect(padded).toBe(took)
       expect(padded).toBeGreaterThanOrEqual(px(decls(p.control, sheet).get('width')))
     })

@@ -534,6 +534,78 @@ def _smoke_handshake(row: object) -> tuple[str, str]:
     return "failed", (f"no reply within {int(timeout)}s (launcher exit code {proc.returncode}); stderr tail:\n{tail}")
 
 
+def _release_key(version: str) -> tuple[int, int, int, int, int]:
+    match = re.fullmatch(r"(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-(alpha|beta|rc)\.(\d{1,9}))?", version, re.ASCII)
+    if not match:
+        raise ValueError("Unrecognized release version")
+    major, minor, patch, stage, revision = match.groups()
+    return int(major), int(minor), int(patch), ("alpha", "beta", "rc", None).index(stage), int(revision or 0)
+
+
+def _published_version(preset: str, package: str | None) -> str:
+    from urllib.parse import quote
+
+    import httpx
+
+    if package:
+        url = f"https://registry.npmjs.org/{quote(package, safe='@')}/latest"
+    elif preset == "kiro":
+        url = "https://prod.download.cli.kiro.dev/stable/index.json"
+    else:
+        repo = {"hermes": "NousResearch/hermes-agent", "antigravity": "google-antigravity/antigravity-cli"}[preset]
+        url = f"https://api.github.com/repos/{repo}/releases/latest"
+    body = bytearray()
+    with httpx.stream(
+        "GET", url, timeout=5, follow_redirects=False, trust_env=False, headers={"Accept-Encoding": "identity"}
+    ) as response:
+        response.raise_for_status()
+        for chunk in response.iter_bytes(chunk_size=65536):
+            if len(body) + len(chunk) > 4 * 1024**2:
+                raise ValueError("Release metadata exceeds size limit")
+            body.extend(chunk)
+    data = json.loads(body)
+    if package:
+        if data["name"] != package:
+            raise ValueError("Unexpected npm package")
+        return data["version"]
+    if preset == "kiro":
+        return data["versions"][0]["version"]
+    return data["tag_name"].removeprefix("v")
+
+
+@agents_app.command("check-updates")
+def check_updates(preset: str = typer.Argument(..., help="Local third-party preset key, e.g. codex or pi")) -> None:
+    """Compare Raven's pinned candidates with upstream releases without installing anything."""
+    import httpx
+
+    from raven.agent.subagent.installer import INSTALL_RECIPES, installation_status
+
+    recipe = INSTALL_RECIPES.get(preset)
+    if recipe is None:
+        _refuse("Unknown local installation preset", code=2)
+        return
+    candidates = [(recipe.package, installation_status(preset)["candidate_version"])]
+    if recipe.adapter:
+        name, version = recipe.adapter.rsplit("@", 1)
+        candidates.append((name, version))
+    failed = False
+    for package, pinned in candidates:
+        name = package or preset
+        try:
+            latest = _published_version(preset, package)
+            remote, local = _release_key(latest), _release_key(pinned)
+        except (httpx.HTTPError, ValueError, TypeError, IndexError, KeyError, AttributeError, RecursionError):
+            console.print(f"{name}   pinned {pinned}   upstream unavailable", markup=False)
+            failed = True
+            continue
+        status = "update available" if remote > local else "current" if remote == local else "pinned version ahead"
+        console.print(f"{name}   pinned {pinned}   upstream {latest}   {status}", markup=False)
+    console.print("Raven keeps the reviewed pin. To update a user-managed CLI, see:", markup=False)
+    console.print(recipe.sources[0], markup=False)
+    if failed:
+        raise typer.Exit(1)
+
+
 @agents_app.command()
 def new(
     name: str = typer.Argument(..., help="Machine id for the new agent: kebab-case (e.g. my-agent), never renamed"),

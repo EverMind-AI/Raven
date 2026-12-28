@@ -13,15 +13,19 @@
    write that can have moved the verdict (`remeasures`); a text edit skips the
    availability check, which can cost up to ten seconds per entry. */
 
-import { hasBuildFlag } from '../../rpc/capabilities'
+import { gone, has, hasBuildFlag, installationSession } from '../../rpc/capabilities'
 import { gateway } from '../../rpc/gateway'
 import { MIN_FAMILY, familyOf, isOwnRow } from './catalogue'
+import { canInstall } from './installation'
 
 import type { ResultOf } from '../../rpc/generated'
 import type { ExtAgentActArgs, ExtAgentOp, ExtAgentRow, ExtAgentsSource, MachineRow, MachinesSource, Remedy } from './types'
 
 /** One agent as `subagents.list` sends it. */
 export type ExtAgentRowWire = ResultOf<'subagents.list'>['rows'][number]
+
+export const hasInstallationService = (row: ExtAgentRow): boolean =>
+  row.installation !== undefined && has('subagents.install')
 
 export function extAgentRowOf(r: ExtAgentRowWire): ExtAgentRow {
   const remedy = remedyOf(r.last_test_remedy)
@@ -50,6 +54,7 @@ export function extAgentRowOf(r: ExtAgentRowWire): ExtAgentRow {
     probe_status: r.probe_status || 'unknown',
     upgrade_to: r.upgrade_to || null,
     probe_detail: r.probe_detail || '',
+    ...(r.installation ? { installation: r.installation } : {}),
     ...(r.probe_missing ? { probe_missing: r.probe_missing } : {}),
     has_api_key: !!r.has_api_key,
     needs_auth: !!r.needs_auth,
@@ -319,7 +324,19 @@ export const remeasures = (op: ExtAgentOp, row: ExtAgentRow, args: ExtAgentActAr
   runsAgent(op, args) || op === 'test' || (!!args.new_name && args.new_name !== row.name)
 
 export const extAgentsSource: ExtAgentsSource = {
+  installationSession,
   load: (probe, rescan) => extAgentsFetch(!!probe, !!rescan),
+  install: async (row) => {
+    if (!canInstall(row)) throw new Error('Automatic installation is unavailable for this entry')
+    const transport = gateway()
+    const session = installationSession()
+    try {
+      return await transport.call('subagents.install', { preset: row.preset! })
+    } catch (err) {
+      if (transport === gateway() && session === installationSession()) gone('subagents.install', err)
+      throw err
+    }
+  },
   act: async (op, row, args) => {
     const a = args || {}
     if (op === 'connect') {

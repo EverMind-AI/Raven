@@ -802,6 +802,99 @@ async def test_probe_returns_the_same_row_shape_as_list(config_path: Path) -> No
     assert set(listed["rows"][0]) == set(probed["rows"][0])
 
 
+@pytest.mark.parametrize("preset", ["qwen_code", "claude_code", "pi"])
+async def test_install_contract_is_available_without_a_model_or_agent_loop(preset: str, monkeypatch) -> None:
+    from raven.agent.subagent.installer import InstallationService
+    from raven.rpc.methods import subagents as api
+    from raven.rpc.models import SubagentsInstallResult
+
+    monkeypatch.setattr(api, "INSTALLATIONS", InstallationService())
+
+    def unavailable_loop():
+        raise AssertionError("installation must not build an agent loop")
+
+    dispatcher = Dispatcher()
+    register_subagents_methods(dispatcher, agent_loop_factory=unavailable_loop)
+    response = await dispatcher.dispatch(
+        {"jsonrpc": "2.0", "id": 1, "method": "subagents.install", "params": {"preset": preset}}
+    )
+    result = response["result"]
+    assert result["started"] is False
+    assert result["installation"]["reason"] == "execution_unavailable"
+    assert result["installation"]["operation"] is None
+    SubagentsInstallResult.model_validate(result, strict=True)
+
+    import jsonschema
+
+    schema = json.loads((Path(__file__).resolve().parents[1] / "rpc-schema/openrpc.json").read_text())
+    method = next(row for row in schema["methods"] if row["name"] == "subagents.install")
+    published = {**method["result"]["schema"], "components": schema["components"]}
+    jsonschema.validate(result, published)
+    incomplete = {"started": False, "installation": dict(result["installation"])}
+    del incomplete["installation"]["operation"]
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(incomplete, published)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"preset": ""},
+        {"preset": 1},
+        {"preset": "Qwen Code"},
+        {"preset": "qwen_code", "command": "arbitrary command"},
+        {"preset": "qwen_code", "machine": "other"},
+        {"preset": "qwen_code", "url": "https://example.test/package"},
+        *({"preset": preset} for preset in [*MIRASIM_PRESETS, "mirothinker", "unknown"]),
+    ],
+)
+async def test_install_refuses_excluded_or_untrusted_requests_without_writing_config(config_path: Path, params) -> None:
+    from raven.rpc.errors import SubagentNotFoundError
+    from raven.rpc.methods.subagents import subagents_install
+
+    before = config_path.read_bytes()
+    with pytest.raises((ConfigValidationError, SubagentNotFoundError)):
+        await subagents_install(params)
+    dispatcher = Dispatcher()
+    register_subagents_methods(dispatcher)
+    response = await dispatcher.dispatch({"jsonrpc": "2.0", "id": 1, "method": "subagents.install", "params": params})
+    assert "error" in response
+    assert config_path.read_bytes() == before
+
+
+async def test_list_exposes_installation_without_changing_probe_or_configuration(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    import urllib.request
+
+    import jsonschema
+
+    from raven.agent.subagent.installer import INSTALLATIONS
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("installation metadata must not spawn or download")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden)
+    monkeypatch.setattr(urllib.request, "urlopen", forbidden)
+
+    before = config_path.read_bytes()
+    attempts = dict(INSTALLATIONS.attempts)
+    result = await subagents_list({"probe": False})
+    by_preset = {row["preset"]: row for row in result["rows"] if row["preset"]}
+    assert INSTALLATIONS.attempts == attempts
+    assert by_preset["qwen_code"]["probe_status"] == "unknown"
+    assert by_preset["claude_code"]["installation"]["prepared"] is None
+    assert by_preset["mirothinker"]["installation"]["availability"] == "excluded"
+    schema = json.loads((Path(__file__).resolve().parents[1] / "rpc-schema/openrpc.json").read_text())
+    published = {**schema["components"]["schemas"]["SubagentInstallation"], "components": schema["components"]}
+    for row in result["rows"]:
+        jsonschema.validate(row["installation"], published)
+    assert config_path.read_bytes() == before
+
+
 def test_register_subagents_methods_registers_list_and_probe() -> None:
     dispatcher = Dispatcher()
     register_subagents_methods(dispatcher)
@@ -5538,3 +5631,100 @@ async def test_list_rows_carry_the_machine_an_acp_row_runs_on(config_path: Path,
 
     assert rows["lab"]["machine"] == "ravenx2"
     assert rows["Coder"]["machine"] is None
+
+
+@pytest.mark.parametrize(
+    "preset",
+    [
+        "claude_code",
+        "codex",
+        "opencode",
+        "hermes",
+        "openclaw",
+        "minimax_code",
+        "dsh",
+        "antigravity",
+        "github_copilot",
+        "qwen_code",
+        "codebuddy",
+        "qoder",
+        "grok",
+        "kimi_code",
+        "kiro",
+        "pi",
+    ],
+)
+async def test_installation_never_requires_authentication_or_connects(config_path, monkeypatch, preset):
+    from types import SimpleNamespace
+
+    from raven.rpc.methods import subagents as api
+
+    before = config_path.read_bytes()
+    calls = []
+
+    async def install(key, **kwargs):
+        calls.append(key)
+        return {
+            "started": False,
+            "installation": {
+                "availability": "auto",
+                "reason": "",
+                "method": "npm",
+                "candidate_version": "test",
+                "prepared": True,
+                "operation": None,
+            },
+        }
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("Installation must not authenticate, call a model or connect")
+
+    monkeypatch.setattr(api, "INSTALLATIONS", SimpleNamespace(start=install))
+    monkeypatch.setattr(api, "record_capabilities", forbidden)
+    monkeypatch.setattr(api, "ping_agent", forbidden)
+    monkeypatch.setattr(api, "subagents_add", forbidden)
+    result = await api.subagents_install({"preset": preset})
+    assert result["installation"]["prepared"] is True
+    assert calls == [preset] and config_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("matching_pin", [True, False])
+async def test_install_rpc_offers_windows_kiro_only_for_the_verified_msi(
+    config_path, monkeypatch, tmp_path, matching_pin
+):
+    from dataclasses import replace
+
+    from raven.agent.subagent import installer
+    from raven.rpc.methods import subagents as api
+
+    monkeypatch.setattr(installer, "_target_key", lambda key: (key, "win32", "x64"))
+    monkeypatch.setattr(installer, "captured_login_env", lambda: {"PATH": str(tmp_path)})
+    monkeypatch.setattr(api, "_read_agents", lambda: [])
+    seen = []
+
+    async def simulate(recipe, attempt, configurations):
+        seen.append(recipe.preset)
+        attempt.operation.update(state="succeeded")
+
+    if not matching_pin:
+        candidate = installer._native_candidate
+
+        def changed(recipe):
+            asset = candidate(recipe)
+            return replace(asset, digest="0" * 64) if recipe.preset == "kiro" else asset
+
+        monkeypatch.setattr(installer, "_native_candidate", changed)
+
+    service = installer.InstallationService(accepted_targets=installer.INSTALLATIONS.accepted_targets)
+    monkeypatch.setattr(api, "INSTALLATIONS", service)
+    monkeypatch.setattr(service, "_run", simulate)
+    rows = {r["preset"]: r for r in (await api.subagents_list({"probe": False}))["rows"]}
+    kiro = rows["kiro"]["installation"]
+    assert kiro["availability"] == ("auto" if matching_pin else "manual")
+    assert kiro["candidate_version"] == "3.11.1"
+    assert kiro["prepared"] is None
+    assert rows["qwen_code"]["installation"]["availability"] == "auto"
+    assert (await api.subagents_install({"preset": "kiro"}))["started"] is matching_pin
+    assert (await api.subagents_install({"preset": "qwen_code"}))["started"]
+    await asyncio.gather(*(a.task for a in service.attempts.values()))
+    assert sorted(seen) == (["kiro", "qwen_code"] if matching_pin else ["qwen_code"])

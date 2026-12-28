@@ -109,6 +109,30 @@ class SubagentRoutePayload(_Strict):
     )
 
 
+class SubagentInstallOperation(_Strict):
+    """One local installation attempt, independent of agent tasks and connectivity."""
+
+    id: str
+    state: Literal["queued", "running", "succeeded", "failed"]
+    phase: Literal["preflight", "install", "detect"]
+    detail: str
+    error_code: str | None
+    retryable: bool
+    started_at_ms: int
+    finished_at_ms: int | None
+
+
+class SubagentInstallation(_Strict):
+    """Installation capability and last attempt; neither implies authentication or readiness."""
+
+    availability: Literal["auto", "blocked", "manual", "excluded"]
+    reason: str
+    method: Literal["npm", "npx", "native"] | None
+    candidate_version: str | None
+    prepared: bool | None
+    operation: SubagentInstallOperation | None
+
+
 class SubagentRow(_Strict):
     """One row of the /subagents overlay.
 
@@ -192,6 +216,10 @@ class SubagentRow(_Strict):
     )
     probe_status: Literal["ready", "attention", "missing", "unknown"]
     probe_detail: str
+    installation: SubagentInstallation | None = Field(
+        default=None,
+        description="Local installation capability and operation, independent of the probe. Absent on older servers.",
+    )
     probe_missing: str | None = Field(
         default=None,
         description=(
@@ -3469,6 +3497,15 @@ class SubagentsListParams(_Strict):
 
 class SubagentsListResult(_Strict):
     rows: list[SubagentRow]
+
+
+class SubagentsInstallParams(_Strict):
+    preset: str = Field(min_length=1, pattern=r"^[a-z][a-z0-9_]*$")
+
+
+class SubagentsInstallResult(_Strict):
+    started: bool
+    installation: SubagentInstallation
 
 
 class SubagentsPresetsParams(_Strict):
@@ -8121,6 +8158,7 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "subagent.context": (SubagentContextParams, SubagentContextResult),
     # subagents.*
     "subagents.list": (SubagentsListParams, SubagentsListResult),
+    "subagents.install": (SubagentsInstallParams, SubagentsInstallResult),
     "subagents.presets": (SubagentsPresetsParams, SubagentsPresetsResult),
     "subagents.add": (SubagentsAddParams, SubagentsAddResult),
     "subagents.update": (SubagentsUpdateParams, SubagentsUpdateResult),
@@ -8211,6 +8249,10 @@ __all__ = [
     "McpToolInfo",
     "SkillInfo",
     "SubagentRow",
+    "SubagentInstallation",
+    "SubagentInstallOperation",
+    "SubagentsInstallParams",
+    "SubagentsInstallResult",
     "DirectTarget",
     "InstanceRow",
     "DirectTurn",

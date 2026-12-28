@@ -16,6 +16,7 @@
 | `raven --version` | 查看已安装的 Raven 版本 |
 | `raven upgrade --check` / `raven upgrade` | 检查更新，或升级托管安装的 Raven |
 | `raven agents new <name>` | 使用 Raven 的模块化模板创建专用 Agent |
+| `raven agents check-updates <preset>` | 比较第三方 Agent 的固定版本与上游最新版本 |
 | `raven acp` | 通过标准输入输出将 Raven 作为 ACP Agent 提供服务 |
 | `raven a2a enable` / `raven a2a disable` | 启用或关闭网关挂载的 A2A 入口；之后重启宿主 |
 | `raven a2a serve` | 启动独立 A2A HTTP 监听器，默认本机回环端口 8710 |

@@ -107,7 +107,7 @@ _POLL_S = 0.1
 _NPM_CONFIG_TIMEOUT_S = 15.0
 _STDERR_TAIL = 400
 
-_cache_roots: dict[tuple[tuple[str, str], ...], Path | None] = {}
+_cache_roots: dict[tuple, Path | None] = {}
 _fetches: dict[str, asyncio.Task[None]] = {}
 
 
@@ -198,8 +198,12 @@ async def ensure_fetched(
     if spec is None:
         return
     fetch_env = await asyncio.to_thread(_fetch_env, env)
-    root = await asyncio.to_thread(_npm_cache_root, fetch_env)
+    root = await asyncio.to_thread(_npm_cache_root, fetch_env, cwd)
     entry = root / "_npx" / cache_key(spec) if root is not None else None
+    if root is not None:
+        anchor = root / "_raven_locks" / f"{cache_key(spec)}.lock"
+        while await asyncio.to_thread(_installation_busy, anchor):
+            await asyncio.sleep(_POLL_S)
     if entry is not None and _complete(entry):
         return
     decided = await mirrors.package_launch_async(argv, fetch_env, cwd)
@@ -214,6 +218,18 @@ async def ensure_fetched(
         _fetches[key] = job
         job.add_done_callback(partial(_forget, key))
     await asyncio.shield(job)
+
+
+def _installation_busy(anchor: Path) -> bool:
+    try:
+        if not anchor.is_file():
+            return False
+        with mirrors._exclusive(anchor, 0):
+            return False
+    except TimeoutError:
+        return True
+    except OSError:
+        return False
 
 
 def _complete(entry: Path) -> bool:
@@ -237,25 +253,63 @@ def _fetch_env(env: Mapping[str, str] | None) -> dict[str, str]:
     return leftovers.unmarked({**login_shell_env(), **(env or {})})
 
 
-def _npm_cache_root(env: Mapping[str, str]) -> Path | None:
+def _npm_cache_root(env: Mapping[str, str], cwd: str | None = None) -> Path | None:
     """The cache npm uses for a process started with ``env``: ``npm_config_cache``, else npm's own answer.
 
     npm also reads the setting from its config files, so short of the variable the
-    answer is asked of npm, once per environment, and the platform's default stands
+    answer is asked of npm in the launch directory, and the platform's default stands
     in when npm cannot say.
     """
     settings = {key.lower(): value for key, value in env.items() if key.lower().startswith("npm_config_")}
     if settings.get("npm_config_cache"):
-        return Path(settings["npm_config_cache"])
-    memo = tuple(sorted((key, env.get(key, "")) for key in ("PATH", "HOME", "USERPROFILE", "LOCALAPPDATA"))) + tuple(
-        sorted(settings.items())
+        return _absolute_cache(settings["npm_config_cache"], env, cwd)
+    directory = Path(cwd or os.getcwd()).resolve()
+    home = Path(env.get("USERPROFILE") or env.get("HOME") or "~")
+    configs = [directory / ".npmrc", Path(settings.get("npm_config_userconfig") or str(home / ".npmrc"))]
+    configs.extend(parent / ".npmrc" for parent in directory.parents)
+    if settings.get("npm_config_globalconfig"):
+        configs.append(Path(settings["npm_config_globalconfig"]))
+    npm = shutil.which("npm", path=env.get("PATH"))
+    if npm:
+        configs.append(Path(npm).resolve())
+    configs.extend(
+        [Path("/etc/npmrc"), home / ".config/npm/npmrc"]
+        if os.name != "nt"
+        else [Path(env.get("APPDATA", str(home))) / "npm/etc/npmrc"]
     )
+    stamps = []
+    for path in configs:
+        try:
+            stat = path.stat()
+            stamps.append((str(path), stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            stamps.append((str(path), None, None))
+    relevant = tuple(
+        sorted(
+            (key, value)
+            for key, value in env.items()
+            if key.upper() in {"PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"}
+            or key.lower().startswith("npm_config_")
+        )
+    )
+    memo = (relevant, str(directory), tuple(stamps))
     if memo not in _cache_roots:
-        _cache_roots[memo] = _ask_npm_for_its_cache(env) or _default_cache_root(env)
+        root = _ask_npm_for_its_cache(env, str(directory)) or _default_cache_root(env)
+        _cache_roots[memo] = _absolute_cache(str(root), env, str(directory)) if root is not None else None
     return _cache_roots[memo]
 
 
-def _ask_npm_for_its_cache(env: Mapping[str, str]) -> Path | None:
+def _absolute_cache(value: str, env: Mapping[str, str], cwd: str | None) -> Path:
+    if value == "~" or value.startswith("~/") or value.startswith("~\\"):
+        home = env.get("USERPROFILE") if os.name == "nt" else env.get("HOME")
+        if not home:
+            raise ValueError("the launch environment has no home for its npm cache")
+        value = str(Path(home) / value[2:]) if value != "~" else home
+    path = Path(value)
+    return (path if path.is_absolute() else Path(cwd or os.getcwd()) / path).resolve()
+
+
+def _ask_npm_for_its_cache(env: Mapping[str, str], cwd: str | None = None) -> Path | None:
     from raven.agent.subagent.backends.env import resolve_program
 
     npm = shutil.which("npm", path=env.get("PATH"))
@@ -266,6 +320,7 @@ def _ask_npm_for_its_cache(env: Mapping[str, str]) -> Path | None:
         done = subprocess.run(
             resolve_program([npm, "config", "get", "cache"], query, batch_files=True),
             env=query,
+            cwd=cwd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

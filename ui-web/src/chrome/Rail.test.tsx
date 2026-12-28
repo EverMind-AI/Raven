@@ -260,6 +260,27 @@ describe('the rail on a window under the fold', () => {
     expect(railState.get()).toBe(false)
   })
 
+  /* Under the fold the drawer's scrim is a body-level pseudo-element, so a
+     tap on the exposed strip lands on document.body. It closes the drawer
+     even while a module page fills the window behind it, and that page
+     never takes the tap. */
+  it('closes on a tap on the scrim even while a module page is open', async () => {
+    render()
+    railState.set(true)
+    await act(async () => {
+      page.show('memoryPage')
+    })
+    expect(page.get()).toBe('memoryPage')
+
+    await act(async () => {
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+
+    expect(railState.get()).toBe(false)
+    expect(page.get()).toBe('memoryPage')
+    expect(el('railShow').hidden).toBe(false)
+  })
+
   /* The More panel is anchored to the rail rather than part of its row list,
      so its page row is not covered by the fold above: choosing Knowledge is a
      destination, and leaves the way a strip row does -- popover shut, rail

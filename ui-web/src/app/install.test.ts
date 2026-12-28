@@ -23,7 +23,8 @@ type Session = typeof import('../lib/session')
 
 async function harness(fakes: Record<string, Record<string, unknown>> = {}) {
   const wiring = await loadPart(() => import('./install'), {
-    fakes: { 'src/lib/dom': { $: looseQuery() }, ...fakes },
+    fakes: { 'src/lib/dom': { $: looseQuery() },
+      'src/features/extAgents/store': { resumeInstallations: async () => {} }, ...fakes },
   }) as Install
   await fakeGateway(() => Promise.resolve({}))
   return wiring
@@ -240,8 +241,10 @@ describe('the session-pointer reload (installActions)', () => {
 describe('the task lists after a reconnect (installActions)', () => {
   it('re-reads the rows, the open conversation board and the rail badge', async () => {
     let reconnect = (): void => { throw new Error('reconnect callback was not installed') }
+    const resumeInstallations = vi.fn(async () => {})
     const wiring = await harness({
       'src/app/connection': { onReconnect: (fn: () => void) => { reconnect = fn } },
+      'src/features/extAgents/store': { resumeInstallations },
       'src/features/installed/source': { loadExt: async () => {} },
       'src/features/importSync/store': { refresh: async () => {} },
       'src/state/session/registry': { reconnect: async () => {}, switchToDraft: () => {} },
@@ -251,6 +254,7 @@ describe('the task lists after a reconnect (installActions)', () => {
     const { setCurrent, _resetForTests } = await import('../lib/session') as Session
     setCurrent('s1')
     setSources({
+      extAgents: {} as Sources['extAgents'],
       composer: {
         slash: [], meter: () => '', slashName: () => '', slashHelp: () => '', send: () => {}, stop: () => {},
       },
@@ -279,6 +283,7 @@ describe('the task lists after a reconnect (installActions)', () => {
         for (let i = 0; i < 20; i += 1) await Promise.resolve()
       })
 
+      expect(resumeInstallations).toHaveBeenCalledTimes(1)
       expect(asked).toContain('tasks.list')
       expect(asked).toContain('tasks.board')
       expect(asked).toContain('tasks.boards')

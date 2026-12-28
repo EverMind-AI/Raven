@@ -224,9 +224,13 @@
   font-size: 12.5px;
 }
 
-.memkpi:hover:not(:disabled),
 .memkpi[aria-pressed="true"] {
   color: var(--memhero-text);
+}
+@media (hover: hover) {
+  .memkpi:hover:not(:disabled) {
+    color: var(--memhero-text);
+  }
 }
 
 .memkpi[aria-pressed="true"]::after {

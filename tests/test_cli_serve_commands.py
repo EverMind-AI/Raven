@@ -57,6 +57,32 @@ def _build(dist: Path, marker: str) -> None:
     (dist / "index.html").write_text(marker, encoding="utf-8")
 
 
+async def test_web_generations_release_only_their_own_installation_service_lease(monkeypatch):
+    from aiohttp import web
+
+    from raven.agent.subagent import installer
+    from raven.rpc.transports.ws import _mount_agent_installations
+
+    closed = []
+
+    class Service(installer.InstallationService):
+        async def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(installer, "INSTALLATIONS", Service())
+    first, second = web.Application(), web.Application()
+    for app in (first, second):
+        _mount_agent_installations(app)
+        app.freeze()
+        await app.startup()
+    await first.shutdown()
+    assert not closed
+    await second.shutdown()
+    assert closed == [True]
+    await first.cleanup()
+    await second.cleanup()
+
+
 def test_no_page_built_is_none_rather_than_a_broken_path(two_candidates) -> None:
     """The gateway stays up and serves its notice; it must not be handed a
     directory that does not exist."""

@@ -40,7 +40,9 @@
   border: 1px solid var(--line-soft); background: var(--surface); transition: border-color .12s;
 }
 .cp-tpl-card .cp-tpl-cover.cp-tpl-empty { display: grid; place-items: center; color: var(--faint); font-size: 11px; padding: 6px; text-align: center; }
-.cp-tpl-card:hover .cp-tpl-cover { border-color: var(--text); }
+@media (hover: hover) {
+  .cp-tpl-card:hover .cp-tpl-cover { border-color: var(--text); }
+}
 .cp-tpl-card:focus-visible .cp-tpl-cover { border-color: var(--focus-warm); }
 /* Spanning both of the body's rows: alone in the body, the pages would sit in
    the `auto` row meant for the hint, and a percentage height of an auto row
@@ -53,20 +55,26 @@
   padding: 4px 8px 4px 4px; border-radius: 7px;
 }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-back svg { width: 14px; height: 14px; }
-.cp-tpl-sheet .cp-tpl-pages .cp-tpl-back:hover { color: var(--text); background: var(--raised); }
+@media (hover: hover) {
+  .cp-tpl-sheet .cp-tpl-pages .cp-tpl-back:hover { color: var(--text); background: var(--raised); }
+}
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-count { flex: 1; text-align: center; font-family: var(--mono); font-size: 11.5px; color: var(--faint); }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-use {
   background: var(--black); color: var(--ink); font-size: 12.5px; font-weight: 600;
   padding: 6px 14px; border-radius: 8px;
 }
-.cp-tpl-sheet .cp-tpl-pages .cp-tpl-use:hover { opacity: .88; }
+@media (hover: hover) {
+  .cp-tpl-sheet .cp-tpl-pages .cp-tpl-use:hover { opacity: .88; }
+}
 /* The one row is a definite track, not `auto`: the strip's height is a
    percentage of its grid area, and a percentage of an auto row is nothing. */
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-view { display: grid; grid-template-columns: 28px minmax(0, 1fr) 28px;
   grid-template-rows: minmax(0, 1fr); align-items: center; gap: 4px; min-height: 0; height: 100%; }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-arrow { color: var(--faint); padding: 6px 2px; border-radius: 7px; display: grid; place-items: center; }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-arrow svg { width: 18px; height: 18px; }
-.cp-tpl-sheet .cp-tpl-pages .cp-tpl-arrow:hover:not(:disabled) { color: var(--text); background: var(--raised); }
+@media (hover: hover) {
+  .cp-tpl-sheet .cp-tpl-pages .cp-tpl-arrow:hover:not(:disabled) { color: var(--text); background: var(--raised); }
+}
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-arrow:disabled { opacity: .25; cursor: default; }
 /* Sized by the box's height, not the sheet's width: the strip takes the height
    the body leaves it and its width follows the 16:9, centred, so the open
@@ -133,7 +141,9 @@
   border: 0; background: none; color: var(--amber); font: inherit; font-size: 12px;
   cursor: pointer; padding: 2px 6px; border-radius: 6px;
 }
-.cp-undo:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .cp-undo:hover { text-decoration: underline; }
+}
 
 /* The clarify sheet's stepper. The sheet wears the rack's `.csheet` clothes,
    which are styles/page.css's -- the question, the numbered rows and the foot
@@ -192,7 +202,9 @@
   color: var(--muted); background: none;
 }
 .cp-ik .rm:focus-visible { display: grid; }
-.cp-ik .rm:hover { color: var(--composer-ink); background: none; }
+@media (hover: hover) {
+  .cp-ik .rm:hover { color: var(--composer-ink); background: none; }
+}
 
 /* The orb is a real button now: this resets the browser's button chrome so the
    mark and sphere look exactly as they did as a span, and gives focus a ring

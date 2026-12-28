@@ -33,7 +33,10 @@
 .ob-lang { flex: none; min-width: 160px; display: flex; justify-content: flex-end; position: relative; }
 .ob-langbtn { font: inherit; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; border: 0;
   border-radius: 7px; background: none; color: var(--text); padding: 5px 8px; cursor: pointer; }
-.ob-langbtn:hover, .ob-langbtn[aria-expanded="true"] { background: var(--raised); }
+.ob-langbtn[aria-expanded="true"] { background: var(--raised); }
+@media (hover: hover) {
+  .ob-langbtn:hover { background: var(--raised); }
+}
 .ob-langbtn:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .ob-langch { width: 10px; height: 10px; fill: none; stroke: var(--faint); stroke-width: 1.3; stroke-linecap: round;
   stroke-linejoin: round; transition: transform .15s; }
@@ -50,7 +53,10 @@
 .ob-langopt { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; font: inherit;
   font-size: 13px; text-align: left; border: 0; border-radius: 7px; background: none; color: var(--text);
   padding: 6px 9px; cursor: pointer; }
-.ob-langopt:hover, .ob-langopt:focus-visible { background: var(--surface); outline: none; }
+.ob-langopt:focus-visible { background: var(--surface); outline: none; }
+@media (hover: hover) {
+  .ob-langopt:hover { background: var(--surface); outline: none; }
+}
 .ob-langopt[aria-checked="true"] { font-weight: 600; }
 .ob-langok { color: var(--amber); font-size: 12px; }
 
@@ -67,9 +73,13 @@
 .ob-btn:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .ob-btn:disabled { opacity: .4; cursor: not-allowed; filter: none; }
 .ob-primary { border: 1px solid var(--amber); background: var(--amber); color: var(--ink-on-amber); font-weight: 600; }
-.ob-primary:hover { filter: brightness(1.05); }
+@media (hover: hover) {
+  .ob-primary:hover { filter: brightness(1.05); }
+}
 .ob-ghost { border: 1px solid var(--line); background: none; color: var(--muted); }
-.ob-ghost:hover { color: var(--text); border-color: var(--amber); }
+@media (hover: hover) {
+  .ob-ghost:hover { color: var(--text); border-color: var(--amber); }
+}
 
 /* The sync card: the prototype's card and row, one switch per agent. */
 .ob-card { border: 1px solid var(--line); border-radius: 10px; background: var(--paper); overflow: hidden; }

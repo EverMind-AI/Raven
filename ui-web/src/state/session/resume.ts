@@ -220,6 +220,13 @@ export function watch(): void {
   })
 }
 
+/* Drops the note for the reader asking for a new task, even when the session
+ * pointer is already null (a boot guard cleared it before this module watched,
+ * then a shortcut or a reload asked for a draft). */
+export function forgetLanding(): void {
+  OPEN.clear()
+}
+
 /* Where this tab should land at boot: the conversation it was on, or nothing.
  *
  * Asked WITH the reader's own list rather than answered from the note alone. A

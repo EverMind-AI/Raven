@@ -56,6 +56,7 @@ Object.defineProperty(window, 'visualViewport', { configurable: true, value: vis
    first, and which of the two capture-phase scroll listeners reads first, are
    decisions no (target, type, phase) triple can tell apart. */
 const ORDER: ReadonlyArray<readonly [string, string, string, unknown, string]> = [
+  ['document', 'click', 'capture', null, 'a prose link previewing its address on a touch tap'],
   ['document', 'click', 'capture', browser.trap, 'the link trap (features/browser)'],
   ['window', 'beforeunload', 'bubble', composer.parkDraftNow, 'the unparked draft (features/composer)'],
   ['window', 'resize', 'bubble', composer.fitField, "the field's height cap (features/composer)"],
@@ -84,6 +85,7 @@ const ORDER: ReadonlyArray<readonly [string, string, string, unknown, string]> =
   ['document', 'visibilitychange', 'bubble', updates.onVisible, 'the build watch (app/updates)'],
   ['document', 'visibilitychange', 'bubble', visibility.fire, 'the one visibility slot an island fills (state/visibility)'],
   ['window', 'focus', 'bubble', visibility.fire, 'the same slot, on the window coming to the front'],
+  ['document', 'touchstart', 'bubble', null, 'the passive touchstart that lets :active paint on iOS'],
 ] as const
 
 type Row = [string, string, string, boolean, unknown]
@@ -125,7 +127,7 @@ afterEach(() => {
 })
 
 describe('the page\'s page-level listeners', () => {
-  it('registers twenty-eight, in one order, nothing twice', () => {
+  it('registers thirty, in one order, nothing twice', () => {
     const rows = record()
     expect(rows.map(([target, type, phase]) => [target, type, phase]))
       .toEqual(ORDER.map(([target, type, phase]) => [target, type, phase]))
@@ -158,6 +160,6 @@ describe('the page\'s page-level listeners', () => {
         .map(([target, type, phase], at) => (phase === 'capture' ? `${at + 1} ${target} ${type}` : null))
         .filter((row) => row !== null)
     expect(shape(record())).toEqual(shape(ORDER))
-    expect(shape(ORDER)).toHaveLength(5)
+    expect(shape(ORDER)).toHaveLength(6)
   })
 })

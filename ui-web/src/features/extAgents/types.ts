@@ -8,6 +8,8 @@
  * reads as broken, or a missing binary reads as switched off.
  */
 
+import type { SubagentInstallation, SubagentsInstallResult } from '../../rpc/generated'
+
 export type ExtAgentKind = 'builtin' | 'cli' | 'acp' | 'openai'
 
 export type ExtAgentProbe = 'ready' | 'attention' | 'unknown' | 'missing'
@@ -84,6 +86,7 @@ export interface ExtAgentRow {
   enabled: boolean
   probe_status: ExtAgentProbe | string
   probe_detail: string
+  installation?: SubagentInstallation
   /* The executable the probe looked for and did not find, on a `missing` row:
      what to install. `npx` for a preset launched through it, which Node.js
      brings and the agent's own installer does not. Absent everywhere else,
@@ -181,6 +184,8 @@ export interface PresetChoice {
 }
 
 export interface ExtAgentsSource {
+  installationSession?(): number
+  install?(row: ExtAgentRow): Promise<SubagentsInstallResult>
   /* `rescan` also has the server take the login shell's environment again before
      it probes: the one answer to an agent installed since the gateway started,
      whose installer added a PATH line only a new capture reads. Only an explicit

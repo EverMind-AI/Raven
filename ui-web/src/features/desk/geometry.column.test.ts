@@ -42,7 +42,8 @@ describe('the desk column and the composer card', () => {
     const card = document.querySelector('.dock') as HTMLElement
     const column = document.querySelector('.ws') as HTMLElement
     const inset = getComputedStyle(column).marginBottom
-    expect(inset).toMatch(/^\d+(\.\d+)?px$/)
+    /* A plain length on the desktop page; the phone adds the tab bar and the safe area. */
+    expect(inset).toMatch(/^(\d+(\.\d+)?px|calc\(.+\))$/)
     expect(inset).toBe(getComputedStyle(card).bottom)
   })
 })

@@ -652,6 +652,18 @@ describe('the live session switch', () => {
      Ordering is the whole point, so the stub records what the heading held at
      the moment it was ended: the name being left behind, never the one being
      written. */
+  it('clears the tab landing note when asked for a new task', async () => {
+    sessionStorage.setItem(
+      'raven.gui.view.open',
+      JSON.stringify({ v: 1, s: { _: { at: 1, d: { id: 's2' } } } }),
+    )
+    const h = await harness({ rows: [{ id: 's2' }] })
+
+    h.startDraft()
+
+    expect(sessionStorage.getItem('raven.gui.view.open')).toBeNull()
+  })
+
   it('ends an open title editor before either path reaches the heading', async () => {
     const h = await harness({ rows: [{ id: 'a' }] })
 

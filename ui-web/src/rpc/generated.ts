@@ -3,13 +3,26 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 264 methods, 158 component schemas.
+// 265 methods, 160 component schemas.
 
 /* eslint-disable */
 /**
  * Recursive JSON value type. Implemented as an unconstrained object in JSON Schema; downstream Pydantic uses typing.Any.
  */
 export type JsonValue = string | number | boolean | null | unknown[] | {};
+export type Availability = 'auto' | 'blocked' | 'manual' | 'excluded';
+export type Reason = string;
+export type Method = ('npm' | 'npx' | 'native') | null;
+export type CandidateVersion = string | null;
+export type Prepared = boolean | null;
+export type Id = string;
+export type State = 'queued' | 'running' | 'succeeded' | 'failed';
+export type Phase = 'preflight' | 'install' | 'detect';
+export type Detail = string;
+export type ErrorCode = string | null;
+export type Retryable = boolean;
+export type StartedAtMs = number;
+export type FinishedAtMs = number | null;
 /**
  * Per-node status reported by the DAG runner. 'interrupted' never comes off the wire -- it is what a client infers for a node still called running when the run stopped reporting. 'exception' is a node that finished without accomplishing its task and is waiting on a decision; it is not terminal. 'not_executed' is a node a branch left out -- its guard was false or unknown, or every dependency of it was not executed. It never ran, and it is terminal. 'carried' is a node a replan carried into a successor run: it appears only in the sealed record of the run it left, names that run in carried_into, and is terminal there -- no live run has one.
  */
@@ -84,6 +97,8 @@ export type TaskKind = 'spawn' | 'dag';
  * A task's state, derived from its nodes' recorded states, first rule that matches: a run superseded by a replan that started is cancelled (one that did not start is failed); any failed node -> failed; any interrupted -> interrupted; any pending/running/exception -> running; any cancelled or skipped -> cancelled; else completed. A spawn is its one node's state. A node a branch left out (not_executed) sits on none of these rungs: an unselected branch does not stop a run.
  */
 export type TaskStatus = 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
+export type Preset = string;
+export type Started = boolean;
 /**
  * Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.
  */
@@ -1126,6 +1141,34 @@ export interface SubagentRow {
     to: string;
     image_search_ready?: boolean | null;
   }[];
+  /**
+   * Local installation capability and operation, independent of the probe. Absent on older servers.
+   */
+  installation?: SubagentInstallation | null;
+}
+/**
+ * Installation capability and last attempt; neither implies authentication or readiness.
+ */
+export interface SubagentInstallation {
+  availability: Availability;
+  reason: Reason;
+  method: Method;
+  candidate_version: CandidateVersion;
+  prepared: Prepared;
+  operation: SubagentInstallOperation | null;
+}
+/**
+ * One local installation attempt, independent of agent tasks and connectivity.
+ */
+export interface SubagentInstallOperation {
+  id: Id;
+  state: State;
+  phase: Phase;
+  detail: Detail;
+  error_code: ErrorCode;
+  retryable: Retryable;
+  started_at_ms: StartedAtMs;
+  finished_at_ms: FinishedAtMs;
 }
 export interface ModelOptionProvider {
   slug: string;
@@ -3915,6 +3958,13 @@ export interface SubagentsListParams {
 }
 export interface SubagentsListResult {
   rows: SubagentRow[];
+}
+export interface SubagentsInstallParams {
+  preset: Preset;
+}
+export interface SubagentsInstallResult {
+  started: Started;
+  installation: SubagentInstallation;
 }
 export interface SubagentsPresetsParams {}
 export interface SubagentsPresetsResult {
@@ -7402,6 +7452,7 @@ export interface RpcMethods {
   'subagent.list': { params: SubagentListParams; result: SubagentListResult };
   'subagent.context': { params: SubagentContextParams; result: SubagentContextResult };
   'subagents.list': { params: SubagentsListParams; result: SubagentsListResult };
+  'subagents.install': { params: SubagentsInstallParams; result: SubagentsInstallResult };
   'subagents.presets': { params: SubagentsPresetsParams; result: SubagentsPresetsResult };
   'subagents.add': { params: SubagentsAddParams; result: SubagentsAddResult };
   'subagents.update': { params: SubagentsUpdateParams; result: SubagentsUpdateResult };
@@ -7851,6 +7902,7 @@ export const RPC_METHODS = [
   "subagent.list",
   "subagents.add",
   "subagents.build",
+  "subagents.install",
   "subagents.instance.create",
   "subagents.instance.forget",
   "subagents.instance.history",

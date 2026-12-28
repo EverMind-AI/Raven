@@ -56,6 +56,7 @@ import { ChatTop } from './chrome/ChatTop'
 import { Dock } from './chrome/Dock'
 import { FailureBars } from './chrome/FailureBar'
 import { Lightbox } from './chrome/Lightbox'
+import { PhoneTabs } from './chrome/PhoneTabs'
 import { Rail } from './chrome/Rail'
 import { SearchDialog } from './chrome/SearchDialog'
 import { SheetRack } from './chrome/SheetRack'
@@ -462,6 +463,7 @@ export function App(): JSX.Element {
             <WsPane />
           </div>
         </div>
+        <PhoneTabs />
       </div>
       <RailShow />
       {/* The module pages, in the order state/pages.ts declares -- which is

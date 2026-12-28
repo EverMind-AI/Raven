@@ -12,7 +12,7 @@ import { installDeskHandoff } from '../../test/deskHandoff'
 import { installWsPane } from '../../test/wsPaneHarness'
 import { _resetForTests as sheetReset } from '../sheetRack'
 import { resetSources, setSources } from '../sources'
-import { landing, refreshDag, resume, watch } from './resume'
+import { forgetLanding, landing, refreshDag, resume, watch } from './resume'
 
 import type { DagRun } from '../../features/dag/types'
 import type { InstanceRow } from '../../features/subagents/types'
@@ -491,6 +491,22 @@ describe('where a tab lands', () => {
     setCurrent('s2')
 
     setCurrent(null)
+
+    expect(landing(['s1', 's2'])).toBeNull()
+  })
+
+  it('is nowhere after a new-task request when the pointer was already cleared', () => {
+    /* The boot guard clears the pointer before the live layer starts watching,
+       and a manifest shortcut or a reloaded ?view=new asks for a new task right
+       after: setCurrent(null) is a no-op on a pointer already null, so the
+       note has to be dropped by the request itself. */
+    setCurrent('s2')
+    sessionReset()
+    setCurrent('a')
+    setCurrent(null)
+    watch()
+
+    forgetLanding()
 
     expect(landing(['s1', 's2'])).toBeNull()
   })

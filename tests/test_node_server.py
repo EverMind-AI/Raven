@@ -380,6 +380,53 @@ sys.exit(server.run_stdio())
 _MODULE_OF = {"pillow": "PIL"}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The local npm fixture is a POSIX launcher")
+def test_npx_mirror_launch_stays_within_the_node_dependency_budget(tmp_path):
+    npm = tmp_path / "npm"
+    npm.write_text(f"""#!{sys.executable}
+import json,pathlib
+root=pathlib.Path.cwd()
+package=root/'node_modules/@fixture/adapter'
+package.mkdir(parents=True)
+(package/'package.json').write_text(json.dumps({{'name':'@fixture/adapter','version':'1.0.0','bin':{{'adapter':'entry.js'}}}}))
+entry=package/'entry.js'
+entry.write_text('#!/usr/bin/env node\\n// inert local fixture\\n')
+entry.chmod(0o755)
+""")
+    npm.chmod(0o755)
+    script = r"""
+import asyncio, json, os, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+allowed = set(sys.stdlib_module_names) | {"raven", "loguru", "PIL", "zstandard"}
+class Budget:
+    def find_spec(self, name, path=None, target=None):
+        if name.partition('.')[0] not in allowed and not name.startswith('_sysconfigdata'):
+            raise ModuleNotFoundError(name + " is outside the node budget")
+sys.meta_path.insert(0, Budget())
+from raven.utils import mirrors
+os.environ.pop("RAVEN_NO_MIRROR", None)
+mirrors._moved = lambda *args: True
+mirrors._npm_registry_chosen = lambda *args: False
+mirrors._project_npmrc_names_a_registry = lambda *args: False
+mirrors._npm_config = lambda *args, **kwargs: {"registry":mirrors.NPM_DEFAULT_REGISTRY}
+root=pathlib.Path(sys.argv[2])
+env={"PATH":str(root),"HOME":str(root),"RAVEN_HOME":str(root/'home')}
+result=asyncio.run(mirrors.package_launch_async(['npx','-y','@fixture/adapter@1.0.0'],env,str(root),cache_root=root/'mirror'))
+assert result != ['npx','-y','@fixture/adapter@1.0.0'], result
+assert pathlib.Path(result[0]).is_file(), result
+assert 'raven.utils.install_process' not in sys.modules
+print(json.dumps(result))
+"""
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1]), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)[0].endswith("entry.js")
+
+
 @pytest.mark.slow
 def test_a_node_answers_every_file_call_with_only_its_requirements_importable(tree):
     importable = tuple(_MODULE_OF.get(name, name) for name in protocol.REQUIREMENTS)

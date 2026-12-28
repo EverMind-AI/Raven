@@ -92,6 +92,31 @@ describe('the rail collapse', () => {
     expect(css).toContain('@starting-style { #railShow { opacity: 0; } }')
   })
 
+  it('keeps the collapsed twin inside the safe area on an installed phone page', () => {
+    /* Every other piece of phone chrome takes the safe-area offsets; the
+       body-level fixed toggle has to clear the status bar and the side cutout
+       the same way .chat > .top does. */
+    const twin = decls('#railShow')
+    expect(twin?.get('left')).toBe('calc(var(--edge) + var(--safe-left))')
+    expect(twin?.get('top')).toBe('calc(26px + var(--safe-top))')
+  })
+
+  it('puts the drawer scrim on a body layer that covers the module pages too', () => {
+    /* Under the fold the drawer's scrim covers the whole window, module pages
+       included: a body pseudo-element painted after section.page (same
+       z-index) and below the rail. */
+    const scrim = decls('html[data-rail="on"] body::after')
+    expect(scrim, 'the drawer scrim rule').toBeTruthy()
+    expect(scrim?.get('content')).toBe('""')
+    expect(scrim?.get('position')).toBe('fixed')
+    expect(scrim?.get('inset')).toBe('0')
+    expect(scrim?.get('z-index')).toBe('var(--z-page)')
+    expect(scrim?.get('background')).toBe('var(--scrim-soft)')
+    expect(scrim?.get('pointer-events')).toBe('auto')
+    /* And the old .main-only scrim is gone: section.page painted over it. */
+    expect(decls('.app[data-rail="on"] .main::after')?.get('pointer-events')).not.toBe('auto')
+  })
+
   it('moves the whole thing on one clock', () => {
     const clocks = MOVEMENT.map((selector) => durations(decls(selector)?.get('transition')))
     for (const [selector, seen] of MOVEMENT.map((s, i) => [s, clocks[i]])) {

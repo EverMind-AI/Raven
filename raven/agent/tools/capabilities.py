@@ -180,7 +180,7 @@ def resolve(cap: Capability, config: "Config") -> Capability:
     if cap.tool == "image_search":
         from raven.agent.tools.web import SEARCH_PROVIDERS, image_search_vendor
 
-        spec = SEARCH_PROVIDERS[image_search_vendor(config.tools.web.search.provider, config.tools.web.vendor_key)]
+        spec = SEARCH_PROVIDERS[image_search_vendor(config.tools.web.search.provider, config.effective_web_vendor_key)]
         return replace(cap, config_path=spec.config_path, env_var=spec.env_var, obtain_from=spec.signup)
     if cap.tool == "web_fetch":
         from raven.agent.tools.web import FETCH_PROVIDERS
@@ -233,8 +233,8 @@ def is_configured(cap: Capability, config: "Config") -> bool:
     from raven.agent.tools.web import ImageSearchTool, WebSearchTool, image_search_vendor
 
     if cap.tool == ImageSearchTool.name:
-        vendor = image_search_vendor(config.tools.web.search.provider, config.tools.web.vendor_key)
-        return ImageSearchTool.is_configured(config.tools.web.vendor_key(vendor), vendor)
+        vendor = image_search_vendor(config.tools.web.search.provider, config.effective_web_vendor_key)
+        return ImageSearchTool.is_configured(config.effective_web_vendor_key(vendor), vendor)
     provider = config.tools.web.search.provider
     return WebSearchTool.is_configured(config.effective_web_vendor_key(provider), provider)
 
@@ -378,7 +378,7 @@ def configured_from(cap: Capability, config: "Config") -> str:
 
         provider = config.tools.web.search.provider
         if cap.tool == "image_search":
-            provider = image_search_vendor(provider, config.tools.web.vendor_key)
+            provider = image_search_vendor(provider, config.effective_web_vendor_key)
         if config.tools.web.providers.key_for(provider):
             return f"tools.web.providers.{provider}.apiKey"
         if provider == "serper" and config.tools.web.search.api_key:

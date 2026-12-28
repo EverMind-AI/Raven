@@ -217,8 +217,9 @@ which the model list Codex serves leaves out gpt-6.1-sol (measured 2026-10-16);
 2.7.0 bundles 0.166.0 (read 2026-11-18), the first build at the client version
 below which the catalogue leaves out gpt-6.2 (measured 2026-11-18: 8 models at
 0.164.0, 10 at 0.166.0); 2.12.1 bundles 0.172.0 (read 2026-11-28); and 2.14.1
-bundles 0.177.3 (read 2026-12-12), whose catalogue lists gpt-6.3-astra (measured
-2026-12-12 on a signed-in session).
+requires ^0.177.3, so later installations may resolve another compatible patch.
+The 0.177.3 runtime measured on 2026-12-12 lists gpt-6.3-astra in its catalogue
+(measured on a signed-in session).
 """
 
 

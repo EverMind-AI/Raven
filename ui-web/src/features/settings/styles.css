@@ -49,7 +49,9 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
 .settings-ptools .settings-lb {font-family:var(--disp); font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:var(--faint); font-weight:600}
 .settings-tbtn {font:inherit; font-size:13px; border:1px solid var(--line); background:var(--paper); color:var(--muted);
   padding:6px 13px; border-radius:99px; cursor:pointer; display:inline-flex; align-items:center; gap:7px}
-.settings-tbtn:hover {color:var(--text); border-color:var(--amber)}
+@media (hover: hover) {
+  .settings-tbtn:hover {color:var(--text); border-color:var(--amber)}
+}
 .settings-tbtn[aria-pressed="true"] {background:var(--amber-dp); border-color:var(--focus-warm); color:var(--gold); font-weight:600}
 .settings-tbtn:focus-visible {outline:2px solid var(--focus-warm); outline-offset: -1px}
 .settings-stage {background:transparent; border:0; border-radius:0; padding:0; box-shadow:none}
@@ -106,7 +108,9 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
 .settings-nitem {display:flex; align-items:center; gap:9px; width:100%; min-width:0; min-height:34px; text-align:left; font:inherit; font-size:14px;
   background:none; border:1px solid transparent; color:var(--set-muted); padding:4px 10px; border-radius:8px; cursor:pointer; position:relative}
 .settings-nitem span {min-width:0; overflow-wrap:anywhere}
-.settings-nitem:hover:not([aria-current="true"]) {background:color-mix(in oklab, var(--set-paper-2) 65%, transparent); color:var(--set-ink)}
+@media (hover: hover) {
+  .settings-nitem:hover:not([aria-current="true"]) {background:color-mix(in oklab, var(--set-paper-2) 65%, transparent); color:var(--set-ink)}
+}
 .settings-nitem[aria-current="true"] {background:var(--set-paper-2); color:var(--set-ink); font-weight:600;
   border-color:transparent; box-shadow:inset 0 0 0 1px var(--set-rule), inset 3px 0 0 var(--focus-warm)}
 .settings-nitem svg {width:16px; height:16px; flex:0 0 16px; color:var(--set-faint)}
@@ -115,7 +119,9 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
   .settings-nitem[aria-current="true"] {border-color:Highlight}
 }
 .settings-nitem.settings-soon {opacity:.55; cursor:default}
-.settings-nitem.settings-soon:hover {background:none; color:var(--muted)}
+@media (hover: hover) {
+  .settings-nitem.settings-soon:hover {background:none; color:var(--muted)}
+}
 .settings-nitem .settings-p2 {margin-left:auto; font-size:11px; font-family:var(--disp); font-weight:600; letter-spacing:.06em;
   border:1px solid var(--line); border-radius:4px; padding:0 4px; color:var(--faint)}
 .settings-body {padding:24px 26px 30px; overflow-y:auto; max-height:calc(100vh - 130px)}
@@ -172,7 +178,9 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
 .settings-seg button[aria-pressed="true"] {background:var(--set-paper-2); color:var(--set-ink); font-weight:500; box-shadow: 0 1px 2px rgba(0,0,0,.06)}
 .settings-stepper {display:inline-flex; align-items:center; gap:0; border:1px solid var(--line); border-radius:8px; overflow:hidden}
 .settings-stepper button {font:inherit; border:0; background:var(--raised); color:var(--muted); width:26px; height:28px; cursor:pointer}
-.settings-stepper button:hover {color:var(--text)}
+@media (hover: hover) {
+  .settings-stepper button:hover {color:var(--text)}
+}
 .settings-stepper .settings-v {min-width:58px; text-align:center; font-family:var(--mono); font-size:14px; font-variant-numeric:tabular-nums}
 .settings-tbox {font:inherit; font-family:var(--mono); font-size:14px; border:1px solid var(--line); border-radius:var(--ctl-r);
   background:var(--paper); color:var(--text); padding:5px 10px; min-width:170px; height:var(--ctl-h); box-sizing:border-box}
@@ -197,7 +205,9 @@ input.settings-tbox, textarea.settings-tbox, .settings-panel select { font-size:
   font-size: 13px; padding: 0 13px;
 }
 :root[data-lang="en"] .settings-setup .mini { min-width: 88px; }
-.settings-setup .mini:hover:not(:disabled) { border-color: var(--amber); background: var(--paper); }
+@media (hover: hover) {
+  .settings-setup .mini:hover:not(:disabled) { border-color: var(--amber); background: var(--paper); }
+}
 .settings-setup .mini.ghost { background: none; color: var(--muted); }
 .settings-setup .mini.danger { color: var(--clay); border-color: var(--clay); }
 
@@ -208,7 +218,9 @@ input.settings-tbox, textarea.settings-tbox, .settings-panel select { font-size:
 .settings-chip.settings-off {color:var(--faint); background:var(--raised)}
 .settings-chip.settings-warn {color:var(--clay); background:color-mix(in srgb, var(--clay) 12%, transparent)}
 .settings-chip.settings-act {cursor:pointer; font:inherit; font-size:11px; font-weight:600}
-.settings-chip.settings-act:hover {border-color:var(--clay)}
+@media (hover: hover) {
+  .settings-chip.settings-act:hover {border-color:var(--clay)}
+}
 .settings-taglist {display:flex; flex-wrap:wrap; gap:6px; align-items:center}
 .settings-tag2 {font-family:var(--mono); font-size:13px; background:var(--raised); border:1px solid var(--line); border-radius:6px; padding:2px 7px; color:var(--muted)}
 .settings-tag2 .settings-x {color:var(--faint); margin-left:5px; cursor:pointer}
@@ -232,7 +244,7 @@ body:not(.settings-notes) .settings-notecard {display:none}
 .settings-notecard li b {color:var(--text); font-weight:600}
 .settings-filefoot {display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:12px 15px; border:1px dashed var(--line);
   border-radius:10px; color:var(--faint); font-size:13px; margin-top:4px}
-.settings-scrim {position:fixed; inset:0; background:var(--scrim); display:grid; place-items:center; z-index:60; padding:20px}
+.settings-scrim {position:absolute; inset:0; background:var(--scrim); display:grid; place-items:center; z-index:60; padding:20px}
 .settings-scrim[hidden] {display:none}
 .settings-modal {background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up); max-width:430px; width:100%; padding:20px 22px}
 .settings-modal h4 {font-size:16px; font-weight:600; margin-bottom:8px}
@@ -270,7 +282,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 /* One column per day: the band the pointer's day is marked with, and the
    gutter the bar stands in. */
 .settings-bars .settings-bcol {flex:1; height:100%; display:flex; align-items:flex-end; border-radius:8px}
-.settings-bars .settings-bcol:hover {background:var(--raised)}
+@media (hover: hover) {
+  .settings-bars .settings-bcol:hover {background:var(--raised)}
+}
 .settings-bars .settings-bb {flex:1; position:relative; background:var(--warm); border-radius:2px 2px 0 0; min-height:2px; opacity:.85}
 .settings-bars .settings-bb.settings-dim {background:var(--line); opacity:1}
 /* A bar two pixels tall is a thin thing to aim at, so it reaches a little
@@ -323,7 +337,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-plist .settings-pgrp {font-family:var(--disp); font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:var(--faint); font-weight:600; padding:10px 4px 4px}
 .settings-plist .settings-pit {display:flex; align-items:center; gap:9px; width:100%; text-align:left; font:inherit; font-size:13px;
   background:none; border:0; color:var(--text); padding:7px 9px; border-radius:7px; cursor:pointer}
-.settings-plist .settings-pit:hover {background:var(--raised)}
+@media (hover: hover) {
+  .settings-plist .settings-pit:hover {background:var(--raised)}
+}
 .settings-plist .settings-pit[aria-current="true"] {background:var(--amber-dp); color:var(--gold); font-weight:600}
 .settings-plist .settings-pit .settings-mn {font-family:var(--mono); font-size:13px}
 .settings-plist .settings-pit .settings-sd {margin-left:auto; color:var(--faint); font-size:12px}
@@ -368,7 +384,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-mls input {flex:1; font:inherit; font-size:13.5px; font-family:var(--mono); border:0; background:none; color:var(--text); outline:none}
 .settings-mlb {height:260px; overflow-y:auto; padding:6px 8px}
 .settings-mli {display:flex; align-items:center; gap:10px; padding:6px 8px; border-radius:7px; cursor:pointer; font-family:var(--mono); font-size:12.5px}
-.settings-mli:hover {background:var(--surface)}
+@media (hover: hover) {
+  .settings-mli:hover {background:var(--surface)}
+}
 .settings-mli input {accent-color:var(--amber); margin:0; width:14px; height:14px}
 .settings-mli .settings-id {flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .settings-mli .settings-sd {font-family:var(--sans); font-size:11.5px; color:var(--faint)}
@@ -383,7 +401,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
    positioned child, so the panel resolves against .smodal instead and the
    dialog is what bounds it. Only the size is CSS's to say. */
 .settings-tag2.settings-pick {cursor:pointer; font-family:var(--mono)}
-.settings-tag2.settings-pick:hover {border-color:var(--amber); color:var(--text)}
+@media (hover: hover) {
+  .settings-tag2.settings-pick:hover {border-color:var(--amber); color:var(--text)}
+}
 .settings-spin {display:inline-block; width:11px; height:11px; margin-right:7px; vertical-align:-1px;
   border:2px solid var(--line); border-top-color:var(--amber); border-radius:99px; animation:sp .7s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
@@ -420,12 +440,16 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-arow .settings-ameta .settings-kd {font-family:var(--mono); border:1px solid var(--line); border-radius:4px; padding:0 5px}
 .settings-arow .settings-aacts {display:flex; gap:7px; flex:0 0 auto}
 .settings-ghlink {font-family:var(--mono); font-size:13px; color:var(--link); text-decoration:none}
-.settings-ghlink:hover {text-decoration:underline}
+@media (hover: hover) {
+  .settings-ghlink:hover {text-decoration:underline}
+}
 .settings-pathv {display:inline-flex; align-items:center; gap:7px; min-width:0}
 .settings-pathv .settings-pp {font-family:var(--mono); font-size:13px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .settings-iconbtn {display:inline-grid; place-items:center; width:24px; height:24px; flex:0 0 24px; padding:0; cursor:pointer;
   background:none; border:1px solid transparent; border-radius:6px; color:var(--faint)}
-.settings-iconbtn:hover {color:var(--text); border-color:var(--line); background:var(--raised)}
+@media (hover: hover) {
+  .settings-iconbtn:hover {color:var(--text); border-color:var(--line); background:var(--raised)}
+}
 .settings-iconbtn:focus-visible {outline:2px solid var(--focus-warm); outline-offset: -1px}
 .settings-iconbtn svg {width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
 .settings-warnmark {color:var(--clay); font-weight:600}
@@ -557,7 +581,10 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-vopt {display:flex; align-items:center; gap:9px; width:100%; min-width:0; text-align:left; font:inherit; font-size:14px;
   background:none; border:0; border-radius:7px; color:var(--text); padding:6px 9px; cursor:pointer}
 .settings-vopt > span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-.settings-vopt:hover, .settings-vopt:focus-visible {background:var(--surface); outline:none}
+.settings-vopt:focus-visible {background:var(--surface); outline:none}
+@media (hover: hover) {
+  .settings-vopt:hover {background:var(--surface); outline:none}
+}
 .settings-vopt[aria-selected="true"] {background:var(--raised); font-weight:600}
 /* A credential check's verdict: green when the vendor said yes, clay when it
    refused or could not be reached, grey when it cannot be asked at all. */
@@ -565,7 +592,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-pnote[data-tone="ok"] {color:var(--moss)}
 .settings-pnote[data-tone="muted"] {color:var(--faint)}
 .settings-plink {font:inherit; font-size:13px; background:none; border:0; padding:0; color:var(--amber); cursor:pointer}
-.settings-plink:hover:not(:disabled) {text-decoration:underline}
+@media (hover: hover) {
+  .settings-plink:hover:not(:disabled) {text-decoration:underline}
+}
 .settings-plink:disabled {color:var(--faint); cursor:default}
 .settings-pline {margin:-4px 0 10px}
 .settings-row.settings-dim .settings-k {color:var(--faint)}
@@ -576,7 +605,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-srch input {flex:1; font:inherit; font-size:14px; border:0; background:none; color:var(--text); outline:none}
 .settings-skrow {display:flex; align-items:center; gap:14px; border-bottom:1px solid var(--line-soft); padding:0 15px 0 0}
 .settings-skrow:last-child {border-bottom:none}
-.settings-skrow:hover {background:var(--surface)}
+@media (hover: hover) {
+  .settings-skrow:hover {background:var(--surface)}
+}
 .settings-skrow .settings-open {flex:1; min-width:0; display:grid; grid-template-columns:minmax(150px,230px) 1fr; gap:14px; align-items:center; text-align:left; font:inherit;
   background:none; border:0; padding:10px 0 10px 15px; cursor:pointer; color:var(--text)}
 .settings-skrow .settings-nm {font-family:var(--mono); font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
@@ -622,7 +653,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-ctl .settings-taglist b {font-family:var(--mono); font-size:13px; font-weight:600}
 .settings-mpill {position:relative; display:inline-flex; align-items:stretch; width:320px; max-width:100%; border:1px solid var(--line); border-radius:8px;
   background:var(--paper); color:var(--text); overflow:hidden}
-.settings-mpill:hover {border-color:var(--amber)}
+@media (hover: hover) {
+  .settings-mpill:hover {border-color:var(--amber)}
+}
 .settings-mpill .settings-pm {flex:1; min-width:0; display:flex; align-items:center; gap:7px; font:inherit; color:inherit; background:none; border:0;
   padding:5px 8px 5px 10px; cursor:pointer; text-align:left}
 /* The picker uses the pill edge, while the clear button marks its own focus. */
@@ -631,15 +664,26 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
   outline:2px solid var(--focus-warm); outline-offset:-1px; border-color:transparent;
 }
 .settings-mpill .settings-px {position:absolute; top:0; right:0; bottom:0; width:30px; font:inherit; font-size:14px; line-height:1; border:0; background:var(--paper); color:var(--faint); cursor:pointer; display:none}
-.settings-mpill.settings-clearable:hover .settings-px,.settings-mpill.settings-clearable:focus-within .settings-px {display:block}
+.settings-mpill.settings-clearable:focus-within .settings-px {display:block}
+@media (hover: hover) {
+  .settings-mpill.settings-clearable:hover .settings-px {display:block}
+}
 /* The clear control lies over the pill's right edge, so on hover the chevron
    leaves the row and the button's padding takes its exact place: gap 7 +
    margin 2 + slot 14 + padding 8 = 31, one past the control's 30. The provider
    then ellipsizes short of the control instead of running under it, and its
    right edge does not move. */
-.settings-mpill.settings-clearable:hover .settings-ch,.settings-mpill.settings-clearable:focus-within .settings-ch {display:none}
-.settings-mpill.settings-clearable:hover .settings-pm,.settings-mpill.settings-clearable:focus-within .settings-pm {padding-right:31px}
-.settings-mpill .settings-px:hover {color:var(--clay)}
+.settings-mpill.settings-clearable:focus-within .settings-ch {display:none}
+@media (hover: hover) {
+  .settings-mpill.settings-clearable:hover .settings-ch {display:none}
+}
+.settings-mpill.settings-clearable:focus-within .settings-pm {padding-right:31px}
+@media (hover: hover) {
+  .settings-mpill.settings-clearable:hover .settings-pm {padding-right:31px}
+}
+@media (hover: hover) {
+  .settings-mpill .settings-px:hover {color:var(--clay)}
+}
 .settings-mpill .settings-px:focus-visible {outline:2px solid var(--focus-warm); outline-offset:-4px; color:var(--clay)}
 .settings-mpill .settings-id {flex:1; min-width:0}
 .settings-mpill .settings-pv {overflow:hidden; text-overflow:ellipsis; max-width:45%}
@@ -660,7 +704,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
    tune .foldcap's own declarations. */
 .settings-disc {font-size:13px; line-height:1.3; margin:5px 0 0 -4px; padding:3px 8px 3px 4px; border-radius:6px;
   flex-wrap:nowrap; gap:6px; max-width:100%; min-width:0; text-align:left; overflow:hidden}
-.settings-disc:hover {background:var(--line-soft)}
+@media (hover: hover) {
+  .settings-disc:hover {background:var(--line-soft)}
+}
 .settings-disc .settings-sl {min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .settings-disc .settings-sv {color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap}
 /* A glance, so one line: a column too narrow for all three ends in an
@@ -695,12 +741,16 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-tp-find input:focus {border-color:var(--focus-warm)}
 .settings-tp-filt {flex:none; width:var(--ctl-h); height:var(--ctl-h); border-radius:var(--ctl-r);
   display:grid; place-items:center; border:1px solid var(--set-control); background:var(--paper); color:var(--muted); cursor:pointer}
-.settings-tp-filt:hover {border-color:var(--amber); color:var(--text)}
+@media (hover: hover) {
+  .settings-tp-filt:hover {border-color:var(--amber); color:var(--text)}
+}
 .settings-tp-filt svg {width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
 .settings-tp-foot {margin-top:24px; padding-top:16px; border-top:1px solid var(--line-soft)}
 .settings-tp-list {--set-scroll-edge-gap:1px; display:flex; flex-direction:column; gap:1px; flex:1; min-height:0; overflow-y:auto; margin:0 -5px; padding:0 var(--set-scroll-gutter) 2px 5px}
 .settings-tp-row {display:flex; align-items:center; border-radius:8px}
-.settings-tp-row:hover {background:var(--surface)}
+@media (hover: hover) {
+  .settings-tp-row:hover {background:var(--surface)}
+}
 .settings-tp-row[aria-current="true"] {background:var(--raised)}
 .settings-tp-hit {display:flex; align-items:center; gap:9px; width:100%; min-width:0; text-align:left; font:inherit; background:none; border:0; color:var(--text); padding:7px 9px; cursor:pointer}
 .settings-tp-nm {flex:1; min-width:0; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
@@ -785,7 +835,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-apsearch input {flex:1; min-width:0; font:inherit; font-size:14px; border:0; background:none; color:var(--text); outline:none}
 .settings-apkinds {display:flex; flex-wrap:wrap; gap:5px; padding:8px 10px 6px; border-bottom:1px solid var(--line-soft)}
 .settings-mkind {display:inline-flex; align-items:center; gap:5px; font:inherit; font-size:13px; color:var(--muted); background:none; border:1px solid transparent; border-radius:7px; padding:3px 8px; cursor:pointer}
-.settings-mkind:hover {background:var(--surface)}
+@media (hover: hover) {
+  .settings-mkind:hover {background:var(--surface)}
+}
 .settings-mkind[aria-pressed="true"] {border-color:var(--focus-warm); background:var(--surface); color:var(--text)}
 .settings-mkind .model-tag {width:12px; height:12px; color:inherit}
 .settings-mkind i {font-style:normal; font-family:var(--mono); font-size:11px; color:var(--faint)}
@@ -804,16 +856,24 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
    line, not a button in a box, so it reads as the list's tail. */
 .settings-tagmore {font:inherit; font-size:13px; color:var(--muted); background:none; border:0; padding:3px 6px;
   border-radius:6px; cursor:pointer}
-.settings-tagmore:hover {color:var(--text); background:var(--surface)}
+@media (hover: hover) {
+  .settings-tagmore:hover {color:var(--text); background:var(--surface)}
+}
 /* The footer's select-all: the rows' tick, at the rows' left edge. */
 .settings-apall {display:inline-flex; align-items:center; gap:9px; font:inherit; font-size:13px; color:var(--muted);
   background:none; border:0; padding:4px 6px 4px 0; border-radius:6px; cursor:pointer}
-.settings-apall:hover {color:var(--text)}
-.settings-apall:hover .settings-aptick {border-color:var(--muted)}
+@media (hover: hover) {
+  .settings-apall:hover {color:var(--text)}
+}
+@media (hover: hover) {
+  .settings-apall:hover .settings-aptick {border-color:var(--muted)}
+}
 .settings-apall[aria-checked="mixed"] .settings-aptick {background:var(--amber); border-color:var(--focus-warm); color:var(--ink-on-amber)}
 .settings-apall[aria-checked="true"] .settings-aptick {background:var(--amber); border-color:var(--focus-warm); color:var(--ink-on-amber)}
 .settings-apm {display:flex; align-items:center; gap:9px; width:100%; min-width:0; text-align:left; font:inherit; font-size:14px; background:none; border:0; color:var(--text); padding:6px 8px; border-radius:7px; cursor:pointer}
-.settings-apm:hover {background:var(--surface)}
+@media (hover: hover) {
+  .settings-apm:hover {background:var(--surface)}
+}
 /* A tick box: the list is a selection, and the footer commits it. The glyph
    inside is inked in the ground colour, so it only shows once the box fills. */
 .settings-aptick {width:15px; height:15px; flex:none; border-radius:4px; border:1.5px solid var(--line); display:grid;
@@ -821,7 +881,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 /* A vendor head does not light up on hover: a filled band there read as a
    selection of its own, a second state beside the box's. Only the box answers
    the pointer, the way it does on a row. */
-.settings-apm:hover .settings-aptick,.settings-mgroup:hover .settings-aptick {border-color:var(--muted)}
+@media (hover: hover) {
+  .settings-apm:hover .settings-aptick, .settings-mgroup:hover .settings-aptick {border-color:var(--muted)}
+}
 .settings-mgroup[aria-checked="mixed"] .settings-aptick {background:var(--amber); border-color:var(--focus-warm); color:var(--ink-on-amber)}
 .settings-apm[aria-checked="true"] .settings-aptick, .settings-mgroup[aria-checked="true"] .settings-aptick {background:var(--amber); border-color:var(--focus-warm); color:var(--ink-on-amber)}
 .settings-apnm {flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--mono); font-size:13px}
@@ -832,7 +894,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-apadd .settings-aptick {border-style:dashed; border-color:var(--gold); color:var(--gold)}
 .settings-apadd .settings-apsd {color:var(--gold)}
 .settings-apkind {display:inline-flex; align-items:center; gap:4px; flex:none; font:inherit; font-size:11px; color:var(--muted); border:1px solid var(--line); border-radius:6px; padding:1px 7px; background:var(--paper); cursor:pointer}
-.settings-apkind:hover {border-color:var(--amber); color:var(--text)}
+@media (hover: hover) {
+  .settings-apkind:hover {border-color:var(--amber); color:var(--text)}
+}
 .settings-apkind .model-tag {width:11px; height:11px; color:inherit}
 .settings-aphr {height:1px; background:var(--line-soft); margin:6px 4px}
 .settings-apfoot {font-variant-numeric:tabular-nums; display:flex; align-items:center; gap:10px; padding:7px 9px 7px 13px; border-top:1px solid var(--line-soft); font-size: 12px; color: var(--faint)}
@@ -888,7 +952,9 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
   background:var(--paper); border:1px solid var(--line); border-radius:12px;
   transition:border-color .15s ease;
 }
-.settings-theme:hover {border-color:color-mix(in oklab, var(--line) 50%, var(--muted))}
+@media (hover: hover) {
+  .settings-theme:hover {border-color:color-mix(in oklab, var(--line) 50%, var(--muted))}
+}
 .settings-theme[aria-checked="true"] {border-color:var(--focus-warm)}
 .settings-nav-toggle:focus-visible,
 .settings-nitem:focus-visible,
@@ -946,8 +1012,18 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 /* The daily bars are the accent at full strength, so a month of spending
    reads as one warm shape against the sheet. */
 .settings-bars .settings-bb {background:var(--set-accent)}
-.settings-bars .settings-bcol:hover {background:var(--set-accent-wash)}
+@media (hover: hover) {
+  .settings-bars .settings-bcol:hover {background:var(--set-accent-wash)}
+}
 /* The per-model table: a header in the warm faint, and rows divided by the
    same hairline the rest of the dialog uses. */
 .settings-utab th {color:var(--set-faint); border-bottom:1px solid var(--set-rule)}
 .settings-utab td {border-bottom:1px solid var(--set-rule-soft)}
+
+@media (hover: none) {
+  input.settings-tbox, textarea.settings-tbox, .settings-panel select,
+  .settings-tkrow input, .settings-ff input, .settings-ff select,
+  .settings-kvform input, .settings-kvform select, .settings-mls input,
+  .settings-srch input, .settings-tp-find input, .settings-apsearch input,
+  .settings-nav-find input[type="search"] { font-size: 16px; }
+}

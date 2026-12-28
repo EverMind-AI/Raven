@@ -135,8 +135,33 @@ export function installCodeCopy(): void {
   document.addEventListener('click', copyCodeBlock)
 }
 
+/* A link whose label hides its address carries the destination on the hover
+   pill; a touch screen has no hover, so the first tap raises the pill, and a
+   second tap on the same link within a few seconds follows it. Registered
+   before the link trap: stopping the event here keeps the trap from opening
+   the destination on the previewing tap. */
+function previewLinkOnTouch(event: MouseEvent): void {
+  if (!matchMedia('(hover: none)').matches) return
+  const target = event.target as Element | null
+  const anchor = target?.closest ? target.closest<HTMLAnchorElement>('a[data-tip][href]') : null
+  if (!anchor) return
+  const shownAt = Number(anchor.dataset.tipShown ?? 0)
+  if (Date.now() - shownAt < 4000) {
+    delete anchor.dataset.tipShown
+    return
+  }
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  anchor.dataset.tipShown = String(Date.now())
+  if (!anchor.hasAttribute('tabindex')) anchor.setAttribute('tabindex', '-1')
+  anchor.focus()
+}
+
 /** Every document- and window-level listener the page holds. Called once. */
 export function installGlobalListeners(): void {
+  /* The first tap on a prose link shows where it goes before a second tap
+     follows it (touch only; see previewLinkOnTouch). */
+  document.addEventListener('click', previewLinkOnTouch, true)
   /* A link in an answer belongs to the reader's own browser, never to the
      workspace chrome -- read before the transcript can act on it. */
   document.addEventListener('click', linkTrap, true)
@@ -202,4 +227,7 @@ export function installGlobalListeners(): void {
      nobody was looking is asked for again the moment somebody is. */
   document.addEventListener('visibilitychange', visibility.fire)
   window.addEventListener('focus', visibility.fire)
+  /* An empty passive touchstart listener is what makes iOS Safari paint the
+     :active state while a finger is down on a control. */
+  document.addEventListener('touchstart', () => {}, { passive: true })
 }

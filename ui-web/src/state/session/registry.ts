@@ -43,7 +43,7 @@ import { applyUsage } from './ctxReport'
 import { drop as dropHost, dropAll as dropHeldHosts } from './hosts'
 import * as jump from './jump'
 import { park as parkInPlace, resume as resumeInPlace } from './residency'
-import { refreshDag, resume as resumeConversation } from './resume'
+import { forgetLanding, refreshDag, resume as resumeConversation } from './resume'
 import { open as sessionOpen, replace as sessionReplace, rows as sessionRows, sess } from './rows'
 import { drain, SessionRuntime, reset as resetTurnState } from './runtime'
 import { dispatch } from './stages'
@@ -271,6 +271,10 @@ export function switchToDraft(): void {
      the life of the tab. Ending it commits, which is where a name typed there
      belongs: the conversation it was typed over, not the one being opened. */
   endRename()
+  /* A draft is the reader asking for a new task; the tab's landing note goes
+     even when the pointer was already null, or a reload would come back to the
+     conversation this draft replaced. */
+  forgetLanding()
   const gen = nextToken()
   park()
   parkDraft(); loadDraft('new')

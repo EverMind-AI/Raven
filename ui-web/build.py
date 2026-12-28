@@ -46,6 +46,8 @@ MODERN_MARK = "/*__MODERN__*/"
 #: hard reload. A digest in the URL makes a changed file a different URL, which
 #: no cache can answer from what it already has.
 ASSETV_MARK = "__ASSETV__"
+#: Replaced with a digest of the built page, which names the service worker's cache.
+SW_BUILD_MARK = "__BUILD__"
 
 
 def _assets_stamp() -> str:
@@ -143,8 +145,24 @@ def main() -> None:
         shutil.copy2(ROOT / "icon" / "raven.svg", out_assets / "raven.svg")
         total = sum(p.stat().st_size for p in out_assets.rglob("*") if p.is_file())
         print(f"copied dist/assets ({total:,} bytes)", flush=True)
+    _write_sw(dist, out)
     for url, golden in _BOOT_SNAPSHOTS:
         _check_boot_snapshot(dist / "index.html", url, golden)
+
+
+def _write_sw(dist: Path, page: str) -> None:
+    """Write the service worker beside the page, its cache named for this build.
+
+    The version is a digest of the assembled page, so a rebuild gets a fresh
+    cache and the worker's activate step drops the previous one.
+    """
+    sw_src = ROOT / "scripts" / "sw.js"
+    if not sw_src.is_file():
+        return
+    build_id = hashlib.sha1(page.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
+    sw = sw_src.read_text(encoding="utf-8").replace(SW_BUILD_MARK, build_id)
+    (dist / "sw.js").write_text(sw, encoding="utf-8", newline="")
+    print(f"wrote dist/sw.js (cache raven-{build_id})", flush=True)
 
 
 def _write_page(dist: Path, out: str) -> int:
