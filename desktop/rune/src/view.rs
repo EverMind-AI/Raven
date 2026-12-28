@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, Pixels, ScrollSpec, SurfaceFit, TextEdit, TextStyle, col, el,
-    row, text, text_input,
+    Color, Cx, El, GrowthSpec, HasPopup, Icon, Pixels, ScrollSpec, SurfaceFit, TextEdit, TextStyle,
+    col, el, row, text, text_input,
 };
 use rune_kit::{CodeFrame, Kit, Markdown};
 use serde_json::{Map, Value};
@@ -16,9 +16,9 @@ use crate::app::{
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
     ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn, PERMISSION_TIERS, Role,
     RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb,
-    SubagentsTab, TasksView, Theme, UpgradeCard, ask_is_clipped, channel_console_url,
-    channel_edit_groups, channel_foot, channel_line, channel_scan_login, channel_shown,
-    chat_context_pin, chat_effort, chat_iter_cap, is_image_path, role_clearable,
+    SubagentsTab, TaskBoardView, TasksView, Theme, UpgradeCard, ask_is_clipped,
+    channel_console_url, channel_edit_groups, channel_foot, channel_line, channel_scan_login,
+    channel_shown, chat_context_pin, chat_effort, chat_iter_cap, is_image_path, role_clearable,
     role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
     role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
     role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
@@ -18670,8 +18670,8 @@ fn tasks_since(at_ms: i64, now_ms: i64) -> String {
 fn task_words(card: &TaskBoardCard, now_ms: i64) -> (String, &'static str) {
     match card.category.as_str() {
         "needs_you" => (
-            crate::i18n::fill(
-                "Needs you · {t}",
+            crate::i18n::shared_fill(
+                "gui.tasks.page.foot_needs_you",
                 &[("t", &tasks_since(card.updated_at, now_ms))],
             ),
             GOLD,
@@ -18680,8 +18680,8 @@ fn task_words(card: &TaskBoardCard, now_ms: i64) -> (String, &'static str) {
             let since = card.running_since_ms.unwrap_or(card.updated_at);
             let span = (now_ms - since).max(0) as u64;
             (
-                crate::i18n::fill(
-                    "Running · {t}",
+                crate::i18n::shared_fill(
+                    "gui.tasks.page.foot_running",
                     &[("t", &crate::clock::duration_text(span))],
                 ),
                 GREEN,
@@ -18690,16 +18690,16 @@ fn task_words(card: &TaskBoardCard, now_ms: i64) -> (String, &'static str) {
         "completed" => {
             let span = (card.updated_at - card.created_at).max(0) as u64;
             (
-                crate::i18n::fill(
-                    "Completed · took {t}",
+                crate::i18n::shared_fill(
+                    "gui.tasks.page.foot_completed",
                     &[("t", &crate::clock::duration_text(span))],
                 ),
                 MUTED,
             )
         }
         _ => (
-            crate::i18n::fill(
-                "Idle · {t}",
+            crate::i18n::shared_fill(
+                "gui.tasks.page.foot_idle",
                 &[("t", &tasks_since(card.updated_at, now_ms))],
             ),
             MUTED,
@@ -18707,91 +18707,367 @@ fn task_words(card: &TaskBoardCard, now_ms: i64) -> (String, &'static str) {
     }
 }
 
+/// The categories the task board draws, in the order the page gives them.
+const TASK_CATEGORIES: [&str; 4] = ["needs_you", "running", "idle", "completed"];
+
+/// How many cards of the board sit in each category.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TaskCounts {
+    needs_you: usize,
+    running: usize,
+    idle: usize,
+    completed: usize,
+}
+
+impl TaskCounts {
+    fn of(&self, category: &str) -> usize {
+        match category {
+            "needs_you" => self.needs_you,
+            "running" => self.running,
+            "idle" => self.idle,
+            "completed" => self.completed,
+            _ => 0,
+        }
+    }
+}
+
+/// The board's word for a category, in the reader's language.
+fn task_category_word(category: &str) -> String {
+    let key = match category {
+        "needs_you" => "gui.tasks.page.col_needs_you",
+        "running" => "gui.tasks.page.col_running",
+        "idle" => "gui.tasks.page.col_idle",
+        "completed" => "gui.tasks.page.col_completed",
+        _ => return category.to_owned(),
+    };
+    crate::i18n::shared(key).unwrap_or_else(|| category.to_owned())
+}
+
+/// What a card or a row is called when it is read rather than seen: the Task
+/// Group, where it stands, and the conversation it lives in.
+fn task_card_label(card: &TaskBoardCard) -> String {
+    let cat = task_category_word(&card.category);
+    crate::i18n::shared_fill(
+        "gui.tasks.page.card_label",
+        &[
+            ("title", card.title.as_str()),
+            ("cat", cat.as_str()),
+            ("conv", card.session_title.as_str()),
+        ],
+    )
+}
+
+/// A card's type as its mark: amber needs the owner, moss still runs or is
+/// idle, grey is done.
+fn task_mark(card: &TaskBoardCard) -> (El, &'static str) {
+    let ink = match card.category.as_str() {
+        "needs_you" => GOLD,
+        "running" => GREEN,
+        "idle" => GREEN,
+        _ => MUTED,
+    };
+    (el().size(8.0, 8.0).radius(4.0).fill(color(ink)), ink)
+}
+
+fn task_counters(card: &TaskBoardCard) -> String {
+    let events =
+        crate::i18n::shared_fill("gui.tasks.page.events", &[("n", &card.events.to_string())]);
+    let sub_agents = crate::i18n::shared_fill(
+        "gui.tasks.page.sub_agents",
+        &[("n", &card.sub_agents.to_string())],
+    );
+    format!("{events} · {sub_agents}")
+}
+
+fn task_move_on_button(state: &State, card: &TaskBoardCard) -> El {
+    let session = card.session_key.clone();
+    let group = card.group_id.clone();
+    let title = card.title.clone();
+    let summary = card.summary.clone();
+    let word =
+        crate::i18n::shared("gui.tasks.board.move_on").unwrap_or_else(|| "Move on".to_owned());
+    caption_button(
+        &format!("task-move-on-{}-{}", card.session_key, card.group_id),
+        word.as_str(),
+        !state.boards_busy,
+        move |s: &mut State| s.hold_move_on(&session, &group, &title, &summary),
+    )
+}
+
+/// The cards the board shows: the picked conversation's only, and completed
+/// cards only while the switch asks for them. Newest first, the way every
+/// column and section of the web page sorts its cards.
+fn task_visible_cards<'a>(
+    boards: &'a crate::protocol::TaskBoards,
+    session: Option<&str>,
+    show_completed: bool,
+) -> Vec<&'a TaskBoardCard> {
+    let mut cards: Vec<&TaskBoardCard> = boards
+        .cards
+        .iter()
+        .filter(|card| session.is_none_or(|key| card.session_key == key))
+        .filter(|card| show_completed || card.category != "completed")
+        .collect();
+    cards.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    cards
+}
+
+fn task_in_category<'a>(cards: &[&'a TaskBoardCard], category: &str) -> Vec<&'a TaskBoardCard> {
+    cards
+        .iter()
+        .copied()
+        .filter(|card| card.category == category)
+        .collect()
+}
+
+fn task_counts(cards: &[&TaskBoardCard]) -> TaskCounts {
+    let mut counts = TaskCounts::default();
+    for card in cards {
+        match card.category.as_str() {
+            "needs_you" => counts.needs_you += 1,
+            "running" => counts.running += 1,
+            "idle" => counts.idle += 1,
+            "completed" => counts.completed += 1,
+            _ => {}
+        }
+    }
+    counts
+}
+
+/// The chip the list shows as picked: one the switch took away falls back to
+/// All rather than leaving an empty list behind a hidden chip.
+fn task_filter_at(filter: &str, show_completed: bool) -> &str {
+    if filter == "completed" && !show_completed {
+        "all"
+    } else {
+        filter
+    }
+}
+
+/// The columns the board draws: completed only while the switch asks for it.
+fn task_board_columns(show_completed: bool) -> Vec<&'static str> {
+    TASK_CATEGORIES
+        .iter()
+        .copied()
+        .filter(|category| show_completed || *category != "completed")
+        .collect()
+}
+
+/// The list's chips: All, then each category the switch offers.
+fn task_offered_filters(show_completed: bool) -> Vec<&'static str> {
+    let mut filters = vec!["all"];
+    filters.extend(task_board_columns(show_completed));
+    filters
+}
+
+fn task_icon_button(
+    key: &str,
+    icon: &'static Icon,
+    name: &str,
+    enabled: bool,
+    action: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .size(22.0, 22.0)
+        .center()
+        .radius(5.0)
+        .hover_fill(color(WASH))
+        .child(glyph(icon, 11.0, MUTED))
+        .help(name.to_owned());
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+fn task_action_button(
+    key: &str,
+    icon: Option<&'static Icon>,
+    word: &str,
+    enabled: bool,
+    action: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    let mut control = row()
+        .key(key)
+        .role("button")
+        .label(word)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(24.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .radius(6.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color("#332b21"));
+    if let Some(icon) = icon {
+        control = control.child(glyph(icon, 12.0, MUTED));
+    }
+    control = control.child(label(word, 11.5, 600.0, TEXT));
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
 fn task_card(state: &State, card: &TaskBoardCard) -> El {
     let (words, ink) = task_words(card, crate::clock::now_ms() as i64);
-    let completed = card.category == "completed";
     let open = state
         .board_cards_open
         .contains(&State::board_card_key(&card.session_key, &card.group_id));
     let fold_session = card.session_key.clone();
     let fold_group = card.group_id.clone();
-    let status_session = card.session_key.clone();
-    let status_group = card.group_id.clone();
-    let move_session = card.session_key.clone();
-    let move_group = card.group_id.clone();
-    let move_title = card.title.clone();
-    let move_summary = card.summary.clone();
-    let mut panel = col()
+    let label_text = task_card_label(card);
+    let mut face = col()
+        .key(format!("task-open-{}-{}", card.session_key, card.group_id))
+        .role("button")
+        .label(label_text.as_str())
+        .expanded(open)
+        .focusable(true)
         .w_full()
-        .padding(14.0)
-        .gap(6.0)
+        .gap(4.0)
+        .padding(12.0)
         .radius(9.0)
+        .hover_fill(color(WASH))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(5.0)
+                .child(glyph(&icons::BUBBLE_CHAT, 12.0, MUTED))
+                .child(
+                    label(card.session_title.as_str(), 11.0, 450.0, MUTED)
+                        .grow(1.0)
+                        .truncate(),
+                ),
+        )
+        .child(
+            label(card.title.as_str(), 14.0, 620.0, TEXT)
+                .w_full()
+                .wrap_anywhere(),
+        )
+        .on_press(move |s: &mut State| s.toggle_board_card(&fold_session, &fold_group));
+    if !card.summary.is_empty() {
+        face = face.child(
+            label(card.summary.as_str(), 12.5, 450.0, MUTED)
+                .w_full()
+                .wrap_anywhere(),
+        );
+    }
+    let (mark, _) = task_mark(card);
+    let foot = row()
+        .key(format!("task-foot-{}-{}", card.session_key, card.group_id))
+        .w_full()
+        .center_y()
+        .justify_between()
+        .flex_wrap()
+        .gap(8.0)
+        .px(12.0)
+        .pb(12.0)
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(mark)
+                .child(label(words.as_str(), 11.5, 600.0, ink)),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(label(task_counters(card).as_str(), 11.0, 450.0, MUTED))
+                .child(task_move_on_button(state, card)),
+        );
+    let mut panel = col()
+        .key(format!("task-card-{}-{}", card.session_key, card.group_id))
+        .w_full()
+        .radius(10.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(face)
+        .child(foot);
+    if open {
+        panel = panel.child(task_card_thread(state, card));
+    }
+    panel
+}
+
+fn task_card_row(state: &State, card: &TaskBoardCard) -> El {
+    let (words, ink) = task_words(card, crate::clock::now_ms() as i64);
+    let open = state
+        .board_cards_open
+        .contains(&State::board_card_key(&card.session_key, &card.group_id));
+    let fold_session = card.session_key.clone();
+    let fold_group = card.group_id.clone();
+    let label_text = task_card_label(card);
+    let mut body = col().grow(1.0).min_w(0.0).gap(2.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(
+                label(card.title.as_str(), 13.5, 620.0, TEXT)
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .child(label(card.session_title.as_str(), 11.5, 450.0, MUTED).truncate()),
+    );
+    if !card.summary.is_empty() {
+        body = body.child(
+            label(card.summary.as_str(), 12.5, 450.0, MUTED)
+                .w_full()
+                .truncate(),
+        );
+    }
+    let (mark, _) = task_mark(card);
+    let face = row()
+        .key(format!("task-open-{}-{}", card.session_key, card.group_id))
+        .role("button")
+        .label(label_text.as_str())
+        .expanded(open)
+        .focusable(true)
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(10.0)
+        .center_y()
+        .px(12.0)
+        .py(10.0)
+        .radius(8.0)
+        .hover_fill(color(WASH))
+        .child(mark)
+        .child(body)
+        .child(
+            row()
+                .gap(12.0)
+                .center_y()
+                .child(label(words.as_str(), 11.5, 500.0, ink))
+                .child(label(task_counters(card).as_str(), 11.0, 450.0, MUTED)),
+        )
+        .on_press(move |s: &mut State| s.toggle_board_card(&fold_session, &fold_group));
+    let mut panel = col()
+        .key(format!(
+            "task-board-row-{}-{}",
+            card.session_key, card.group_id
+        ))
+        .w_full()
+        .radius(8.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .child(
             row()
                 .w_full()
                 .center_y()
-                .justify_between()
-                .child(
-                    label(card.title.as_str(), 15.0, 620.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(label(words.as_str(), 11.5, 600.0, ink)),
-        )
-        .child(label(card.session_title.as_str(), 11.0, 450.0, MUTED).truncate())
-        .child(label(card.summary.as_str(), 12.5, 450.0, MUTED).wrap_anywhere())
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(label(
-                    format!(
-                        "{} · {}",
-                        crate::i18n::fill("events {n}", &[("n", &card.events.to_string())]),
-                        crate::i18n::fill("subagents {n}", &[("n", &card.sub_agents.to_string())],),
-                    )
-                    .as_str(),
-                    11.0,
-                    450.0,
-                    MUTED,
-                ))
-                .child(
-                    row()
-                        .gap(6.0)
-                        .child(button(
-                            &format!("task-open-{}-{}", card.session_key, card.group_id),
-                            if open { "Fold" } else { "Open" },
-                            open,
-                            !state.task_board_busy,
-                            move |s: &mut State| s.toggle_board_card(&fold_session, &fold_group),
-                        ))
-                        .child(button(
-                            &format!("task-toggle-{}-{}", card.session_key, card.group_id),
-                            if completed { "Reopen" } else { "Complete" },
-                            false,
-                            !state.boards_busy,
-                            move |s: &mut State| {
-                                s.set_group_status(&status_session, &status_group, !completed)
-                            },
-                        ))
-                        .child(button(
-                            &format!("task-move-on-{}-{}", card.session_key, card.group_id),
-                            "Move on",
-                            false,
-                            !state.boards_busy,
-                            move |s: &mut State| {
-                                s.hold_move_on(
-                                    &move_session,
-                                    &move_group,
-                                    &move_title,
-                                    &move_summary,
-                                )
-                            },
-                        )),
-                ),
+                .gap(4.0)
+                .child(face)
+                .child(task_move_on_button(state, card)),
         );
     if open {
         panel = panel.child(task_card_thread(state, card));
@@ -18799,9 +19075,9 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
     panel
 }
 
-/// The card unfolded: the events of its group in time order, and the
-/// questions the last of them waits on, each with the button that sets that
-/// one aside.
+/// The card unfolded: the events of its group in time order, the questions
+/// the last of them waits on each with the button that sets that one aside,
+/// and the group's own writes: completed or reopened, ignored, answered.
 fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
     let mut thread = col()
         .key(format!(
@@ -18824,8 +19100,10 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
     if group.steps.is_empty() {
         thread = thread.child(label("This group has no events yet.", 11.5, 450.0, MUTED));
     }
+    let asking = group.status == "needs_you";
     for (index, step) in group.steps.iter().enumerate() {
-        let asking = index + 1 == group.steps.len();
+        let last = index + 1 == group.steps.len();
+        let asks = asking && last;
         let reveal_session = card.session_key.clone();
         let reveal_group = card.group_id.clone();
         let reveal_step = step.id.clone();
@@ -18847,7 +19125,7 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
                     s.reveal_task_step(&reveal_session, &reveal_group, &reveal_step, tx)
                 }),
         );
-        if !asking {
+        if !asks {
             continue;
         }
         for (number, question) in step.questions.iter().enumerate() {
@@ -18855,28 +19133,85 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
             let group_id = card.group_id.clone();
             let step_id = step.id.clone();
             let question = question.clone();
+            let name = crate::i18n::shared_fill(
+                "gui.tasks.board.ignore_question",
+                &[("n", &(number + 1).to_string())],
+            );
             thread = thread.child(
                 row()
                     .key(format!("task-question-{}-{}", card.group_id, number))
                     .w_full()
                     .gap(8.0)
+                    .center_y()
                     .child(
                         label(question.as_str(), 11.5, 450.0, TEXT)
                             .grow(1.0)
                             .wrap_anywhere(),
                     )
-                    .child(caption_button(
+                    .child(task_icon_button(
                         &format!("task-question-ignore-{}-{}", card.group_id, number),
-                        "Ignore",
+                        &icons::CLOSE,
+                        name.as_str(),
                         !state.task_board_busy,
-                        move |s: &mut State| {
+                        move |s: &mut State, _tx: &mut rune::Tx| {
                             s.ignore_task_question(&session, &group_id, &step_id, &question)
                         },
                     )),
             );
         }
     }
-    thread
+    let toggle_session = card.session_key.clone();
+    let toggle_group = card.group_id.clone();
+    let reopen = group.status == "completed";
+    let toggle_word = crate::i18n::shared(if reopen {
+        "gui.tasks.board.reopen"
+    } else {
+        "gui.tasks.board.mark_completed"
+    })
+    .unwrap_or_default();
+    let mut actions = row().w_full().gap(8.0).center_y().child(task_action_button(
+        &format!("task-toggle-{}-{}", card.session_key, card.group_id),
+        Some(if reopen { &icons::RELOAD } else { &icons::TICK }),
+        toggle_word.as_str(),
+        !state.boards_busy,
+        move |s: &mut State, _tx: &mut rune::Tx| {
+            s.set_group_status(&toggle_session, &toggle_group, !reopen)
+        },
+    ));
+    if asking {
+        let questions = group
+            .steps
+            .last()
+            .map(|step| step.questions.len())
+            .unwrap_or(0);
+        if questions == 0 {
+            let ignore_session = card.session_key.clone();
+            let ignore_group = card.group_id.clone();
+            let word = crate::i18n::shared("gui.tasks.board.ignore").unwrap_or_default();
+            actions = actions.child(task_icon_button(
+                &format!("task-group-ignore-{}-{}", card.session_key, card.group_id),
+                &icons::CLOSE,
+                word.as_str(),
+                !state.boards_busy,
+                move |s: &mut State, _tx: &mut rune::Tx| {
+                    s.set_group_status(&ignore_session, &ignore_group, false)
+                },
+            ));
+        }
+        let answer_session = card.session_key.clone();
+        let answer_group = card.group_id.clone();
+        let word = crate::i18n::shared("gui.tasks.board.answer").unwrap_or_default();
+        actions = actions.child(task_action_button(
+            &format!("task-answer-{}-{}", card.session_key, card.group_id),
+            None,
+            word.as_str(),
+            true,
+            move |s: &mut State, tx: &mut rune::Tx| {
+                s.answer_task_group(&answer_session, &answer_group, tx)
+            },
+        ));
+    }
+    thread.child(actions)
 }
 
 /// How long a task ran, or has been running so far.
@@ -19244,6 +19579,323 @@ fn task_fork_view(state: &State, task: &TaskRow, cx: &mut Cx<State>) -> El {
         )
 }
 
+/// One segment of the Board / List picker.
+fn task_seg_button(
+    key: &str,
+    icon: &'static Icon,
+    word_key: &str,
+    selected: bool,
+    view: TaskBoardView,
+) -> El {
+    let word = crate::i18n::shared(word_key).unwrap_or_default();
+    let ink = if selected { TEXT } else { MUTED };
+    row()
+        .key(key)
+        .role("button")
+        .label(word.as_str())
+        .checked(selected)
+        .focusable(true)
+        .h(28.0)
+        .px(10.0)
+        .gap(5.0)
+        .center_y()
+        .radius(7.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .hover_fill(color("#332b21"))
+        .child(glyph(icon, 14.0, ink))
+        .child(label(word.as_str(), 12.5, 600.0, ink))
+        .on_press(move |s: &mut State| s.set_task_board_view(view))
+}
+
+/// The switch that asks the host for completed groups too, with the count of
+/// completed groups the host holds whether or not they are on screen.
+fn task_completed_switch(state: &State, completed_count: u64) -> El {
+    let on = state.tasks_show_completed;
+    let text = crate::i18n::shared_fill(
+        "gui.tasks.page.show_completed",
+        &[("n", &completed_count.to_string())],
+    );
+    let track = row()
+        .w(28.0)
+        .h(16.0)
+        .px(2.0)
+        .radius(8.0)
+        .fill(color(if on { GOLD } else { RULE }));
+    let track = if on {
+        track.justify_end()
+    } else {
+        track.justify_start()
+    };
+    let track = track.child(el().size(12.0, 12.0).radius(6.0).fill(color(BASE)));
+    row()
+        .key("tasks-show-completed")
+        .role("switch")
+        .label(text.as_str())
+        .checked(on)
+        .focusable(true)
+        .gap(7.0)
+        .center_y()
+        .child(track)
+        .child(label(text.as_str(), 12.5, 500.0, MUTED))
+        .on_press(State::toggle_tasks_show_completed)
+}
+
+/// One option of the conversation picker.
+fn task_session_option(
+    key: &str,
+    title: &str,
+    selected: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("option")
+        .label(title)
+        .checked(selected)
+        .focusable(true)
+        .w_full()
+        .h(26.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .radius(5.0)
+        .hover_fill(color(WASH))
+        .child(label(title, 12.5, 500.0, TEXT).grow(1.0).truncate())
+        .child(if selected {
+            glyph(&icons::TICK, 12.0, GOLD)
+        } else {
+            el().size(12.0, 12.0)
+        })
+        .on_press(action)
+}
+
+/// The conversation picker over the board: a combobox that opens the list of
+/// conversations the cards span, the way the web page's select does.
+fn task_session_picker(state: &State, sessions: &[(String, String)]) -> El {
+    let name = crate::i18n::shared("gui.tasks.page.conversation").unwrap_or_default();
+    let all_word = crate::i18n::shared("gui.tasks.page.all_conversations").unwrap_or_default();
+    let current_label = state
+        .tasks_session_filter
+        .as_ref()
+        .and_then(|key| {
+            sessions
+                .iter()
+                .find(|(session, _)| session == key)
+                .map(|(_, title)| title.clone())
+        })
+        .unwrap_or_else(|| all_word.clone());
+    let trigger = row()
+        .key("task-session-select")
+        .role("combobox")
+        .label(name.as_str())
+        .a11y_value(current_label.as_str())
+        .expanded(state.tasks_session_menu_open)
+        .has_popup(HasPopup::Listbox)
+        .owns("task-session-menu")
+        .focusable(true)
+        .h(30.0)
+        .min_w(140.0)
+        .max_w(220.0)
+        .px(9.0)
+        .gap(6.0)
+        .center_y()
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color("#332b21"))
+        .child(
+            label(current_label.as_str(), 12.5, 600.0, TEXT)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(glyph(&icons::CHEVRON_DOWN, 12.0, MUTED))
+        .on_press(State::toggle_tasks_session_menu);
+    let mut picker = col().key("task-session-picker").gap(4.0).child(trigger);
+    if state.tasks_session_menu_open {
+        let mut menu = col()
+            .key("task-session-menu")
+            .role("listbox")
+            .label(name.as_str())
+            .w(220.0)
+            .padding(6.0)
+            .gap(2.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(task_session_option(
+                "task-session-all",
+                all_word.as_str(),
+                state.tasks_session_filter.is_none(),
+                |s| s.set_tasks_session_filter(None),
+            ));
+        for (key, title) in sessions {
+            let chosen = state.tasks_session_filter.as_deref() == Some(key.as_str());
+            let key_owned = key.clone();
+            menu = menu.child(task_session_option(
+                &format!("task-session-{key}"),
+                title.as_str(),
+                chosen,
+                move |s: &mut State| s.set_tasks_session_filter(Some(key_owned.clone())),
+            ));
+        }
+        picker = picker.child(menu);
+    }
+    picker
+}
+
+/// One board column: its head with the count of cards in it, and its cards
+/// newest first, or the word the web page says for an empty column.
+fn task_board_column(state: &State, category: &str, cards: &[&TaskBoardCard]) -> El {
+    let in_col = task_in_category(cards, category);
+    let word = task_category_word(category);
+    let count = in_col.len();
+    let head_name = format!("{word} {count}");
+    let ink = match category {
+        "needs_you" => GOLD,
+        "running" => GREEN,
+        "idle" => GREEN,
+        _ => MUTED,
+    };
+    let mut column = col()
+        .key(format!("task-col-{category}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(10.0)
+        .gap(8.0)
+        .radius(12.0)
+        .fill(color("#24201b"))
+        .child(
+            row()
+                .key(format!("task-col-head-{category}"))
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .label(head_name.as_str())
+                .child(glyph(&icons::SPARKLES, 15.0, ink))
+                .child(label(word.as_str(), 12.0, 650.0, MUTED).grow(1.0))
+                .child(label(count.to_string().as_str(), 12.0, 600.0, MUTED)),
+        );
+    if in_col.is_empty() {
+        let empty = crate::i18n::shared("gui.tasks.page.empty_col").unwrap_or_default();
+        column = column.child(
+            label(empty.as_str(), 12.0, 450.0, MUTED).key(format!("task-col-empty-{category}")),
+        );
+    } else {
+        for card in in_col {
+            column = column.child(task_card(state, card));
+        }
+    }
+    column
+}
+
+fn task_filter_key(filter: &str) -> String {
+    match filter {
+        "needs_you" => "filter-needs".to_owned(),
+        other => format!("filter-{other}"),
+    }
+}
+
+/// The list view's chips: All, then each offered category, with the counts of
+/// the cards the board shows.
+fn task_list_chips(state: &State, counts: &TaskCounts) -> El {
+    let mut chips = row().key("task-filters").w_full().gap(6.0).flex_wrap();
+    let at = task_filter_at(&state.tasks_filter, state.tasks_show_completed);
+    for filter in task_offered_filters(state.tasks_show_completed) {
+        let (word, count) = if filter == "all" {
+            (
+                crate::i18n::shared("gui.tasks.page.all").unwrap_or_default(),
+                counts.needs_you + counts.running + counts.idle,
+            )
+        } else {
+            (task_category_word(filter), counts.of(filter))
+        };
+        let name = format!("{word} {count}");
+        let selected = at == filter;
+        let filter_owned = filter.to_owned();
+        chips = chips.child(
+            row()
+                .key(task_filter_key(filter).as_str())
+                .role("button")
+                .label(name.as_str())
+                .checked(selected)
+                .focusable(true)
+                .h(28.0)
+                .px(10.0)
+                .gap(5.0)
+                .center_y()
+                .radius(7.0)
+                .fill(color(if selected { WASH } else { PANEL }))
+                .hover_fill(color("#332b21"))
+                .child(label(
+                    word.as_str(),
+                    12.5,
+                    600.0,
+                    if selected { TEXT } else { MUTED },
+                ))
+                .child(label(count.to_string().as_str(), 12.0, 600.0, MUTED))
+                .on_press(move |s: &mut State| s.set_tasks_filter(&filter_owned)),
+        );
+    }
+    chips
+}
+
+/// One list section: the category's name and count over its rows.
+fn task_list_section(state: &State, category: &str, cards: &[&TaskBoardCard]) -> El {
+    let word = task_category_word(category);
+    let count = cards.len();
+    let head_name = format!("{word} {count}");
+    let mut rows = col().w_full().gap(6.0);
+    for card in cards {
+        rows = rows.child(task_card_row(state, card));
+    }
+    col()
+        .key(format!("task-sec-{category}"))
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .key(format!("task-sec-head-{category}"))
+                .label(head_name.as_str())
+                .gap(8.0)
+                .center_y()
+                .child(label(word.as_str(), 12.5, 600.0, TEXT))
+                .child(label(count.to_string().as_str(), 12.0, 600.0, MUTED)),
+        )
+        .child(rows)
+}
+
+/// The Completed section at the end of the list's All view: folded to its
+/// head, opening to the completed rows.
+fn task_completed_fold(state: &State, cards: &[&TaskBoardCard], count: usize) -> El {
+    let word = task_category_word("completed");
+    let head_name = format!("{word} {count}");
+    let mut section = col().key("task-completed-sec").w_full().gap(6.0).child(
+        row()
+            .key("tasks-completed-fold")
+            .role("button")
+            .label(head_name.as_str())
+            .expanded(state.tasks_completed_open)
+            .focusable(true)
+            .h(32.0)
+            .px(4.0)
+            .gap(8.0)
+            .center_y()
+            .hover_fill(color(WASH))
+            .child(glyph(&icons::CHEVRON_DOWN, 14.0, MUTED))
+            .child(label(word.as_str(), 12.5, 600.0, TEXT))
+            .child(label(count.to_string().as_str(), 12.5, 600.0, MUTED))
+            .on_press(State::toggle_tasks_completed),
+    );
+    if state.tasks_completed_open {
+        let mut rows = col().w_full().gap(6.0);
+        for card in task_in_category(cards, "completed") {
+            rows = rows.child(task_card_row(state, card));
+        }
+        section = section.child(rows);
+    }
+    section
+}
+
 fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
     let mut panel = col()
         .key("tasks-page")
@@ -19252,12 +19904,13 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
+    let title = crate::i18n::shared("gui.tasks.page.title").unwrap_or_else(|| "Tasks".into());
     panel = panel.child(
         row()
             .w_full()
             .center_y()
             .justify_between()
-            .child(label("Tasks", 24.0, 650.0, TEXT))
+            .child(label(title.as_str(), 24.0, 650.0, TEXT))
             .child(
                 row()
                     .gap(8.0)
@@ -19303,75 +19956,68 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         }
         return panel;
     }
-    let count_of = |category: &str| -> usize {
-        state
-            .boards
-            .as_ref()
-            .map(|boards| {
-                boards
-                    .cards
-                    .iter()
-                    .filter(|card| card.category == category)
-                    .count()
-            })
-            .unwrap_or(0)
+    let sessions: Vec<(String, String)> = {
+        let mut seen: Vec<(String, String)> = Vec::new();
+        if let Some(boards) = state.boards.as_ref() {
+            for card in &boards.cards {
+                if !seen.iter().any(|(key, _)| *key == card.session_key) {
+                    seen.push((card.session_key.clone(), card.session_title.clone()));
+                }
+            }
+        }
+        seen
     };
-    let active_count = count_of("needs_you") + count_of("running") + count_of("idle");
-    let chip_title = |label: &str, count: usize| -> String {
-        let word = crate::i18n::localize(label.to_owned());
-        format!("{word} {count}")
-    };
-    let filters = row()
-        .w_full()
+    let completed_count = state
+        .boards
+        .as_ref()
+        .map(|boards| boards.completed_count)
+        .unwrap_or(0);
+    let picker = task_session_picker(state, &sessions);
+    let right = row()
+        .gap(10.0)
         .center_y()
-        .justify_between()
+        .child(task_completed_switch(state, completed_count))
         .child(
             row()
-                .gap(6.0)
-                .child(button(
-                    "filter-all",
-                    chip_title("All", active_count).as_str(),
-                    state.tasks_filter == "all",
-                    !state.boards_busy,
-                    |s| s.set_tasks_filter("all"),
+                .key("tasks-board-seg")
+                .role("group")
+                .gap(3.0)
+                .padding(3.0)
+                .radius(9.0)
+                .fill(color(PANEL))
+                .child(task_seg_button(
+                    "tasks-view-board",
+                    &icons::TASKS,
+                    "gui.tasks.page.view_board",
+                    state.task_board_view == TaskBoardView::Board,
+                    TaskBoardView::Board,
                 ))
-                .child(button(
-                    "filter-needs",
-                    chip_title("Needs you", count_of("needs_you")).as_str(),
-                    state.tasks_filter == "needs_you",
-                    !state.boards_busy,
-                    |s| s.set_tasks_filter("needs_you"),
-                ))
-                .child(button(
-                    "filter-running",
-                    chip_title("Running", count_of("running")).as_str(),
-                    state.tasks_filter == "running",
-                    !state.boards_busy,
-                    |s| s.set_tasks_filter("running"),
-                ))
-                .child(button(
-                    "filter-idle",
-                    chip_title("Idle", count_of("idle")).as_str(),
-                    state.tasks_filter == "idle",
-                    !state.boards_busy,
-                    |s| s.set_tasks_filter("idle"),
-                ))
-                .child(button(
-                    "filter-completed",
-                    chip_title("Completed", count_of("completed")).as_str(),
-                    state.tasks_filter == "completed",
-                    !state.boards_busy,
-                    |s| s.set_tasks_filter("completed"),
+                .child(task_seg_button(
+                    "tasks-view-list",
+                    &icons::LIST_VIEW,
+                    "gui.tasks.page.view_list",
+                    state.task_board_view == TaskBoardView::List,
+                    TaskBoardView::List,
                 )),
-        )
-        .child(button(
-            "tasks-refresh",
-            "Refresh",
-            false,
-            !state.boards_busy,
-            State::refresh_boards,
-        ));
-    panel = panel.child(filters);
+        );
+    panel = panel.child(
+        row()
+            .key("tasks-toolbar")
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(10.0)
+            .child(picker)
+            .child(right),
+    );
+    if state.boards_error {
+        let said = crate::i18n::shared("gui.tasks.page.error").unwrap_or_default();
+        panel = panel.child(
+            label(said.as_str(), 12.5, 500.0, ERROR)
+                .key("tasks-error")
+                .role("status"),
+        );
+    }
     let Some(boards) = &state.boards else {
         return panel.child(label(
             if state.boards_busy {
@@ -19384,96 +20030,55 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
             MUTED,
         ));
     };
-    panel = panel.child(label(
-        format!(
-            "{} needs you / {} completed",
-            boards.needs_you_count, boards.completed_count
-        ),
-        12.0,
-        500.0,
-        MUTED,
-    ));
-    let mut sessions: Vec<(&str, &str)> = Vec::new();
-    for card in &boards.cards {
-        if !sessions
-            .iter()
-            .any(|(key, _)| *key == card.session_key.as_str())
-        {
-            sessions.push((card.session_key.as_str(), card.session_title.as_str()));
-        }
-    }
-    let mut session_row = row()
-        .key("task-sessions")
-        .role("group")
-        .label(crate::i18n::localize("Session".into()))
-        .gap(6.0)
-        .child(button(
-            "task-session-all",
-            "All sessions",
-            state.tasks_session_filter.is_none(),
-            true,
-            |s| s.set_tasks_session_filter(None),
-        ));
-    for (key, title) in &sessions {
-        let key_owned = (*key).to_owned();
-        session_row = session_row.child(button(
-            &format!("task-session-{key}"),
-            title,
-            state.tasks_session_filter.as_deref() == Some(*key),
-            true,
-            move |s: &mut State| s.set_tasks_session_filter(Some(key_owned.clone())),
-        ));
-    }
-    panel = panel.child(session_row);
-    let completed_count = count_of("completed");
-    let completed_fold = state.tasks_filter == "all" && completed_count > 0;
-    let cards: Vec<&TaskBoardCard> = boards
-        .cards
-        .iter()
-        .filter(|card| match &state.tasks_session_filter {
-            Some(session) => card.session_key == *session,
-            None => true,
-        })
-        .filter(|card| {
-            if state.tasks_filter == "all" {
-                card.category != "completed"
-            } else {
-                card.category == state.tasks_filter
-            }
-        })
-        .collect();
-    let mut list = col()
+    let visible = task_visible_cards(
+        boards,
+        state.tasks_session_filter.as_deref(),
+        state.tasks_show_completed,
+    );
+    let counts = task_counts(&visible);
+    let mut body = col()
         .key("task-cards")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .gap(8.0);
-    if cards.is_empty() && !completed_fold {
-        list = list.child(label("No task groups in this view.", 13.0, 500.0, MUTED));
-    }
-    for card in cards {
-        list = list.child(task_card(state, card));
-    }
-    if completed_fold {
-        let said = crate::i18n::fill("Show completed {n}", &[("n", &completed_count.to_string())]);
-        list = list.child(caption_button(
-            "tasks-completed-fold",
-            said.as_str(),
-            true,
-            State::toggle_tasks_completed,
-        ));
-        if state.tasks_completed_open {
-            for card in boards
-                .cards
-                .iter()
-                .filter(|card| card.category == "completed")
-            {
-                list = list.child(task_card(state, card));
+    match state.task_board_view {
+        TaskBoardView::Board => {
+            let mut board = row().key("task-board").w_full().gap(14.0);
+            for category in task_board_columns(state.tasks_show_completed) {
+                board = board.child(task_board_column(state, category, &visible));
+            }
+            body = body.child(board);
+        }
+        TaskBoardView::List => {
+            body = body.child(task_list_chips(state, &counts));
+            let at = task_filter_at(&state.tasks_filter, state.tasks_show_completed).to_owned();
+            let sections: Vec<&str> = if at == "all" {
+                vec!["needs_you", "running", "idle"]
+            } else {
+                vec![at.as_str()]
+            };
+            let mut filled = 0;
+            for category in sections {
+                let in_section = task_in_category(&visible, category);
+                if in_section.is_empty() {
+                    continue;
+                }
+                filled += 1;
+                body = body.child(task_list_section(state, category, &in_section));
+            }
+            let fold = at == "all" && state.tasks_show_completed && counts.completed > 0;
+            if filled == 0 && !fold {
+                let empty = crate::i18n::shared("gui.tasks.page.empty_col").unwrap_or_default();
+                body = body.child(label(empty.as_str(), 13.0, 500.0, MUTED).key("task-empty"));
+            }
+            if fold {
+                body = body.child(task_completed_fold(state, &visible, counts.completed));
             }
         }
     }
-    panel = panel.child(list);
+    panel = panel.child(body);
     if let Some(status) = &state.boards_status {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
     }
@@ -26790,5 +27395,121 @@ mod task_words_tests {
             task_words(&card("idle", 0, now - 3 * 3_600_000, None), now).0,
             "Idle · 3h ago"
         );
+    }
+}
+
+#[cfg(test)]
+mod task_board_view_tests {
+    use super::{
+        TaskCounts, task_board_columns, task_card_label, task_category_word, task_counts,
+        task_filter_at, task_offered_filters, task_visible_cards,
+    };
+    use crate::protocol::{TaskBoardCard, TaskBoards};
+
+    fn card(session: &str, group: &str, category: &str, updated_at: i64) -> TaskBoardCard {
+        TaskBoardCard {
+            session_key: session.into(),
+            session_title: "Chat a".into(),
+            group_id: group.into(),
+            title: format!("Task {group}"),
+            summary: String::new(),
+            status: category.into(),
+            category: category.into(),
+            created_at: 0,
+            updated_at,
+            running_since_ms: None,
+            events: 1,
+            sub_agents: 0,
+        }
+    }
+
+    #[test]
+    fn a_card_is_named_by_its_title_category_and_conversation() {
+        crate::i18n::set_language("en");
+        let one = card("web:a", "g1", "needs_you", 10);
+        assert_eq!(task_category_word("needs_you"), "Needs you");
+        assert_eq!(task_category_word("idle"), "Idle");
+        assert_eq!(task_category_word("completed"), "Completed");
+        assert_eq!(task_card_label(&one), "Task g1, Needs you, Chat a");
+    }
+
+    #[test]
+    fn the_board_leaves_completed_out_until_asked_and_sorts_newest_first() {
+        let board = TaskBoards {
+            cards: vec![
+                card("web:a", "old", "idle", 1),
+                card("web:a", "done", "completed", 9),
+                card("web:b", "new", "running", 5),
+                card("web:a", "ask", "needs_you", 3),
+            ],
+            completed_count: 1,
+            needs_you_count: 1,
+        };
+        let shown = task_visible_cards(&board, None, false);
+        let ids: Vec<&str> = shown.iter().map(|c| c.group_id.as_str()).collect();
+        assert_eq!(ids, vec!["new", "ask", "old"]);
+        let with_completed = task_visible_cards(&board, None, true);
+        let ids: Vec<&str> = with_completed.iter().map(|c| c.group_id.as_str()).collect();
+        assert_eq!(ids, vec!["done", "new", "ask", "old"]);
+        let narrowed = task_visible_cards(&board, Some("web:b"), false);
+        let ids: Vec<&str> = narrowed.iter().map(|c| c.group_id.as_str()).collect();
+        assert_eq!(ids, vec!["new"]);
+    }
+
+    #[test]
+    fn the_columns_and_chips_follow_the_completed_switch() {
+        assert_eq!(
+            task_board_columns(false),
+            vec!["needs_you", "running", "idle"]
+        );
+        assert_eq!(
+            task_board_columns(true),
+            vec!["needs_you", "running", "idle", "completed"]
+        );
+        assert_eq!(
+            task_offered_filters(false),
+            vec!["all", "needs_you", "running", "idle"]
+        );
+        assert_eq!(
+            task_offered_filters(true),
+            vec!["all", "needs_you", "running", "idle", "completed"]
+        );
+    }
+
+    #[test]
+    fn a_completed_chip_falls_back_to_all_when_the_switch_takes_it_away() {
+        assert_eq!(task_filter_at("completed", false), "all");
+        assert_eq!(task_filter_at("completed", true), "completed");
+        assert_eq!(task_filter_at("running", false), "running");
+        assert_eq!(task_filter_at("all", false), "all");
+    }
+
+    #[test]
+    fn the_counts_cover_each_category_and_all_leaves_completed_out() {
+        let board = TaskBoards {
+            cards: vec![
+                card("web:a", "ask", "needs_you", 1),
+                card("web:a", "run", "running", 2),
+                card("web:a", "rest", "idle", 3),
+                card("web:a", "done", "completed", 4),
+            ],
+            completed_count: 1,
+            needs_you_count: 1,
+        };
+        let shown = task_visible_cards(&board, None, false);
+        let counts = task_counts(&shown);
+        assert_eq!(
+            counts,
+            TaskCounts {
+                needs_you: 1,
+                running: 1,
+                idle: 1,
+                completed: 0,
+            }
+        );
+        let all = task_visible_cards(&board, None, true);
+        let counts = task_counts(&all);
+        assert_eq!(counts.completed, 1);
+        assert_eq!(counts.needs_you + counts.running + counts.idle, 3);
     }
 }

@@ -92,6 +92,7 @@ pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(U
                     ready: false,
                     last_import: None,
                     origin,
+                    include_completed: false,
                 };
                 match client.drive(&mut actions).await {
                     Ok(()) => return,

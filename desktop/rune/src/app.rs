@@ -57,6 +57,24 @@ pub enum TasksView {
     Tasks,
 }
 
+/// Which shape the task board page draws its groups in: a column per
+/// category, or one list of rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TaskBoardView {
+    #[default]
+    Board,
+    List,
+}
+
+impl TaskBoardView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Board => "board",
+            Self::List => "list",
+        }
+    }
+}
+
 /// Which of the three views the connections page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ChannelTab {
@@ -462,6 +480,15 @@ const NOTICE_SECONDS: f64 = 2.6;
 
 /// How long the branch notice stays on screen, in seconds.
 const BRANCH_NOTICE_SECONDS: f64 = 6.0;
+
+/// The app id both Rune hosts store their preferences under.
+pub const PREFS_APP_ID: &str = "ai.evermind.raven.rune";
+/// The saved shape of the task board: `board` or `list`.
+const PREFS_TASKS_VIEW: &str = "raven.tasks.board.view";
+/// Whether the task board asks its host for completed groups as well.
+const PREFS_TASKS_COMPLETED: &str = "raven.tasks.board.completed";
+/// How often the open task board reads its cards again, in seconds.
+const TASKS_POLL_SECONDS: f64 = 10.0;
 
 /// The extensions a file name is a picture by: the ones the web client
 /// draws as pictures.
@@ -2710,7 +2737,9 @@ pub enum Action {
     ReadFile {
         path: String,
     },
-    LoadBoards,
+    LoadBoards {
+        include_completed: bool,
+    },
     LoadTasks {
         epoch: u64,
     },
@@ -3502,6 +3531,8 @@ pub enum Update {
     },
     Boards(TaskBoards),
     BoardsStatus(String),
+    /// The last task board read failed; the cards on screen are the last answer.
+    BoardsFailed,
     /// One session's task board, read in full.
     TaskBoard {
         session_key: String,
@@ -5795,6 +5826,18 @@ pub struct State {
     pub move_on: Option<MoveOn>,
     /// Which of the two things the tasks page shows.
     pub tasks_view: TasksView,
+    /// Whether the task board asks for completed groups as well.
+    pub tasks_show_completed: bool,
+    /// Whether the task board draws its groups as columns or as one list.
+    pub task_board_view: TaskBoardView,
+    /// Whether the conversation picker over the task board is open.
+    pub tasks_session_menu_open: bool,
+    /// Whether the last task board read failed: the last answer stays up.
+    pub boards_error: bool,
+    /// When the open task board reads its cards again, on the frame clock.
+    pub boards_poll_at: f64,
+    /// The reader's preferences, when the host keeps them between runs.
+    pub prefs: Option<rune::prefs::Prefs>,
     /// The boards of the sessions whose cards are open, by session.
     pub task_boards: BTreeMap<String, TaskBoardReply>,
     /// The cards the reader has unfolded, by the card's key.
@@ -6442,6 +6485,12 @@ impl Default for State {
             boards_status: None,
             move_on: None,
             tasks_view: TasksView::default(),
+            tasks_show_completed: false,
+            task_board_view: TaskBoardView::default(),
+            tasks_session_menu_open: false,
+            boards_error: false,
+            boards_poll_at: 0.0,
+            prefs: None,
             task_boards: BTreeMap::new(),
             board_cards_open: BTreeSet::new(),
             task_board_busy: false,
@@ -10266,18 +10315,65 @@ impl State {
     pub fn close_tasks(&mut self) {
         self.tasks_open = false;
         self.boards_busy = false;
+        self.tasks_session_menu_open = false;
         self.task_fork = None;
+    }
+
+    /// Take the reader's saved task board choices: whether completed groups
+    /// are asked for, and whether the groups are a board or a list.
+    pub fn adopt_prefs(&mut self, prefs: rune::prefs::Prefs) {
+        self.task_board_view = match prefs.get::<String>(PREFS_TASKS_VIEW).as_deref() {
+            Some("list") => TaskBoardView::List,
+            _ => TaskBoardView::Board,
+        };
+        self.tasks_show_completed = prefs.get::<bool>(PREFS_TASKS_COMPLETED).unwrap_or(false);
+        self.prefs = Some(prefs);
+    }
+
+    fn save_pref<T: serde::Serialize + ?Sized>(&mut self, key: &str, value: &T) {
+        if let Some(prefs) = self.prefs.as_mut() {
+            let _ = prefs.set(key, value);
+        }
     }
 
     fn load_boards(&mut self) {
         if self.boards_busy {
             return;
         }
-        self.boards_busy = self.dispatch(Action::LoadBoards);
+        self.boards_busy = self.dispatch(Action::LoadBoards {
+            include_completed: self.tasks_show_completed,
+        });
     }
 
     pub fn refresh_boards(&mut self) {
         self.load_boards();
+    }
+
+    /// Draw the task board's groups as columns or as one list, and keep the
+    /// reader's choice for the next run.
+    pub fn set_task_board_view(&mut self, view: TaskBoardView) {
+        if self.task_board_view == view {
+            return;
+        }
+        self.task_board_view = view;
+        self.save_pref(PREFS_TASKS_VIEW, view.as_str());
+    }
+
+    /// Ask for completed groups too, or stop asking for them: the host leaves
+    /// them out of the answer unless asked, so the switch reads them again.
+    pub fn toggle_tasks_show_completed(&mut self) {
+        self.tasks_show_completed = !self.tasks_show_completed;
+        let on = self.tasks_show_completed;
+        self.save_pref(PREFS_TASKS_COMPLETED, &on);
+        if self.commands.is_some() {
+            self.boards_busy = self.dispatch(Action::LoadBoards {
+                include_completed: self.tasks_show_completed,
+            });
+        }
+    }
+
+    pub fn toggle_tasks_session_menu(&mut self) {
+        self.tasks_session_menu_open = !self.tasks_session_menu_open;
     }
 
     pub fn set_tasks_filter(&mut self, filter: &str) {
@@ -10287,11 +10383,30 @@ impl State {
     /// Narrow the board to one conversation's cards, or back to all of them.
     pub fn set_tasks_session_filter(&mut self, session: Option<String>) {
         self.tasks_session_filter = session;
+        self.tasks_session_menu_open = false;
     }
 
     /// Fold or unfold the completed cards under the board's All view.
     pub fn toggle_tasks_completed(&mut self) {
         self.tasks_completed_open = !self.tasks_completed_open;
+    }
+
+    /// The task board's turning clock and its periodic reread: the page keeps
+    /// a running card's elapsed time moving and reads the cards again the way
+    /// the web page's poll does while the page is open.
+    pub fn poll_tasks(&mut self, seconds: f64) -> bool {
+        if !self.tasks_open || self.tasks_view != TasksView::Groups {
+            return false;
+        }
+        if self.connection == Connection::Online && seconds >= self.boards_poll_at {
+            self.boards_poll_at = seconds + TASKS_POLL_SECONDS;
+            self.load_boards();
+        }
+        self.connection == Connection::Online
+            || self
+                .boards
+                .as_ref()
+                .is_some_and(|boards| boards.cards.iter().any(|card| card.category == "running"))
     }
 
     /// Open the steps of one delegated task, the way the web client opens
@@ -10309,6 +10424,7 @@ impl State {
     /// conversation.
     pub fn set_tasks_view(&mut self, view: TasksView) {
         self.tasks_view = view;
+        self.tasks_session_menu_open = false;
         if view == TasksView::Tasks {
             // The work is the one thing on this page that moves while the
             // reader is on it, so it is read again.
@@ -10466,6 +10582,60 @@ impl State {
     /// Put the held group away: the next message is about something else.
     pub fn clear_move_on(&mut self) {
         self.move_on = None;
+    }
+
+    /// What Answer puts in the composer for a group that needs the reader:
+    /// the group named, then each question its latest event asked with a
+    /// slot under it, and where the cursor goes -- the end of the first slot.
+    /// A group whose latest event named none gets the heading alone.
+    pub fn answer_draft(group: &TaskGroupRow) -> (String, usize) {
+        let head = crate::i18n::shared_fill(
+            "gui.tasks.board.answer_head",
+            &[("title", group.title.as_str())],
+        );
+        let questions = group
+            .steps
+            .last()
+            .map(|step| step.questions.as_slice())
+            .unwrap_or(&[]);
+        if questions.is_empty() {
+            let text = format!("{head}\n");
+            let caret = text.len();
+            return (text, caret);
+        }
+        let slot = crate::i18n::shared("gui.tasks.board.answer_slot").unwrap_or_default();
+        let mut text = head.clone();
+        for (index, question) in questions.iter().enumerate() {
+            text.push('\n');
+            text.push_str(&format!("{}. {question}", index + 1));
+            text.push('\n');
+            text.push_str(&slot);
+        }
+        let first = format!("1. {}", questions[0]);
+        let caret = head.len() + 1 + first.len() + 1 + slot.len();
+        (text, caret)
+    }
+
+    /// Answer a group that needs the reader: hold the group for its
+    /// conversation's next message, open that conversation and draft the
+    /// answers in its composer, the cursor in the first slot. What the reader
+    /// already typed stays above the draft.
+    pub fn answer_task_group(&mut self, session: &str, group_id: &str, tx: &mut Tx) {
+        let Some(group) = self.board_group(session, group_id).cloned() else {
+            return;
+        };
+        let (draft, caret) = Self::answer_draft(&group);
+        let typed = self.composer.text.trim_end().to_owned();
+        let before = if typed.is_empty() {
+            String::new()
+        } else {
+            format!("{typed}\n\n")
+        };
+        let mut edit = TextEdit::new(&format!("{before}{draft}"));
+        edit.set_caret(before.len() + caret);
+        self.composer = edit;
+        self.hold_move_on(session, group_id, &group.title, &group.summary);
+        tx.focus("composer", true);
     }
 
     /// The group the next message of the conversation on screen moves on.
@@ -15836,13 +16006,20 @@ impl State {
                     && !boards.cards.iter().any(|card| card.session_key == *session)
                 {
                     self.tasks_session_filter = None;
+                    self.tasks_session_menu_open = false;
                 }
                 self.boards = Some(boards);
                 self.boards_busy = false;
+                self.boards_error = false;
             }
             Update::BoardsStatus(message) => {
                 self.boards_status = Some(message);
                 self.boards_busy = false;
+            }
+            Update::BoardsFailed => {
+                self.boards_error = true;
+                self.boards_busy = false;
+                self.boards_status = None;
             }
             Update::TaskBoard { session_key, board } => {
                 self.task_board_busy = false;
@@ -18010,6 +18187,14 @@ impl State {
 
     pub fn demo(&mut self) {
         self.connection = Connection::Demo;
+        self.tasks_view = TasksView::default();
+        self.tasks_filter = "all".into();
+        self.tasks_session_filter = None;
+        self.tasks_completed_open = false;
+        self.tasks_show_completed = false;
+        self.task_board_view = TaskBoardView::default();
+        self.tasks_session_menu_open = false;
+        self.boards_error = false;
         // The preview host has a folder dialog, so the row that opens it is
         // there for the reader to see.
         self.folder_dialog = true;
@@ -26715,6 +26900,216 @@ mod task_board_tests {
         assert_eq!(state.tasks_session_filter.as_deref(), Some("demo:notes"));
         state.apply(Update::Boards(board("demo:checks")), &mut Tx::default());
         assert!(state.tasks_session_filter.is_none());
+    }
+
+    fn temp_prefs(name: &str) -> (std::path::PathBuf, rune::prefs::Prefs) {
+        let dir =
+            std::env::temp_dir().join(format!("raven-rune-prefs-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let prefs = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        (dir, prefs)
+    }
+
+    #[test]
+    fn the_completed_switch_asks_the_host_for_completed_groups() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.toggle_tasks_show_completed();
+        assert!(state.tasks_show_completed);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadBoards {
+                include_completed: true
+            })
+        ));
+        state.boards = Some(TaskBoards {
+            cards: Vec::new(),
+            completed_count: 1,
+            needs_you_count: 0,
+        });
+        state.toggle_tasks_show_completed();
+        assert!(!state.tasks_show_completed);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadBoards {
+                include_completed: false
+            })
+        ));
+    }
+
+    #[test]
+    fn the_completed_switch_and_the_board_view_are_kept_between_runs() {
+        let (dir, prefs) = temp_prefs("task-board");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        assert_eq!(state.task_board_view, TaskBoardView::Board);
+        assert!(!state.tasks_show_completed);
+        state.set_task_board_view(TaskBoardView::List);
+        state.toggle_tasks_show_completed();
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        assert_eq!(
+            saved.get::<String>(PREFS_TASKS_VIEW).as_deref(),
+            Some("list")
+        );
+        assert_eq!(saved.get::<bool>(PREFS_TASKS_COMPLETED), Some(true));
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        assert_eq!(reopened.task_board_view, TaskBoardView::List);
+        assert!(reopened.tasks_show_completed);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_bad_board_view_pref_falls_back_to_the_board() {
+        let (dir, mut prefs) = temp_prefs("task-board-bad");
+        prefs.set(PREFS_TASKS_VIEW, "grid").expect("write pref");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        assert_eq!(state.task_board_view, TaskBoardView::Board);
+        assert!(!state.tasks_show_completed);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_answer_draft_lists_the_questions_with_a_slot_under_each() {
+        crate::i18n::set_language("en");
+        let group = board_with_question().board.groups.remove(0);
+        let (text, caret) = State::answer_draft(&group);
+        assert_eq!(
+            text,
+            "On \"Cut the release\":\n1. Which fix should I apply?\nAnswer: "
+        );
+        assert_eq!(caret, text.len());
+    }
+
+    #[test]
+    fn an_answer_draft_puts_the_cursor_in_the_first_slot() {
+        crate::i18n::set_language("en");
+        let mut group = board_with_question().board.groups.remove(0);
+        group.steps[0].questions.push("Ship today?".into());
+        let (text, caret) = State::answer_draft(&group);
+        assert_eq!(
+            text,
+            "On \"Cut the release\":\n1. Which fix should I apply?\nAnswer: \n2. Ship today?\nAnswer: "
+        );
+        let first_slot = "On \"Cut the release\":\n1. Which fix should I apply?\nAnswer: ";
+        assert_eq!(caret, first_slot.len());
+    }
+
+    #[test]
+    fn an_answer_draft_for_a_group_that_asks_nothing_keeps_the_heading_alone() {
+        crate::i18n::set_language("en");
+        let mut group = board_with_question().board.groups.remove(0);
+        group.steps[0].questions.clear();
+        let (text, caret) = State::answer_draft(&group);
+        assert_eq!(text, "On \"Cut the release\":\n");
+        assert_eq!(caret, text.len());
+    }
+
+    #[test]
+    fn answering_a_group_holds_it_and_drafts_the_reply_in_the_composer() {
+        crate::i18n::set_language("en");
+        let mut state = State::default();
+        state.demo();
+        state.tasks_open = true;
+        state.composer = TextEdit::new("what I had typed");
+        state.answer_task_group("demo:checks", "g1", &mut Tx::default());
+        assert!(!state.tasks_open);
+        let held = state.move_on.as_ref().expect("the group is held");
+        assert_eq!(held.session, "demo:checks");
+        assert_eq!(held.group, "g1");
+        assert_eq!(held.title, "Cut the release");
+        assert!(state.composer.text.starts_with("what I had typed\n\n"));
+        assert!(state.composer.text.contains("On \"Cut the release\":"));
+        assert!(state.composer.text.contains("1. Which fix should I apply?"));
+        assert!(
+            state
+                .composer
+                .text
+                .contains("2. Which day should it go out?")
+        );
+        let draft_start = state.composer.text.find("On \"Cut the release\":").unwrap();
+        let first_slot = "On \"Cut the release\":\n1. Which fix should I apply?\nAnswer: ";
+        assert_eq!(state.composer.focus, draft_start + first_slot.len());
+        assert!(
+            state.move_on_for().is_some_and(|on| on.group == "g1"),
+            "the held group belongs to the open conversation"
+        );
+    }
+
+    #[test]
+    fn a_board_refresh_failure_keeps_the_last_cards_and_says_so() {
+        let mut state = State::default();
+        state.boards = Some(TaskBoards {
+            cards: Vec::new(),
+            completed_count: 0,
+            needs_you_count: 0,
+        });
+        state.apply(Update::BoardsFailed, &mut Tx::default());
+        assert!(state.boards_error);
+        assert!(state.boards.is_some());
+        state.apply(
+            Update::Boards(TaskBoards {
+                cards: Vec::new(),
+                completed_count: 0,
+                needs_you_count: 0,
+            }),
+            &mut Tx::default(),
+        );
+        assert!(!state.boards_error);
+    }
+
+    #[test]
+    fn the_open_board_reads_its_cards_again_as_the_clock_moves() {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        state.tasks_open = true;
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        assert!(state.poll_tasks(10.0));
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadBoards {
+                include_completed: false
+            })
+        ));
+        state.apply(
+            Update::Boards(TaskBoards {
+                cards: Vec::new(),
+                completed_count: 0,
+                needs_you_count: 0,
+            }),
+            &mut Tx::default(),
+        );
+        assert!(state.poll_tasks(15.0));
+        assert!(actions.try_recv().is_err());
+        assert!(state.poll_tasks(20.0));
+        assert!(matches!(actions.try_recv(), Ok(Action::LoadBoards { .. })));
+        state.tasks_open = false;
+        assert!(!state.poll_tasks(31.0));
+    }
+
+    #[test]
+    fn a_running_card_keeps_the_board_clock_ticking() {
+        let mut state = State::default();
+        state.demo();
+        state.tasks_open = true;
+        assert!(state.poll_tasks(1.0));
+        if let Some(boards) = state.boards.as_mut() {
+            for card in boards.cards.iter_mut() {
+                card.category = "idle".into();
+            }
+        }
+        assert!(!state.poll_tasks(2.0));
+        if let Some(boards) = state.boards.as_mut()
+            && let Some(card) = boards.cards.first_mut()
+        {
+            card.category = "running".into();
+        }
+        assert!(state.poll_tasks(2.5));
+        state.tasks_open = false;
+        assert!(!state.poll_tasks(3.0));
     }
 }
 

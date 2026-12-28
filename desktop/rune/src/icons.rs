@@ -148,6 +148,27 @@ pub static TASKS: Icon = Icon {
     body: r#"<path d="M12 21C15.7497 21 17.6246 21 18.9389 20.0451C19.3634 19.7367 19.7367 19.3634 20.0451 18.9389C21 17.6246 21 15.7497 21 12C21 8.25027 21 6.3754 20.0451 5.06107C19.7367 4.6366 19.3634 4.26331 18.9389 3.95491C17.6246 3 15.7497 3 12 3C8.25027 3 6.3754 3 5.06107 3.95491C4.6366 4.26331 4.26331 4.6366 3.95491 5.06107C3 6.3754 3 8.25027 3 12C3 15.7497 3 17.6246 3.95491 18.9389C4.26331 19.3634 4.6366 19.7367 5.06107 20.0451C6.3754 21 8.25027 21 12 21Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M12 7V11M17 7V17M7 7V14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>"#,
 };
 
+/// The list view of the task board: rows in a frame, drawn by the page itself.
+pub static LIST_VIEW: Icon = Icon {
+    name: "list-view",
+    view: 24.0,
+    body: r#"<path d="M6.5 3H17.5C19.431 3 20.3964 3 21.0803 3.53284C21.3248 3.72261 21.5274 3.92516 21.7172 4.16972C22 4.60357 22 5.56902 22 7.5V16.5C22 18.431 22 19.3964 21.7172 19.8303C21.5274 20.0748 21.3248 20.2774 21.0803 20.4672C20.3964 21 19.431 21 17.5 21H6.5C4.56902 21 3.60357 21 3.16972 20.4672C2.92516 20.2774 2.72261 20.0748 2.53284 19.8303C2 19.3964 2 18.431 2 16.5V7.5C2 5.56902 2 4.60357 2.53284 4.16972C2.72261 3.92516 2.92516 3.72261 3.16972 3.53284C3.60357 3 4.56902 3 6.5 3Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M7 8H9M7 12H9M7 16H9M12 8H17M12 12H17M12 16H17" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>"#,
+};
+
+/// The sparkle the task board's column heads wear.
+pub static SPARKLES: Icon = Icon {
+    name: "sparkles",
+    view: 24.0,
+    body: r#"<path d="M10.5 3L12.2 7.9L17 9.5L12.2 11.1L10.5 16L8.8 11.1L4 9.5L8.8 7.9L10.5 3Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M18.5 14L19.4 16.6L22 17.5L19.4 18.4L18.5 21L17.6 18.4L15 17.5L17.6 16.6L18.5 14Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>"#,
+};
+
+/// The mark a card's conversation line wears.
+pub static BUBBLE_CHAT: Icon = Icon {
+    name: "bubble-chat",
+    view: 24.0,
+    body: r#"<path d="M12 21C16.9706 21 21 17.1944 21 12.5C21 7.80558 16.9706 4 12 4C7.02944 4 3 7.80558 3 12.5C3 14.1407 3.4823 15.6694 4.32037 16.9588L3 21L7.4823 19.7318C8.8451 20.5406 10.3767 21 12 21Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>"#,
+};
+
 pub static PLUGINS: Icon = Icon {
     name: "puzzle",
     view: 24.0,
@@ -307,6 +328,9 @@ mod tests {
             ("sessions", &SESSIONS),
             ("memory", &MEMORY),
             ("tasks", &TASKS),
+            ("list_view", &LIST_VIEW),
+            ("sparkles", &SPARKLES),
+            ("bubble_chat", &BUBBLE_CHAT),
             ("plugins", &PLUGINS),
             ("tools", &TOOLS),
             ("folder", &FOLDER),

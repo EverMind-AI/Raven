@@ -16215,7 +16215,6 @@
     "Local EverOS is not running": "本地 EverOS 没有运行",
     "Start it here; Raven uses it to keep long-term memory on this machine.": "在这里启动它，Raven 会用它在本地保存长期记忆。",
     "This EverOS is one you manage, so Raven does not start it. Start it yourself; Raven reads it as soon as it answers.": "这个 EverOS 由你自己管理，Raven 不会启动它。请自行启动，它一响应 Raven 就会读取。",
-    "Check again": "重新检查",
     "Starting...": "启动中...",
     "Start EverOS": "启动 EverOS",
     "Could not start EverOS. See the detail below.": "无法启动 EverOS，请看下面的详情。",
@@ -16344,6 +16343,12 @@
     "Episodes": "经历",
     "Profile": "画像",
     "Cases": "经验",
-    "Page {p}": "第 {p} 页"
+    "Page {p}": "第 {p} 页",
+    "Loading task boards...": "正在加载任务看板…",
+    "No task boards loaded.": "还没有加载任务看板。",
+    "Completing task group...": "正在标记任务组为已完成…",
+    "Reopening task group...": "正在重新打开任务组…",
+    "Task group completed.": "任务组已完成。",
+    "Task group reopened.": "任务组已重新打开。"
   }
 }

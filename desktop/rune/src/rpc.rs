@@ -494,6 +494,8 @@ pub struct Client<'a, W, F> {
     /// Where the gateway serves its files: the origin it answered the
     /// handshake from.
     pub origin: String,
+    /// Whether the last task board read asked for completed groups too.
+    pub include_completed: bool,
 }
 
 impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
@@ -898,7 +900,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_boards(&mut self) -> Result<()> {
         let reply: TaskBoards = self
             .rpc
-            .call("tasks.boards", json!({"include_completed": true}))
+            .call(
+                "tasks.boards",
+                json!({"include_completed": self.include_completed}),
+            )
             .await?;
         (self.notify)(Update::Boards(reply));
         Ok(())
@@ -2501,7 +2506,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     truncated: reply.truncated,
                 });
             }
-            Action::LoadBoards => self.load_boards().await?,
+            Action::LoadBoards { include_completed } => {
+                self.include_completed = include_completed;
+                match self.load_boards().await {
+                    Ok(()) => {}
+                    Err(Failure::Rejected { .. }) => {
+                        (self.notify)(Update::BoardsFailed);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Action::CancelTask {
                 session_key,
                 agent,

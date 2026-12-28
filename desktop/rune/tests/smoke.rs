@@ -648,7 +648,7 @@ fn the_scripted_run_opens_and_closes_every_surface() {
         .map(|(time, _, _)| *time)
         .collect::<Vec<&str>>()
         .join(",");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -806,7 +806,7 @@ fn a_turn_nav_mark_brings_its_question_to_the_top() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "turn-nav-mark-1"}]}"#,
     )
     .expect("write the nav script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -842,7 +842,7 @@ fn the_project_folder_browser_opens_from_the_skills_page() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.40, "type": "tap", "key": "skill-project-choose"}]}"#,
     )
     .expect("write the browser script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -890,7 +890,7 @@ fn an_mcp_server_opens_its_detail_page() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.35, "type": "tap", "key": "skills-tab-mcp"}, {"t": 0.60, "type": "tap", "key": "mcp-open-docs"}]}"#,
     )
     .expect("write the mcp script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -939,7 +939,7 @@ fn the_tools_tab_groups_tools_and_opens_a_web_tool() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.35, "type": "tap", "key": "skills-tab-tools"}, {"t": 0.60, "type": "tap", "key": "tool-open-web_search"}]}"#,
     )
     .expect("write the tools script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1018,7 +1018,7 @@ fn the_mcp_toolbar_and_plugin_detail_are_there() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.35, "type": "tap", "key": "skills-tab-mcp"}, {"t": 0.65, "type": "tap", "key": "skills-tab-plugins"}, {"t": 1.15, "type": "tap", "key": "plugin-open-acme-pack"}]}"#,
     )
     .expect("write the plugins script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1104,7 +1104,7 @@ fn the_knowledge_base_settings_form_opens_from_the_detail_page() {
         r#"{"events": [{"t": 0.15, "type": "tap", "key": "knowledge"}, {"t": 0.60, "type": "tap", "key": "knowledge-base-settings"}]}"#,
     )
     .expect("write the knowledge script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1170,7 +1170,7 @@ fn the_cron_page_edits_a_schedule_and_shows_its_runs() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.35, "type": "tap", "key": "settings-nav-cron"}, {"t": 0.60, "type": "tap", "key": "cron-digest"}, {"t": 0.85, "type": "tap", "key": "cron-freq-week"}]}"#,
     )
     .expect("write the cron script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1223,7 +1223,7 @@ fn a_cron_row_carries_its_own_switch_and_failure_line() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.35, "type": "tap", "key": "settings-nav-cron"}]}"#,
     )
     .expect("write the cron rows script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1293,7 +1293,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.25, "type": "tap", "key": "instance-forget-ask"}, {"t": 2.10, "type": "tap", "key": "instance-mode-toggle"}, {"t": 2.70, "type": "tap", "key": "instance-new-toggle"}]}"#,
     )
     .expect("write the instances script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1403,7 +1403,7 @@ fn the_saved_key_of_a_provider_can_be_shown() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-providers"}]}"#,
     )
     .expect("write the provider key script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1445,7 +1445,7 @@ fn a_file_can_be_sent_to_an_instance() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.20, "type": "tap", "key": "instance-attach"}]}"#,
     )
     .expect("write the instance file script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1490,7 +1490,7 @@ fn an_instance_can_be_watched_in_the_desk() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.05, "type": "tap", "key": "instance-open-desk"}]}"#,
     )
     .expect("write the desk instance script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1539,7 +1539,7 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.20, "type": "tap", "key": "channel-tab-off"}, {"t": 1.95, "type": "tap", "key": "channel-tab-on"}]}"#,
     )
     .expect("write the channels script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1615,7 +1615,7 @@ fn the_configure_form_points_at_the_console_where_the_keys_are_made() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.05, "type": "tap", "key": "channel-configure-telegram"}]}"#,
     )
     .expect("write the guide script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1657,7 +1657,7 @@ fn the_mail_form_splits_receiving_from_sending() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.05, "type": "tap", "key": "channel-configure-email"}]}"#,
     )
     .expect("write the mail script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1698,7 +1698,7 @@ fn the_knowledge_page_shows_the_pieces_of_a_document() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}]}"#,
     )
     .expect("write the chunks script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1740,7 +1740,7 @@ fn a_piece_can_be_written_by_hand_and_corrected() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-chunk-write"}, {"t": 1.95, "type": "tap", "key": "knowledge-chunk-edit-0"}]}"#,
     )
     .expect("write the chunk write script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1798,7 +1798,7 @@ fn removing_a_piece_of_a_document_asks_first() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.45, "type": "tap", "key": "knowledge-chunk-delete-0"}]}"#,
     )
     .expect("write the chunk script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1839,7 +1839,7 @@ fn the_sign_in_panel_walks_through_the_three_steps() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.05, "type": "tap", "key": "channel-signin-weixin"}]}"#,
     )
     .expect("write the sign-in script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1884,7 +1884,7 @@ fn an_instance_can_be_told_what_to_do() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 0.95, "focus_key": "instance-input"}, {"t": 1.15, "type": "type", "text": "Any blockers?"}, {"t": 1.80, "type": "tap", "key": "instance-send"}]}"#,
     )
     .expect("write the instance chat script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1928,7 +1928,7 @@ fn a_trajectory_block_can_be_read_in_full() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "trajectory"}, {"t": 0.70, "type": "tap", "key": "trajectory-block-open-block-1"}]}"#,
     )
     .expect("write the trajectory block script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -1972,7 +1972,7 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}]}"#,
     )
     .expect("write the trajectory body script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2046,7 +2046,7 @@ fn a_task_group_can_be_opened_and_its_question_set_aside() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "task-open-demo:checks-g1"}, {"t": 1.30, "type": "tap", "key": "task-question-ignore-g1-0"}]}"#,
     )
     .expect("write the task board script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2069,12 +2069,30 @@ fn a_task_group_can_be_opened_and_its_question_set_aside() {
         "task-question-g1-0",
         "task-question-g1-1",
         "task-question-ignore-g1-0",
+        "task-answer-demo:checks-g1",
+        "task-toggle-demo:checks-g1",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the task board tree has no {key}: {keys:?}"
         );
     }
+    assert_eq!(
+        tree_name(&tree, "task-answer-demo:checks-g1").as_deref(),
+        Some("Answer")
+    );
+    assert_eq!(
+        tree_name(&tree, "task-question-ignore-g1-0").as_deref(),
+        Some("Ignore question 1")
+    );
+    assert_eq!(
+        tree_name(&tree, "task-question-ignore-g1-1").as_deref(),
+        Some("Ignore question 2")
+    );
+    assert_eq!(
+        tree_name(&tree, "task-toggle-demo:checks-g1").as_deref(),
+        Some("Mark completed")
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -2089,20 +2107,23 @@ fn the_task_board_counts_its_cards_and_folds_completed() {
         concat!(
             r#"{"events": ["#,
             r#"{"t": 0.30, "type": "tap", "key": "tasks"},"#,
-            r#"{"t": 0.90, "type": "tap", "key": "tasks-completed-fold"},"#,
-            r#"{"t": 1.50, "type": "tap", "key": "filter-completed"}"#,
+            r#"{"t": 0.80, "type": "tap", "key": "tasks-view-list"},"#,
+            r#"{"t": 1.30, "type": "tap", "key": "tasks-show-completed"},"#,
+            r#"{"t": 1.80, "type": "tap", "key": "tasks-completed-fold"},"#,
+            r#"{"t": 2.30, "type": "tap", "key": "filter-completed"},"#,
+            r#"{"t": 2.80, "type": "tap", "key": "tasks-show-completed"}"#,
             r#"]}"#,
         ),
     )
     .expect("write the board counts script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.70,1.30,1.90".to_owned(),
+            "0.70,1.20,1.70,2.20,2.70,3.20".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -2113,71 +2134,193 @@ fn the_task_board_counts_its_cards_and_folds_completed() {
             .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
         serde_json::from_str(&raw).expect("the tree is valid JSON")
     };
-    let folded = read(0);
-    let keys = tree_keys(&folded);
+    let states = |tree: &serde_json::Value, key: &str| -> Vec<String> {
+        tree.get("accessibility")
+            .and_then(|accessibility| a11y_node(accessibility, key))
+            .and_then(|node| node.get("states"))
+            .and_then(serde_json::Value::as_array)
+            .map(|states| {
+                states
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let board = read(0);
+    let keys = tree_keys(&board);
     for key in [
         "tasks-page",
-        "filter-all",
-        "filter-needs",
-        "filter-running",
-        "filter-idle",
-        "filter-completed",
-        "tasks-completed-fold",
+        "tasks-close",
+        "task-cards",
+        "task-board",
+        "task-col-needs_you",
+        "task-col-running",
+        "task-col-idle",
+        "task-col-empty-idle",
+        "task-col-head-needs_you",
         "task-open-demo:checks-g1",
         "task-open-demo:checks-g2",
+        "tasks-show-completed",
+        "tasks-view-board",
+        "tasks-view-list",
+        "task-session-select",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the board has no {key}: {keys:?}"
         );
     }
-    for said in ["All 2", "Needs you 1", "Running 1", "Idle 0", "Completed 1"] {
+    for absent in [
+        "task-col-completed",
+        "task-open-demo:checks-g3",
+        "filter-all",
+    ] {
         assert!(
-            tree_has_name(&folded, said),
-            "the board chip does not say {said:?}: {:?}",
-            tree_names(&folded)
+            !keys.iter().any(|found| found == absent),
+            "the board should not show {absent}: {keys:?}"
         );
     }
-    assert!(
-        tree_has_name(&folded, "Show completed 1"),
-        "the board offers to show its completed cards: {:?}",
-        tree_names(&folded)
-    );
     for said in [
+        "Needs you 1",
+        "Running 1",
+        "Idle 0",
+        "Nothing here",
+        "Show completed 1",
         "Needs you · 2m ago",
         "Running · 1m ",
         "events 2 · subagents 1",
     ] {
         assert!(
-            tree_has_name(&folded, said),
-            "the card does not say {said:?}: {:?}",
-            tree_names(&folded)
+            tree_has_name(&board, said),
+            "the board does not say {said:?}: {:?}",
+            tree_names(&board)
+        );
+    }
+    assert_eq!(
+        tree_name(&board, "task-open-demo:checks-g1").as_deref(),
+        Some("Cut the release, Needs you, Review the release checks")
+    );
+    assert!(
+        !states(&board, "tasks-show-completed")
+            .iter()
+            .any(|state| state == "checked"),
+        "the completed switch starts off"
+    );
+    let list = read(1);
+    let keys = tree_keys(&list);
+    for key in [
+        "task-filters",
+        "filter-all",
+        "filter-needs",
+        "filter-running",
+        "filter-idle",
+        "task-sec-needs_you",
+        "task-sec-running",
+        "task-board-row-demo:checks-g1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the list has no {key}: {keys:?}"
+        );
+    }
+    for absent in [
+        "filter-completed",
+        "task-board",
+        "task-sec-idle",
+        "tasks-completed-fold",
+    ] {
+        assert!(
+            !keys.iter().any(|found| found == absent),
+            "the list should not show {absent}: {keys:?}"
+        );
+    }
+    for said in ["All 2", "Needs you 1", "Running 1", "Idle 0"] {
+        assert!(
+            tree_has_name(&list, said),
+            "the list chip does not say {said:?}: {:?}",
+            tree_names(&list)
         );
     }
     assert!(
-        !keys.iter().any(|found| found == "task-open-demo:checks-g3"),
-        "the completed card waits behind its fold: {keys:?}"
+        states(&list, "filter-all")
+            .iter()
+            .any(|state| state == "checked"),
+        "All is the chip picked by default: {:?}",
+        states(&list, "filter-all")
     );
-    let unfolded = read(1);
+    let shown = read(2);
+    let keys = tree_keys(&shown);
+    for key in [
+        "filter-completed",
+        "tasks-completed-fold",
+        "task-sec-needs_you",
+        "task-sec-running",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the list with completed on has no {key}: {keys:?}"
+        );
+    }
+    for said in ["All 2", "Completed 1", "Show completed 1"] {
+        assert!(
+            tree_has_name(&shown, said),
+            "the completed switch does not say {said:?}: {:?}",
+            tree_names(&shown)
+        );
+    }
+    assert!(
+        states(&shown, "tasks-show-completed")
+            .iter()
+            .any(|state| state == "checked"),
+        "the completed switch is on: {:?}",
+        states(&shown, "tasks-show-completed")
+    );
+    assert!(
+        !keys.iter().any(|found| found == "task-open-demo:checks-g3"),
+        "the completed row waits behind its fold: {keys:?}"
+    );
+    let unfolded = read(3);
     assert!(
         tree_keys(&unfolded)
             .iter()
             .any(|found| found == "task-open-demo:checks-g3"),
-        "the fold shows the completed card: {:?}",
+        "the fold shows the completed row: {:?}",
         tree_keys(&unfolded)
     );
-    assert!(
-        tree_has_name(&unfolded, "Completed · took 4m 0s"),
-        "the completed card says how long it took: {:?}",
-        tree_names(&unfolded)
+    assert_eq!(
+        tree_name(&unfolded, "task-open-demo:checks-g3").as_deref(),
+        Some("Ship the bundle, Completed, Review the release checks")
     );
-    let completed = read(2);
+    let completed = read(4);
     let keys = tree_keys(&completed);
     assert!(
         keys.iter().any(|found| found == "task-open-demo:checks-g3")
             && !keys.iter().any(|found| found == "task-open-demo:checks-g1")
             && !keys.iter().any(|found| found == "task-open-demo:checks-g2"),
-        "the completed filter shows only the completed card: {keys:?}"
+        "the completed chip shows only the completed row: {keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|found| found == "tasks-completed-fold"),
+        "a picked chip leaves no completed fold behind: {keys:?}"
+    );
+    let off = read(5);
+    let keys = tree_keys(&off);
+    assert!(
+        keys.iter().any(|found| found == "task-open-demo:checks-g1")
+            && keys.iter().any(|found| found == "task-open-demo:checks-g2")
+            && !keys.iter().any(|found| found == "task-open-demo:checks-g3")
+            && !keys.iter().any(|found| found == "filter-completed")
+            && !keys.iter().any(|found| found == "tasks-completed-fold"),
+        "the switch off drops completed and falls back to All: {keys:?}"
+    );
+    assert!(
+        states(&off, "filter-all")
+            .iter()
+            .any(|state| state == "checked"),
+        "All is picked again when the completed chip goes: {:?}",
+        states(&off, "filter-all")
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -2194,20 +2337,22 @@ fn the_task_board_narrows_to_one_conversation() {
         concat!(
             r#"{"events": ["#,
             r#"{"t": 0.30, "type": "tap", "key": "tasks"},"#,
-            r#"{"t": 0.80, "type": "tap", "key": "task-session-demo:notes"},"#,
-            r#"{"t": 1.30, "type": "tap", "key": "task-session-all"}"#,
+            r#"{"t": 0.70, "type": "tap", "key": "task-session-select"},"#,
+            r#"{"t": 1.10, "type": "tap", "key": "task-session-demo:notes"},"#,
+            r#"{"t": 1.50, "type": "tap", "key": "task-session-select"},"#,
+            r#"{"t": 1.90, "type": "tap", "key": "task-session-all"}"#,
             r#"]}"#,
         ),
     )
     .expect("write the board sessions script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "tasks-sessions".to_owned(),
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.70,1.20,1.70".to_owned(),
+            "0.95,1.40,2.20".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -2218,10 +2363,11 @@ fn the_task_board_narrows_to_one_conversation() {
             .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
         serde_json::from_str(&raw).expect("the tree is valid JSON")
     };
-    let all = read(0);
-    let keys = tree_keys(&all);
+    let open_menu = read(0);
+    let keys = tree_keys(&open_menu);
     for key in [
-        "task-sessions",
+        "task-session-select",
+        "task-session-menu",
         "task-session-all",
         "task-session-demo:checks",
         "task-session-demo:notes",
@@ -2234,12 +2380,20 @@ fn the_task_board_narrows_to_one_conversation() {
         );
     }
     assert_eq!(
-        tree_name(&all, "task-session-all").as_deref(),
+        tree_name(&open_menu, "task-session-all").as_deref(),
         Some("All sessions")
     );
     assert_eq!(
-        tree_name(&all, "task-session-demo:notes").as_deref(),
+        tree_name(&open_menu, "task-session-demo:notes").as_deref(),
         Some("Sort the project notes")
+    );
+    assert_eq!(
+        tree_value(&open_menu, "task-session-select").as_deref(),
+        Some("All sessions")
+    );
+    assert_eq!(
+        tree_name(&open_menu, "task-session-select").as_deref(),
+        Some("Session")
     );
     let narrowed = read(1);
     let keys = tree_keys(&narrowed);
@@ -2248,12 +2402,127 @@ fn the_task_board_narrows_to_one_conversation() {
             && !keys.iter().any(|found| found == "task-open-demo:checks-g1"),
         "one conversation shows only its own cards: {keys:?}"
     );
+    assert_eq!(
+        tree_value(&narrowed, "task-session-select").as_deref(),
+        Some("Sort the project notes")
+    );
     let back = read(2);
     let keys = tree_keys(&back);
     assert!(
         keys.iter().any(|found| found == "task-open-demo:notes-g1")
             && keys.iter().any(|found| found == "task-open-demo:checks-g1"),
         "all sessions brings every conversation back: {keys:?}"
+    );
+    assert_eq!(
+        tree_value(&back, "task-session-select").as_deref(),
+        Some("All sessions")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn answering_a_task_group_drafts_the_reply_in_the_composer() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-task-answer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the task answer directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("task-answer.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.60, "type": "tap", "key": "task-open-demo:checks-g1"}, {"t": 1.10, "type": "tap", "key": "task-answer-demo:checks-g1"}]}"#,
+    )
+    .expect("write the task answer script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.70".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted task answer run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the task answer tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the task answer tree is valid JSON");
+    let keys = tree_keys(&tree);
+    assert!(
+        !keys.iter().any(|found| found == "tasks-page"),
+        "Answer returns to the conversation: {keys:?}"
+    );
+    for key in ["conversation", "composer", "move-on-bar", "move-on-clear"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the answer tree has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_value(&tree, "composer").as_deref(),
+        Some(
+            "Show me the session test results.\n\nOn \"Cut the release\":\n1. Which fix should I apply?\nAnswer: \n2. Which day should it go out?\nAnswer: "
+        )
+    );
+    assert!(
+        tree_has_name(&tree, "Cut the release"),
+        "the held group is named over the composer: {:?}",
+        tree_names(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_needs_you_group_without_questions_can_be_ignored() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-task-ignore-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the task ignore directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("task-ignore.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.60, "type": "tap", "key": "task-open-demo:checks-g1"}]}"#,
+    )
+    .expect("write the task ignore script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "tasks-no-questions".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted task ignore run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the task ignore tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the task ignore tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "task-thread-demo:checks-g1",
+        "task-group-ignore-demo:checks-g1",
+        "task-answer-demo:checks-g1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the quiet group has no {key}: {keys:?}"
+        );
+    }
+    for absent in ["task-question-g1-0", "task-question-ignore-g1-0"] {
+        assert!(
+            !keys.iter().any(|found| found == absent),
+            "a group that asks nothing shows no {absent}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&tree, "task-group-ignore-demo:checks-g1").as_deref(),
+        Some("Ignore")
+    );
+    assert_eq!(
+        tree_name(&tree, "task-answer-demo:checks-g1").as_deref(),
+        Some("Answer")
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -2269,7 +2538,7 @@ fn a_task_group_names_the_message_that_moves_it_on() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "task-move-on-demo:checks-g1"}]}"#,
     )
     .expect("write the move-on script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2314,7 +2583,7 @@ fn the_settings_list_is_narrowed_by_what_the_reader_types() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.50, "type": "focus_key", "focus_key": "settings-search"}, {"t": 0.70, "type": "type", "text": "cron"}, {"t": 1.40, "type": "type", "text": "zzz"}]}"#,
     )
     .expect("write the settings search script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2363,7 +2632,7 @@ fn the_session_rail_folds_away_and_comes_back() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-collapse"}, {"t": 0.60, "type": "tap", "key": "rail-expand"}]}"#,
     )
     .expect("write the rail fold script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2412,7 +2681,7 @@ fn the_rail_is_wider_or_narrower_with_the_readers_drag() {
         r#"{"events": [{"t": 0.10, "type": "drag", "key": "rail-grip", "dx": 60, "dy": 0}, {"t": 0.90, "type": "drag", "key": "rail-grip", "dx": -300, "dy": 0}]}"#,
     )
     .expect("write the rail width script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2455,7 +2724,7 @@ fn the_pages_of_a_document_can_be_read() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-pages-toggle"}, {"t": 1.90, "type": "tap", "key": "knowledge-page-next"}]}"#,
     )
     .expect("write the knowledge pages script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2500,7 +2769,7 @@ fn the_work_of_a_conversation_can_be_seen_and_stopped() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "tasks-view-tasks"}]}"#,
     )
     .expect("write the task rows script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2543,7 +2812,7 @@ fn a_document_shows_its_headings_and_a_press_goes_to_one() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.60, "type": "tap", "key": "outline-2"}]}"#,
     )
     .expect("write the outline script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2593,7 +2862,7 @@ fn a_search_hit_opens_the_conversation_at_the_message_it_matched() {
         r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-search"}, {"t": 0.60, "type": "type", "text": "release"}, {"t": 1.00, "type": "key", "name": "Enter"}, {"t": 1.60, "type": "tap", "key": "hit-demo:checks-0"}]}"#,
     )
     .expect("write the search jump script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2652,7 +2921,7 @@ fn the_search_counts_what_it_found() {
         r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-search"}, {"t": 0.60, "type": "type", "text": "release"}, {"t": 1.00, "type": "key", "name": "Enter"}]}"#,
     )
     .expect("write the search count script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2703,7 +2972,7 @@ fn an_imported_conversation_cannot_be_changed() {
         r#"{"events": [{"t": 0.20, "type": "wheel", "key": "session-list", "dy": -300}, {"t": 0.60, "type": "tap", "key": "session-imported:notes"}]}"#,
     )
     .expect("write the imported session script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2752,7 +3021,7 @@ fn every_code_block_carries_its_own_copy_button() {
         r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 700, "x": 600, "y": 300}]}"#,
     )
     .expect("write the code copy script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2793,7 +3062,7 @@ fn the_composer_shows_the_picture_it_carries() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "attach-picture-0"}, {"t": 0.90, "type": "tap", "key": "image-preview-close"}]}"#,
     )
     .expect("write the attach thumbnail script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2844,7 +3113,7 @@ fn a_task_opens_into_the_board_of_its_steps() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "tasks-view-tasks"}, {"t": 1.30, "type": "tap", "key": "task-open-run-1"}, {"t": 2.00, "type": "tap", "key": "task-fork-back"}]}"#,
     )
     .expect("write the task fork script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2902,7 +3171,7 @@ fn a_preset_can_be_chosen_on_a_machine() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.60, "type": "tap", "key": "extagents-tab-machines"}, {"t": 0.95, "type": "tap", "key": "machine-lab-box"}, {"t": 1.30, "type": "tap", "key": "machine-presets-toggle"}]}"#,
     )
     .expect("write the presets script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -2948,7 +3217,7 @@ fn a_key_on_this_computer_can_be_picked_for_the_machine() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.60, "type": "tap", "key": "extagents-tab-machines"}, {"t": 0.95, "type": "tap", "key": "machines-register"}, {"t": 1.30, "type": "tap", "key": "machine-key-~/.ssh/id_rsa"}]}"#,
     )
     .expect("write the machine keys script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3006,7 +3275,7 @@ fn the_models_a_provider_serves_can_be_picked_at_once() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-providers"}, {"t": 1.00, "type": "tap", "key": "provider-candidate-acme-chat-2"}]}"#,
     )
     .expect("write the provider models script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3051,7 +3320,7 @@ fn a_node_of_a_graph_can_be_read_in_full() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "dag"}]}"#,
     )
     .expect("write the dag node script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3097,7 +3366,7 @@ fn the_graph_of_a_run_shows_its_nodes_in_the_layers_they_belong_to() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "dag"}]}"#,
     )
     .expect("write the dag graph script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3171,7 +3440,7 @@ fn a_picture_opens_on_its_own_and_a_press_puts_it_away() {
         r#"{"events": [{"t": 0.20, "type": "tap", "key": "tool-call-detail-17"}, {"t": 0.60, "type": "tap", "key": "tool-call-image-17-shot.png"}, {"t": 1.20, "type": "tap", "key": "image-preview-close"}]}"#,
     )
     .expect("write the lightbox script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3223,7 +3492,7 @@ fn the_graph_of_a_run_can_be_zoomed_into() {
         r#"{"events": [{"t": 0.20, "type": "tap", "key": "dag"}, {"t": 0.60, "focus_key": "dag-canvas"}, {"t": 0.80, "type": "key", "name": "+"}, {"t": 1.00, "type": "key", "name": "+"}]}"#,
     )
     .expect("write the dag zoom script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3268,7 +3537,7 @@ fn a_picture_the_reader_sent_stands_above_the_question() {
         r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-demo:plan"}, {"t": 0.60, "type": "wheel", "dy": 700, "x": 400, "y": 120}, {"t": 1.00, "type": "tap", "key": "ask-photo-12-build-failure.png"}]}"#,
     )
     .expect("write the ask photo script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3310,7 +3579,7 @@ fn a_credential_card_waits_in_the_conversation_that_asked_for_it() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "session-demo:plan"}]}"#,
     )
     .expect("write the credential script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3355,7 +3624,7 @@ fn a_conversation_waiting_on_the_reader_says_so_and_keeps_its_card() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "session-demo:plan"}]}"#,
     )
     .expect("write the waiting script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3406,7 +3675,7 @@ fn a_new_conversation_can_be_started_in_a_folder_the_host_opens() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "new-session"}]}"#,
     )
     .expect("write the workdir script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3447,7 +3716,7 @@ fn a_session_package_can_be_added_from_the_import_page() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-import-export"}]}"#,
     )
     .expect("write the package script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3484,7 +3753,7 @@ fn a_workspace_file_can_be_shown_on_the_host() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}]}"#,
     )
     .expect("write the reveal script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3526,7 +3795,7 @@ fn a_workspace_path_can_be_copied() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}]}"#,
     )
     .expect("write the copy script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3562,7 +3831,7 @@ fn a_markdown_file_is_read_as_prose_in_the_workspace() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}]}"#,
     )
     .expect("write the prose script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3598,7 +3867,7 @@ fn a_file_in_the_desk_reads_the_way_the_workspace_reads_it() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "desk-toggle"}]}"#,
     )
     .expect("write the desk file script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3641,7 +3910,7 @@ fn the_title_of_the_conversation_can_be_renamed_where_it_is_shown() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "session-title"}, {"t": 0.40, "type": "focus_key", "focus_key": "title-rename"}, {"t": 0.60, "type": "type", "text": "Cut the release"}, {"t": 0.90, "type": "key", "name": "Enter"}]}"#,
     )
     .expect("write the title rename script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3689,7 +3958,7 @@ fn the_conversation_menu_offers_the_export_and_the_report() {
         r#"{"events": [{"t": 0.20, "type": "tap", "key": "conversation-menu"}, {"t": 0.60, "type": "tap", "key": "conversation-menu-report"}]}"#,
     )
     .expect("write the conversation menu script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3734,7 +4003,7 @@ fn the_composer_bar_leaves_the_model_room_to_be_read() {
     let tree = dir.join("tree.json");
     let script = dir.join("composer-bar.json");
     std::fs::write(&script, r#"{"events": []}"#).expect("write the composer bar script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3775,7 +4044,7 @@ fn the_composer_is_taller_with_the_readers_drag() {
         r#"{"events": [{"t": 0.10, "type": "drag", "key": "composer-grip", "dx": 0, "dy": -80}]}"#,
     )
     .expect("write the composer height script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3810,7 +4079,7 @@ fn the_desk_button_says_what_the_desk_is_doing() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "desk-toggle"}]}"#,
     )
     .expect("write the desk chip script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3864,7 +4133,7 @@ fn a_code_file_in_the_workspace_is_read_as_its_lines() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/main.rs"}]}"#,
     )
     .expect("write the code script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3900,7 +4169,7 @@ fn a_picture_in_the_workspace_is_drawn() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/diagram.png"}]}"#,
     )
     .expect("write the picture script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3937,7 +4206,7 @@ fn a_workspace_file_can_be_handed_to_an_application() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}]}"#,
     )
     .expect("write the apps script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -3973,7 +4242,7 @@ fn the_application_a_reader_picks_is_remembered_for_that_kind_of_file() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}, {"t": 0.50, "type": "tap", "key": "open-with-keynote"}]}"#,
     )
     .expect("write the remembered script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4009,7 +4278,7 @@ fn the_browser_page_lists_the_pages_the_session_looked_at() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "browser"}]}"#,
     )
     .expect("write the pages script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4049,7 +4318,7 @@ fn a_file_the_client_cannot_draw_wears_its_own_card() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/guide.pdf"}]}"#,
     )
     .expect("write the undrawn script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4086,7 +4355,7 @@ fn a_change_in_the_desk_is_read_as_a_numbered_diff() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "desk-toggle"}, {"t": 0.30, "type": "tap", "key": "desk-tab-changes"}, {"t": 0.55, "type": "tap", "key": "desk-change-/work/raven/main.rs"}]}"#,
     )
     .expect("write the diff script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4129,7 +4398,7 @@ fn the_workspace_lists_the_files_the_session_changed() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-tab-changes"}, {"t": 0.50, "type": "tap", "key": "workspace-change-/work/raven/main.rs"}]}"#,
     )
     .expect("write the workspace changes script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4172,7 +4441,7 @@ fn the_preview_scene_does_not_ask_for_a_worker_it_does_not_have() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "desk-toggle"}]}"#,
     )
     .expect("write the worker script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4207,7 +4476,7 @@ fn a_tool_call_can_be_copied() {
         r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-copy-8"}]}"#,
     )
     .expect("write the tool copy script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4243,7 +4512,7 @@ fn a_failed_tool_call_says_what_failed() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "session-demo:plan"}]}"#,
     )
     .expect("write the tool failed script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4278,7 +4547,7 @@ fn a_command_says_how_it_ended() {
         r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
     )
     .expect("write the exit code script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4328,7 +4597,7 @@ fn a_tool_call_opens_the_file_it_names() {
         r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-path-16"}]}"#,
     )
     .expect("write the tool file script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4383,7 +4652,7 @@ fn a_tool_call_shows_the_picture_it_made() {
         r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-17"}]}"#,
     )
     .expect("write the tool picture script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4425,7 +4694,7 @@ fn a_tool_call_says_what_it_did() {
         r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}]}"#,
     )
     .expect("write the tool verb script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4461,7 +4730,7 @@ fn a_tool_call_names_the_server_it_came_from() {
     let tree = dir.join("tree.json");
     let script = dir.join("mcp-name.json");
     std::fs::write(&script, r#"{"events": []}"#).expect("write the mcp name script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4506,7 +4775,7 @@ fn a_tool_call_detail_opens_and_closes() {
         r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
     )
     .expect("write the tool detail script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4553,7 +4822,7 @@ fn a_change_can_show_the_file_it_names() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-tab-changes"}, {"t": 0.50, "type": "tap", "key": "workspace-change-/work/raven/main.rs"}, {"t": 1.30, "type": "tap", "key": "workspace-change-file"}]}"#,
     )
     .expect("write the show file script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4591,7 +4860,7 @@ fn a_file_named_in_the_output_opens_when_the_reader_presses_it() {
         r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-16"}, {"t": 1.20, "type": "tap", "key": "tool-call-file-16-0"}]}"#,
     )
     .expect("write the tool file chip script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4648,7 +4917,7 @@ fn a_passage_a_search_found_opens_where_it_sits() {
         r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-19"}, {"t": 1.20, "type": "tap", "key": "tool-call-cite-19-0"}]}"#,
     )
     .expect("write the citation script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4702,7 +4971,7 @@ fn a_call_that_read_a_page_names_the_page_it_read() {
         r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-18"}]}"#,
     )
     .expect("write the tool link script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4775,7 +5044,7 @@ fn a_link_in_the_answer_opens_where_it_points() {
         r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}]}"#,
     )
     .expect("write the answer link script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4831,7 +5100,7 @@ fn a_path_in_the_answer_opens_the_file_it_names() {
         r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}, {"t": 0.70, "type": "tap", "key": "/work/raven/notes.md"}]}"#,
     )
     .expect("write the answer path script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4879,7 +5148,7 @@ fn a_link_in_the_answer_opens_the_file_it_hands_over() {
         r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}, {"t": 0.70, "type": "tap", "key": "/work/raven/release.csv"}]}"#,
     )
     .expect("write the answer file script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4922,7 +5191,7 @@ fn a_link_in_the_answer_says_where_it_leads() {
         r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}]}"#,
     )
     .expect("write the answer help script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -4967,7 +5236,7 @@ fn a_document_collects_its_notes_at_the_end() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
     )
     .expect("write the document notes script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5028,7 +5297,7 @@ fn a_link_in_a_document_points_at_a_heading_of_that_document() {
         r##"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.60, "type": "tap", "key": "#install"}]}"##,
     )
     .expect("write the document anchor script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5073,7 +5342,7 @@ fn a_question_says_how_it_ended() {
     let dir = std::env::temp_dir().join(format!("raven-rune-question-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the question directory");
     let tree = dir.join("tree.json");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5107,7 +5376,7 @@ fn a_question_reads_in_its_detail() {
         r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-20"}]}"#,
     )
     .expect("write the question detail script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5149,7 +5418,7 @@ fn a_task_graph_says_how_it_went() {
     let dir = std::env::temp_dir().join(format!("raven-rune-graph-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the graph directory");
     let tree = dir.join("tree.json");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5191,7 +5460,7 @@ fn the_card_of_a_result_opens_the_run_it_came_from() {
         r#"{"events": [{"t": 0.60, "type": "tap", "key": "delivery-open-21"}]}"#,
     )
     .expect("write the delivery run script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5228,7 +5497,7 @@ fn a_graph_receipt_reads_as_a_table() {
         r#"{"events": [{"t": 0.60, "type": "tap", "key": "delivery-toggle-21"}]}"#,
     )
     .expect("write the receipt script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5273,7 +5542,7 @@ fn the_way_back_to_the_newest_message_is_offered_and_takes_the_reader_there() {
         r#"{"events": [{"t": 0.40, "type": "wheel", "key": "conversation", "dy": 600}, {"t": 0.90, "type": "tap", "key": "jump-to-latest"}]}"#,
     )
     .expect("write the jump to latest script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5324,7 +5593,7 @@ fn the_memory_fault_stands_over_the_conversation() {
         r#"{"events": [{"t": 0.20, "type": "wheel", "key": "session-demo:plan", "dy": -180}, {"t": 1.00, "type": "tap", "key": "session-demo:docs"}]}"#,
     )
     .expect("write the memory fault script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5370,7 +5639,7 @@ fn the_memory_page_offers_its_sources() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}]}"#,
     )
     .expect("write the memory switch script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5456,7 +5725,7 @@ fn the_local_memory_start_says_it_is_down() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}, {"t": 0.90, "type": "tap", "key": "memory-local-start"}]}"#,
     )
     .expect("write the memory local script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -5513,7 +5782,7 @@ fn the_cloud_memory_store_asks_for_a_key() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}]}"#,
     )
     .expect("write the memory cloud script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "memory-cloud".to_owned(),
@@ -5570,7 +5839,7 @@ fn the_memory_page_says_when_its_store_cannot_be_read() {
     .expect("write the memory panes script");
     let read = |name: &str| -> serde_json::Value {
         let tree = dir.join(format!("{name}.json"));
-        App::new(raven_rune::spec())
+        App::new(raven_rune::headless_spec())
             .args([
                 "--scene".to_owned(),
                 name.to_owned(),
@@ -5640,7 +5909,7 @@ fn the_memory_page_says_when_the_store_could_not_be_read() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}, {"t": 1.00, "type": "tap", "key": "memory-error-retry"}]}"#,
     )
     .expect("write the memory error script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "memory-error".to_owned(),
@@ -5706,7 +5975,7 @@ fn a_memory_detail_shows_its_scores_and_sections() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}, {"t": 1.00, "type": "tap", "key": "memory-ac-1"}]}"#,
     )
     .expect("write the memory detail script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "memory-store".to_owned(),
@@ -5789,7 +6058,7 @@ fn the_memory_list_turns_its_pages() {
         ),
     )
     .expect("write the memory pages script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "memory-store".to_owned(),
@@ -5871,7 +6140,7 @@ fn everme_memories_can_be_found_by_session() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}, {"t": 0.90, "type": "tap", "key": "memory-lookup-session"}]}"#,
     )
     .expect("write the memory lookup script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "memory-everme-ready".to_owned(),
@@ -5931,7 +6200,7 @@ fn everme_lookup_hints_say_what_to_enter() {
     .expect("write the everme hints script");
     let read = |scene: &str| -> serde_json::Value {
         let tree = dir.join(format!("{scene}.json"));
-        App::new(raven_rune::spec())
+        App::new(raven_rune::headless_spec())
             .args([
                 "--scene".to_owned(),
                 scene.to_owned(),
@@ -5984,7 +6253,7 @@ fn memory_states(tree: &serde_json::Value, key: &str) -> Vec<String> {
 fn read_memory_scene(dir: &std::path::Path, scene: &str) -> serde_json::Value {
     let tree = dir.join(format!("{scene}.json"));
     let script = dir.join("open-memory.json");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             scene.to_owned(),
@@ -6260,7 +6529,7 @@ fn pressing_a_task_step_opens_the_turn_it_belongs_to() {
         ),
     )
     .expect("write the step turn script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -6329,7 +6598,7 @@ fn the_window_shortcut_keys_work_wherever_focus_is() {
         ),
     )
     .expect("write the shortcuts script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -6432,7 +6701,7 @@ fn the_rail_s_notice_offers_the_newer_release() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-about"}, {"t": 0.90, "type": "tap", "key": "about-check-update"}, {"t": 1.40, "type": "tap", "key": "settings-close"}, {"t": 2.00, "type": "tap", "key": "update-note"}]}"#,
     )
     .expect("write the update note script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -6493,7 +6762,7 @@ fn the_way_back_up_to_the_question_above_is_offered() {
         r#"{"events": [{"t": 0.30, "type": "wheel", "key": "conversation", "dy": 600}, {"t": 0.90, "type": "tap", "key": "jump-to-previous"}]}"#,
     )
     .expect("write the way back up script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -6547,7 +6816,7 @@ fn the_upgrade_stands_a_card_over_the_window() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-about"}, {"t": 0.90, "type": "tap", "key": "about-check-update"}, {"t": 1.30, "type": "tap", "key": "about-upgrade"}, {"t": 1.70, "type": "tap", "key": "about-upgrade-confirm-go"}, {"t": 2.30, "type": "tap", "key": "upgrade-close"}]}"#,
     )
     .expect("write the upgrade card script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -6603,7 +6872,7 @@ fn the_failure_stands_over_the_window_when_the_gateway_is_gone() {
         r#"{"events": [{"t": 0.30, "type": "tap", "key": "settings"}, {"t": 0.70, "type": "tap", "key": "settings-nav-connections"}]}"#,
     )
     .expect("write the failure bar script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
@@ -6668,7 +6937,7 @@ fn the_question_says_what_it_would_pick_and_can_be_skipped() {
         r#"{"events": [{"t": 0.20, "type": "wheel", "key": "session-list", "dy": -300}, {"t": 0.60, "type": "tap", "key": "session-demo:notes"}]}"#,
     )
     .expect("write the clarify card script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -6716,7 +6985,7 @@ fn the_rail_says_what_waits_on_the_reader() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "conversation"}]}"#,
     )
     .expect("write the rail badge script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
@@ -6757,7 +7026,7 @@ fn the_gate_says_what_it_is_judging() {
         r#"{"events": [{"t": 0.10, "type": "tap", "key": "session-demo:plan"}]}"#,
     )
     .expect("write the gate script");
-    App::new(raven_rune::spec())
+    App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),

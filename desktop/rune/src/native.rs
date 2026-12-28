@@ -35,7 +35,7 @@ pub fn run() {
         let _ = rune::set_app_icon(include_bytes!("../../../ui-web/src/assets/raven.png").to_vec());
     }
 
-    let app = App::new(crate::spec()).app_id("ai.evermind.raven.rune");
+    let app = App::new(crate::spec()).app_id(crate::app::PREFS_APP_ID);
     let handle = app.handle();
     app.on_ready(move |_| {
         let worker = handle.clone();

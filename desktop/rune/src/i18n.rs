@@ -80,6 +80,15 @@ pub fn shared(key: &str) -> Option<String> {
     )
 }
 
+/// A shared phrase with its placeholders filled, in the reader's language.
+pub fn shared_fill(key: &str, args: &[(&str, &str)]) -> String {
+    let mut out = shared(key).unwrap_or_else(|| key.to_owned());
+    for (name, value) in args {
+        out = out.replace(&format!("{{{name}}}"), value);
+    }
+    out
+}
+
 fn shared_in(language: &str, key: &str) -> Option<String> {
     let entry = shared_table().get(key)?;
     if language == "zh" {
@@ -192,6 +201,66 @@ mod tests {
                 "{word} has no Chinese: {chinese}"
             );
         }
+    }
+
+    #[test]
+    fn the_task_board_words_are_in_the_catalogue() {
+        let show = super::shared_in("en", "gui.tasks.page.show_completed")
+            .expect("the switch is in the catalogue");
+        assert_eq!(show, "Show completed {n}");
+        let zh = super::shared_in("zh", "gui.tasks.page.show_completed").expect("zh");
+        assert!(zh.contains("{n}"));
+        assert!(zh.chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)));
+        for key in [
+            "gui.tasks.page.view_board",
+            "gui.tasks.page.view_list",
+            "gui.tasks.page.card_label",
+            "gui.tasks.page.error",
+            "gui.tasks.board.answer",
+            "gui.tasks.board.ignore",
+        ] {
+            assert!(
+                super::shared_in("en", key).is_some(),
+                "{key} has no English"
+            );
+            assert!(
+                super::shared_in("zh", key).is_some(),
+                "{key} has no Chinese"
+            );
+        }
+    }
+
+    #[test]
+    fn the_task_board_status_words_are_in_the_catalogue() {
+        for word in [
+            "Loading task boards...",
+            "No task boards loaded.",
+            "Completing task group...",
+            "Reopening task group...",
+            "Task group completed.",
+            "Task group reopened.",
+        ] {
+            let chinese = super::table()
+                .get(word)
+                .unwrap_or_else(|| panic!("{word} is in the catalogue"));
+            assert!(
+                chinese
+                    .chars()
+                    .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)),
+                "{word} has no Chinese: {chinese}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_phrase_fills_its_placeholders() {
+        let filled = super::shared_fill("gui.tasks.page.show_completed", &[("n", "3")]);
+        assert_ne!(
+            filled,
+            super::shared_fill("gui.tasks.page.show_completed", &[])
+        );
+        assert!(filled.contains('3'));
+        assert!(!filled.contains("{n}"));
     }
 
     #[test]

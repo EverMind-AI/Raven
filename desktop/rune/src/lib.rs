@@ -68,6 +68,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active |= state.poll_desk_instance(seconds);
     active |= state.poll_trajectory(seconds);
     active |= state.poll_channel_qr(seconds);
+    active |= state.poll_tasks(seconds);
     if active {
         tx.wake_after_key(
             rune::WakeKey::new(1),
@@ -212,6 +213,19 @@ fn tasks_sessions_scene(state: &mut State) {
     }
 }
 
+/// The preview scene whose needs-you group asks no named question, so the
+/// group-level Ignore sits beside Answer.
+fn tasks_no_questions_scene(state: &mut State) {
+    state.demo();
+    if let Some(board) = state.task_boards.get_mut("demo:checks") {
+        for group in board.board.groups.iter_mut() {
+            for step in group.steps.iter_mut() {
+                step.questions.clear();
+            }
+        }
+    }
+}
+
 /// The preview scene with EverMe connected but nothing loaded yet, so the
 /// lookup hints have their say.
 fn memory_everme_empty_scene(state: &mut State) {
@@ -288,6 +302,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("memory-store", memory_store_scene),
             ("memory-everme-ready", memory_everme_ready_scene),
             ("tasks-sessions", tasks_sessions_scene),
+            ("tasks-no-questions", tasks_no_questions_scene),
             ("memory-everme-empty", memory_everme_empty_scene),
             ("memory-everme-session", memory_everme_session_scene),
             (
@@ -303,14 +318,26 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
     }
 }
 
+fn init_state() -> State {
+    let mut state = State::default();
+    state.adopt_prefs(rune::prefs::Prefs::open(crate::app::PREFS_APP_ID));
+    state
+}
+
 pub fn spec() -> AppSpec<State> {
+    app_spec(init_state)
+}
+
+/// The same app from clean defaults: a headless script never depends on the
+/// choices a reader made in another run.
+pub fn headless_spec() -> AppSpec<State> {
     app_spec(State::default)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
-    let app = rune::App::new(app_spec(State::default)).app_id("ai.evermind.raven.rune");
+    let app = rune::App::new(app_spec(init_state)).app_id(crate::app::PREFS_APP_ID);
     let handle = app.handle();
     app.on_ready(move |_| {
         let worker = handle.clone();
