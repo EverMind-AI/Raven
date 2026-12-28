@@ -16332,6 +16332,8 @@
     "Idle · {t}": "闲置 · {t}",
     "Completed · took {t}": "已完成 · 用时 {t}",
     "events {n}": "事件 {n}",
-    "subagents {n}": "子智能体 {n}"
+    "subagents {n}": "子智能体 {n}",
+    "Enter a topic to search EverMe.": "输入关键词，在 EverMe 中搜索记忆。",
+    "Enter the Raven session ID used to save the conversation.": "输入保存这段对话时使用的 Raven 会话 ID。"
   }
 }

@@ -20905,6 +20905,18 @@ fn memory_page(state: &State) -> El {
         .and_then(|id| items.iter().find(|item| item.id == id))
     {
         Some(item) => memory_detail(item),
+        None if can_read_session && items.is_empty() && query.is_empty() => {
+            col().grow(1.0).center().child(label(
+                if state.memory_by_session {
+                    "Enter the Raven session ID used to save the conversation."
+                } else {
+                    "Enter a topic to search EverMe."
+                },
+                13.0,
+                500.0,
+                MUTED,
+            ))
+        }
         None if items.is_empty() && query.is_empty() => col()
             .grow(1.0)
             .center()

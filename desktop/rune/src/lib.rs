@@ -211,6 +211,21 @@ fn tasks_sessions_scene(state: &mut State) {
     }
 }
 
+/// The preview scene with EverMe connected but nothing loaded yet, so the
+/// lookup hints have their say.
+fn memory_everme_empty_scene(state: &mut State) {
+    memory_everme_ready_scene(state);
+    state.memory_items = Some(Vec::new());
+    state.memory_total = 0;
+    state.memory_selected = None;
+}
+
+/// The preview scene in the same empty EverMe lookup, reading by session.
+fn memory_everme_session_scene(state: &mut State) {
+    memory_everme_empty_scene(state);
+    state.memory_by_session = true;
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -223,6 +238,8 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("memory-store", memory_store_scene),
             ("memory-everme-ready", memory_everme_ready_scene),
             ("tasks-sessions", tasks_sessions_scene),
+            ("memory-everme-empty", memory_everme_empty_scene),
+            ("memory-everme-session", memory_everme_session_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),

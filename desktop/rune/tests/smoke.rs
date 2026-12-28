@@ -5920,6 +5920,53 @@ fn everme_memories_can_be_found_by_session() {
 }
 
 #[test]
+fn everme_lookup_hints_say_what_to_enter() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-everme-hints-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the everme hints directory");
+    let script = dir.join("everme-hints.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}]}"#,
+    )
+    .expect("write the everme hints script");
+    let read = |scene: &str| -> serde_json::Value {
+        let tree = dir.join(format!("{scene}.json"));
+        App::new(raven_rune::spec())
+            .args([
+                "--scene".to_owned(),
+                scene.to_owned(),
+                "--script".to_owned(),
+                script.to_string_lossy().into_owned(),
+                "--at".to_owned(),
+                "0.70".to_owned(),
+                "--tree".to_owned(),
+                tree.to_string_lossy().into_owned(),
+            ])
+            .try_run()
+            .unwrap_or_else(|err| panic!("the scripted {scene} run must finish: {err}"));
+        let raw = std::fs::read_to_string(&tree)
+            .unwrap_or_else(|err| panic!("read the {scene} tree: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let topic = read("memory-everme-empty");
+    assert!(
+        tree_has_name(&topic, "Enter a topic to search EverMe."),
+        "the empty everme lookup says what to enter: {:?}",
+        tree_names(&topic)
+    );
+    let session = read("memory-everme-session");
+    assert!(
+        tree_has_name(
+            &session,
+            "Enter the Raven session ID used to save the conversation."
+        ),
+        "the by-session lookup says what to enter: {:?}",
+        tree_names(&session)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn pressing_a_task_step_opens_the_turn_it_belongs_to() {
     let dir = std::env::temp_dir().join(format!("raven-rune-step-turn-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the step turn directory");
