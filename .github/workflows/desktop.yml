@@ -11,6 +11,11 @@ on:
       - 'ui-web/src/state/look.ts'
       - 'ui-web/src/state/shellWindow.ts'
       - 'tests/test_desktop_shell_contract.py'
+      # Files the Rune hosts and the macOS bundle embed or inline from outside
+      # desktop/: the i18n catalogue, the window icon and the app mark.
+      - 'i18n/messages.json'
+      - 'ui-web/src/assets/raven.png'
+      - 'ui-web/src/assets/raven-mark.svg'
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
@@ -73,6 +78,10 @@ jobs:
         working-directory: desktop/rune
         run: cargo fmt --check
 
+      - name: Run the unit tests
+        working-directory: desktop/rune
+        run: cargo test --locked --lib
+
       - name: Build Rune web bundle
         working-directory: desktop/rune
         run: |
@@ -122,3 +131,44 @@ jobs:
       - name: Run the scripted GUI smoke test
         working-directory: desktop/rune
         run: cargo test --locked --test smoke -- --test-threads=1
+
+  rune-macos:
+    name: Rune native host (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt
+          rustup default 1.99.1
+
+      - name: Check formatting
+        working-directory: desktop/rune
+        run: cargo fmt --check
+
+      # The macOS build compiles the embedded WebKit host dylib through
+      # build.rs, so checking all targets covers the Swift bridge as well as
+      # the native client and its tests.
+      - name: Check native host
+        working-directory: desktop/rune
+        run: cargo check --locked --all-targets
+
+      # The packaged bundle is what a reader launches: building it checks the
+      # release link, the Swift host dylib, ad-hoc signing and the legacy
+      # WebKit host policy self-test in one pass.
+      - name: Build the app bundle
+        working-directory: desktop/rune
+        run: |
+          sh build.sh
+          test -x 'build/Raven Rune.app/Contents/MacOS/raven-rune'
+          test -f 'build/Raven Rune.app/Contents/Frameworks/libRavenRuneWebHost.dylib'
+
+      - name: Render the headless demo snapshot
+        working-directory: desktop/rune
+        run: |
+          'build/Raven Rune.app/Contents/MacOS/raven-rune' \
+            --scene demo --snap raven-rune-smoke.png --tree raven-rune-smoke.json
+          test -s raven-rune-smoke.png
+          test -s raven-rune-smoke.json
