@@ -2143,6 +2143,17 @@ fn the_task_board_counts_its_cards_and_folds_completed() {
         "the board offers to show its completed cards: {:?}",
         tree_names(&folded)
     );
+    for said in [
+        "Needs you · 2m ago",
+        "Running · 1m ",
+        "events 2 · subagents 1",
+    ] {
+        assert!(
+            tree_has_name(&folded, said),
+            "the card does not say {said:?}: {:?}",
+            tree_names(&folded)
+        );
+    }
     assert!(
         !keys.iter().any(|found| found == "task-open-demo:checks-g3"),
         "the completed card waits behind its fold: {keys:?}"
@@ -2154,6 +2165,11 @@ fn the_task_board_counts_its_cards_and_folds_completed() {
             .any(|found| found == "task-open-demo:checks-g3"),
         "the fold shows the completed card: {:?}",
         tree_keys(&unfolded)
+    );
+    assert!(
+        tree_has_name(&unfolded, "Completed · took 4m 0s"),
+        "the completed card says how long it took: {:?}",
+        tree_names(&unfolded)
     );
     let completed = read(2);
     let keys = tree_keys(&completed);

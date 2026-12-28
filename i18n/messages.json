@@ -16326,6 +16326,12 @@
     "Over the read limit; only part is shown": "超过读取上限，仅展示部分",
     "The recorded file could not be read": "记录文件无法读取",
     "Not supported for this entry": "此条目不支持",
-    "All sessions": "全部会话"
+    "All sessions": "全部会话",
+    "Needs you · {t}": "需要你回答 · {t}",
+    "Running · {t}": "运行中 · {t}",
+    "Idle · {t}": "闲置 · {t}",
+    "Completed · took {t}": "已完成 · 用时 {t}",
+    "events {n}": "事件 {n}",
+    "subagents {n}": "子智能体 {n}"
   }
 }

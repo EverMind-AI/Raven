@@ -18917,6 +18917,7 @@ impl State {
                 size: Some(18_400),
             });
         }
+        let cards_now = crate::clock::now_ms() as i64;
         self.boards = Some(TaskBoards {
             cards: vec![
                 TaskBoardCard {
@@ -18927,6 +18928,9 @@ impl State {
                     summary: "The bundle needs a version bump before it ships.".into(),
                     status: "needs_you".into(),
                     category: "needs_you".into(),
+                    created_at: cards_now - 600_000,
+                    updated_at: cards_now - 120_000,
+                    running_since_ms: None,
                     events: 2,
                     sub_agents: 1,
                 },
@@ -18938,6 +18942,9 @@ impl State {
                     summary: "The source, session and bundle checks.".into(),
                     status: "running".into(),
                     category: "running".into(),
+                    created_at: cards_now - 600_000,
+                    updated_at: cards_now - 65_000,
+                    running_since_ms: Some(cards_now - 65_000),
                     events: 3,
                     sub_agents: 1,
                 },
@@ -18949,6 +18956,9 @@ impl State {
                     summary: "The bundle shipped with the tag.".into(),
                     status: "completed".into(),
                     category: "completed".into(),
+                    created_at: cards_now - 300_000,
+                    updated_at: cards_now - 60_000,
+                    running_since_ms: None,
                     events: 2,
                     sub_agents: 0,
                 },
@@ -26607,6 +26617,9 @@ mod task_board_tests {
                 summary: String::new(),
                 status: String::new(),
                 category: String::new(),
+                created_at: 0,
+                updated_at: 0,
+                running_since_ms: None,
                 events: 0,
                 sub_agents: 0,
             }],
@@ -28192,6 +28205,9 @@ mod desk_chip_tests {
             summary: String::new(),
             status: status.into(),
             category: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            running_since_ms: None,
             events: 0,
             sub_agents: 0,
         }

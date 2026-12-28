@@ -18647,13 +18647,68 @@ fn workspace_page(state: &State) -> El {
     panel
 }
 
+/// How long ago something happened, in the largest unit that is not zero,
+/// the way the web client words a card's age.
+fn tasks_since(at_ms: i64, now_ms: i64) -> String {
+    if at_ms <= 0 {
+        return String::new();
+    }
+    let minutes = (now_ms - at_ms).div_euclid(60_000);
+    if minutes < 1 {
+        crate::i18n::localize("just now".into())
+    } else if minutes < 60 {
+        crate::i18n::fill("{n}m ago", &[("n", &minutes.to_string())])
+    } else if minutes < 60 * 24 {
+        crate::i18n::fill("{n}h ago", &[("n", &(minutes / 60).to_string())])
+    } else {
+        crate::i18n::fill("{n}d ago", &[("n", &(minutes / (60 * 24)).to_string())])
+    }
+}
+
+/// A card's state and how long it has held: needs you 2m ago, running 1m 5s,
+/// completed in 4m 0s, idle 3h ago.
+fn task_words(card: &TaskBoardCard, now_ms: i64) -> (String, &'static str) {
+    match card.category.as_str() {
+        "needs_you" => (
+            crate::i18n::fill(
+                "Needs you · {t}",
+                &[("t", &tasks_since(card.updated_at, now_ms))],
+            ),
+            GOLD,
+        ),
+        "running" => {
+            let since = card.running_since_ms.unwrap_or(card.updated_at);
+            let span = (now_ms - since).max(0) as u64;
+            (
+                crate::i18n::fill(
+                    "Running · {t}",
+                    &[("t", &crate::clock::duration_text(span))],
+                ),
+                GREEN,
+            )
+        }
+        "completed" => {
+            let span = (card.updated_at - card.created_at).max(0) as u64;
+            (
+                crate::i18n::fill(
+                    "Completed · took {t}",
+                    &[("t", &crate::clock::duration_text(span))],
+                ),
+                MUTED,
+            )
+        }
+        _ => (
+            crate::i18n::fill(
+                "Idle · {t}",
+                &[("t", &tasks_since(card.updated_at, now_ms))],
+            ),
+            MUTED,
+        ),
+    }
+}
+
 fn task_card(state: &State, card: &TaskBoardCard) -> El {
-    let (badge, ink) = match card.category.as_str() {
-        "needs_you" => ("needs you", GOLD),
-        "running" => ("running", GREEN),
-        "completed" => ("completed", MUTED),
-        _ => ("idle", MUTED),
-    };
+    let (words, ink) = task_words(card, crate::clock::now_ms() as i64);
     let completed = card.category == "completed";
     let open = state
         .board_cards_open
@@ -18683,7 +18738,7 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
                         .grow(1.0)
                         .truncate(),
                 )
-                .child(label(badge, 11.5, 600.0, ink)),
+                .child(label(words.as_str(), 11.5, 600.0, ink)),
         )
         .child(label(card.session_title.as_str(), 11.0, 450.0, MUTED).truncate())
         .child(label(card.summary.as_str(), 12.5, 450.0, MUTED).wrap_anywhere())
@@ -18693,13 +18748,12 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
                 .center_y()
                 .justify_between()
                 .child(label(
-                    crate::i18n::fill(
-                        "{events} events / {subagents} sub-agents",
-                        &[
-                            ("events", &card.events.to_string()),
-                            ("subagents", &card.sub_agents.to_string()),
-                        ],
-                    ),
+                    format!(
+                        "{} · {}",
+                        crate::i18n::fill("events {n}", &[("n", &card.events.to_string())]),
+                        crate::i18n::fill("subagents {n}", &[("n", &card.sub_agents.to_string())],),
+                    )
+                    .as_str(),
                     11.0,
                     450.0,
                     MUTED,
@@ -26279,5 +26333,66 @@ mod trajectory_label_tests {
             "Over the read limit; only part is shown"
         );
         assert_eq!(trajectory_availability("available"), "available");
+    }
+}
+
+#[cfg(test)]
+mod task_words_tests {
+    use super::{task_words, tasks_since};
+    use crate::protocol::TaskBoardCard;
+
+    fn card(
+        category: &str,
+        created_at: i64,
+        updated_at: i64,
+        running_since_ms: Option<i64>,
+    ) -> TaskBoardCard {
+        TaskBoardCard {
+            session_key: "s".into(),
+            session_title: "S".into(),
+            group_id: "g".into(),
+            title: "T".into(),
+            summary: String::new(),
+            status: String::new(),
+            category: category.into(),
+            created_at,
+            updated_at,
+            running_since_ms,
+            events: 0,
+            sub_agents: 0,
+        }
+    }
+
+    #[test]
+    fn an_age_climbs_from_minutes_to_hours_to_days() {
+        crate::i18n::set_language("en");
+        let now = 10_000_000_000;
+        assert_eq!(tasks_since(0, now), "");
+        assert_eq!(tasks_since(now - 30_000, now), "just now");
+        assert_eq!(tasks_since(now - 120_000, now), "2m ago");
+        assert_eq!(tasks_since(now - 3 * 3_600_000, now), "3h ago");
+        assert_eq!(tasks_since(now - 2 * 86_400_000, now), "2d ago");
+    }
+
+    #[test]
+    fn a_card_says_its_state_and_how_long_it_held() {
+        crate::i18n::set_language("en");
+        let now = 100_000_000;
+        assert_eq!(
+            task_words(&card("needs_you", 0, now - 120_000, None), now).0,
+            "Needs you · 2m ago"
+        );
+        assert_eq!(
+            task_words(&card("running", 0, now - 65_000, Some(now - 65_000)), now).0,
+            "Running · 1m 5s"
+        );
+        assert_eq!(
+            task_words(&card("completed", now - 300_000, now - 60_000, None), now).0,
+            "Completed · took 4m 0s"
+        );
+        assert_eq!(
+            task_words(&card("idle", 0, now - 3 * 3_600_000, None), now).0,
+            "Idle · 3h ago"
+        );
     }
 }

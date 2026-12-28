@@ -193,6 +193,7 @@ fn memory_everme_ready_scene(state: &mut State) {
 fn tasks_sessions_scene(state: &mut State) {
     state.demo();
     if let Some(boards) = state.boards.as_mut() {
+        let now = crate::clock::now_ms() as i64;
         boards.cards.push(crate::protocol::TaskBoardCard {
             session_key: "demo:notes".into(),
             session_title: "Sort the project notes".into(),
@@ -201,6 +202,9 @@ fn tasks_sessions_scene(state: &mut State) {
             summary: "Group the project notes by topic.".into(),
             status: "idle".into(),
             category: "idle".into(),
+            created_at: now - 4 * 3_600_000,
+            updated_at: now - 3 * 3_600_000,
+            running_since_ms: None,
             events: 1,
             sub_agents: 0,
         });

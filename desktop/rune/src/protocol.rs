@@ -2163,6 +2163,12 @@ pub struct TaskBoardCard {
     #[serde(default)]
     pub category: String,
     #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub running_since_ms: Option<i64>,
+    #[serde(default)]
     pub events: u64,
     #[serde(default)]
     pub sub_agents: u64,
