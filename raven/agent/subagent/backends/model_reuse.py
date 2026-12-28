@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from raven.agent.subagent.backends.env import env_name, merge_env
 from raven.config.schema import Config, RavenModelRef
 from raven.config.update_providers import provider_connection
 from raven.providers.auth import credential_status
@@ -54,7 +55,7 @@ _MODEL_BUILDS = {
     "codebuddy": ("@tencent-ai/codebuddy-code", "2.191.3"),
     "minimax_code": ("@minimax-ai/code", "0.8.8"),
     "openclaw": ("openclaw", "2026.12.13"),
-    "antigravity": ("antigravity", "1.5.32"),
+    "antigravity": ("antigravity", "1.6.1" if sys.platform == "win32" else "1.5.32"),
 }
 BLOCKED = {
     "qoder": "Native ACP can select registered BYOK models after personal sign-in. Automatic Raven credential export awaits account-authorized catalogue, environment-reference and configuration-priority verification.",
@@ -165,11 +166,21 @@ def model_agent_version(cfg: Any) -> str:
     if cfg.preset in {"claude_code", "codex"}:
         return pinned
     program = "pi" if cfg.preset == "pi" else cfg.command.split()[0]
-    environment = {**login_shell_env(), **(getattr(cfg, "env", None) or {})}
+    environment = merge_env(login_shell_env(), getattr(cfg, "env", None) or {})
     try:
         resolved = resolve_program([program], environment, batch_files=True)[0]
         launcher = Path(shutil.which(resolved, path=environment.get("PATH", "")) or resolved)
         executable = launcher.resolve(strict=True)
+        if cfg.preset == "antigravity" and sys.platform == "win32":
+            from dataclasses import asdict
+
+            from raven.agent.subagent.installer import INSTALL_RECIPES, _native_candidate
+            from raven.home import raven_home
+            from raven.utils.native_install import ready
+
+            asset = json.loads(json.dumps(asdict(_native_candidate(INSTALL_RECIPES[cfg.preset]))))
+            if ready(raven_home().absolute() / "tools/native/antigravity", asset, launcher):
+                return str(asset["version"])
         if executable.suffix.lower() == ".cmd":
             return _npm_shim_version(executable, package)
         for directory in list(executable.parents)[:8]:
@@ -491,7 +502,7 @@ def _connection(
         },
     }[cfg.preset]
     reserved.update(f"RAVEN_CONNECTOR_HEADER_{index}" for index in range(len(headers)))
-    if reserved.intersection(getattr(cfg, "env", {}) or {}):
+    if {env_name(name) for name in reserved}.intersection(env_name(name) for name in (getattr(cfg, "env", {}) or {})):
         raise ModelReuseError("The agent's explicit environment conflicts with Raven model configuration.")
     return protocol, wire, base, key, headers
 
@@ -1145,7 +1156,7 @@ def prepare_launch(
             COPILOT_PROVIDER_TYPE="anthropic" if protocol == "anthropic" else "openai",
             COPILOT_MODEL=f"{alias}/{wire}",
         )
-    conflicts = set(env) & set(getattr(cfg, "env", {}) or {})
+    conflicts = {env_name(name) for name in env} & {env_name(name) for name in (getattr(cfg, "env", {}) or {})}
     if conflicts:
         raise ModelReuseError(
             "The agent environment overrides its Raven model connection: " + ", ".join(sorted(conflicts))

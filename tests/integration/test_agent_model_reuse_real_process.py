@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -949,6 +950,42 @@ async def test_antigravity_native_model_registrations(model, tmp_path, monkeypat
     monkeypatch.setitem(_TEST_MODELS, "gemini", model)
     await test_vendor_routes_tools_auxiliary_calls_resume_and_key_rotation(
         "antigravity", "gemini", False, tmp_path, monkeypatch, record_property
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires the native Windows Antigravity executable")
+async def test_managed_windows_antigravity_model_binding(tmp_path, monkeypatch, record_property):
+    import asyncio
+    from dataclasses import asdict
+
+    from raven.agent.subagent.installer import INSTALL_RECIPES, _native_candidate
+    from raven.utils import native_install
+
+    if os.environ.get("RAVEN_VERIFY_MANAGED_ANTIGRAVITY") != "1":
+        pytest.skip("Explicit opt-in is required to download the pinned vendor executable")
+    asset = _native_candidate(INSTALL_RECIPES["antigravity"])
+    assert asset.system == "win32" and asset.version == "1.6.1"
+    home = tmp_path / "raven"
+    monkeypatch.setenv("RAVEN_HOME", str(home))
+    alias = home / "tools/npm/agy.exe"
+    pin = json.loads(json.dumps(asdict(asset)))
+    await asyncio.to_thread(native_install.install, pin, home / "tools/native/antigravity", alias)
+    assert native_install.ready(home / "tools/native/antigravity", pin, alias)
+    cfg = ThirdPartyAcpSubagentConfig(**third_party_subagent_preset("antigravity"))
+    manifest = tmp_path / "binaries.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "antigravity": {
+                    "command": [str(alias), *command_argv(cfg.command)[1:]],
+                    "path": [str(alias.parent)],
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("RAVEN_MODEL_REUSE_BINARIES", str(manifest))
+    await test_vendor_routes_tools_auxiliary_calls_resume_and_key_rotation(
+        "antigravity", "gemini", True, tmp_path, monkeypatch, record_property
     )
 
 

@@ -557,7 +557,7 @@ class AcpClient:
         # Imported here rather than at module level: backends/__init__ pulls in
         # the acp backend, which pulls in this module, so a module-level import
         # back into that package would close the cycle at init time.
-        from raven.agent.subagent.backends.env import host_identity_env, login_shell_env, resolve_program
+        from raven.agent.subagent.backends.env import host_identity_env, login_shell_env, merge_env, resolve_program
         from raven.agent.subagent.role import subagent_role_env
 
         if isinstance(command, str):
@@ -586,7 +586,7 @@ class AcpClient:
         # already running. Asked before the fetch below, for the npx case:
         # that fetch goes to the default registry, the very one this decides
         # about, and would fail before this could answer.
-        argv = await mirrors.package_launch_async(argv, {**base_env, **(env or {})}, cwd)
+        argv = await mirrors.package_launch_async(argv, merge_env(base_env, env or {}), cwd)
         # The fetch holds what npx would fetch, so that the handshake is not
         # cut off by a download. It is given the answer above: an npx launch
         # the mirror took over is started from what the mirror installed, and
@@ -595,7 +595,7 @@ class AcpClient:
         # The role goes on before the caller's own map, so a config ``env`` entry
         # is the way to hand one agent back its full registry. The mark goes on
         # last, so no entry can make an agent pass for another host's.
-        child_env = {**base_env, **host_identity_env(), **subagent_role_env(), **(env or {}), **leftovers.launch_env()}
+        child_env = merge_env(base_env, host_identity_env(), subagent_role_env(), env or {}, leftovers.launch_env())
         # An acp server's argv is its configuration -- its turns travel over
         # stdio -- so a batch file may stand in for the program here.
         argv = resolve_program(argv, child_env, batch_files=True)
@@ -604,7 +604,7 @@ class AcpClient:
         program_argv = argv
         shared = await _share_with_raven_agent(name, argv, child_env, cwd, base_env, env or {})
         if isinstance(shared, dict):
-            child_env = shared
+            child_env = merge_env(shared)
         else:
             client = cls(
                 name=name, endpoint=shared, on_request=on_request, on_notification=on_notification, journal=journal

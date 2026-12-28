@@ -460,6 +460,38 @@ jobs:
           tests/test_acp_windows.py tests/test_agents_oncall_flow_windows_backend.py
           -q -n 0 --tb=short
 
+      - name: Test connector model profiles and Windows environment isolation
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/test_subagent_model_reuse.py tests/test_acp_openclaw.py tests/test_acp_client_launch.py
+          -q -n 0 --tb=short --junitxml=${{ runner.temp }}/connector-unit.xml -o junit_family=legacy
+
+      - name: Verify the pinned native Antigravity model route
+        env:
+          RAVEN_VERIFY_MANAGED_ANTIGRAVITY: "1"
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/integration/test_agent_model_reuse_real_process.py::test_managed_windows_antigravity_model_binding
+          -m integration -q -n 0 --tb=short --junitxml=${{ runner.temp }}/connector-native.xml -o junit_family=legacy
+
+      - name: Report Windows connector verification
+        if: always()
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for name in ("connector-unit.xml", "connector-native.xml"):
+              path = Path(os.environ["RUNNER_TEMP"]) / name
+              if not path.exists():
+                  continue
+              cases = list(ET.parse(path).getroot().iter("testcase"))
+              failures = [case for case in cases if case.find("failure") is not None or case.find("error") is not None]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write(f"{name}: {len(cases)} cases, {len(failures)} failures\n\n")
+              for case in failures:
+                  print(f"::error title=Windows connector regression::{case.attrib['name']}")
+
       # The launcher digest is a Windows rule, and the ubuntu shards cannot
       # measure it: they fake os.name, which leaves os.path on posixpath,
       # where a drive-letter path is neither absolute nor directory-named.

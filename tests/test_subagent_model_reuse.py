@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,6 +85,77 @@ def test_all_sixteen_presets_have_an_explicit_compatibility_verdict(preset):
         preset in BLOCKED or (preset == "openclaw" and not _OPENCLAW_HOST_SUPPORTED)
     )
     assert len({*_PROTOCOLS, *BLOCKED}) == 16
+
+
+@pytest.mark.parametrize(
+    "preset,variable",
+    [
+        ("claude_code", "anthropic_api_key"),
+        ("codex", "openai_api_key"),
+        ("pi", "pi_coding_agent_dir"),
+        ("qwen_code", "openai_base_url"),
+        ("github_copilot", "copilot_provider_api_key"),
+        ("opencode", "opencode_config_content"),
+        ("kimi_code", "kimi_model_api_key"),
+        ("dsh", "dsh_home"),
+        ("grok", "grok_models_list_url"),
+        ("hermes", "hermes_home"),
+        ("codebuddy", "codebuddy_base_url"),
+        ("minimax_code", "minimax_data_dir"),
+        ("openclaw", "openclaw_config_path"),
+        ("antigravity", "google_gemini_base_url"),
+    ],
+)
+def test_windows_rejects_case_variants_of_private_route_variables(preset, variable, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    protocol = _PROTOCOLS[preset][0]
+    agent, host, ref = configured(preset, protocol, "claude-sonnet-4-5" if protocol == "anthropic" else "gpt-4.1")
+    agent.env[variable] = "synthetic-user-override"
+    monkeypatch.setattr("raven.agent.subagent.backends.env._on_windows", lambda: True)
+    with pytest.raises(ModelReuseError, match="environment") as error:
+        prepare_launch(agent, ref, host)
+    assert "synthetic-user-override" not in str(error.value)
+
+
+def test_posix_keeps_distinct_environment_names(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr("raven.agent.subagent.backends.env._on_windows", lambda: False)
+    agent, host, ref = configured("codex", "responses")
+    agent.env["openai_api_key"] = "separate-posix-variable"
+    assert prepare_launch(agent, ref, host).env["OPENAI_API_KEY"] == "synthetic-private-credential"
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_windows_antigravity_uses_the_installer_receipt_for_a_copied_alias(ready, tmp_path, monkeypatch):
+    import sys
+    from dataclasses import asdict
+
+    from raven.agent.subagent import installer
+    from raven.agent.subagent.native_assets import NATIVE_ASSETS
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    alias = tmp_path / "tools/npm/agy.exe"
+    alias.parent.mkdir(parents=True)
+    alias.write_bytes(b"synthetic native alias")
+    alias.chmod(0o755)
+    agent, _, _ = configured("antigravity", "gemini")
+    agent.env["PATH"] = str(alias.parent)
+    asset = next(a for a in NATIVE_ASSETS if a.preset == "antigravity" and a.system == "win32")
+    calls = []
+
+    def inspect(root, pin, executable):
+        calls.append((root, pin, executable))
+        return ready
+
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse.model_agent_version", model_agent_version)
+    monkeypatch.setattr("raven.agent.subagent.backends.env.login_shell_env", lambda: {})
+    monkeypatch.setattr("raven.agent.subagent.backends.env.resolve_program", lambda *a, **kw: [str(alias)])
+    monkeypatch.setattr("shutil.which", lambda *a, **kw: str(alias))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(installer, "_native_candidate", lambda recipe: asset)
+    monkeypatch.setattr("raven.utils.native_install.ready", inspect)
+    assert model_agent_version(agent) == ("1.6.1" if ready else "")
+    assert calls == [(tmp_path / "tools/native/antigravity", json.loads(json.dumps(asdict(asset))), alias)]
 
 
 @pytest.mark.parametrize(
@@ -321,7 +393,10 @@ def test_a_symlinked_private_profile_is_refused_without_touching_the_target(tmp_
     target = tmp_path / "user-models.json"
     target.write_text("user-owned")
     profile.unlink()
-    profile.symlink_to(target)
+    try:
+        profile.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is unavailable for this account")
     with pytest.raises(ModelReuseError, match="symbolic link"):
         prepare_launch(agent, ref, host)
     assert target.read_text() == "user-owned"
@@ -397,7 +472,7 @@ def test_native_package_build_is_read_without_executing_the_agent(tmp_path, monk
     agent, host, _ = configured("qwen_code")
     package = tmp_path / "package.json"
     package.write_text(json.dumps({"name": "@qwen-code/qwen-code", "version": "0.30.5"}))
-    executable = tmp_path / "qwen"
+    executable = tmp_path / ("qwen.exe" if os.name == "nt" else "qwen")
     executable.write_text("This file must never be executed")
     executable.chmod(0o755)
     agent.env = {"PATH": str(tmp_path)}
@@ -413,7 +488,7 @@ def test_native_package_build_is_read_without_executing_the_agent(tmp_path, monk
 def test_hermes_requires_the_bundle_receipt_and_runtime_stamp_to_agree(tmp_path, monkeypatch, change):
     agent, host, _ = configured("hermes")
     bundle = tmp_path / "bundle"
-    executable = bundle / "bin" / "hermes"
+    executable = bundle / "bin" / ("hermes.exe" if os.name == "nt" else "hermes")
     executable.parent.mkdir(parents=True)
     executable.write_text("This file must never be executed")
     executable.chmod(0o755)
@@ -631,7 +706,7 @@ def test_standalone_binary_uses_fresh_handshake_version_without_needing_native_l
     from raven.acp_client.capabilities import CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
 
     monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "raven"))
-    executable = tmp_path / "opencode"
+    executable = tmp_path / ("opencode.exe" if os.name == "nt" else "opencode")
     executable.write_text("not executable test contents")
     executable.chmod(0o755)
     agent, host, _ = configured()

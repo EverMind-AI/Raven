@@ -64,7 +64,10 @@ async def test_model_control_rejects_unverified_private_state_without_starting_a
         path = ready if change == "ready_link" else token
         actual = path.with_suffix(".saved")
         path.rename(actual)
-        path.symlink_to(actual)
+        try:
+            path.symlink_to(actual)
+        except (OSError, NotImplementedError):
+            pytest.skip("Symlink creation is unavailable for this account")
     spawning = AsyncMock(side_effect=AssertionError("Invalid state must not start a client"))
     monkeypatch.setattr("asyncio.create_subprocess_exec", spawning)
     with pytest.raises(AcpConnectionError):
