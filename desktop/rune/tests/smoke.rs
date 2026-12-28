@@ -2,7 +2,7 @@
 //!
 //! The run drives the real view headlessly through Rune's synthetic input
 //! script: it opens Settings, walks every section, then opens and closes each
-//! full screen page, and it walks the three tabs of the skills page. Every
+//! full screen page, and it walks the four tabs of the skills page. Every
 //! checkpoint writes the element tree, so the test checks what a user would
 //! see at that point instead of only that the run finished.
 
@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 45] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
     (
         "0.22",
         &[
@@ -225,6 +225,27 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 45] = [
         ],
     ),
     (
+        "5.92",
+        &[
+            "workspace-page",
+            "workspace-close",
+            "workspace-tabs",
+            "workspace-tab-changes",
+            "workspace-tab-files",
+            "workspace-files",
+            "workspace-preview",
+            "workspace-copy",
+            "workspace-reveal",
+            "workspace-open",
+        ],
+        &[],
+    ),
+    (
+        "6.20",
+        &["raven-window", "session-rail"],
+        &["workspace-page"],
+    ),
+    (
         "6.55",
         &[
             "tasks-page",
@@ -263,6 +284,42 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 45] = [
         &[],
     ),
     ("8.02", &["dag-page", "dag-close"], &[]),
+    (
+        "8.52",
+        &[
+            "subagents-page",
+            "subagents-close",
+            "subagents-tabs",
+            "subagents-tab-calls",
+            "subagents-tab-instances",
+        ],
+        &[],
+    ),
+    (
+        "8.87",
+        &["raven-window", "session-rail"],
+        &["subagents-page"],
+    ),
+    (
+        "9.12",
+        &[
+            "extagents-page",
+            "extagents-close",
+            "extagents-tabs",
+            "extagents-tab-agents",
+            "extagents-tab-machines",
+            "extagents-list",
+            "agent-filter-all",
+            "agent-claude_code",
+            "agent-codex",
+        ],
+        &[],
+    ),
+    (
+        "9.37",
+        &["raven-window", "session-rail"],
+        &["extagents-page"],
+    ),
     (
         "9.62",
         &[
@@ -7569,5 +7626,464 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
         "the folded node still shows its children: {:?}",
         tree_names(&folded)
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_onboarding_wizard_walks_from_a_chosen_model_to_web_search() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-onboard-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the onboard directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("onboard.json");
+    std::fs::write(
+        &script,
+        concat!(
+            r#"{"events": ["#,
+            r#"{"t": 0.20, "type": "tap", "key": "onboard-next"},"#,
+            r#"{"t": 0.80, "type": "tap", "key": "onboard-back"},"#,
+            r#"{"t": 1.40, "type": "tap", "key": "onboard-lang-button"},"#,
+            r#"{"t": 1.90, "type": "tap", "key": "onboard-lang-zh"},"#,
+            r#"{"t": 2.50, "type": "tap", "key": "onboard-close"}"#,
+            r#"]}"#,
+        ),
+    )
+    .expect("write the onboard script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "onboard".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.50,1.10,1.70,2.20,2.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted onboard run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let search = read(0);
+    let keys = tree_keys(&search);
+    for key in [
+        "onboard-page",
+        "onboard-back",
+        "onboard-finish",
+        "onboard-vendor-serper",
+        "onboard-vendor-keenable",
+        "onboard-search-key",
+        "onboard-search-save",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the search step has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&search, "A search key is on file."),
+        "the search step does not say the key is saved: {:?}",
+        tree_names(&search)
+    );
+    assert!(
+        tree_has_name(&search, "Enter Raven"),
+        "the search step does not offer to finish: {:?}",
+        tree_names(&search)
+    );
+    let model = read(1);
+    let keys = tree_keys(&model);
+    for key in [
+        "onboard-page",
+        "onboard-model-acme-acme-chat-1",
+        "onboard-next",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the model step has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&model, "Ready to continue."),
+        "the model step does not say it can continue: {:?}",
+        tree_names(&model)
+    );
+    assert!(!keys.iter().any(|found| found == "onboard-back"));
+    let menu = read(2);
+    let keys = tree_keys(&menu);
+    for key in ["onboard-lang-en", "onboard-lang-zh"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the language menu has no {key}: {keys:?}"
+        );
+    }
+    let closed_menu = read(3);
+    assert!(
+        !tree_keys(&closed_menu)
+            .iter()
+            .any(|found| found == "onboard-lang-zh"),
+        "picking a language puts the menu away"
+    );
+    assert!(
+        tree_keys(&closed_menu)
+            .iter()
+            .any(|found| found == "onboard-page")
+    );
+    let closed = read(4);
+    let keys = tree_keys(&closed);
+    assert!(
+        keys.iter().any(|found| found == "raven-window")
+            && !keys.iter().any(|found| found == "onboard-page"),
+        "closing the wizard returns to the window: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_browser_scene_shows_its_page_and_controls() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-browser-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the browser directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("browser.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.90, "type": "tap", "key": "browser-close-page"}]}"#,
+    )
+    .expect("write the browser script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "browser".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.60,1.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted browser run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let open = read(0);
+    let keys = tree_keys(&open);
+    for key in [
+        "browser-page",
+        "browser-body",
+        "browser-stage",
+        "browser-url",
+        "browser-open-url",
+        "browser-back",
+        "browser-forward",
+        "browser-reload",
+        "browser-new-tab",
+        "browser-pop-out",
+        "browser-close-surface",
+        "browser-tab-1-activate",
+        "browser-tab-0-close",
+        "browser-tab-1-close",
+        "browser-ref-e1",
+        "browser-ref-e2",
+        "browser-pages",
+        "browser-page-https://raven.evermind.ai/docs",
+        "browser-page-release notes template",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the browser page has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_value(&open, "browser-url").as_deref(),
+        Some("https://raven.evermind.ai/docs/checks")
+    );
+    for said in [
+        "running | Release checks - Raven",
+        "Tabs",
+        "Page actions",
+        "Page text",
+        "Console",
+        "link Signing guide -> https://raven.evermind.ai/docs/signing",
+        "textbox Search = release checks",
+        "[info] page ready",
+        "The checklist names the source checks, the session tests and the bundle smoke test.",
+    ] {
+        assert!(
+            tree_has_name(&open, said),
+            "the browser page does not show {said:?}: {:?}",
+            tree_names(&open)
+        );
+    }
+    let closed = read(1);
+    let keys = tree_keys(&closed);
+    assert!(
+        keys.iter().any(|found| found == "raven-window")
+            && !keys.iter().any(|found| found == "browser-page"),
+        "closing the browser page returns to the window: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_running_dag_scene_offers_interrupt_and_labels_its_nodes() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-dag-scene-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the dag scene directory");
+    let tree = dir.join("tree.json");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "dag".to_owned(),
+            "--at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the dag scene run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the dag scene tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the dag tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "dag-page",
+        "dag-runs",
+        "dag-run-run-1",
+        "dag-interrupt",
+        "dag-canvas",
+        "dag-graph",
+        "dag-graph-node-read_notes",
+        "dag-graph-node-compare",
+        "dag-graph-node-summarize",
+        "dag-node-detail",
+        "dag-node-prompt",
+        "dag-node-output",
+        "dag-node-open-read_notes",
+        "dag-node-open-compare",
+        "dag-node-open-summarize",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the running DAG page has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "Running",
+        "Interrupt",
+        "3 nodes: 1 completed / 0 failed / 0 skipped / 0 cancelled",
+        "completed",
+        "running",
+        "pending",
+        "Read the release notes and flag anything stale.",
+        "The notes name version 1.4 while the build is 1.5.",
+    ] {
+        assert!(
+            tree_has_name(&tree, said),
+            "the running DAG page does not show {said:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    let accessibility = tree
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let bounds = |key: &str| -> [f64; 4] {
+        let node =
+            a11y_node(accessibility, key).unwrap_or_else(|| panic!("the graph has no {key} node"));
+        let bounds = node
+            .get("bounds")
+            .and_then(serde_json::Value::as_array)
+            .expect("the graph node has bounds");
+        [
+            bounds[0].as_f64().unwrap(),
+            bounds[1].as_f64().unwrap(),
+            bounds[2].as_f64().unwrap(),
+            bounds[3].as_f64().unwrap(),
+        ]
+    };
+    let first = bounds("dag-graph-node-read_notes");
+    let second = bounds("dag-graph-node-compare");
+    let third = bounds("dag-graph-node-summarize");
+    assert!(
+        second[0] >= first[0] + first[2] && third[0] >= second[0] + second[2],
+        "the three layers run left to right: {first:?} {second:?} {third:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_desk_scene_lists_deliverables_and_opens_a_change() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-desk-scene-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the desk scene directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("desk.json");
+    std::fs::write(
+        &script,
+        concat!(
+            r#"{"events": ["#,
+            r#"{"t": 0.60, "type": "tap", "key": "desk-tab-tasks"},"#,
+            r#"{"t": 1.10, "type": "tap", "key": "desk-tab-changes"},"#,
+            r#"{"t": 1.60, "type": "tap", "key": "desk-change-/work/raven/main.rs"}"#,
+            r#"]}"#,
+        ),
+    )
+    .expect("write the desk script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "desk".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.35,0.95,1.45,2.05".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted desk run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let open = read(0);
+    let keys = tree_keys(&open);
+    for key in [
+        "desk-palette",
+        "desk-panes",
+        "desk-tab-deliverables",
+        "desk-tab-tasks",
+        "desk-tab-changes",
+        "desk-list",
+        "desk-deliverable-/tmp/demo/release-notes.md",
+        "desk-pane-1",
+        "desk-pane-2",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the open desk has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&open, "Changes (1)"),
+        "the desk says a change waits in its tab: {:?}",
+        tree_names(&open)
+    );
+    assert!(
+        tree_has_name(&open, "Release notes"),
+        "the desk lists its deliverable: {:?}",
+        tree_names(&open)
+    );
+    let tasks = read(1);
+    let keys = tree_keys(&tasks);
+    for key in [
+        "desk-task-demo:checks-g1",
+        "desk-task-demo:checks-g2",
+        "desk-task-demo:checks-g3",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the desk's tasks tab has no {key}: {keys:?}"
+        );
+    }
+    let changes = read(2);
+    assert!(
+        tree_keys(&changes)
+            .iter()
+            .any(|found| found == "desk-change-/work/raven/main.rs"),
+        "the desk's changes tab lists the change: {:?}",
+        tree_keys(&changes)
+    );
+    let change = read(3);
+    let keys = tree_keys(&change);
+    for key in [
+        "desk-change-/work/raven/main.rs",
+        "desk-pane-3",
+        "desk-pane-3-change-file",
+        "diff-rows",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the change pane has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_trajectory_scene_draws_every_renderer_and_a_loaded_page() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-trajectory-scene-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the trajectory scene directory");
+    let tree = dir.join("tree.json");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "trajectory".to_owned(),
+            "--at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the trajectory scene run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the trajectory scene tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the trajectory tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "trajectory-page",
+        "trajectory-entries",
+        "trajectory-entry-1",
+        "trajectory-block-body-block-1",
+        "trajectory-block-body-block-3",
+        "trajectory-block-body-block-4",
+        "trajectory-block-body-block-5",
+        "trajectory-item-0",
+        "trajectory-item-1",
+        "trajectory-block-open-block-6",
+        "trajectory-block-body-block-6",
+        "trajectory-msg-0",
+        "trajectory-msg-1",
+        "trajectory-msg-1-rest",
+        "trajectory-block-open-block-7",
+        "trajectory-block-body-block-7",
+        "trajectory-ref-0",
+        "trajectory-ref-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the trajectory scene has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys
+            .iter()
+            .any(|found| found == "trajectory-block-more-block-5"),
+        "a loaded page no longer offers Load more: {keys:?}"
+    );
+    for said in [
+        "release checks",
+        "session tests",
+        "role: user",
+        "role: assistant · name: raven",
+        "Read the release notes.",
+        "The notes name version 1.4.",
+        "/work/raven/notes.md",
+    ] {
+        assert!(
+            tree_has_name(&tree, said),
+            "the trajectory scene does not show {said:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    let accessibility = tree
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    assert!(a11y_node(accessibility, "trajectory-ref-0").is_some());
+    assert!(a11y_node(accessibility, "trajectory-ref-1").is_some());
     std::fs::remove_dir_all(&dir).ok();
 }

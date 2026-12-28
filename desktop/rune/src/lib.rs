@@ -440,6 +440,272 @@ fn trajectory_relations_scene(state: &mut State) {
     state.trajectory_detail_version += 1;
 }
 
+/// The preview scene with the onboarding wizard open on a provider and model
+/// already chosen, and a search key on file, so both steps can be read.
+fn onboard_scene(state: &mut State) {
+    state.demo();
+    state.provider = Some("acme".into());
+    if let Some(options) = state.models.as_mut() {
+        options.provider = "acme".into();
+        options.model = "acme-chat-1".into();
+    }
+    state.onboard_config = serde_json::json!({
+        "tools": {"web": {"providers": {"serper": {"apiKey": "demo-search-key"}}}}
+    })
+    .as_object()
+    .cloned();
+    state.onboard_checked = true;
+    state.onboard_open = true;
+    state.onboard_step = 0;
+    state.onboard_status = None;
+}
+
+/// The preview scene with the browser page open on a running tab, with its
+/// frame, tabs, page actions and console to read.
+fn browser_scene(state: &mut State) {
+    state.demo();
+    let url = "https://raven.evermind.ai/docs/checks";
+    state.browser = Some(crate::protocol::BrowserState {
+        ok: true,
+        url: Some(url.into()),
+        title: Some("Release checks - Raven".into()),
+        started: Some(true),
+        headful: Some(false),
+        available: Some(true),
+        reason: None,
+        loading: Some(false),
+        can_back: Some(true),
+        can_forward: Some(false),
+        tab_count: Some(2),
+        error: None,
+    });
+    state.browser_tabs = Some(vec![
+        crate::protocol::BrowserTab {
+            id: Some(1),
+            index: 0,
+            url: url.into(),
+            title: "Release checks - Raven".into(),
+            active: true,
+            loading: Some(false),
+        },
+        crate::protocol::BrowserTab {
+            id: Some(2),
+            index: 1,
+            url: "https://raven.evermind.ai/docs".into(),
+            title: "Raven docs".into(),
+            active: false,
+            loading: None,
+        },
+    ]);
+    state.browser_refs = Some(vec![
+        crate::protocol::BrowserRef {
+            reference: "e1".into(),
+            role: "link".into(),
+            name: "Signing guide".into(),
+            x: 120,
+            y: 340,
+            href: Some("https://raven.evermind.ai/docs/signing".into()),
+            value: None,
+            disabled: None,
+        },
+        crate::protocol::BrowserRef {
+            reference: "e2".into(),
+            role: "textbox".into(),
+            name: "Search".into(),
+            x: 240,
+            y: 64,
+            href: None,
+            value: Some("release checks".into()),
+            disabled: None,
+        },
+    ]);
+    state.browser_text = Some(
+        "The checklist names the source checks, the session tests and the bundle smoke test."
+            .into(),
+    );
+    state.browser_console = Some(vec![crate::protocol::BrowserConsoleLine {
+        kind: "info".into(),
+        text: "page ready".into(),
+    }]);
+    state.browser_url = rune::TextEdit::new(url);
+    state.browser_pixels = Some(browser_frame());
+    state.open_browser();
+}
+
+fn browser_frame() -> rune::Pixels {
+    const WIDTH: u32 = 64;
+    const HEIGHT: u32 = 40;
+    let mut pixels = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let ink: u8 = if y < 8 {
+                220
+            } else if x < 8 {
+                90
+            } else {
+                32
+            };
+            pixels.extend_from_slice(&[ink, ink.saturating_sub(8), ink.saturating_sub(16), 255]);
+        }
+    }
+    rune::Pixels::from_rgba(WIDTH, HEIGHT, pixels)
+}
+
+/// The preview scene with the DAG page open on a running graph of three
+/// layers, so the live summary, interrupt action and node states are shown.
+fn dag_scene(state: &mut State) {
+    state.demo();
+    state.dag_runs = Some(vec![crate::protocol::DagRunRow {
+        id: "run-1".into(),
+        kind: "dag".into(),
+        task_summary: Some("Check the release checks".into()),
+        status: "running".into(),
+    }]);
+    state.dag_selected = Some("run-1".into());
+    state.dag_snapshot = Some(crate::protocol::DagRunSnapshot {
+        run_id: "run-1".into(),
+        finalized: false,
+        task_summary: Some("Check the release checks".into()),
+        files: vec![
+            crate::protocol::DagSnapshotNode {
+                node: "read_notes".into(),
+                subagent: "hermes".into(),
+                depends_on: Vec::new(),
+                status: "completed".into(),
+                node_summary: Some("The notes name version 1.4.".into()),
+                error: None,
+            },
+            crate::protocol::DagSnapshotNode {
+                node: "compare".into(),
+                subagent: "researcher".into(),
+                depends_on: vec!["read_notes".into()],
+                status: "running".into(),
+                node_summary: Some("Comparing the notes with the build.".into()),
+                error: None,
+            },
+            crate::protocol::DagSnapshotNode {
+                node: "summarize".into(),
+                subagent: "hermes".into(),
+                depends_on: vec!["compare".into()],
+                status: "pending".into(),
+                node_summary: None,
+                error: None,
+            },
+        ],
+        summary: crate::protocol::DagSummary {
+            total: 3,
+            completed: 1,
+            failed: 0,
+            skipped: 0,
+            cancelled: 0,
+        },
+    });
+    state.dag_node = Some(crate::protocol::DagNodeDetail {
+        run_id: "run-1".into(),
+        node: "read_notes".into(),
+        prompt: Some("Read the release notes and flag anything stale.".into()),
+        prompt_file: None,
+        output: Some("The notes name version 1.4 while the build is 1.5.".into()),
+        output_file: None,
+        output_chars: 62,
+        output_truncated: false,
+        status: Some("completed".into()),
+        error: None,
+        messages: vec![crate::protocol::SubagentMessage {
+            role: "user".into(),
+            text: "Read the release notes.".into(),
+        }],
+    });
+    state.open_dag();
+}
+
+/// The preview scene with the desk open on a delivered file, the demo file
+/// panes and one unread change, so its tabs and panes can be walked.
+fn desk_scene(state: &mut State) {
+    state.demo();
+    state.desk_deliverables = Some(vec![crate::protocol::Deliverable {
+        path: "/tmp/demo/release-notes.md".into(),
+        name: "release-notes.md".into(),
+        title: Some("Release notes".into()),
+        description: Some("The notes this release carries.".into()),
+        size: 1284,
+        media_type: "text/markdown".into(),
+        download_path: "/files/release-notes.md".into(),
+        created_at: "2026-12-17T06:00:00Z".into(),
+        missing: false,
+    }]);
+    state.toggle_desk();
+}
+
+/// The preview scene with the trajectory page open on a loaded page of a
+/// list block and blocks drawn by the message and reference renderers.
+fn trajectory_scene(state: &mut State) {
+    state.demo();
+    if let Some(detail) = state.trajectory_detail.as_mut() {
+        detail
+            .blocks
+            .push(crate::protocol::TrajectoryBlockDescriptor {
+                id: "block-6".into(),
+                renderer: "messages".into(),
+                availability: "available".into(),
+                preview: Some(serde_json::json!([
+                    {"role": "user", "content": "Read the release notes."}
+                ])),
+                total_items: Some(2),
+                reason: None,
+                related_operation: None,
+            });
+        detail
+            .blocks
+            .push(crate::protocol::TrajectoryBlockDescriptor {
+                id: "block-7".into(),
+                renderer: "references".into(),
+                availability: "available".into(),
+                preview: Some(serde_json::json!([
+                    {"key": "notes", "ref": "/work/raven/notes.md", "kind": "file"}
+                ])),
+                total_items: Some(2),
+                reason: None,
+                related_operation: None,
+            });
+    }
+    state.trajectory_blocks.insert(
+        "block-5".into(),
+        serde_json::json!({
+            "items": [
+                {"name": "release checks"},
+                {"name": "session tests"}
+            ],
+            "offset": 0
+        }),
+    );
+    state.trajectory_block_cursors.remove("block-5");
+    state.trajectory_blocks.insert(
+        "block-6".into(),
+        serde_json::json!({
+            "items": [
+                {"role": "user", "content": "Read the release notes."},
+                {
+                    "role": "assistant",
+                    "name": "raven",
+                    "content": "The notes name version 1.4.",
+                    "tool_calls": [{"id": "call-1"}]
+                }
+            ]
+        }),
+    );
+    state.trajectory_blocks.insert(
+        "block-7".into(),
+        serde_json::json!({
+            "items": [
+                {"key": "notes", "ref": "/work/raven/notes.md", "kind": "file"},
+                {"key": "page", "ref": 2, "kind": "page"}
+            ]
+        }),
+    );
+    state.open_trajectory();
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -465,6 +731,11 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("trajectory-fault", trajectory_fault_scene),
             ("trajectory-long", trajectory_long_scene),
             ("trajectory-relations", trajectory_relations_scene),
+            ("onboard", onboard_scene),
+            ("browser", browser_scene),
+            ("dag", dag_scene),
+            ("desk", desk_scene),
+            ("trajectory", trajectory_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),
