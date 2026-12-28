@@ -559,7 +559,7 @@ All notable changes to Raven are documented here.
   split on those characters, so the event holding the reply did not parse, and a
   Claude run that reported an error with exit code 0 was taken as a success.
 
-- An Azure OpenAI deployment for `gpt-5` or a newer generation (such as `gpt-6.x`
+- An Azure OpenAI deployment for `gpt-6` or a newer generation (such as `gpt-6.x`
   or `gpt-10`) no longer gets a `temperature` in its chat request, which those
   models reject with a 400, and with tools it forces `reasoning_effort` to `none`
   like GPT-5; legacy `gpt-35*` deployments still keep `temperature`. The check

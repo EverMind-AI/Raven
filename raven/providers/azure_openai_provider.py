@@ -104,7 +104,7 @@ class AzureOpenAIProvider(LLMProvider):
     @staticmethod
     def _is_gpt5_or_later(deployment_name: str) -> bool:
         """Return True for GPT-5 and newer generations, excluding legacy gpt-35 (GPT-3.5)."""
-        return bool(re.search(r"gpt-(?!35(?!\d))(?:[5-9]|\d{2,})", deployment_name.lower()))
+        return bool(re.search(r"gpt-(?!35(?!\d))(?:[5-9]\d*|1\d+)", deployment_name.lower()))
 
     @staticmethod
     def _supports_temperature(
@@ -117,8 +117,10 @@ class AzureOpenAIProvider(LLMProvider):
         name = deployment_name.lower()
         if AzureOpenAIProvider._is_gpt5_or_later(name):
             return False
-        # Only match o1/o3/o4 as their own token: a custom deployment name like
-        # "demo1" merely contains "o1" and still supports temperature.
+        # Match o1/o3/o4 only as their own token so a custom deployment name like
+        # "demo1" still supports temperature. Names that glue the token to
+        # letters (such as "myo1") are not recognized, a tradeoff accepted to
+        # avoid that false positive.
         return not re.search(r"(?<![a-z0-9])o[134]", name)
 
     def _prepare_request_payload(

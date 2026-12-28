@@ -411,6 +411,20 @@ def test_gpt4_family_keeps_temperature(deployment: str) -> None:
     assert payload["temperature"] == 0.7
 
 
+@pytest.mark.parametrize("deployment", ["gpt-40", "gpt-41"])
+def test_gpt4_generation_numbers_keep_temperature_without_reasoning_effort(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
+    assert "reasoning_effort" not in payload
+
+
+@pytest.mark.parametrize("deployment", ["gpt-40", "gpt-41"])
+def test_gpt4_generation_numbers_with_tools_stay_untouched(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=True)
+    assert payload["temperature"] == 0.7
+    assert "reasoning_effort" not in payload
+
+
 @pytest.mark.parametrize("deployment", ["o1", "o3", "o4", "o1-mini", "O4-mini", "azure_openai/o3-mini"])
 def test_o_series_names_get_no_temperature(deployment: str) -> None:
     payload = _gpt_payload(deployment, tools=False)
@@ -420,6 +434,12 @@ def test_o_series_names_get_no_temperature(deployment: str) -> None:
 @pytest.mark.parametrize("configured_deployment", ["demo1", "demo3", "demo4"])
 def test_o_series_substrings_in_a_deployment_keep_temperature(configured_deployment: str) -> None:
     payload = _gpt_payload("azure_openai/gpt-4o", tools=False, configured_deployment=configured_deployment)
+    assert payload["temperature"] == 0.7
+
+
+@pytest.mark.parametrize("deployment", ["myo1", "prodo3", "teamo4"])
+def test_o_series_tokens_glued_to_letters_keep_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
     assert payload["temperature"] == 0.7
 
 
