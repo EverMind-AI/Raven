@@ -99,6 +99,7 @@ export interface SkillsToolsState {
   hubDetail: HubDetail | null
   hubInstallId: string
   hubInstallErr: string
+  hubInstallConflict: boolean
   hubScope: HubScope
   hubOverwrite: boolean
   hubEnable: boolean
@@ -166,6 +167,7 @@ const initial = (): SkillsToolsState => ({
   hubDetail: null,
   hubInstallId: '',
   hubInstallErr: '',
+  hubInstallConflict: false,
   hubScope: 'global',
   hubOverwrite: false,
   hubEnable: true,
@@ -629,6 +631,7 @@ export function setView(view: SkillsView): void {
     hubDetail: null,
     hubInstallId: '',
     hubInstallErr: '',
+    hubInstallConflict: false,
     hubOverwrite: false,
     hubEnable: true,
   })
@@ -745,6 +748,7 @@ export function openHubInstall(id: string, scope?: HubScope): void {
     hubOverwrite: false,
     hubEnable: true,
     hubInstallErr: '',
+    hubInstallConflict: false,
     /* Project stays the remembered choice only while a directory is chosen:
        without one the control is disabled, so a remembered Project would open
        a dialog whose own button cannot be pressed. */
@@ -754,11 +758,11 @@ export function openHubInstall(id: string, scope?: HubScope): void {
 
 export function closeHubInstall(): void {
   closePicker()
-  set({ hubInstallId: '', hubInstallErr: '', hubOverwrite: false, hubEnable: true })
+  set({ hubInstallId: '', hubInstallErr: '', hubInstallConflict: false, hubOverwrite: false, hubEnable: true })
 }
 
 export function chooseHubScope(scope: HubScope): void {
-  set({ hubScope: scope, hubOverwrite: false })
+  set({ hubScope: scope, hubOverwrite: false, hubInstallConflict: false })
 }
 
 export function setHubOverwrite(on: boolean): void {
@@ -818,6 +822,21 @@ function clearHubInstalled(name: string, exceptId = ''): void {
   })
 }
 
+async function installedBlockName(
+  item: HubItem,
+  scope: HubScope,
+  projectDir: string | null,
+  out: HubInstallResult,
+): Promise<string> {
+  if (out.skill_name) return out.skill_name
+  await refresh()
+  if (scope === 'project' && projectDir) await loadProjectSkills(projectDir)
+  const cur = get()
+  const rows = scope === 'project' ? cur.projectInfo?.skills ?? [] : cur.snap.skills
+  const row = rows.find((r) => r.hub && r.hub_id !== '' && (r.hub_id === item.id || r.hub_id === item.skill_id))
+  return row?.name || out.name
+}
+
 export async function installHubSkill(enable = true): Promise<boolean> {
   const cur = get()
   const item = cur.hubItems.find((i) => i.id === cur.hubInstallId)
@@ -833,7 +852,7 @@ export async function installHubSkill(enable = true): Promise<boolean> {
       ...(cur.hubScope === 'project' && cur.projectDir ? { projectDir: cur.projectDir } : {}),
       ...(cur.hubOverwrite ? { overwrite: true } : {}),
     })
-    set({ hubInstallId: '', hubInstallErr: '', hubOverwrite: false, hubEnable: true })
+    set({ hubInstallId: '', hubInstallErr: '', hubInstallConflict: false, hubOverwrite: false, hubEnable: true })
     if (cur.hubScope === 'global') {
       clearHubInstalled(out.name, item.id)
       patchHubItem(item.id, { installed: true, installed_name: out.name })
@@ -841,7 +860,7 @@ export async function installHubSkill(enable = true): Promise<boolean> {
     /* "Enable after install" sets the operator blocklist outright: off leaves
        the skill on disk and out of reach until the switch on its card is
        thrown, and on clears a name an earlier block left on the list. */
-    const block = source().blockSkill(out.name, !enable)
+    const block = source().blockSkill(await installedBlockName(item, cur.hubScope, cur.projectDir, out), !enable)
     toast(installedToast(out))
     await block
     await afterHubWrite()
@@ -849,8 +868,10 @@ export async function installHubSkill(enable = true): Promise<boolean> {
   } catch (e) {
     if (!(e as { handled?: boolean }).handled) {
       const msg = t('gui.plug.op_failed', { err: errorText(e) })
-      if (get().hubInstallId) set({ hubInstallErr: msg })
-      else toast(msg)
+      if (get().hubInstallId) {
+        const conflict = (e as { data?: { conflict?: unknown } }).data?.conflict === true
+        set(conflict ? { hubInstallErr: msg, hubInstallConflict: true } : { hubInstallErr: msg })
+      } else toast(msg)
     }
     return false
   } finally {

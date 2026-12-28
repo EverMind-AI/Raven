@@ -435,7 +435,7 @@ function InstallDialog(): JSX.Element {
   const names = globalSkillNames(s.snap.skills)
   const dir = s.projectDir || ''
   const scope = s.hubScope
-  const conflict = hubConflict(item, scope, copies, names)
+  const conflict = hubConflict(item, scope, copies, names) || s.hubInstallConflict
   const own = scope === 'global' ? copies.global : copies.project
   const otherScope: HubScope | null = scope === 'global' ? (copies.project ? 'project' : null) : (copies.global ? 'global' : null)
   const blocked = conflict && !s.hubOverwrite

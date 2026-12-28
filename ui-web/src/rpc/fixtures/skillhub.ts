@@ -273,6 +273,7 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
         }
         return {
           name: e.name,
+          skill_name: e.name,
           path: scope === 'project'
             ? dir + '/.agents/skills/' + e.name
             : '~/.raven/workspace/skills/' + e.name,

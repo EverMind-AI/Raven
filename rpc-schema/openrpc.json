@@ -5359,6 +5359,10 @@
                 "project"
               ],
               "description": "The pool the skill landed in."
+            },
+            "skill_name": {
+              "type": "string",
+              "description": "The name the registry and blocklist use: SKILL.md frontmatter, else the directory name."
             }
           },
           "required": [

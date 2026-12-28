@@ -140,6 +140,22 @@ async def test_install_unpacks_and_marks(workspace, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_install_reports_the_frontmatter_name_the_blocklist_matches(workspace, monkeypatch):
+    detail = {**DETAIL, "id": "uuid-1", "skill_id": "acme/my-skill", "name": "My Skill!"}
+    _stub_hub(
+        monkeypatch,
+        detail=detail,
+        zip_bytes=_zip({"MySkill/SKILL.md": "---\nname: my-skill\n---\n# body\n"}),
+    )
+
+    out = await skillhub.skillhub_install({"id": "uuid-1"})
+
+    assert out["name"] == "MySkill"
+    assert out["skill_name"] == "my-skill"
+    assert out["path"] == str(workspace / "MySkill")
+
+
+@pytest.mark.asyncio
 async def test_search_flags_installed(workspace, monkeypatch):
     _stub_hub(
         monkeypatch,
@@ -297,6 +313,65 @@ async def test_remove_reaches_a_bundle_the_other_installer_cached(workspace, mon
     assert (await skillhub.skillhub_remove({"name": "tool"})) == {"removed": True, "scope": "global", "name": "tool"}
     assert not wrapped.exists(), "the bundle is the install unit, so the bundle is what goes"
     assert handmade.is_dir(), "removing bundles leaves the unstamped folder alone"
+
+
+@pytest.mark.asyncio
+async def test_remove_bundle_leaves_a_different_hub_entry_under_the_same_directory(workspace, monkeypatch):
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    market = workspace / "tool"
+    market.mkdir(parents=True)
+    (market / "SKILL.md").write_text("# market copy")
+    (market / hub.MARKER).write_text(json.dumps({"id": "uuid-market", "skill_id": "acme/market"}))
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    (skill / hub.INSTALL_META).write_text(
+        json.dumps(
+            {"slug": "acme_tool", "hub_id": "uuid-bundle", "skill_id": "acme/tool", "version": "v0", "source": "hub"}
+        )
+    )
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not bundle.exists()
+    assert market.is_dir()
+    assert (market / "SKILL.md").read_text() == "# market copy"
+
+
+@pytest.mark.asyncio
+async def test_remove_bundle_falls_through_a_hand_written_directory(workspace, monkeypatch):
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    handmade = workspace / "tool"
+    handmade.mkdir(parents=True)
+    (handmade / "SKILL.md").write_text("# mine")
+    bundle, _skill = _stamped_bundle(workspace, "acme_tool", "tool")
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not bundle.exists()
+    assert handmade.is_dir()
+    assert (handmade / "SKILL.md").read_text() == "# mine"
+
+
+@pytest.mark.asyncio
+async def test_remove_bundle_also_clears_the_same_entries_market_copy(workspace, monkeypatch):
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    market = workspace / "tool"
+    market.mkdir(parents=True)
+    (market / "SKILL.md").write_text("# market copy")
+    (market / hub.MARKER).write_text(json.dumps({"id": "uuid-tool", "skill_id": "acme/tool"}))
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    (skill / hub.INSTALL_META).write_text(
+        json.dumps(
+            {"slug": "acme_tool", "hub_id": "uuid-tool", "skill_id": "acme/tool", "version": "v0", "source": "hub"}
+        )
+    )
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not market.exists()
+    assert not bundle.exists()
 
 
 def _stamped_bundle(workspace, slug, name, *, flat=False):

@@ -19,7 +19,7 @@ import shutil
 import tempfile
 import time
 import zipfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -745,8 +745,10 @@ async def install(
         hub_id=entry_id,
         skill_id=str(detail.get("skill_id") or ""),
     )
+    skill_name = _bundle_skill_name(target) or name
     return {
         "name": name,
+        "skill_name": skill_name,
         "path": str(target),
         "files": files[:200],
         "skipped": skipped[:200],
@@ -829,6 +831,54 @@ def _bundle_for(root: Path, name: str, agent_loop_factory=None) -> Path | None:
     return None
 
 
+def _read_json_dict(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _marker_ids(skill_dir: Path) -> set[str]:
+    data = _read_json_dict(skill_dir / MARKER)
+    values = {str(data.get(key) or "").strip() for key in ("id", "skill_id", "slug")}
+    return {value for value in values if value}
+
+
+def _bundle_ids(bundle: Path) -> set[str]:
+    skill_dir = _bundle_skill_dir(bundle)
+    if skill_dir is None:
+        return set()
+    data = _read_json_dict(skill_dir / INSTALL_META)
+    values = {str(data.get(key) or "").strip() for key in ("hub_id", "id", "skill_id", "slug")}
+    slug = bundle.name.split("@", 1)[0]
+    if slug:
+        values.add(slug)
+    return {value for value in values if value}
+
+
+def _owned_market_dirs(root: Path, ids: set[str]) -> list[Path]:
+    if not ids:
+        return []
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return []
+    owned: list[Path] = []
+    for child in children:
+        if child.name.startswith(".") or not child.is_dir() or not (child / MARKER).is_file():
+            continue
+        try:
+            resolved = child.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved.parent != root:
+            continue
+        if _marker_ids(resolved) & ids:
+            owned.append(resolved)
+    return owned
+
+
 async def remove(
     skill_name: str,
     *,
@@ -888,37 +938,44 @@ async def remove(
         raise SkillHubRequestError(f"unknown remove scope {scope!r}", data={"scope": scope})
     root = _skills_dir().resolve()
     target = (root / name).resolve()
-    if target.parent == root and target.is_dir():
-
-        def _delete_global() -> None:
-            # The lock an install of this name takes, so a swap in flight cannot
-            # be deleted underneath it; the marker is read again inside it.
-            with _install_lock(root, name):
-                if not (target / MARKER).is_file():
-                    raise SkillHubRequestError(
-                        "that skill was not installed from the hub, so it is not removed here",
-                        data={"name": name},
-                    )
-                shutil.rmtree(target)
-
-        await asyncio.to_thread(_delete_global)
-        await asyncio.to_thread(_refresh_pool, agent_loop_factory)
-        return {"removed": True, "name": name, "scope": scope}
-    bundle = _bundle_for(root, skill_name, agent_loop_factory)
-    if bundle is None:
+    target_is_dir = target.parent == root and target.is_dir()
+    bundle = _bundle_for(root, skill_name, agent_loop_factory) if (root / "hub").is_dir() else None
+    market_dirs: list[Path] = []
+    if bundle is not None:
+        market_dirs = _owned_market_dirs(root, _bundle_ids(bundle))
+    elif target_is_dir and (target / MARKER).is_file():
+        market_dirs = [target]
+    if bundle is None and not market_dirs:
+        if target_is_dir:
+            raise SkillHubRequestError(
+                "that skill was not installed from the hub, so it is not removed here",
+                data={"name": name},
+            )
         raise SkillHubRequestError("no such installed skill", data={"name": skill_name})
 
     def _delete_bundle() -> None:
-        # The lock the bundle installer takes for this slug@version, so a swap in
-        # flight cannot be deleted underneath it.
-        with _install_lock(bundle.parent, bundle.name):
-            if not bundle.is_dir():
+        locks = [(root, path.name) for path in market_dirs]
+        if bundle is not None:
+            locks.append((bundle.parent, bundle.name))
+        with ExitStack() as stack:
+            for lock_root, lock_name in sorted(locks, key=lambda pair: str(pair[0] / f".{pair[1]}.lock")):
+                stack.enter_context(_install_lock(lock_root, lock_name))
+            for path in market_dirs:
+                if not (path / MARKER).is_file():
+                    raise SkillHubRequestError(
+                        "that skill was not installed from the hub, so it is not removed here",
+                        data={"name": path.name},
+                    )
+            if bundle is not None and not bundle.is_dir():
                 raise SkillHubRequestError("no such installed skill", data={"name": skill_name})
-            shutil.rmtree(bundle)
+            for path in market_dirs:
+                shutil.rmtree(path)
+            if bundle is not None:
+                shutil.rmtree(bundle)
 
     await asyncio.to_thread(_delete_bundle)
     await asyncio.to_thread(_refresh_pool, agent_loop_factory)
-    return {"removed": True, "name": skill_name, "scope": scope}
+    return {"removed": True, "name": skill_name if bundle is not None else name, "scope": scope}
 
 
 def stats() -> dict:

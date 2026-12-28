@@ -4887,6 +4887,10 @@ export interface SkillhubInstallResult {
    * The pool the skill landed in.
    */
   scope: 'global' | 'project';
+  /**
+   * The name the registry and blocklist use: SKILL.md frontmatter, else the directory name.
+   */
+  skill_name?: string;
 }
 export interface SkillhubRemoveParams {
   /**

@@ -4496,6 +4496,10 @@ class SkillhubInstallResult(_Strict):
     size_bytes: int
     install_count: int
     scope: Literal["global", "project"] = Field(..., description="The pool the skill landed in.")
+    skill_name: str = Field(
+        "",
+        description="The name the registry and blocklist use: SKILL.md frontmatter, else the directory name.",
+    )
 
 
 class SkillhubRemoveResult(_Strict):

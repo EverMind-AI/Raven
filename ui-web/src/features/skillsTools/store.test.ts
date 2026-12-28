@@ -66,7 +66,7 @@ const projectRow = (over: Partial<ProjectSkillRow> = {}): ProjectSkillRow => ({
   ...over,
 })
 
-const skillRow = (name: string): SkillRow => ({
+const skillRow = (name: string, over: Partial<SkillRow> = {}): SkillRow => ({
   name,
   description: 'A global skill',
   source: 'workspace',
@@ -74,6 +74,7 @@ const skillRow = (name: string): SkillRow => ({
   hub: false,
   hub_id: '',
   blocked: false,
+  ...over,
 })
 
 const withHostPlatform = (platform: string, run: () => void): void => {
@@ -570,6 +571,13 @@ describe('the Skillhub shelf', () => {
     })
   })
 
+  it('checks the global conflict at the sanitised install directory', () => {
+    const item = hubRow('sh-my-skill', { name: 'My Skill!' })
+    const names = globalSkillNames([skillRow('MySkill')])
+
+    expect(hubConflict(item, 'global', hubCopies(item, [], null), names)).toBe(true)
+  })
+
   it('treats differently cased project paths and skill directories as the same target on Windows', () => {
     withHostPlatform('windows', () => {
       const item = hubRow('sh-demo', { name: 'demo-skill' })
@@ -663,5 +671,92 @@ describe('the Skillhub shelf', () => {
       installed: true,
       installed_name: 'shared-skill',
     })
+  })
+
+  it('turns a server-side directory conflict into an overwrite choice', async () => {
+    const hubInstall = vi.fn(async (ask: { id: string; scope: 'global' | 'project'; overwrite?: boolean }) => {
+      if (!ask.overwrite) {
+        throw Object.assign(new Error('a local skill named MySkill already exists; enable overwrite to replace it'), {
+          data: { detail: 'a local skill named MySkill already exists; enable overwrite to replace it', conflict: true },
+        })
+      }
+      return {
+        name: 'MySkill',
+        skill_name: 'my-skill',
+        path: '~/.raven/workspace/skills/MySkill',
+        files: ['SKILL.md'],
+        skipped: [],
+        replaced: true,
+        size_bytes: 2048,
+        install_count: 0,
+        scope: ask.scope,
+      }
+    })
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('sh-my-skill', { name: 'My Skill!' })]))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubInstall }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-my-skill')
+    expect(await store.installHubSkill(true)).toBe(false)
+    expect(store.get().hubInstallId).toBe('sh-my-skill')
+    expect(store.get().hubInstallConflict).toBe(true)
+
+    store.setHubOverwrite(true)
+    expect(await store.installHubSkill(true)).toBe(true)
+    expect(hubInstall).toHaveBeenLastCalledWith({ id: 'sh-my-skill', scope: 'global', overwrite: true })
+    expect(store.get().hubInstallConflict).toBe(false)
+  })
+
+  it('blocks the installed skill by the frontmatter name the registry uses', async () => {
+    const blockSkill = vi.fn(async () => snap())
+    const hubInstall = vi.fn(async (ask: { id: string; scope: 'global' | 'project' }) => ({
+      name: 'MySkill',
+      skill_name: 'my-skill',
+      path: '~/.raven/workspace/skills/MySkill',
+      files: ['SKILL.md'],
+      skipped: [],
+      replaced: false,
+      size_bytes: 2048,
+      install_count: 0,
+      scope: ask.scope,
+    }))
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('sh-my-skill', { name: 'My Skill!' })]))
+    setSources({ skillsTools: sourceOf({ blockSkill, hubInstall, hubSearch }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-my-skill')
+    expect(await store.installHubSkill(false)).toBe(true)
+    expect(blockSkill).toHaveBeenCalledWith('my-skill', true)
+  })
+
+  it('resolves the blocklist name from the refreshed rows when an install omits it', async () => {
+    const blockSkill = vi.fn(async () => snap())
+    let installed = false
+    const load = vi.fn(async () => {
+      const base = snap()
+      return installed
+        ? { ...base, skills: [...base.skills, skillRow('my-skill', { hub: true, hub_id: 'sh-my-skill' })] }
+        : base
+    })
+    const hubInstall = vi.fn(async (ask: { id: string; scope: 'global' | 'project' }) => {
+      installed = true
+      return {
+        name: 'MySkill',
+        path: '~/.raven/workspace/skills/MySkill',
+        files: ['SKILL.md'],
+        skipped: [],
+        replaced: false,
+        size_bytes: 2048,
+        install_count: 0,
+        scope: ask.scope,
+      }
+    })
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('sh-my-skill', { name: 'My Skill!' })]))
+    setSources({ skillsTools: sourceOf({ blockSkill, hubInstall, hubSearch, load }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-my-skill')
+    expect(await store.installHubSkill(false)).toBe(true)
+    expect(blockSkill).toHaveBeenCalledWith('my-skill', true)
   })
 })

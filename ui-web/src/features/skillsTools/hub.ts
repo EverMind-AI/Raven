@@ -120,6 +120,6 @@ export function hubConflict(
   copies: HubCopies,
   globalNames: ReadonlySet<string>,
 ): boolean {
-  if (scope === 'global') return !copies.global && globalNames.has(foldName(item.name))
+  if (scope === 'global') return !copies.global && globalNames.has(foldName(hubDirName(item.name)))
   return copies.projectConflict
 }
