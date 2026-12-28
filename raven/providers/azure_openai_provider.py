@@ -104,7 +104,7 @@ class AzureOpenAIProvider(LLMProvider):
     @staticmethod
     def _is_gpt5_or_later(deployment_name: str) -> bool:
         """Return True for GPT-5 and newer generations, excluding legacy gpt-35 (GPT-3.5)."""
-        return bool(re.search(r"gpt-(?!35(?:[.-]|$))(?:[5-9]|\d{2,})", deployment_name.lower()))
+        return bool(re.search(r"gpt-(?!35(?!\d))(?:[5-9]|\d{2,})", deployment_name.lower()))
 
     @staticmethod
     def _supports_temperature(

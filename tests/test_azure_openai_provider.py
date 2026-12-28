@@ -411,14 +411,15 @@ def test_gpt4_family_keeps_temperature(deployment: str) -> None:
     assert payload["temperature"] == 0.7
 
 
-@pytest.mark.parametrize("deployment", ["gpt-35-turbo", "gpt-35-turbo-16k"])
+@pytest.mark.parametrize("deployment", ["gpt-35-turbo", "gpt-35-turbo-16k", "gpt-35turbo"])
 def test_legacy_gpt35_family_keeps_temperature(deployment: str) -> None:
     payload = _gpt_payload(deployment, tools=False)
     assert payload["temperature"] == 0.7
 
 
-def test_legacy_gpt35_with_tools_stays_untouched() -> None:
-    payload = _gpt_payload("gpt-35-turbo", tools=True)
+@pytest.mark.parametrize("deployment", ["gpt-35-turbo", "gpt-35turbo"])
+def test_legacy_gpt35_with_tools_stays_untouched(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=True)
     assert payload["temperature"] == 0.7
     assert "reasoning_effort" not in payload
 
