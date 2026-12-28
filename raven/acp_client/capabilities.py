@@ -1437,7 +1437,12 @@ async def _reach(machine_id: str, command: str, env: dict[str, str]) -> _OnMachi
 
 
 async def verify_agent(
-    cfg: Any, *, env: dict[str, str] | None = None, expected_models: tuple[str, ...] = (), expected_version: str = ""
+    cfg: Any,
+    *,
+    env: dict[str, str] | None = None,
+    expected_models: tuple[str, ...] = (),
+    expected_version: str = "",
+    session_meta: dict[str, Any] | None = None,
 ) -> CapabilitySnapshot:
     """Connect once, read what the agent reports, and disconnect. Never raises.
 
@@ -1613,11 +1618,8 @@ async def verify_agent(
                 return done("attention", str(exc), handshake)
         try:
             opened = {"cwd": tmp, "mcpServers": []}
-            if expected_models:
-                from raven.agent.subagent.backends.model_reuse import model_session_meta
-
-                if meta := model_session_meta(getattr(cfg, "preset", None)):
-                    opened["_meta"] = meta
+            if session_meta:
+                opened["_meta"] = session_meta
             session = await client.request("session/new", opened, timeout=budget)
         except AcpRemoteError as exc:
             # Two readings of one refusal, and they do not take the same

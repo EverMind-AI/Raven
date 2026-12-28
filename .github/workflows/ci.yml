@@ -490,7 +490,12 @@ jobs:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                   summary.write(f"{name}: {len(cases)} cases, {len(failures)} failures\n\n")
               for case in failures:
-                  print(f"::error title=Windows connector regression::{case.attrib['name']}")
+                  failure = case.find("failure")
+                  if failure is None:
+                      failure = case.find("error")
+                  detail = (failure.text or failure.attrib.get("message", ""))[-6000:]
+                  detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::error title=Windows connector regression::{case.attrib['name']}%0A{detail}")
 
       # The launcher digest is a Windows rule, and the ubuntu shards cannot
       # measure it: they fake os.name, which leaves os.path on posixpath,

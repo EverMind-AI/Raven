@@ -727,12 +727,17 @@ def test_standalone_binary_uses_fresh_handshake_version_without_needing_native_l
     assert not model_choices(agent, host)
 
 
-async def test_raven_probe_keeps_native_menu_and_uses_one_private_connection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("preset", ["opencode", "claude_code"])
+async def test_raven_probe_keeps_native_menu_and_uses_one_private_connection(preset, tmp_path, monkeypatch):
     from raven.acp_client.capabilities import AcpModelChoice, CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
     from raven.agent.subagent.probe import record_capabilities
 
     monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
-    agent, host, ref = configured()
+    agent, host, ref = configured(
+        preset,
+        "anthropic" if preset == "claude_code" else "chat",
+        "claude-sonnet-4-5" if preset == "claude_code" else "gpt-4.1",
+    )
     native = CapabilitySnapshot(
         agent=agent.name,
         fingerprint=snapshot_fingerprint(agent),
@@ -764,7 +769,12 @@ async def test_raven_probe_keeps_native_menu_and_uses_one_private_connection(tmp
     assert measured.model_choices == native.model_choices
     assert measured.fingerprint == snapshot_fingerprint(agent)
     assert seen[0]["expected_models"]
-    assert seen[0]["expected_version"] == "1.18.25"
+    assert seen[0]["expected_version"] == ("0.117.1" if preset == "claude_code" else "1.18.25")
+    assert seen[0]["session_meta"] == (
+        {"claudeCode": {"options": {"settingSources": [], "settings": {"apiKeyHelper": ""}}}}
+        if preset == "claude_code"
+        else {}
+    )
     assert seen[0]["env"]["RAVEN_CONNECTOR_API_KEY"] == "synthetic-private-credential"
     assert "synthetic-private-credential" not in repr(SnapshotStore().load([agent]))
 

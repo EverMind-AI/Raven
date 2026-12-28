@@ -1432,7 +1432,7 @@ async def _record_capabilities(cfg: Any, token: object) -> Any:
     from raven.acp_client.capabilities import SnapshotStore, mode_effort_choices, verify_agent
 
     if getattr(cfg, "raven_model", None) is not None:
-        from raven.agent.subagent.backends.model_reuse import prepare_launch
+        from raven.agent.subagent.backends.model_reuse import model_session_meta, prepare_launch
         from raven.config.loader import load_config
 
         launch = prepare_launch(cfg, cfg.raven_model, load_config())
@@ -1443,6 +1443,7 @@ async def _record_capabilities(cfg: Any, token: object) -> Any:
             env={**launch.env, **cfg.env},
             expected_models=launch.models,
             expected_version=launch.agent_version,
+            session_meta=model_session_meta(cfg.preset),
         )
         from raven.acp_client.capabilities import snapshot_fingerprint
 
