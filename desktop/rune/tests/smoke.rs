@@ -7060,3 +7060,311 @@ fn the_gate_says_what_it_is_judging() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_trajectory_page_offers_the_next_page_and_says_what_the_index_said() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-trajectory-paged-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the paged trajectory directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("trajectory-paged.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}]}"#,
+    )
+    .expect("write the paged trajectory script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "trajectory-paged".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted paged trajectory run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the paged tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the paged trajectory tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "trajectory-page",
+        "trajectory-load-more",
+        "trajectory-status",
+        "trajectory-status-scan",
+        "trajectory-status-head",
+        "trajectory-status-fault",
+        "trajectory-status-recording",
+        "trajectory-block-open-block-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the paged trajectory page has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&tree, "trajectory-load-more").as_deref(),
+        Some("Load more")
+    );
+    for said in [
+        "Scanning 2.0 / 8.0 MiB",
+        "3 earliest entries not shown",
+        "Live update failed: The index worker stopped.",
+        "Tracing is off; the list will not grow",
+        "Only part is shown",
+        "A recorded file is missing",
+        "9 items",
+        "From the owning call: llm.call",
+    ] {
+        assert!(
+            tree_has_name(&tree, said),
+            "the paged trajectory page does not say {said:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_trajectory_that_cannot_be_read_offers_a_retry() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-trajectory-fault-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the faulted trajectory directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("trajectory-fault.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}]}"#,
+    )
+    .expect("write the faulted trajectory script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "trajectory-fault".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted faulted trajectory run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the faulted tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the faulted trajectory tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "trajectory-page",
+        "trajectory-crash",
+        "trajectory-crash-retry",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the faulted trajectory page has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(
+            &tree,
+            "The trace could not be drawn: The index could not be read."
+        ),
+        "the crash fallback does not name the failure: {:?}",
+        tree_names(&tree)
+    );
+    assert_eq!(
+        tree_name(&tree, "trajectory-crash-retry").as_deref(),
+        Some("Try again")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_trajectory_mounts_only_the_rows_on_screen() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-trajectory-long-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the long trajectory directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("trajectory-long.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}, {"t": 0.80, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 0.95, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.10, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.25, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.40, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.55, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.70, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.85, "type": "wheel", "x": 180, "y": 420, "dy": -2000}]}"#,
+    )
+    .expect("write the long trajectory script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "trajectory-long".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,2.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted long trajectory run must finish");
+    let top: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the long trajectory top"),
+    )
+    .expect("the long trajectory top is valid JSON");
+    let keys = tree_keys(&top);
+    assert!(
+        keys.iter().any(|key| key == "trajectory-entry-1"),
+        "the first entry is not on screen: {keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|key| key == "trajectory-entry-300"),
+        "the last entry was built while off screen: {keys:?}"
+    );
+    assert!(
+        keys.iter()
+            .any(|key| key == "trajectory-block-open-block-1"),
+        "the first block is not on screen: {keys:?}"
+    );
+    assert!(
+        !keys
+            .iter()
+            .any(|key| key == "trajectory-block-open-block-60"),
+        "the last block was built while off screen: {keys:?}"
+    );
+    let bottom: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the long trajectory bottom"),
+    )
+    .expect("the long trajectory bottom is valid JSON");
+    let keys = tree_keys(&bottom);
+    assert!(
+        keys.iter().any(|key| key == "trajectory-entry-300"),
+        "the last entry did not mount after the scroll: {keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|key| key == "trajectory-entry-1"),
+        "the first entry stayed mounted after scrolling away: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_trajectory_relation_block_links_to_a_row_the_list_holds() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-trajectory-relations-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the relations trajectory directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("trajectory-relations.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}]}"#,
+    )
+    .expect("write the relations trajectory script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "trajectory-relations".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted relations trajectory run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the relations tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the relations trajectory tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "trajectory-block-body-relations",
+        "trajectory-kv-1",
+        "trajectory-rel-1-0",
+        "trajectory-rel-2",
+        "trajectory-json-fold-block-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the relations trajectory page has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "entry-2",
+        "missing-entry",
+        "span-2",
+        "From the owning call: llm.call",
+    ] {
+        assert!(
+            tree_has_name(&tree, said),
+            "the relations block does not show {said:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_json_tree_folds_when_its_node_is_pressed() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-trajectory-fold-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the fold trajectory directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("trajectory-fold.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}, {"t": 1.10, "type": "tap", "key": "trajectory-json-fold-block-1"}]}"#,
+    )
+    .expect("write the fold trajectory script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90,1.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted fold trajectory run must finish");
+    let open: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the open tree"),
+    )
+    .expect("the open fold tree is valid JSON");
+    assert!(
+        tree_keys(&open)
+            .iter()
+            .any(|key| key == "trajectory-json-fold-block-1"),
+        "the json tree has no fold control: {:?}",
+        tree_keys(&open)
+    );
+    assert!(
+        tree_has_name(&open, "model: \"raven-chat\""),
+        "the open tree does not show its children: {:?}",
+        tree_names(&open)
+    );
+    let folded: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the folded tree"),
+    )
+    .expect("the folded fold tree is valid JSON");
+    assert!(
+        tree_keys(&folded)
+            .iter()
+            .any(|key| key == "trajectory-json-fold-block-1"),
+        "the folded node disappeared: {:?}",
+        tree_keys(&folded)
+    );
+    assert!(
+        !tree_has_name(&folded, "model: \"raven-chat\""),
+        "the folded node still shows its children: {:?}",
+        tree_names(&folded)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

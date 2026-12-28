@@ -16,13 +16,13 @@ use crate::app::{
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
     ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn, PERMISSION_TIERS, Role,
     RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb,
-    SubagentsTab, TaskBoardView, TasksView, Theme, UpgradeCard, ask_is_clipped,
-    channel_console_url, channel_edit_groups, channel_foot, channel_line, channel_scan_login,
-    channel_shown, chat_context_pin, chat_effort, chat_iter_cap, is_image_path, role_clearable,
-    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
-    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
-    role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
-    tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
+    SubagentsTab, TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH, TaskBoardView, TasksView, Theme,
+    UpgradeCard, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
+    channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
+    is_image_path, role_clearable, role_everos_missing, role_everos_section, role_follows_chat,
+    role_kind, role_locked, role_media_kind, role_name, role_offered_models, role_optional,
+    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
+    tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
     web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::{self, Moment};
@@ -25749,12 +25749,69 @@ fn trajectory_availability(code: &str) -> &str {
     }
 }
 
+/// The sentence an integrity code stands for; a code the catalogue does not
+/// know stays the code itself.
+fn trajectory_integrity(code: &str) -> &str {
+    match code {
+        "artifact_outside_store" => "A recorded path points outside the trace store",
+        "artifact_missing" => "A recorded file is missing",
+        "artifact_unreadable" => "A recorded file could not be read",
+        "artifact_truncated" => "A recorded file is over the read limit",
+        "blob_missing" => "A message blob is missing",
+        "blob_truncated" => "A message blob is over the read limit",
+        other => other,
+    }
+}
+
 fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El {
+    let meta = state.trajectory_block_meta.get(&block.id);
+    let renderer = meta
+        .map(|meta| meta.renderer.as_str())
+        .filter(|renderer| !renderer.is_empty())
+        .unwrap_or(block.renderer.as_str());
+    let availability = meta
+        .map(|meta| meta.availability.as_str())
+        .filter(|availability| !availability.is_empty())
+        .unwrap_or(block.availability.as_str());
     let preview = block
         .preview
         .as_ref()
         .map(|value| value.to_string().chars().take(240).collect::<String>())
         .unwrap_or_default();
+    let mut head = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(
+            label(trajectory_block_title(&block.id), 12.0, 600.0, TEXT)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(label(renderer, 10.5, 450.0, MUTED));
+    if let Some(total) = meta.and_then(|meta| meta.total_items) {
+        let said = crate::i18n::fill("{n} items", &[("n", &total.to_string())]);
+        head = head.child(label(said.as_str(), 10.5, 450.0, MUTED));
+    }
+    head = head
+        .child(label(
+            trajectory_availability(availability),
+            10.5,
+            500.0,
+            if availability == "available" {
+                GREEN
+            } else {
+                MUTED
+            },
+        ))
+        .child(caption_button(
+            &format!("trajectory-block-open-{}", block.id),
+            "Open",
+            !state.trajectory_block_busy && availability == "available",
+            {
+                let id = block.id.clone();
+                move |s: &mut State| s.open_trajectory_block(&id)
+            },
+        ));
     let mut panel = col()
         .w_full()
         .padding(8.0)
@@ -25762,37 +25819,20 @@ fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El 
         .radius(6.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    label(trajectory_block_title(&block.id), 12.0, 600.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(label(block.renderer.as_str(), 10.5, 450.0, MUTED))
-                .child(label(
-                    trajectory_availability(&block.availability),
-                    10.5,
-                    500.0,
-                    if block.availability == "available" {
-                        GREEN
-                    } else {
-                        MUTED
-                    },
-                ))
-                .child(caption_button(
-                    &format!("trajectory-block-open-{}", block.id),
-                    "Open",
-                    !state.trajectory_block_busy && block.availability == "available",
-                    {
-                        let id = block.id.clone();
-                        move |s: &mut State| s.open_trajectory_block(&id)
-                    },
-                )),
-        );
+        .child(head);
+    if let Some(op) = &block.related_operation {
+        let said = crate::i18n::fill("From the owning call: {op}", &[("op", op)]);
+        panel = panel.child(label(said.as_str(), 10.5, 450.0, MUTED).wrap_anywhere());
+    }
+    if let Some(meta) = meta {
+        if meta.truncated || availability == "truncated" {
+            panel = panel.child(label("Only part is shown", 10.5, 500.0, GOLD));
+        }
+        for code in &meta.integrity {
+            panel =
+                panel.child(label(trajectory_integrity(code), 10.5, 450.0, GOLD).wrap_anywhere());
+        }
+    }
     if !preview.is_empty() {
         panel = panel.child(label(preview.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
     }
@@ -25809,12 +25849,13 @@ fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El 
             .padding(6.0)
             .radius(5.0)
             .fill(color(BASE))
-            .child(row().w_full().justify_end().child(trajectory_copy_button(
-                &block.id,
-                &block.renderer,
-                copied,
-            )))
-            .child(trajectory_block_body(&block.renderer, body));
+            .child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .child(trajectory_copy_button(&block.id, renderer, copied)),
+            )
+            .child(trajectory_block_body(state, &block.id, renderer, body));
         if state.trajectory_block_cursors.contains_key(&block.id) {
             let id = block.id.clone();
             area = area.child(row().w_full().child(caption_button(
@@ -25902,7 +25943,7 @@ fn trajectory_copy_button(block_id: &str, renderer: &str, copied: bool) -> El {
 
 /// A block's body in the shape its renderer names: text as it was written,
 /// key-values as rows, lists by their shape, and JSON as the tree it is.
-fn trajectory_block_body(renderer: &str, data: &Value) -> El {
+fn trajectory_block_body(state: &State, block_id: &str, renderer: &str, data: &Value) -> El {
     match renderer {
         "text" => {
             let text = match data {
@@ -25928,40 +25969,248 @@ fn trajectory_block_body(renderer: &str, data: &Value) -> El {
             };
             let mut list = col().w_full().gap(3.0);
             for (index, item) in items.iter().enumerate() {
-                list = list.child(trajectory_kv_row(index, item));
+                list = list.child(trajectory_kv_row(state, block_id, index, item, items));
             }
             list
         }
-        "messages" | "items" | "references" => trajectory_list_body(renderer, data),
-        "json" => trajectory_json_tree("trajectory-json", data.get("value").unwrap_or(data)),
-        _ => trajectory_json_tree("trajectory-json", data),
+        "messages" | "items" | "references" => {
+            trajectory_list_body(state, block_id, renderer, data)
+        }
+        "json" => trajectory_json_tree(
+            state,
+            block_id,
+            "trajectory-json",
+            data.get("value").unwrap_or(data),
+            0,
+        ),
+        _ => trajectory_json_tree(state, block_id, "trajectory-json", data, 0),
     }
 }
 
-/// A JSON value as an indented tree, the labels and values it holds.
-fn trajectory_json_tree(key: &str, value: &Value) -> El {
-    let mut lines = Vec::new();
-    let mut nodes = 0usize;
-    json_collect(value, 0, &mut lines, &mut nodes);
-    let mut tree = col().key(key).w_full().gap(1.0);
-    for (depth, line) in lines {
-        tree = tree.child(
-            text(line.as_str())
-                .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
-                .color(color(TEXT))
-                .ml(depth as f32 * 14.0)
-                .wrap_anywhere()
-                .selectable(true),
-        );
+/// What a gateway placeholder object says, when the value is one.
+fn trajectory_placeholder(value: &Value) -> Option<String> {
+    let map = value.as_object()?;
+    if map.get("$oversize") == Some(&Value::Bool(true)) {
+        let bytes = map
+            .get("bytes")
+            .and_then(Value::as_u64)
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into());
+        return Some(crate::i18n::fill(
+            "Too large to show ({bytes} bytes)",
+            &[("bytes", &bytes)],
+        ));
     }
-    tree
+    if map.get("$depth_truncated") == Some(&Value::Bool(true)) {
+        return Some(crate::i18n::localize("Deeper levels not shown".into()));
+    }
+    None
+}
+
+/// A JSON value as an indented tree whose containers fold: the initial
+/// levels open on their own and any other node opens on a press.
+fn trajectory_json_tree(state: &State, path: &str, key: &str, value: &Value, depth: usize) -> El {
+    col().key(key).w_full().gap(1.0).child(trajectory_json_node(
+        state,
+        path.to_owned(),
+        None,
+        value,
+        depth,
+    ))
+}
+
+fn trajectory_json_line(said: &str, depth: usize) -> El {
+    text(said)
+        .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
+        .color(color(TEXT))
+        .ml(depth as f32 * 14.0)
+        .wrap_anywhere()
+        .selectable(true)
+}
+
+fn trajectory_json_node(
+    state: &State,
+    path: String,
+    name: Option<&str>,
+    value: &Value,
+    depth: usize,
+) -> El {
+    if let Some(said) = trajectory_placeholder(value) {
+        let said = match name {
+            Some(name) => format!("{name}: {said}"),
+            None => said,
+        };
+        return trajectory_json_line(said.as_str(), depth);
+    }
+    let children: Option<Vec<(String, String, &Value)>> = match value {
+        Value::Object(map) => Some(
+            map.iter()
+                .filter(|(key, _)| key.as_str() != "$more_keys")
+                .enumerate()
+                .map(|(index, (key, child))| (index.to_string(), key.clone(), child))
+                .collect(),
+        ),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, child)| (index.to_string(), format!("[{index}]"), child))
+                .collect(),
+        ),
+        _ => None,
+    };
+    let Some(children) = children else {
+        let said = match name {
+            Some(name) => format!("{name}: {}", json_value(value)),
+            None => json_value(value),
+        };
+        return trajectory_json_line(said.as_str(), depth);
+    };
+    let count = children.len();
+    let shown = state
+        .trajectory_json_shown
+        .get(&path)
+        .copied()
+        .unwrap_or(TRAJECTORY_CHILD_CHUNK)
+        .min(count);
+    let open = state
+        .trajectory_json_folds
+        .get(&path)
+        .copied()
+        .unwrap_or(depth < TRAJECTORY_JSON_OPEN_DEPTH);
+    let shape = match value {
+        Value::Array(_) => format!("[{count}]"),
+        _ => format!("{{{count}}}"),
+    };
+    let header_text = match name {
+        Some(name) => format!("{name}: {shape}"),
+        None => shape,
+    };
+    let caret = if open { "\u{25be}" } else { "\u{25b8}" };
+    let toggle_path = path.clone();
+    let header = row()
+        .key(format!("trajectory-json-fold-{path}"))
+        .role("button")
+        .label(header_text.as_str())
+        .focusable(true)
+        .items_start()
+        .gap(4.0)
+        .w_full()
+        .ml(depth as f32 * 14.0)
+        .on_press(move |s: &mut State| s.set_trajectory_json_fold(&toggle_path, !open))
+        .child(label(format!("{caret} {header_text}"), 11.0, 450.0, TEXT).wrap_anywhere());
+    let mut outer = col().w_full().gap(1.0).child(header);
+    if open {
+        let mut kids = col().w_full().gap(1.0);
+        for (child_key, display_name, child) in children.iter().take(shown) {
+            let child_path = format!("{path}/{child_key}");
+            kids = kids.child(trajectory_json_node(
+                state,
+                child_path,
+                Some(display_name.as_str()),
+                child,
+                depth + 1,
+            ));
+        }
+        if let Some(map) = value.as_object()
+            && let Some(more) = map
+                .get("$more_keys")
+                .and_then(Value::as_u64)
+                .filter(|n| *n > 0)
+        {
+            let said = crate::i18n::fill("{n} more keys", &[("n", &more.to_string())]);
+            kids =
+                kids.child(label(said.as_str(), 10.5, 450.0, MUTED).ml((depth + 1) as f32 * 14.0));
+        }
+        if count > shown {
+            let rest = count - shown;
+            let n = TRAJECTORY_CHILD_CHUNK.min(rest);
+            let title = crate::i18n::fill(
+                "Show {n} more of {rest}",
+                &[("n", &n.to_string()), ("rest", &rest.to_string())],
+            );
+            let more_path = path.clone();
+            kids = kids.child(
+                caption_button(
+                    &format!("trajectory-json-more-{path}"),
+                    title.as_str(),
+                    true,
+                    move |s: &mut State| {
+                        s.show_more_trajectory_json(&more_path, shown + TRAJECTORY_CHILD_CHUNK)
+                    },
+                )
+                .ml((depth + 1) as f32 * 14.0),
+            );
+        }
+        outer = outer.child(kids);
+    }
+    outer
+}
+
+fn trajectory_kv_string(rows: &[Value], key: &str) -> Option<String> {
+    rows.iter()
+        .filter_map(Value::as_object)
+        .find(|map| map.get("key").and_then(Value::as_str) == Some(key))
+        .and_then(|map| map.get("value"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn trajectory_entry_by_id<'a>(state: &'a State, id: &str) -> Option<&'a TrajectoryEntry> {
+    state
+        .trajectory_entries
+        .as_ref()?
+        .iter()
+        .find(|entry| entry.entry_id == id)
+}
+
+fn trajectory_entry_by_span<'a>(
+    state: &'a State,
+    trace: &str,
+    span: &str,
+) -> Option<&'a TrajectoryEntry> {
+    if trace.is_empty() || span.is_empty() {
+        return None;
+    }
+    state
+        .trajectory_entries
+        .as_ref()?
+        .iter()
+        .find(|entry| entry.trace_id == trace && entry.span_id == span)
+}
+
+/// A relation value as a link to the row it names, when the list holds that
+/// row; a target the list does not hold stays plain text.
+fn trajectory_relation_link(key: String, target: Option<&TrajectoryEntry>, text: String) -> El {
+    match target {
+        Some(entry) => {
+            let id = entry.entry_id.clone();
+            let revision = entry.revision;
+            caption_button(&key, &text, true, move |s: &mut State| {
+                s.select_trajectory(&id, revision)
+            })
+        }
+        None => label(text.as_str(), 11.5, 450.0, MUTED),
+    }
 }
 
 /// One row of a key-values block: the key, what it holds, and where the
 /// value came from when the gateway said.
-fn trajectory_kv_row(index: usize, item: &Value) -> El {
+fn trajectory_kv_row(
+    state: &State,
+    block_id: &str,
+    index: usize,
+    item: &Value,
+    items: &[Value],
+) -> El {
     let Some(map) = item.as_object() else {
-        return trajectory_json_tree(&format!("trajectory-kv-{index}"), item);
+        return trajectory_json_tree(
+            state,
+            &format!("{block_id}:kv:{index}"),
+            &format!("trajectory-kv-{index}"),
+            item,
+            0,
+        );
     };
     let key = map.get("key").and_then(Value::as_str).unwrap_or_default();
     if key == "$omitted" {
@@ -25982,21 +26231,73 @@ fn trajectory_kv_row(index: usize, item: &Value) -> El {
         .items_start()
         .gap(8.0)
         .child(label(key, 11.0, 600.0, MUTED).w(140.0).truncate());
-    line = match value {
-        Value::Null => line.child(label("null", 11.0, 450.0, MUTED)),
-        Value::String(text) if text.is_empty() => {
-            line.child(label("(empty string)", 11.0, 450.0, MUTED))
+    let relation = block_id == "relations";
+    if relation
+        && key == "sibling_entries"
+        && let Some(array) = value.as_array()
+    {
+        let mut links = col().gap(2.0).grow(1.0);
+        for (at, entry_value) in array.iter().enumerate() {
+            let cell = match entry_value.as_str() {
+                Some(id) => trajectory_relation_link(
+                    format!("trajectory-rel-{index}-{at}"),
+                    trajectory_entry_by_id(state, id),
+                    id.to_owned(),
+                ),
+                None => label(json_value(entry_value).as_str(), 11.5, 450.0, TEXT),
+            };
+            links = links.child(cell);
         }
-        Value::String(text) => line.child(
-            label(text.as_str(), 11.5, 450.0, TEXT)
-                .wrap_anywhere()
+        line = line.child(links);
+    } else if relation
+        && (key == "turn_span_id" || key == "parent_span_id")
+        && let Some(span) = value.as_str()
+    {
+        let trace = trajectory_kv_string(items, "trace_id").unwrap_or_default();
+        let target = trajectory_entry_by_span(state, &trace, span);
+        line = line.child(trajectory_relation_link(
+            format!("trajectory-rel-{index}"),
+            target,
+            span.to_owned(),
+        ));
+    } else if relation
+        && key == "trace.dispatched_by_span_id"
+        && let Some(span) = value.as_str()
+    {
+        let trace = trajectory_kv_string(items, "trace.dispatched_in_trace_id").unwrap_or_default();
+        let target = trajectory_entry_by_span(state, &trace, span);
+        line = line.child(trajectory_relation_link(
+            format!("trajectory-rel-{index}"),
+            target,
+            span.to_owned(),
+        ));
+    } else {
+        line = match value {
+            Value::Null => line.child(label("null", 11.0, 450.0, MUTED)),
+            Value::String(text) if text.is_empty() => {
+                line.child(label("(empty string)", 11.0, 450.0, MUTED))
+            }
+            Value::String(text) => line.child(
+                label(text.as_str(), 11.5, 450.0, TEXT)
+                    .wrap_anywhere()
+                    .grow(1.0),
+            ),
+            Value::Bool(flag) => line.child(label(flag.to_string().as_str(), 11.5, 450.0, TEXT)),
+            Value::Number(number) => {
+                line.child(label(number.to_string().as_str(), 11.5, 450.0, TEXT))
+            }
+            Value::Array(_) | Value::Object(_) => line.child(
+                trajectory_json_tree(
+                    state,
+                    &format!("{block_id}:kv:{index}"),
+                    &format!("trajectory-kv-{index}-value"),
+                    value,
+                    0,
+                )
                 .grow(1.0),
-        ),
-        Value::Bool(flag) => line.child(label(flag.to_string().as_str(), 11.5, 450.0, TEXT)),
-        Value::Number(number) => line.child(label(number.to_string().as_str(), 11.5, 450.0, TEXT)),
-        Value::Array(_) | Value::Object(_) => line
-            .child(trajectory_json_tree(&format!("trajectory-kv-{index}-value"), value).grow(1.0)),
-    };
+            ),
+        };
+    }
     if let Some(source) = source {
         line = line.child(label(source, 10.5, 500.0, MUTED));
     }
@@ -26005,7 +26306,8 @@ fn trajectory_kv_row(index: usize, item: &Value) -> El {
 
 /// A list-shaped block: messages with their metadata and content, items
 /// with their head and JSON, references with their key, target and kind.
-fn trajectory_list_body(renderer: &str, data: &Value) -> El {
+/// A long list draws the first chunk and offers the rest on a press.
+fn trajectory_list_body(state: &State, block_id: &str, renderer: &str, data: &Value) -> El {
     let Some(items) = data
         .get("items")
         .and_then(Value::as_array)
@@ -26013,20 +26315,49 @@ fn trajectory_list_body(renderer: &str, data: &Value) -> El {
     else {
         return label("(empty list)", 11.0, 450.0, MUTED);
     };
+    let path = format!("list:{block_id}:{renderer}");
+    let shown = state
+        .trajectory_json_shown
+        .get(&path)
+        .copied()
+        .unwrap_or(TRAJECTORY_CHILD_CHUNK)
+        .min(items.len());
     let mut list = col().w_full().gap(4.0);
-    for (index, item) in items.iter().enumerate() {
+    for (index, item) in items.iter().take(shown).enumerate() {
         list = list.child(match renderer {
-            "messages" => trajectory_message(index, item),
-            "references" => trajectory_reference_row(index, item),
-            _ => trajectory_item(index, item),
+            "messages" => trajectory_message(state, block_id, index, item),
+            "references" => trajectory_reference_row(state, block_id, index, item),
+            _ => trajectory_item(state, block_id, index, item),
         });
+    }
+    if items.len() > shown {
+        let rest = items.len() - shown;
+        let n = TRAJECTORY_CHILD_CHUNK.min(rest);
+        let title = crate::i18n::fill(
+            "Show {n} more of {rest}",
+            &[("n", &n.to_string()), ("rest", &rest.to_string())],
+        );
+        let next = shown + TRAJECTORY_CHILD_CHUNK;
+        let more_path = path.clone();
+        list = list.child(caption_button(
+            &format!("trajectory-list-more-{block_id}"),
+            title.as_str(),
+            true,
+            move |s: &mut State| s.show_more_trajectory_json(&more_path, next),
+        ));
     }
     list
 }
 
-fn trajectory_reference_row(index: usize, item: &Value) -> El {
+fn trajectory_reference_row(state: &State, block_id: &str, index: usize, item: &Value) -> El {
     let Some(map) = item.as_object() else {
-        return trajectory_json_tree(&format!("trajectory-ref-{index}"), item);
+        return trajectory_json_tree(
+            state,
+            &format!("{block_id}:ref:{index}"),
+            &format!("trajectory-ref-{index}"),
+            item,
+            0,
+        );
     };
     let key = map.get("key").and_then(Value::as_str).unwrap_or_default();
     let reference = match map.get("ref") {
@@ -26045,7 +26376,7 @@ fn trajectory_reference_row(index: usize, item: &Value) -> El {
         .child(label(kind, 10.5, 450.0, MUTED))
 }
 
-fn trajectory_item(index: usize, item: &Value) -> El {
+fn trajectory_item(state: &State, block_id: &str, index: usize, item: &Value) -> El {
     let head = item.as_object().and_then(|map| {
         ["name", "title", "id", "key"]
             .iter()
@@ -26059,14 +26390,23 @@ fn trajectory_item(index: usize, item: &Value) -> El {
         entry = entry.child(label(head, 11.5, 600.0, TEXT).wrap_anywhere());
     }
     entry.child(trajectory_json_tree(
+        state,
+        &format!("{block_id}:item:{index}"),
         &format!("trajectory-item-{index}-json"),
         item,
+        0,
     ))
 }
 
-fn trajectory_message(index: usize, item: &Value) -> El {
+fn trajectory_message(state: &State, block_id: &str, index: usize, item: &Value) -> El {
     let Some(map) = item.as_object() else {
-        return trajectory_json_tree(&format!("trajectory-msg-{index}"), item);
+        return trajectory_json_tree(
+            state,
+            &format!("{block_id}:msg:{index}"),
+            &format!("trajectory-msg-{index}"),
+            item,
+            0,
+        );
     };
     let meta: Vec<String> = ["role", "name", "tool_call_id", "id"]
         .iter()
@@ -26094,8 +26434,11 @@ fn trajectory_message(index: usize, item: &Value) -> El {
         Some(Value::String(_)) | None => {}
         Some(content) => {
             entry = entry.child(trajectory_json_tree(
+                state,
+                &format!("{block_id}:msg:{index}:content"),
                 &format!("trajectory-msg-{index}-content"),
                 content,
+                0,
             ));
         }
     }
@@ -26111,11 +26454,113 @@ fn trajectory_message(index: usize, item: &Value) -> El {
         .collect();
     if !rest.is_empty() {
         entry = entry.child(trajectory_json_tree(
+            state,
+            &format!("{block_id}:msg:{index}:rest"),
             &format!("trajectory-msg-{index}-rest"),
             &Value::Object(rest),
+            0,
         ));
     }
     entry
+}
+
+/// The line over the trajectory page: what the index wants said, and why a
+/// read it failed (the web client's status line).
+fn trajectory_status_line(state: &State) -> Option<El> {
+    let mut line = row()
+        .key("trajectory-status")
+        .role("status")
+        .w_full()
+        .gap(12.0)
+        .items_start();
+    let mut said = 0usize;
+    if let Some(index) = &state.trajectory_index_state {
+        let has_entries = state
+            .trajectory_entries
+            .as_ref()
+            .is_some_and(|entries| !entries.is_empty());
+        if index.phase != "ready" && has_entries {
+            let done = format!("{:.1}", index.scanned_bytes as f64 / (1024.0 * 1024.0));
+            let total = format!("{:.1}", index.total_bytes as f64 / (1024.0 * 1024.0));
+            let text = crate::i18n::fill(
+                "Scanning {done} / {total} MiB",
+                &[("done", &done), ("total", &total)],
+            );
+            line = line.child(
+                label(text.as_str(), 11.0, 450.0, MUTED)
+                    .key("trajectory-status-scan")
+                    .wrap_anywhere(),
+            );
+            said += 1;
+        }
+        if index.head_truncated > 0 {
+            let text = crate::i18n::fill(
+                "{n} earliest entries not shown",
+                &[("n", &index.head_truncated.to_string())],
+            );
+            line = line.child(
+                label(text.as_str(), 11.0, 450.0, MUTED)
+                    .key("trajectory-status-head")
+                    .wrap_anywhere(),
+            );
+            said += 1;
+        }
+        if let Some(failure) = &index.failure {
+            let text = crate::i18n::fill("Index failed: {detail}", &[("detail", failure)]);
+            line = line.child(
+                label(text.as_str(), 11.0, 500.0, ERROR)
+                    .key("trajectory-status-index")
+                    .wrap_anywhere(),
+            );
+            said += 1;
+        }
+    }
+    if let Some(fault) = &state.trajectory_fault {
+        let text = crate::i18n::fill("Live update failed: {detail}", &[("detail", fault)]);
+        line = line.child(
+            label(text.as_str(), 11.0, 500.0, ERROR)
+                .key("trajectory-status-fault")
+                .wrap_anywhere(),
+        );
+        said += 1;
+    }
+    if let Some(trajectory) = &state.trajectory_state
+        && !trajectory.recording_enabled
+    {
+        line = line.child(
+            label("Tracing is off; the list will not grow", 11.0, 450.0, MUTED)
+                .key("trajectory-status-recording")
+                .wrap_anywhere(),
+        );
+        said += 1;
+    }
+    (said > 0).then_some(line)
+}
+
+/// The fallback when the trajectory view could not be drawn at all: the
+/// failure and the way to read it again.
+fn trajectory_crash_panel(fault: &str) -> El {
+    let said = crate::i18n::fill(
+        "The trace could not be drawn: {detail}",
+        &[("detail", fault)],
+    );
+    col()
+        .key("trajectory-crash")
+        .role("alert")
+        .label(said.as_str())
+        .w_full()
+        .gap(8.0)
+        .padding(12.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(ERROR))
+        .child(label(said.as_str(), 12.5, 500.0, ERROR).wrap_anywhere())
+        .child(row().child(caption_button(
+            "trajectory-crash-retry",
+            "Try again",
+            true,
+            State::refresh_trajectory,
+        )))
 }
 
 fn trajectory_page(state: &State) -> El {
@@ -26177,18 +26622,29 @@ fn trajectory_page(state: &State) -> El {
                 } else {
                     "off"
                 },
-                if state.trajectory_phase.is_empty() {
-                    "-"
-                } else {
-                    state.trajectory_phase.as_str()
-                }
+                state
+                    .trajectory_index_state
+                    .as_ref()
+                    .map(|index| index.phase.as_str())
+                    .filter(|phase| !phase.is_empty())
+                    .unwrap_or(if state.trajectory_phase.is_empty() {
+                        "-"
+                    } else {
+                        state.trajectory_phase.as_str()
+                    })
             ),
             12.0,
             450.0,
             MUTED,
         ));
     }
+    if let Some(status) = trajectory_status_line(state) {
+        panel = panel.child(status);
+    }
     let Some(entries) = &state.trajectory_entries else {
+        if let Some(fault) = &state.trajectory_fault {
+            return panel.child(trajectory_crash_panel(fault));
+        }
         return panel.child(label(
             if state.trajectory_busy {
                 "Loading trajectory..."
@@ -26210,13 +26666,52 @@ fn trajectory_page(state: &State) -> El {
         .key("trajectory-entries")
         .w(440.0)
         .h_full()
+        .min_h(0.0)
         .scroll(ScrollSpec::default())
         .gap(3.0);
     if entries.is_empty() {
         list = list.child(label("No trajectory entries.", 12.0, 450.0, MUTED));
+    } else {
+        let count = entries.len();
+        let version = state.trajectory_entries_version;
+        list = list.child(
+            col()
+                .key("trajectory-entry-rows")
+                .w_full()
+                .gap(3.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    count,
+                    49.0,
+                    |s: &State, i| {
+                        s.trajectory_entries
+                            .as_ref()
+                            .and_then(|rows| rows.get(i))
+                            .map(|entry| Cow::Owned(format!("trajectory-{}", entry.entry_id)))
+                            .unwrap_or_else(|| Cow::Owned(format!("trajectory-row-{i}")))
+                    },
+                    |s: &State, i| {
+                        s.trajectory_entries
+                            .as_ref()
+                            .and_then(|rows| rows.get(i))
+                            .map(|entry| trajectory_entry_row(s, entry))
+                            .unwrap_or_else(|| el())
+                    },
+                )
+                .virtual_rows_version(version),
+        );
     }
-    for entry in entries {
-        list = list.child(trajectory_entry_row(state, entry));
+    if state.trajectory_next_cursor.is_some() {
+        list = list.child(row().w_full().justify_center().child(caption_button(
+            "trajectory-load-more",
+            if state.trajectory_more_busy {
+                "Loading"
+            } else {
+                "Load more"
+            },
+            !state.trajectory_more_busy && !state.trajectory_busy,
+            State::load_more_trajectory,
+        )));
     }
     let detail = match &state.trajectory_detail {
         Some(detail) => {
@@ -26255,6 +26750,7 @@ fn trajectory_page(state: &State) -> El {
                 detail_view = detail_view.child(label("Detail truncated.", 11.0, 450.0, MUTED));
             }
             let mut blocks = col()
+                .key("trajectory-blocks")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -26262,9 +26758,43 @@ fn trajectory_page(state: &State) -> El {
                 .gap(5.0);
             if detail.blocks.is_empty() {
                 blocks = blocks.child(label("No blocks.", 12.0, 450.0, MUTED));
-            }
-            for block in &detail.blocks {
-                blocks = blocks.child(trajectory_block_row(state, block));
+            } else {
+                let count = detail.blocks.len();
+                let version = (
+                    detail.entry_id.clone(),
+                    detail.entry_revision,
+                    state.trajectory_detail_version,
+                );
+                blocks = blocks.child(
+                    col()
+                        .key("trajectory-block-rows")
+                        .w_full()
+                        .gap(5.0)
+                        .growth(GrowthSpec::default())
+                        .virtual_rows(
+                            count,
+                            120.0,
+                            |s: &State, i| {
+                                s.trajectory_detail
+                                    .as_ref()
+                                    .and_then(|detail| detail.blocks.get(i))
+                                    .map(|block| {
+                                        Cow::Owned(format!("trajectory-block-{}", block.id))
+                                    })
+                                    .unwrap_or_else(|| {
+                                        Cow::Owned(format!("trajectory-block-row-{i}"))
+                                    })
+                            },
+                            |s: &State, i| {
+                                s.trajectory_detail
+                                    .as_ref()
+                                    .and_then(|detail| detail.blocks.get(i))
+                                    .map(|block| trajectory_block_row(s, block))
+                                    .unwrap_or_else(|| el())
+                            },
+                        )
+                        .virtual_rows_version(version),
+                );
             }
             detail_view = detail_view.child(blocks);
             if let Some(status) = &state.trajectory_status {
@@ -26272,16 +26802,22 @@ fn trajectory_page(state: &State) -> El {
             }
             detail_view
         }
-        None => col().grow(1.0).center().child(label(
-            if state.trajectory_detail_busy {
-                "Loading entry..."
-            } else {
-                "Select an entry"
-            },
-            13.0,
-            500.0,
-            MUTED,
-        )),
+        None => {
+            let mut empty = col().grow(1.0).center().gap(6.0).child(label(
+                if state.trajectory_detail_busy {
+                    "Loading entry..."
+                } else {
+                    "Select an entry"
+                },
+                13.0,
+                500.0,
+                MUTED,
+            ));
+            if let Some(status) = &state.trajectory_status {
+                empty = empty.child(label(status.as_str(), 11.0, 450.0, ERROR).wrap_anywhere());
+            }
+            empty
+        }
     };
     panel.child(
         row()
@@ -27317,7 +27853,12 @@ mod trajectory_copy_tests {
 
 #[cfg(test)]
 mod trajectory_label_tests {
-    use super::{trajectory_availability, trajectory_block_title};
+    use super::{
+        trajectory_availability, trajectory_block_title, trajectory_entry_by_id,
+        trajectory_entry_by_span, trajectory_integrity,
+    };
+    use crate::app::State;
+    use crate::protocol::TrajectoryEntry;
 
     #[test]
     fn a_known_block_id_reads_as_its_title() {
@@ -27334,6 +27875,50 @@ mod trajectory_label_tests {
             "Over the read limit; only part is shown"
         );
         assert_eq!(trajectory_availability("available"), "available");
+    }
+
+    #[test]
+    fn an_integrity_code_reads_as_its_sentence() {
+        assert_eq!(
+            trajectory_integrity("artifact_missing"),
+            "A recorded file is missing"
+        );
+        assert_eq!(
+            trajectory_integrity("blob_truncated"),
+            "A message blob is over the read limit"
+        );
+        assert_eq!(trajectory_integrity("artifact_unknown"), "artifact_unknown");
+    }
+
+    #[test]
+    fn relation_targets_land_on_a_row_the_list_holds() {
+        let mut state = State::default();
+        state.trajectory_entries = Some(vec![
+            TrajectoryEntry {
+                entry_id: "entry-1".into(),
+                trace_id: "trace-1".into(),
+                span_id: "span-1".into(),
+                ..Default::default()
+            },
+            TrajectoryEntry {
+                entry_id: "entry-2".into(),
+                trace_id: "trace-1".into(),
+                span_id: "span-2".into(),
+                ..Default::default()
+            },
+        ]);
+        assert_eq!(
+            trajectory_entry_by_id(&state, "entry-2").map(|entry| entry.entry_id.as_str()),
+            Some("entry-2")
+        );
+        assert!(trajectory_entry_by_id(&state, "missing").is_none());
+        assert_eq!(
+            trajectory_entry_by_span(&state, "trace-1", "span-2")
+                .map(|entry| entry.entry_id.as_str()),
+            Some("entry-2")
+        );
+        assert!(trajectory_entry_by_span(&state, "trace-1", "span-404").is_none());
+        assert!(trajectory_entry_by_span(&state, "", "span-2").is_none());
     }
 }
 

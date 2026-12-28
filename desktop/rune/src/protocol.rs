@@ -1161,7 +1161,7 @@ pub struct TrajectoryExportStatus {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct TrajectoryEntry {
     pub entry_id: String,
     #[serde(default)]
@@ -1177,21 +1177,53 @@ pub struct TrajectoryEntry {
     #[serde(default)]
     pub slot: String,
     #[serde(default)]
+    pub trace_id: String,
+    #[serde(default)]
+    pub span_id: String,
+    #[serde(default)]
+    pub parent_span_id: Option<String>,
+    #[serde(default)]
+    pub turn_span_id: Option<String>,
+    #[serde(default)]
     pub turn_number: Option<u64>,
     #[serde(default)]
     pub origin: String,
     #[serde(default)]
     pub event_time: String,
     #[serde(default)]
+    pub preview: Option<String>,
+    #[serde(default)]
     pub operation_status: String,
     #[serde(default)]
+    pub status_evidence: Vec<String>,
+    #[serde(default)]
     pub failure_entry: bool,
+    #[serde(default)]
+    pub integrity: Vec<String>,
+    #[serde(default)]
+    pub meta: Map<String, Value>,
 }
 
 #[derive(Clone, Default, Deserialize)]
 pub struct TrajectoryIndexState {
     #[serde(default)]
     pub phase: String,
+    #[serde(default)]
+    pub scanned_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub head_truncated: u64,
+    #[serde(default)]
+    pub recovering_traces: u64,
+    #[serde(default)]
+    pub unresolved_traces: u64,
+    #[serde(default)]
+    pub unresolved_dropped: u64,
+    #[serde(default)]
+    pub oversized_lines_dropped: u64,
+    #[serde(default)]
+    pub preview_pending: u64,
     #[serde(default)]
     pub failure: Option<String>,
 }
@@ -1211,6 +1243,8 @@ pub struct TrajectoryList {
     pub next_cursor: Option<String>,
     #[serde(default)]
     pub index_state: TrajectoryIndexState,
+    #[serde(default)]
+    pub complete: bool,
 }
 
 /// One entry the index no longer has.
@@ -1241,6 +1275,8 @@ pub struct TrajectoryChangesReply {
     pub has_more: bool,
     #[serde(default)]
     pub reset_required: bool,
+    #[serde(default)]
+    pub index_state: TrajectoryIndexState,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -1251,7 +1287,7 @@ pub struct TrajectoryState {
     pub recording_enabled: bool,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct TrajectoryBlockDescriptor {
     pub id: String,
     #[serde(default)]
@@ -1263,23 +1299,41 @@ pub struct TrajectoryBlockDescriptor {
     #[serde(default)]
     pub total_items: Option<u64>,
     #[serde(default)]
+    pub related_operation: Option<String>,
+    #[serde(default)]
     pub reason: Option<String>,
 }
 
 /// One block of a trajectory entry, read in full.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct TrajectoryBlockReply {
     #[serde(default)]
+    pub entry_id: String,
+    #[serde(default)]
+    pub entry_revision: u64,
+    #[serde(default)]
+    pub epoch: String,
+    #[serde(default)]
     pub block_id: String,
+    #[serde(default)]
+    pub renderer: String,
+    #[serde(default)]
+    pub availability: String,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
     pub data: Option<Value>,
     #[serde(default)]
     pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub total_items: Option<u64>,
+    #[serde(default)]
+    pub integrity: Vec<String>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct TrajectoryDetail {
     pub entry_id: String,
     #[serde(default)]
@@ -1297,6 +1351,8 @@ pub struct TrajectoryDetail {
     #[serde(default)]
     pub operation_status: String,
     #[serde(default)]
+    pub status_evidence: Vec<String>,
+    #[serde(default)]
     pub failure_entry: bool,
     #[serde(default)]
     pub integrity: Vec<String>,
@@ -1304,6 +1360,8 @@ pub struct TrajectoryDetail {
     pub notes: Vec<String>,
     #[serde(default)]
     pub blocks: Vec<TrajectoryBlockDescriptor>,
+    #[serde(default)]
+    pub revision_changed: bool,
     #[serde(default)]
     pub truncated: bool,
 }
@@ -4068,5 +4126,133 @@ mod ext_tests {
         let bare: MemoryList =
             serde_json::from_value(json!({"items": []})).expect("a missing next page parses");
         assert_eq!(bare.next_page, None);
+    }
+}
+
+#[cfg(test)]
+mod trajectory_protocol_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_list_page_carries_its_index_state_and_cursor() {
+        let page: TrajectoryList = serde_json::from_value(json!({
+            "epoch": "epoch-1",
+            "snapshot_revision": 12,
+            "entries": [{
+                "entry_id": "entry-1",
+                "revision": 3,
+                "kind": "model_call",
+                "span_name": "model.turn",
+                "slot": "main",
+                "trace_id": "trace-1",
+                "span_id": "span-1",
+                "parent_span_id": "span-0",
+                "turn_span_id": "turn-1",
+                "turn_number": 1,
+                "origin": "assistant",
+                "event_time": "2026-12-17T06:00:00Z",
+                "operation_status": "ok",
+                "status_evidence": ["span_error"],
+                "failure_entry": false,
+                "integrity": ["artifact_missing"],
+                "meta": {"tool": "exec"}
+            }],
+            "next_cursor": "cursor-2",
+            "complete": false,
+            "index_state": {
+                "phase": "scanning",
+                "scanned_bytes": 1048576,
+                "total_bytes": 4194304,
+                "head_truncated": 2,
+                "recovering_traces": 1,
+                "unresolved_traces": 2,
+                "unresolved_dropped": 3,
+                "oversized_lines_dropped": 4,
+                "preview_pending": 5,
+                "failure": "disk read failed"
+            }
+        }))
+        .expect("the trajectory list parses");
+        assert_eq!(page.next_cursor.as_deref(), Some("cursor-2"));
+        assert!(!page.complete);
+        assert_eq!(page.index_state.phase, "scanning");
+        assert_eq!(page.index_state.scanned_bytes, 1_048_576);
+        assert_eq!(page.index_state.total_bytes, 4_194_304);
+        assert_eq!(page.index_state.head_truncated, 2);
+        assert_eq!(page.index_state.recovering_traces, 1);
+        assert_eq!(page.index_state.unresolved_traces, 2);
+        assert_eq!(page.index_state.unresolved_dropped, 3);
+        assert_eq!(page.index_state.oversized_lines_dropped, 4);
+        assert_eq!(page.index_state.preview_pending, 5);
+        assert_eq!(
+            page.index_state.failure.as_deref(),
+            Some("disk read failed")
+        );
+        let entry = &page.entries[0];
+        assert_eq!(entry.trace_id, "trace-1");
+        assert_eq!(entry.span_id, "span-1");
+        assert_eq!(entry.turn_span_id.as_deref(), Some("turn-1"));
+        assert_eq!(entry.integrity, vec!["artifact_missing".to_owned()]);
+        assert_eq!(entry.meta.get("tool"), Some(&json!("exec")));
+    }
+
+    #[test]
+    fn a_block_reply_carries_its_renderer_and_integrity() {
+        let reply: TrajectoryBlockReply = serde_json::from_value(json!({
+            "entry_id": "entry-1",
+            "entry_revision": 3,
+            "epoch": "epoch-1",
+            "block_id": "messages",
+            "renderer": "items",
+            "availability": "truncated",
+            "reason": "artifact_truncated",
+            "data": {"items": []},
+            "next_cursor": "cursor-2",
+            "total_items": 240,
+            "integrity": ["artifact_truncated"],
+            "truncated": true
+        }))
+        .expect("the block reply parses");
+        assert_eq!(reply.renderer, "items");
+        assert_eq!(reply.availability, "truncated");
+        assert_eq!(reply.total_items, Some(240));
+        assert_eq!(reply.integrity, vec!["artifact_truncated".to_owned()]);
+        assert!(reply.truncated);
+    }
+
+    #[test]
+    fn a_descriptor_names_the_operation_that_owns_it() {
+        let detail: TrajectoryDetail = serde_json::from_value(json!({
+            "entry_id": "entry-1",
+            "entry_revision": 3,
+            "epoch": "epoch-1",
+            "kind": "tool_call",
+            "span_name": "tool.run",
+            "slot": "main",
+            "operation_status": "error",
+            "status_evidence": ["tool_error"],
+            "failure_entry": false,
+            "integrity": [],
+            "notes": [],
+            "revision_changed": true,
+            "truncated": false,
+            "blocks": [{
+                "id": "relations",
+                "renderer": "key_values",
+                "availability": "available",
+                "preview": [],
+                "total_items": 3,
+                "related_operation": "llm.call",
+                "reason": null
+            }]
+        }))
+        .expect("the trajectory detail parses");
+        assert_eq!(detail.status_evidence, vec!["tool_error".to_owned()]);
+        assert!(detail.revision_changed);
+        assert_eq!(
+            detail.blocks[0].related_operation.as_deref(),
+            Some("llm.call")
+        );
     }
 }

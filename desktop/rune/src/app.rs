@@ -28,8 +28,28 @@ use crate::protocol::{
     SubagentModeOption, TaskBoardCard, TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards,
     TaskGroupRow, TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor,
     TrajectoryChangesReply, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus,
-    TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
+    TrajectoryIndexState, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
+
+/// What the pages read for one block: the renderer that drew them, whether
+/// the whole block fits the read limit, and the integrity notes it carries.
+#[derive(Clone, Default)]
+pub struct TrajectoryBlockMeta {
+    pub renderer: String,
+    pub availability: String,
+    pub integrity: Vec<String>,
+    pub truncated: bool,
+    pub total_items: Option<u64>,
+}
+
+/// How many times a snapshot walk starts over on an expired cursor before it
+/// gives up, the same bound the web client's own walk keeps.
+pub const TRAJECTORY_WALK_RETRIES: u32 = 3;
+/// How many JSON children or list items a block draws before offering more.
+pub const TRAJECTORY_CHILD_CHUNK: usize = 200;
+/// A JSON node opens on its own when it sits shallower than this, the way
+/// the web client's tree opens.
+pub const TRAJECTORY_JSON_OPEN_DEPTH: usize = 2;
 
 #[derive(Clone, Copy)]
 pub enum AskKind {
@@ -3062,6 +3082,11 @@ pub enum Action {
         id: String,
     },
     LoadTrajectory,
+    /// Read the next page of the trajectory list from a snapshot cursor.
+    LoadTrajectoryPage {
+        session_key: String,
+        cursor: String,
+    },
     LoadExportTurns {
         session_key: String,
     },
@@ -3663,6 +3688,11 @@ pub enum Update {
     /// One block of a trajectory entry, read in full.
     TrajectoryBlock {
         block_id: String,
+        renderer: String,
+        availability: String,
+        integrity: Vec<String>,
+        truncated: bool,
+        total_items: Option<u64>,
         reason: Option<String>,
         data: Option<Value>,
         /// The cursor for the page after the one just read, when one is left.
@@ -3738,9 +3768,31 @@ pub enum Update {
     TrajectoryState(TrajectoryState),
     TrajectoryEntries {
         entries: Vec<TrajectoryEntry>,
-        phase: String,
+        index_state: TrajectoryIndexState,
         epoch: String,
         revision: u64,
+        next_cursor: Option<String>,
+        complete: bool,
+    },
+    /// The next page of the snapshot, joined to the list already on screen.
+    TrajectoryPage {
+        entries: Vec<TrajectoryEntry>,
+        index_state: TrajectoryIndexState,
+        epoch: String,
+        revision: u64,
+        next_cursor: Option<String>,
+        complete: bool,
+    },
+    /// The cursor's snapshot was let go: the walk starts over from a fresh one.
+    TrajectoryCursorExpired,
+    /// A trajectory read failed; the list on screen stays and the status line says so.
+    TrajectoryFault(String),
+    /// One entry's detail could not be read.
+    TrajectoryDetailFailed(String),
+    /// One block could not be read.
+    TrajectoryBlockFailed {
+        block_id: String,
+        reason: String,
     },
     /// What the trajectory changed by since the last read.
     TrajectoryChanges(TrajectoryChangesReply),
@@ -6139,18 +6191,35 @@ pub struct State {
     pub trajectory_session: Option<String>,
     pub trajectory_state: Option<TrajectoryState>,
     pub trajectory_entries: Option<Vec<TrajectoryEntry>>,
+    pub trajectory_index_state: Option<TrajectoryIndexState>,
     pub trajectory_phase: String,
+    pub trajectory_next_cursor: Option<String>,
+    pub trajectory_complete: bool,
+    pub trajectory_walk_restarts: u32,
+    pub trajectory_fault: Option<String>,
     pub trajectory_busy: bool,
+    pub trajectory_more_busy: bool,
+    /// Bumped whenever the entry list is replaced or edited in place, so the
+    /// virtual list re-keys its rows.
+    pub trajectory_entries_version: u64,
     pub trajectory_selected: Option<String>,
     pub trajectory_detail: Option<TrajectoryDetail>,
     pub trajectory_detail_busy: bool,
+    /// Bumped whenever the detail or its blocks change.
+    pub trajectory_detail_version: u64,
     /// The bodies of the blocks that have been read, by the block.
     pub trajectory_blocks: BTreeMap<String, Value>,
+    /// What the pages read for each block said about the block itself.
+    pub trajectory_block_meta: BTreeMap<String, TrajectoryBlockMeta>,
     /// The cursor for the next page of a block whose list outgrew one answer.
     pub trajectory_block_cursors: BTreeMap<String, String>,
     pub trajectory_block_busy: bool,
     pub trajectory_copied: Option<String>,
     pub trajectory_copied_at: Option<f64>,
+    /// The JSON subtrees the reader folded or opened, by their path.
+    pub trajectory_json_folds: BTreeMap<String, bool>,
+    /// How many children of a JSON node or items of a list block are drawn.
+    pub trajectory_json_shown: BTreeMap<String, usize>,
     /// The index the snapshot on screen answers for, and the revision it
     /// ends at: the watermark the change feed starts from.
     pub trajectory_epoch: String,
@@ -6717,16 +6786,27 @@ impl Default for State {
             trajectory_session: None,
             trajectory_state: None,
             trajectory_entries: None,
+            trajectory_index_state: None,
             trajectory_phase: String::new(),
+            trajectory_next_cursor: None,
+            trajectory_complete: false,
+            trajectory_walk_restarts: 0,
+            trajectory_fault: None,
             trajectory_busy: false,
+            trajectory_more_busy: false,
+            trajectory_entries_version: 0,
             trajectory_selected: None,
             trajectory_detail: None,
             trajectory_detail_busy: false,
+            trajectory_detail_version: 0,
             trajectory_blocks: BTreeMap::new(),
+            trajectory_block_meta: BTreeMap::new(),
             trajectory_block_cursors: BTreeMap::new(),
             trajectory_block_busy: false,
             trajectory_copied: None,
             trajectory_copied_at: None,
+            trajectory_json_folds: BTreeMap::new(),
+            trajectory_json_shown: BTreeMap::new(),
             trajectory_epoch: String::new(),
             trajectory_revision: 0,
             trajectory_poll_at: 0.0,
@@ -12190,6 +12270,11 @@ impl State {
         if self.trajectory_entries.is_none() || self.trajectory_epoch.is_empty() {
             return false;
         }
+        // The feed continues from a whole snapshot; a walk with pages still
+        // to read is not one yet.
+        if !self.trajectory_complete || self.trajectory_next_cursor.is_some() {
+            return false;
+        }
         if self.trajectory_live_busy {
             return true;
         }
@@ -12795,8 +12880,18 @@ impl State {
             self.trajectory_session = None;
             self.trajectory_state = None;
             self.trajectory_entries = None;
+            self.trajectory_index_state = None;
+            self.trajectory_next_cursor = None;
+            self.trajectory_complete = false;
+            self.trajectory_fault = None;
             self.trajectory_detail = None;
             self.trajectory_selected = None;
+            self.trajectory_blocks.clear();
+            self.trajectory_block_meta.clear();
+            self.trajectory_block_cursors.clear();
+            self.trajectory_json_folds.clear();
+            self.trajectory_json_shown.clear();
+            self.trajectory_detail_version = self.trajectory_detail_version.wrapping_add(1);
             self.trajectory_status = Some("Open a session to see its trajectory.".into());
             return;
         }
@@ -12809,8 +12904,19 @@ impl State {
             self.trajectory_session = Some(current);
             self.trajectory_state = None;
             self.trajectory_entries = None;
+            self.trajectory_index_state = None;
+            self.trajectory_next_cursor = None;
+            self.trajectory_complete = false;
+            self.trajectory_walk_restarts = 0;
+            self.trajectory_fault = None;
             self.trajectory_detail = None;
             self.trajectory_selected = None;
+            self.trajectory_blocks.clear();
+            self.trajectory_block_meta.clear();
+            self.trajectory_block_cursors.clear();
+            self.trajectory_json_folds.clear();
+            self.trajectory_json_shown.clear();
+            self.trajectory_detail_version = self.trajectory_detail_version.wrapping_add(1);
             self.trajectory_status = None;
         }
         if self.trajectory_entries.is_none() && !self.trajectory_busy {
@@ -12821,6 +12927,7 @@ impl State {
     pub fn close_trajectory(&mut self) {
         self.trajectory_open = false;
         self.trajectory_busy = false;
+        self.trajectory_more_busy = false;
         self.trajectory_detail_busy = false;
     }
 
@@ -12828,16 +12935,50 @@ impl State {
         if self.trajectory_busy {
             return;
         }
+        self.trajectory_fault = None;
+        self.trajectory_walk_restarts = 0;
         self.trajectory_busy = self.dispatch(Action::LoadTrajectory);
+    }
+
+    /// Read the next page of the entry list from the snapshot cursor. A
+    /// cursor whose snapshot is gone starts the walk over in the handler.
+    pub fn load_more_trajectory(&mut self) {
+        if self.trajectory_more_busy || self.trajectory_busy || self.commands.is_none() {
+            return;
+        }
+        let Some(cursor) = self.trajectory_next_cursor.clone() else {
+            return;
+        };
+        let Some(session) = self.trajectory_session.clone() else {
+            return;
+        };
+        self.trajectory_more_busy = self.dispatch(Action::LoadTrajectoryPage {
+            session_key: session,
+            cursor,
+        });
+    }
+
+    /// Fold or open one JSON subtree of a block body.
+    pub fn set_trajectory_json_fold(&mut self, path: &str, open: bool) {
+        self.trajectory_json_folds.insert(path.to_owned(), open);
+    }
+
+    /// Draw the next chunk of children of one JSON node or list block.
+    pub fn show_more_trajectory_json(&mut self, path: &str, shown: usize) {
+        self.trajectory_json_shown.insert(path.to_owned(), shown);
     }
 
     pub fn select_trajectory(&mut self, entry_id: &str, revision: u64) {
         self.trajectory_selected = Some(entry_id.to_owned());
         self.trajectory_detail = None;
         self.trajectory_detail_busy = true;
+        self.trajectory_detail_version += 1;
         // The blocks on screen belong to the entry that was open before.
         self.trajectory_blocks.clear();
+        self.trajectory_block_meta.clear();
         self.trajectory_block_cursors.clear();
+        self.trajectory_json_folds.clear();
+        self.trajectory_json_shown.clear();
         self.trajectory_copied = None;
         self.trajectory_copied_at = None;
         if !self.dispatch(Action::LoadTrajectoryDetail {
@@ -16703,15 +16844,84 @@ impl State {
             }
             Update::TrajectoryEntries {
                 entries,
-                phase,
+                index_state,
                 epoch,
                 revision,
+                next_cursor,
+                complete,
             } => {
+                self.trajectory_phase = index_state.phase.clone();
+                self.trajectory_index_state = Some(index_state);
                 self.trajectory_entries = Some(entries);
-                self.trajectory_phase = phase;
                 self.trajectory_epoch = epoch;
                 self.trajectory_revision = revision;
+                self.trajectory_next_cursor = next_cursor;
+                self.trajectory_complete = complete;
                 self.trajectory_busy = false;
+                self.trajectory_more_busy = false;
+                self.trajectory_fault = None;
+                self.trajectory_walk_restarts = 0;
+                self.trajectory_entries_version = self.trajectory_entries_version.wrapping_add(1);
+            }
+            Update::TrajectoryPage {
+                entries,
+                index_state,
+                epoch,
+                revision,
+                next_cursor,
+                complete,
+            } => {
+                self.trajectory_more_busy = false;
+                if !self.trajectory_epoch.is_empty() && epoch != self.trajectory_epoch {
+                    return;
+                }
+                if self.trajectory_epoch.is_empty() {
+                    self.trajectory_epoch = epoch;
+                }
+                self.trajectory_phase = index_state.phase.clone();
+                self.trajectory_index_state = Some(index_state);
+                self.trajectory_revision = revision;
+                self.trajectory_next_cursor = next_cursor;
+                self.trajectory_complete = complete;
+                self.trajectory_fault = None;
+                let mut rows = self.trajectory_entries.take().unwrap_or_default();
+                let known: BTreeSet<String> =
+                    rows.iter().map(|entry| entry.entry_id.clone()).collect();
+                for entry in entries {
+                    if !known.contains(&entry.entry_id) {
+                        rows.push(entry);
+                    }
+                }
+                self.trajectory_entries = Some(rows);
+                self.trajectory_entries_version = self.trajectory_entries_version.wrapping_add(1);
+            }
+            Update::TrajectoryCursorExpired => {
+                self.trajectory_more_busy = false;
+                if self.trajectory_walk_restarts < TRAJECTORY_WALK_RETRIES {
+                    self.trajectory_walk_restarts += 1;
+                    self.trajectory_next_cursor = None;
+                    self.trajectory_complete = false;
+                    self.trajectory_busy = self.dispatch(Action::LoadTrajectory);
+                } else {
+                    self.trajectory_fault =
+                        Some("The trajectory snapshot expired; refresh to read it again.".into());
+                }
+            }
+            Update::TrajectoryFault(message) => {
+                self.trajectory_busy = false;
+                self.trajectory_more_busy = false;
+                self.trajectory_live_busy = false;
+                self.trajectory_fault = Some(message);
+            }
+            Update::TrajectoryDetailFailed(reason) => {
+                self.trajectory_detail_busy = false;
+                self.trajectory_detail_version = self.trajectory_detail_version.wrapping_add(1);
+                self.trajectory_status = Some(reason);
+            }
+            Update::TrajectoryBlockFailed { block_id, reason } => {
+                self.trajectory_block_busy = false;
+                self.trajectory_block_cursors.remove(&block_id);
+                self.trajectory_status = Some(reason);
             }
             Update::TrajectoryChanges(batch) => {
                 self.trajectory_live_busy = false;
@@ -16721,10 +16931,17 @@ impl State {
                 if batch.reset_required || batch.epoch != self.trajectory_epoch {
                     self.trajectory_epoch = String::new();
                     self.trajectory_revision = 0;
-                    self.dispatch(Action::LoadTrajectory);
+                    self.trajectory_next_cursor = None;
+                    self.trajectory_complete = false;
+                    self.trajectory_walk_restarts = 0;
+                    self.trajectory_busy = self.dispatch(Action::LoadTrajectory);
                     return;
                 }
+                self.trajectory_phase = batch.index_state.phase.clone();
+                self.trajectory_index_state = Some(batch.index_state);
                 self.trajectory_revision = batch.to_revision;
+                self.trajectory_fault = None;
+                let changed = !batch.upserts.is_empty() || !batch.removed.is_empty();
                 if let Some(entries) = self.trajectory_entries.as_mut() {
                     for entry in &batch.upserts {
                         insert_sorted(entries, entry.clone());
@@ -16735,6 +16952,10 @@ impl State {
                             .iter()
                             .any(|gone| gone.entry_id == row.entry_id)
                     });
+                }
+                if changed {
+                    self.trajectory_entries_version =
+                        self.trajectory_entries_version.wrapping_add(1);
                 }
                 // The entry on screen may be one that moved on.
                 let moved = self
@@ -16755,15 +16976,32 @@ impl State {
                 self.trajectory_detail = Some(*detail);
                 self.trajectory_detail_busy = false;
                 self.trajectory_busy = false;
+                self.trajectory_status = None;
+                self.trajectory_detail_version = self.trajectory_detail_version.wrapping_add(1);
             }
             Update::TrajectoryBlock {
                 block_id,
+                renderer,
+                availability,
+                integrity,
+                truncated,
+                total_items,
                 reason,
                 data,
                 next_cursor,
                 append,
             } => {
                 self.trajectory_block_busy = false;
+                self.trajectory_block_meta.insert(
+                    block_id.clone(),
+                    TrajectoryBlockMeta {
+                        renderer,
+                        availability,
+                        integrity,
+                        truncated,
+                        total_items,
+                    },
+                );
                 match data {
                     Some(value) => {
                         if append && let Some(existing) = self.trajectory_blocks.get_mut(&block_id)
@@ -16772,6 +17010,7 @@ impl State {
                         } else {
                             self.trajectory_blocks.insert(block_id.clone(), value);
                         }
+                        self.trajectory_status = None;
                         match next_cursor {
                             Some(cursor) => {
                                 self.trajectory_block_cursors.insert(block_id, cursor);
@@ -18992,6 +19231,11 @@ impl State {
             recording_enabled: true,
         });
         self.trajectory_phase = "ready".into();
+        self.trajectory_index_state = Some(TrajectoryIndexState {
+            phase: "ready".into(),
+            ..Default::default()
+        });
+        self.trajectory_complete = true;
         self.trajectory_entries = Some(vec![TrajectoryEntry {
             entry_id: "entry-1".into(),
             revision: 3,
@@ -18999,12 +19243,16 @@ impl State {
             kind: "model_call".into(),
             span_name: "model.turn".into(),
             slot: "main".into(),
+            trace_id: "demo-trace".into(),
+            span_id: "span-1".into(),
             turn_number: Some(1),
             origin: "assistant".into(),
             event_time: "2026-12-17T06:00:00Z".into(),
             operation_status: "ok".into(),
             failure_entry: false,
+            ..Default::default()
         }]);
+        self.trajectory_entries_version = 1;
         self.trajectory_selected = Some("entry-1".into());
         self.trajectory_detail = Some(TrajectoryDetail {
             entry_id: "entry-1".into(),
@@ -19025,6 +19273,7 @@ impl State {
                     preview: Some(json!({"model": "raven-chat", "tokens": 812})),
                     total_items: Some(2),
                     reason: None,
+                    ..Default::default()
                 },
                 TrajectoryBlockDescriptor {
                     id: "block-2".into(),
@@ -19033,6 +19282,7 @@ impl State {
                     preview: None,
                     total_items: None,
                     reason: Some("The gateway kept only a preview of this block.".into()),
+                    ..Default::default()
                 },
                 TrajectoryBlockDescriptor {
                     id: "block-3".into(),
@@ -19043,7 +19293,9 @@ impl State {
                         {"key": "tools", "value": 3}
                     ])),
                     total_items: Some(3),
+                    related_operation: Some("llm.call".into()),
                     reason: None,
+                    ..Default::default()
                 },
                 TrajectoryBlockDescriptor {
                     id: "block-4".into(),
@@ -19052,6 +19304,7 @@ impl State {
                     preview: Some(json!("The release notes read well.")),
                     total_items: None,
                     reason: None,
+                    ..Default::default()
                 },
                 TrajectoryBlockDescriptor {
                     id: "block-5".into(),
@@ -19060,10 +19313,13 @@ impl State {
                     preview: Some(json!([{"name": "release checks"}])),
                     total_items: Some(2),
                     reason: None,
+                    ..Default::default()
                 },
             ],
             truncated: false,
+            ..Default::default()
         });
+        self.trajectory_detail_version = 1;
         self.trajectory_blocks.insert(
             "block-1".into(),
             json!({"value": {"model": "raven-chat", "tokens": 812}}),
@@ -26579,8 +26835,10 @@ mod trajectory_block_tests {
                 preview: None,
                 total_items: None,
                 reason: None,
+                ..Default::default()
             }],
             truncated: false,
+            ..Default::default()
         });
         state
     }
@@ -26635,6 +26893,11 @@ mod trajectory_block_tests {
         state.apply(
             Update::TrajectoryBlock {
                 block_id: "block-1".into(),
+                renderer: "json".into(),
+                availability: "available".into(),
+                integrity: Vec::new(),
+                truncated: false,
+                total_items: None,
                 reason: None,
                 data: Some(json!({"model": "raven-chat", "tokens": 812})),
                 next_cursor: None,
@@ -26656,6 +26919,11 @@ mod trajectory_block_tests {
         state.apply(
             Update::TrajectoryBlock {
                 block_id: "block-1".into(),
+                renderer: "json".into(),
+                availability: "available".into(),
+                integrity: Vec::new(),
+                truncated: false,
+                total_items: None,
                 reason: Some("The gateway kept only a preview of this block.".into()),
                 data: None,
                 next_cursor: None,
@@ -26690,6 +26958,11 @@ mod trajectory_block_tests {
         state.apply(
             Update::TrajectoryBlock {
                 block_id: "block-1".into(),
+                renderer: "items".into(),
+                availability: "available".into(),
+                integrity: Vec::new(),
+                truncated: false,
+                total_items: None,
                 reason: None,
                 data: Some(json!({"items": ["a", "b"], "offset": 0})),
                 next_cursor: Some("cursor-2".into()),
@@ -26707,6 +26980,11 @@ mod trajectory_block_tests {
         state.apply(
             Update::TrajectoryBlock {
                 block_id: "block-1".into(),
+                renderer: "items".into(),
+                availability: "available".into(),
+                integrity: Vec::new(),
+                truncated: false,
+                total_items: None,
                 reason: None,
                 data: Some(json!({"items": ["c"], "offset": 2})),
                 next_cursor: None,
@@ -27323,6 +27601,7 @@ mod trajectory_live_tests {
             event_time: "2026-12-17T06:00:00Z".into(),
             operation_status: "ok".into(),
             failure_entry: false,
+            ..Default::default()
         }
     }
 
@@ -27357,6 +27636,7 @@ mod trajectory_live_tests {
         state.trajectory_epoch = "epoch-1".into();
         state.trajectory_revision = 7;
         state.trajectory_entries = Some(vec![entry("a", 1, 1)]);
+        state.trajectory_complete = true;
         let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
         state.commands = Some(sender);
         assert!(state.poll_trajectory(10.0));
@@ -27365,6 +27645,21 @@ mod trajectory_live_tests {
             Ok(Action::LoadTrajectoryChanges { session_key, epoch, after_revision })
                 if session_key == "s1" && epoch == "epoch-1" && after_revision == 7
         ));
+    }
+
+    #[test]
+    fn a_half_read_snapshot_is_not_polled_for_changes() {
+        let mut state = State::default();
+        state.trajectory_open = true;
+        state.trajectory_session = Some("s1".into());
+        state.trajectory_epoch = "epoch-1".into();
+        state.trajectory_revision = 7;
+        state.trajectory_entries = Some(vec![entry("a", 1, 1)]);
+        state.trajectory_next_cursor = Some("cursor-2".into());
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        assert!(!state.poll_trajectory(10.0));
+        assert!(actions.try_recv().is_err());
     }
 
     #[test]
@@ -27386,6 +27681,7 @@ mod trajectory_live_tests {
                 }],
                 has_more: false,
                 reset_required: false,
+                index_state: Default::default(),
             }),
             &mut Tx::default(),
         );
@@ -27471,11 +27767,172 @@ mod trajectory_live_tests {
                 removed: Vec::new(),
                 has_more: false,
                 reset_required: true,
+                index_state: Default::default(),
             }),
             &mut Tx::default(),
         );
         assert!(state.trajectory_epoch.is_empty());
         assert!(matches!(actions.try_recv(), Ok(Action::LoadTrajectory)));
+    }
+
+    #[test]
+    fn a_next_page_joins_the_list_on_screen() {
+        let mut state = State::default();
+        state.trajectory_entries = Some(vec![entry("a", 1, 1)]);
+        state.trajectory_epoch = "epoch-1".into();
+        state.trajectory_revision = 1;
+        state.trajectory_next_cursor = Some("cursor-2".into());
+        state.trajectory_complete = false;
+        state.trajectory_more_busy = true;
+        let before = state.trajectory_entries_version;
+        state.apply(
+            Update::TrajectoryPage {
+                entries: vec![entry("b", 2, 2)],
+                index_state: TrajectoryIndexState {
+                    phase: "ready".into(),
+                    ..Default::default()
+                },
+                epoch: "epoch-1".into(),
+                revision: 5,
+                next_cursor: None,
+                complete: true,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(ids(&state.trajectory_entries), vec!["a", "b"]);
+        assert!(state.trajectory_next_cursor.is_none());
+        assert!(state.trajectory_complete);
+        assert!(!state.trajectory_more_busy);
+        assert_eq!(state.trajectory_revision, 5);
+        assert!(state.trajectory_entries_version > before);
+    }
+
+    #[test]
+    fn a_page_from_another_snapshot_is_dropped() {
+        let mut state = State::default();
+        state.trajectory_entries = Some(vec![entry("a", 1, 1)]);
+        state.trajectory_epoch = "epoch-1".into();
+        state.trajectory_more_busy = true;
+        state.apply(
+            Update::TrajectoryPage {
+                entries: vec![entry("b", 2, 2)],
+                index_state: TrajectoryIndexState {
+                    phase: "ready".into(),
+                    ..Default::default()
+                },
+                epoch: "epoch-2".into(),
+                revision: 5,
+                next_cursor: None,
+                complete: true,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(ids(&state.trajectory_entries), vec!["a"]);
+        assert!(!state.trajectory_more_busy);
+    }
+
+    #[test]
+    fn an_expired_cursor_starts_the_walk_over() {
+        let mut state = State::default();
+        state.trajectory_next_cursor = Some("cursor-2".into());
+        state.trajectory_complete = false;
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.apply(Update::TrajectoryCursorExpired, &mut Tx::default());
+        assert_eq!(state.trajectory_walk_restarts, 1);
+        assert!(state.trajectory_next_cursor.is_none());
+        assert!(!state.trajectory_complete);
+        assert!(state.trajectory_busy);
+        assert!(matches!(actions.try_recv(), Ok(Action::LoadTrajectory)));
+    }
+
+    #[test]
+    fn an_expired_cursor_gives_up_after_the_retries() {
+        let mut state = State::default();
+        state.trajectory_walk_restarts = TRAJECTORY_WALK_RETRIES;
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.apply(Update::TrajectoryCursorExpired, &mut Tx::default());
+        assert!(
+            state
+                .trajectory_fault
+                .as_deref()
+                .is_some_and(|fault| fault.contains("expired"))
+        );
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn load_more_asks_with_the_list_cursor() {
+        let mut state = State::default();
+        state.trajectory_session = Some("s1".into());
+        state.trajectory_next_cursor = Some("cursor-2".into());
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.load_more_trajectory();
+        assert!(state.trajectory_more_busy);
+        match actions.try_recv() {
+            Ok(Action::LoadTrajectoryPage {
+                session_key,
+                cursor,
+            }) => {
+                assert_eq!(session_key, "s1");
+                assert_eq!(cursor, "cursor-2");
+            }
+            _ => panic!("the next page must name the session and its cursor"),
+        }
+        state.apply(
+            Update::TrajectoryFault("The gateway refused trajectory.list (-32020).".into()),
+            &mut Tx::default(),
+        );
+        assert!(!state.trajectory_more_busy);
+        assert_eq!(
+            state.trajectory_fault.as_deref(),
+            Some("The gateway refused trajectory.list (-32020).")
+        );
+    }
+
+    #[test]
+    fn a_block_reply_keeps_what_it_says_about_the_block() {
+        let mut state = State::default();
+        state.trajectory_block_busy = true;
+        state.apply(
+            Update::TrajectoryBlock {
+                block_id: "block-1".into(),
+                renderer: "items".into(),
+                availability: "truncated".into(),
+                integrity: vec!["artifact_missing".into()],
+                truncated: true,
+                total_items: Some(7),
+                reason: None,
+                data: Some(json!({"items": ["a"]})),
+                next_cursor: None,
+                append: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.trajectory_block_busy);
+        let meta = state
+            .trajectory_block_meta
+            .get("block-1")
+            .expect("the block's own words are kept");
+        assert_eq!(meta.renderer, "items");
+        assert_eq!(meta.availability, "truncated");
+        assert!(meta.truncated);
+        assert_eq!(meta.total_items, Some(7));
+        assert_eq!(meta.integrity, vec!["artifact_missing".to_owned()]);
+    }
+
+    #[test]
+    fn a_detail_that_could_not_be_read_says_why() {
+        let mut state = State::default();
+        state.trajectory_detail_busy = true;
+        state.apply(
+            Update::TrajectoryDetailFailed("entry_not_found".into()),
+            &mut Tx::default(),
+        );
+        assert!(!state.trajectory_detail_busy);
+        assert_eq!(state.trajectory_status.as_deref(), Some("entry_not_found"));
     }
 }
 

@@ -3681,54 +3681,109 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     (self.notify)(Update::TrajectoryEntries {
                         entries: Vec::new(),
-                        phase: "idle".into(),
+                        index_state: Default::default(),
                         epoch: String::new(),
                         revision: 0,
+                        next_cursor: None,
+                        complete: true,
                     });
                     return Ok(());
                 };
-                let state: TrajectoryState = self.rpc.call("trajectory.state", json!({})).await?;
+                let state: TrajectoryState =
+                    match self.rpc.call("trajectory.state", json!({})).await {
+                        Ok(state) => state,
+                        Err(error @ Failure::Rejected { .. }) => {
+                            (self.notify)(Update::TrajectoryFault(error.message()));
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    };
                 (self.notify)(Update::TrajectoryState(state));
-                let list: TrajectoryList = self
+                let list: TrajectoryList = match self
                     .rpc
                     .call(
                         "trajectory.list",
                         json!({"session_key": session, "limit": 200}),
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(list) => list,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::TrajectoryFault(error.message()));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
                 (self.notify)(Update::TrajectoryEntries {
                     entries: list.entries,
-                    phase: list.index_state.phase,
+                    index_state: list.index_state,
                     epoch: list.epoch,
                     revision: list.snapshot_revision,
+                    next_cursor: list.next_cursor,
+                    complete: list.complete,
                 });
             }
+            Action::LoadTrajectoryPage {
+                session_key,
+                cursor,
+            } => match self
+                .rpc
+                .call::<TrajectoryList>(
+                    "trajectory.list",
+                    json!({
+                        "session_key": session_key,
+                        "cursor": cursor,
+                        "limit": 200,
+                    }),
+                )
+                .await
+            {
+                Ok(list) => (self.notify)(Update::TrajectoryPage {
+                    entries: list.entries,
+                    index_state: list.index_state,
+                    epoch: list.epoch,
+                    revision: list.snapshot_revision,
+                    next_cursor: list.next_cursor,
+                    complete: list.complete,
+                }),
+                Err(Failure::Rejected { code: -32022, .. }) => {
+                    (self.notify)(Update::TrajectoryCursorExpired);
+                }
+                Err(error @ Failure::Rejected { .. }) => {
+                    (self.notify)(Update::TrajectoryFault(error.message()));
+                }
+                Err(error) => return Err(error),
+            },
             Action::LoadTrajectoryChanges {
                 session_key,
                 epoch,
                 after_revision,
-            } => {
-                let reply: TrajectoryChangesReply = self
-                    .rpc
-                    .call(
-                        "trajectory.changes",
-                        json!({
-                            "session_key": session_key,
-                            "epoch": epoch,
-                            "after_revision": after_revision,
-                            "limit": 500,
-                        }),
-                    )
-                    .await?;
-                (self.notify)(Update::TrajectoryChanges(reply));
-            }
+            } => match self
+                .rpc
+                .call::<TrajectoryChangesReply>(
+                    "trajectory.changes",
+                    json!({
+                        "session_key": session_key,
+                        "epoch": epoch,
+                        "after_revision": after_revision,
+                        "limit": 500,
+                    }),
+                )
+                .await
+            {
+                Ok(reply) => (self.notify)(Update::TrajectoryChanges(reply)),
+                Err(error @ Failure::Rejected { .. }) => {
+                    (self.notify)(Update::TrajectoryFault(error.message()));
+                }
+                Err(error) => return Err(error),
+            },
             Action::LoadTrajectoryDetail { entry_id, revision } => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
                 };
-                let detail: TrajectoryDetail = self
+                match self
                     .rpc
-                    .call(
+                    .call::<TrajectoryDetail>(
                         "trajectory.detail",
                         json!({
                             "session_key": session,
@@ -3736,8 +3791,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                             "entry_revision": revision,
                         }),
                     )
-                    .await?;
-                (self.notify)(Update::TrajectoryDetail(Box::new(detail)));
+                    .await
+                {
+                    Ok(detail) => {
+                        (self.notify)(Update::TrajectoryDetail(Box::new(detail)));
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::TrajectoryDetailFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::LoadTrajectoryBlock {
                 session_key,
@@ -3758,14 +3821,31 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 if let Some(cursor) = cursor {
                     params["cursor"] = json!(cursor);
                 }
-                let reply: TrajectoryBlockReply = self.rpc.call("trajectory.block", params).await?;
-                (self.notify)(Update::TrajectoryBlock {
-                    block_id,
-                    reason: reply.reason,
-                    data: reply.data,
-                    next_cursor: reply.next_cursor,
-                    append,
-                });
+                match self
+                    .rpc
+                    .call::<TrajectoryBlockReply>("trajectory.block", params)
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::TrajectoryBlock {
+                        block_id,
+                        renderer: reply.renderer,
+                        availability: reply.availability,
+                        integrity: reply.integrity,
+                        truncated: reply.truncated,
+                        total_items: reply.total_items,
+                        reason: reply.reason,
+                        data: reply.data,
+                        next_cursor: reply.next_cursor,
+                        append,
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::TrajectoryBlockFailed {
+                            block_id,
+                            reason: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::LoadModels => self.load_models().await?,
             Action::LoadSessionOptions => self.load_session_options().await?,

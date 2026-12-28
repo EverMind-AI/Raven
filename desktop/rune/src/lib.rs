@@ -290,6 +290,156 @@ fn memory_switching_scene(state: &mut State) {
     state.memory_items = None;
 }
 
+/// The preview scene with another page of the trajectory list to read, and a
+/// scan, a cut head and a fault for the status line to name.
+fn trajectory_paged_scene(state: &mut State) {
+    state.demo();
+    state.trajectory_next_cursor = Some("demo-cursor".into());
+    state.trajectory_complete = false;
+    state.trajectory_index_state = Some(crate::protocol::TrajectoryIndexState {
+        phase: "scanning".into(),
+        scanned_bytes: 2 * 1024 * 1024,
+        total_bytes: 8 * 1024 * 1024,
+        head_truncated: 3,
+        ..Default::default()
+    });
+    if let Some(trajectory) = state.trajectory_state.as_mut() {
+        trajectory.recording_enabled = false;
+    }
+    state.trajectory_block_meta.insert(
+        "block-1".into(),
+        crate::app::TrajectoryBlockMeta {
+            renderer: "json".into(),
+            availability: "available".into(),
+            integrity: vec!["artifact_missing".into()],
+            truncated: true,
+            total_items: Some(9),
+        },
+    );
+    state.trajectory_fault = Some("The index worker stopped.".into());
+}
+
+/// The preview scene whose trajectory could not be read at all.
+fn trajectory_fault_scene(state: &mut State) {
+    state.demo();
+    state.trajectory_entries = None;
+    state.trajectory_detail = None;
+    state.trajectory_selected = None;
+    state.trajectory_fault = Some("The index could not be read.".into());
+}
+
+/// The preview scene with a long trajectory: many entries and many blocks,
+/// far more than fit a screen at once.
+fn trajectory_long_scene(state: &mut State) {
+    state.demo();
+    let rows: Vec<crate::protocol::TrajectoryEntry> = (1..=300)
+        .map(|n| crate::protocol::TrajectoryEntry {
+            entry_id: format!("entry-{n}"),
+            revision: n as u64,
+            sort_key: vec![
+                serde_json::json!(format!("2026-12-17T06:{:02}:00Z", n % 60)),
+                serde_json::json!(n),
+            ],
+            kind: "model_call".into(),
+            span_name: format!("model.turn.{n}"),
+            slot: "main".into(),
+            trace_id: "demo-trace".into(),
+            span_id: format!("span-{n}"),
+            turn_number: Some((n / 10 + 1) as u64),
+            origin: "assistant".into(),
+            event_time: "2026-12-17T06:00:00Z".into(),
+            operation_status: "ok".into(),
+            ..Default::default()
+        })
+        .collect();
+    state.trajectory_entries = Some(rows);
+    state.trajectory_entries_version += 1;
+    state.trajectory_selected = Some("entry-1".into());
+    let blocks: Vec<crate::protocol::TrajectoryBlockDescriptor> = (1..=60)
+        .map(|n| crate::protocol::TrajectoryBlockDescriptor {
+            id: format!("block-{n}"),
+            renderer: "text".into(),
+            availability: "available".into(),
+            preview: Some(serde_json::json!(format!("block {n}"))),
+            ..Default::default()
+        })
+        .collect();
+    if let Some(detail) = state.trajectory_detail.as_mut() {
+        detail.entry_id = "entry-1".into();
+        detail.blocks = blocks;
+    }
+    state.trajectory_blocks.clear();
+    state.trajectory_block_cursors.clear();
+    state.trajectory_detail_version += 1;
+}
+
+/// The preview scene whose relations block names another entry the list
+/// holds, and one it does not, so both links and plain text are drawn.
+fn trajectory_relations_scene(state: &mut State) {
+    state.demo();
+    state.trajectory_entries = Some(vec![
+        crate::protocol::TrajectoryEntry {
+            entry_id: "entry-1".into(),
+            revision: 3,
+            sort_key: vec![
+                serde_json::json!("2026-12-17T06:00:00Z"),
+                serde_json::json!(1),
+            ],
+            kind: "model_call".into(),
+            span_name: "model.turn".into(),
+            slot: "main".into(),
+            trace_id: "demo-trace".into(),
+            span_id: "span-1".into(),
+            turn_number: Some(1),
+            origin: "assistant".into(),
+            event_time: "2026-12-17T06:00:00Z".into(),
+            operation_status: "ok".into(),
+            ..Default::default()
+        },
+        crate::protocol::TrajectoryEntry {
+            entry_id: "entry-2".into(),
+            revision: 1,
+            sort_key: vec![
+                serde_json::json!("2026-12-17T06:00:01Z"),
+                serde_json::json!(2),
+            ],
+            kind: "tool_call".into(),
+            span_name: "tool.run".into(),
+            slot: "main".into(),
+            trace_id: "demo-trace".into(),
+            span_id: "span-2".into(),
+            turn_number: Some(1),
+            origin: "assistant".into(),
+            event_time: "2026-12-17T06:00:01Z".into(),
+            operation_status: "ok".into(),
+            ..Default::default()
+        },
+    ]);
+    state.trajectory_entries_version += 1;
+    if let Some(detail) = state.trajectory_detail.as_mut() {
+        detail
+            .blocks
+            .push(crate::protocol::TrajectoryBlockDescriptor {
+                id: "relations".into(),
+                renderer: "key_values".into(),
+                availability: "available".into(),
+                preview: None,
+                total_items: Some(4),
+                ..Default::default()
+            });
+    }
+    state.trajectory_blocks.insert(
+        "relations".into(),
+        serde_json::json!({"items": [
+            {"key": "trace_id", "value": "demo-trace"},
+            {"key": "sibling_entries", "value": ["entry-2", "missing-entry"]},
+            {"key": "turn_span_id", "value": "span-2"},
+            {"key": "parent_span_id", "value": "span-404"}
+        ]}),
+    );
+    state.trajectory_detail_version += 1;
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -311,6 +461,10 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ),
             ("memory-profile", memory_profile_scene),
             ("memory-switching", memory_switching_scene),
+            ("trajectory-paged", trajectory_paged_scene),
+            ("trajectory-fault", trajectory_fault_scene),
+            ("trajectory-long", trajectory_long_scene),
+            ("trajectory-relations", trajectory_relations_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),
