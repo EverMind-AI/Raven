@@ -559,6 +559,29 @@ All notable changes to Raven are documented here.
   split on those characters, so the event holding the reply did not parse, and a
   Claude run that reported an error with exit code 0 was taken as a success.
 
+- An Azure OpenAI deployment for `gpt-6` or a newer generation (such as `gpt-6.x`,
+  `gpt-10` or `gpt-20`) no longer gets a `temperature` in its chat request, which
+  those models reject with a 400. The existing protection for any name containing
+  `gpt-5` is preserved, so custom names with it glued to letters or digits (such
+  as `mygpt-5`, `notgpt-5` or `mygpt-50`) still omit `temperature`. For other
+  names, every standalone `gpt-<number>` token is checked and the generation is
+  its trailing number: legacy `gpt-35*` deployments (GPT-3.5) and two-digit
+  `40`-`49` names such as `gpt-41` (GPT-4.x) are skipped token by token, so
+  `gpt-4o-gpt-6` and `gpt-35-turbo-gpt-6` omit `temperature` while names with
+  only legacy or GPT-4 tokens keep it. Generation tokens require a hyphen and a
+  boundary before `gpt-`, so `notgpt-6`, `agpt-10` and `gpt6` are not recognized
+  (while `notgpt-5` still matches through the preserved `gpt-5` substring check).
+  The check covers both the model id and the effective deployment, while the
+  existing tools rule that forces `reasoning_effort` to `none` is unchanged: it
+  still applies only when the passed model id contains `gpt-5` (so `gpt-50` also
+  matches, and a separately configured `deployment` is not consulted).
+  `o1`/`o3`/`o4` now match only when not preceded by a letter or digit, so custom
+  names such as `demo1` and glued o-series names such as `myo1` now keep
+  `temperature`; previously any name containing `o1`, `o3` or `o4` omitted it.
+  This boundary narrowing is an accepted tradeoff to avoid misclassifying names
+  such as `demo1` as o-series; a follow-up should consider a clearer
+  model-family check instead of boundary matching.
+
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from typing import Any
 from urllib.parse import urljoin
@@ -101,6 +102,30 @@ class AzureOpenAIProvider(LLMProvider):
         }
 
     @staticmethod
+    def _is_gpt5_or_later(deployment_name: str) -> bool:
+        """Return True for GPT-5 and newer generations.
+
+        Any name containing ``gpt-5`` keeps the legacy substring protection from
+        main, including glued names such as ``mygpt-5`` or ``mygpt-50``. Every
+        ``gpt-<number>`` token not preceded by a letter or digit is also parsed
+        for its generation, even with a trailing suffix such as ``gpt-6x``.
+        Legacy ``gpt-35*`` names are GPT-3.5, and two-digit 40-49 names such as
+        ``gpt-40`` or ``gpt-41`` are GPT-4.x shorthands; those tokens are skipped
+        individually so a later newer-generation token still matches. The hyphen
+        is required: ``notgpt-6`` and ``gpt6`` are not recognized as generations.
+        """
+        name = deployment_name.lower()
+        if "gpt-5" in name:
+            return True
+        for match in re.finditer(r"(?<![a-z0-9])gpt-(\d+)", name):
+            generation = int(match.group(1))
+            if generation == 35 or 40 <= generation <= 49:
+                continue
+            if generation >= 5:
+                return True
+        return False
+
+    @staticmethod
     def _supports_temperature(
         deployment_name: str,
         reasoning_effort: str | None = None,
@@ -109,7 +134,13 @@ class AzureOpenAIProvider(LLMProvider):
         if reasoning_effort:
             return False
         name = deployment_name.lower()
-        return not any(token in name for token in ("gpt-5", "o1", "o3", "o4"))
+        if AzureOpenAIProvider._is_gpt5_or_later(name):
+            return False
+        # Match o1/o3/o4 only as their own token so a custom deployment name like
+        # "demo1" still supports temperature. Names that glue the token to
+        # letters (such as "myo1") are not recognized, a tradeoff accepted to
+        # avoid that false positive.
+        return not re.search(r"(?<![a-z0-9])o[134]", name)
 
     def _prepare_request_payload(
         self,
@@ -122,6 +153,9 @@ class AzureOpenAIProvider(LLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Prepare the request payload with Azure OpenAI 2024-10-21 compliance."""
+        # The configured deployment can carry the real model family while the
+        # model id is a generic alias, so check both names.
+        names = (deployment_name, self.wire_model_id(deployment_name))
         payload: dict[str, Any] = {
             "messages": self._sanitize_request_messages(
                 self._sanitize_empty_content(convert_context_for_model(messages)),
@@ -134,7 +168,7 @@ class AzureOpenAIProvider(LLMProvider):
         if max_tokens is not None:
             payload["max_completion_tokens"] = max(1, max_tokens)
 
-        if self._supports_temperature(deployment_name, reasoning_effort):
+        if all(self._supports_temperature(name, reasoning_effort) for name in names):
             payload["temperature"] = temperature
 
         if reasoning_effort:
@@ -143,6 +177,9 @@ class AzureOpenAIProvider(LLMProvider):
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice or "auto"
+            # Only the passed model id is checked, with a substring match: a
+            # separately configured deployment is ignored, and "gpt-50" also
+            # matches "gpt-5".
             if "gpt-5" in deployment_name.lower():
                 # GPT-5.x Chat Completions reject tools under any reasoning effort but "none".
                 payload["reasoning_effort"] = "none"
