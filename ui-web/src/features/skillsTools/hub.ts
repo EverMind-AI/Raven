@@ -109,7 +109,7 @@ export function hubCopies(
 }
 
 export const globalSkillNames = (rows: readonly SkillRow[]): Set<string> =>
-  new Set(rows.map((r) => foldName(r.name)))
+  new Set(rows.filter((r) => r.source === 'workspace').map((r) => foldName(r.name)))
 
 /* Whether installing into `scope` meets a directory this entry does not own.
    A global copy the hub itself flagged is an upgrade, not a clash; any other

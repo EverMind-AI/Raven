@@ -365,6 +365,55 @@ describe('project picker ownership', () => {
 })
 
 describe('the Skillhub shelf', () => {
+  it('discards a search started before an uninstall in All', async () => {
+    const installed = hubRow('tool', { installed: true, installed_name: 'tool' })
+    let release!: (answer: HubSearch) => void
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('tool')]))
+      .mockImplementationOnce(() => new Promise<HubSearch>((resolve) => { release = resolve }))
+    setSources({ skillsTools: sourceOf({ hubSearch }) })
+
+    const pending = store.hubLoad()
+    await store.uninstallSkill('tool')
+    release(hubAnswer([installed]))
+    await pending
+    expect(store.get().hubLoaded).toBe(false)
+    store.setView('hub')
+    await vi.waitFor(() => expect(store.get().hubItems[0]?.installed).toBe(false))
+    expect(hubSearch).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not claim a removal when reloading the shelf fails', async () => {
+    const item = hubRow('tool', { installed: true, installed_name: 'tool' })
+    const hubSearch = vi.fn<SkillsToolsSource['hubSearch']>()
+      .mockResolvedValueOnce(hubAnswer([item]))
+      .mockRejectedValueOnce(new Error('offline'))
+    const hubRemove = async () => ({ removed: true, name: 'tool', scope: 'global' as const })
+    setSources({ skillsTools: sourceOf({ hubSearch, hubRemove }) })
+
+    await store.hubLoad()
+    expect(await store.removeHubSkill(item, hubCopies(item, [], null))).toBe(false)
+    expect(store.get().hubItems).toEqual([])
+    expect(store.get().hubErr).toBe('offline')
+  })
+
+  it('reads back which of two same-named entries survived global removal', async () => {
+    const market = hubRow('market', { name: 'tool', installed: true, installed_name: 'tool' })
+    const bundle = hubRow('bundle', { name: 'tool', installed: true, installed_name: 'tool' })
+    const hubSearch = vi.fn(async () => hubAnswer([market, hubRow('bundle', { name: 'tool' })]))
+      .mockResolvedValueOnce(hubAnswer([market, bundle]))
+    const hubRemove = vi.fn(async () => ({ removed: true, name: 'tool', scope: 'global' as const }))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubRemove }) })
+
+    await store.hubLoad()
+    await store.removeHubSkill(market, hubCopies(market, [], null))
+    expect(hubRemove).toHaveBeenCalledWith({ name: 'tool', scope: 'global' })
+    expect(hubSearch).toHaveBeenCalledTimes(2)
+    expect(store.get().hubItems).toMatchObject([
+      { id: 'market', installed: true, installed_name: 'tool' },
+      { id: 'bundle', installed: false, installed_name: '' },
+    ])
+  })
+
   it('debounces a typed query into one search', async () => {
     vi.useFakeTimers()
     const hubSearch = vi.fn(async (query: HubQuery) => hubAnswer([hubRow('a')], { page: query.page ?? 1, limit: query.limit ?? 8 }))
@@ -569,6 +618,14 @@ describe('the Skillhub shelf', () => {
       projectName: 'MySkill',
       projectConflict: false,
     })
+  })
+
+  it('only flags workspace skills as global directory conflicts', () => {
+    const item = hubRow('sh-weather', { name: 'weather' })
+    const copies = hubCopies(item, [], null)
+    const other = ['builtin', 'localDirs', 'hub', 'my-package'].map((source) => skillRow('weather', { source }))
+    expect(hubConflict(item, 'global', copies, globalSkillNames(other))).toBe(false)
+    expect(hubConflict(item, 'global', copies, globalSkillNames([...other, skillRow('weather')]))).toBe(true)
   })
 
   it('checks the global conflict at the sanitised install directory', () => {

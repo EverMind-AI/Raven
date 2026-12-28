@@ -112,9 +112,13 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
      Nothing on this canvas runs an agent, so no skill is ever used. */
   const searched = new Set<string>()
 
-  /* The rows one scope installs into, read and written in place. */
-  const pool = (scope: 'global' | 'project', dir: string): Array<ExtSkill | ProjectSkill> =>
-    scope === 'project' ? projectRows.filter((r) => r.dir === '' || r.dir === dir) : ext.skills
+  const inProject = (row: ProjectSkill, dir: string): boolean => !row.dir || row.dir === dir
+  const target = (scope: 'global' | 'project', dir: string, name: string) => {
+    const rows: Array<ExtSkill | ProjectSkill> = scope === 'project' ? projectRows : ext.skills
+    const at = rows.findIndex((row) => row.name === name
+      && ('dir' in row ? inProject(row, dir) : row.source === 'workspace'))
+    return { rows, at, held: rows[at] }
+  }
 
   /* Whether a row at the target is this entry's own copy. Anything else there
      -- a hand-written skill, or another hub entry under the same name -- is
@@ -156,7 +160,7 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
           return {
             project_dir: dir,
             project_skills_enabled: true,
-            project_skills: pool('project', dir).map((row) => ({
+            project_skills: projectRows.filter((row) => inProject(row, dir)).map((row) => ({
               name: row.name,
               description: row.description,
               source: 'project',
@@ -254,9 +258,7 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
         if (!e) throw new Error('no skill ' + p.id)
         const scope = p.scope === 'project' ? 'project' : 'global'
         const dir = p.project_dir || DEFAULT_PROJECT_DIR
-        const rows = pool(scope, dir)
-        const at = rows.findIndex((r) => r.name === e.name)
-        const held = rows[at]
+        const { at, held } = target(scope, dir, e.name)
         if (held && !owns(held, e.id) && !p.overwrite) {
           throw new Error('a skill named ' + e.name + ' already exists in ' + scope + '; enable overwrite to replace it')
         }
@@ -264,11 +266,10 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
           held.description = e.description
           held.hub = true
           held.hub_id = e.id
-          if ('source' in held) held.source = e.source
         } else if (scope === 'project') {
           projectRows.push({ dir, name: e.name, description: e.description, hub: true, hub_id: e.id })
         } else {
-          ext.skills.push({ name: e.name, description: e.description, source: e.source,
+          ext.skills.push({ name: e.name, description: e.description, source: 'workspace',
             always: false, hub: true, hub_id: e.id, blocked: false })
         }
         return {
@@ -284,9 +285,7 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
       'skillhub.remove': (p) => {
         const scope = p.scope === 'project' ? 'project' : 'global'
         const dir = p.project_dir || DEFAULT_PROJECT_DIR
-        const rows = pool(scope, dir)
-        const at = rows.findIndex((r) => r.name === p.name)
-        const held = rows[at]
+        const { rows, at, held } = target(scope, dir, p.name)
         if (!held) throw new Error('no such installed skill: ' + p.name)
         if (!held.hub) throw new Error('that skill was not installed from the hub, so it is not removed here')
         rows.splice(at, 1)

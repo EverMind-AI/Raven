@@ -252,7 +252,10 @@ describe('SkillsToolsApp', () => {
   })
 
   it('toggles Skill Hub, filters skills, opens centered skill modal, and handles uninstall', async () => {
-    const { calls } = setup()
+    const sql = HUB_ROWS[1]!
+    const hubSearch = vi.fn(async () => hubPage([{ ...sql, installed: false, installed_name: '' }]))
+      .mockResolvedValueOnce(hubPage([sql]))
+    const { calls } = setup(snap(), { hubSearch })
     const askMock = vi.fn()
     store.lendAskInChat(askMock)
     vi.spyOn(confirm, 'ask').mockImplementation((_t, _b, _l, onYes) => { onYes() })
@@ -278,6 +281,10 @@ describe('SkillsToolsApp', () => {
 
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.uninstall')) })
     expect(calls).toContainEqual(['uninstallSkill', 'sql-style'])
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    expect(hubSearch).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('gui.skillsTools.hub.install')).toBeTruthy()
+    expect(screen.queryByText('gui.skillsTools.hub.remove')).toBeNull()
   })
 
   it('opens centered ToolModal for configurable tools, saves keys, and explains locked builtin switches', async () => {
@@ -650,7 +657,10 @@ describe('SkillsToolsApp', () => {
   })
 
   it('asks before uninstalling a shelf skill, then removes it', async () => {
-    const { calls } = setup()
+    const sql = HUB_ROWS[1]!
+    const hubSearch = vi.fn(async () => hubPage([{ ...sql, installed: false, installed_name: '' }]))
+      .mockResolvedValueOnce(hubPage([sql]))
+    const { calls } = setup(snap(), { hubSearch })
     const ask = vi.spyOn(confirm, 'ask').mockImplementation(() => {})
     await mountPage('skills')
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
@@ -667,6 +677,24 @@ describe('SkillsToolsApp', () => {
     const yes = ask.mock.calls[0]![3] as () => void
     await act(async () => { yes() })
     await waitFor(() => expect(calls).toContainEqual(['hubRemove', { name: 'sql-style', scope: 'global' }]))
+    expect(screen.getByText('gui.skillsTools.hub.install')).toBeTruthy()
+    expect(toastCalls.some((msg) => msg.includes('gui.skillsTools.hub.toast_removed'))).toBe(true)
+  })
+
+  it('does not announce removal of a market entry when only its same-named bundle disappeared', async () => {
+    const market = HUB_ROWS[1]!
+    const bundle = { ...market, id: 'bundle', skill_id: 'bundle' }
+    const hubSearch = vi.fn(async () => hubPage([market, { ...bundle, installed: false, installed_name: '' }]))
+      .mockResolvedValueOnce(hubPage([market, bundle]))
+    setup(snap(), { hubSearch })
+    vi.spyOn(confirm, 'ask').mockImplementation((_t, _b, _l, onYes) => { onYes() })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getAllByText('gui.skillsTools.hub.remove')[0]!) })
+
+    expect(toastCalls.some((msg) => msg.includes('gui.skillsTools.hub.toast_removed'))).toBe(false)
+    expect(screen.getAllByText('gui.skillsTools.hub.remove')).toHaveLength(1)
+    expect(screen.getAllByText('gui.skillsTools.hub.install')).toHaveLength(1)
   })
 
   it('names both copies in the confirmation when global and project both hold the skill', async () => {

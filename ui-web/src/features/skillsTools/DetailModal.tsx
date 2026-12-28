@@ -459,7 +459,7 @@ function SkillModal({ name, projectDir }: { name: string; projectDir?: string })
       t('gui.skillsTools.skills.uninstall_body', { path: skillDir(d && d.path) || name }),
       t('gui.skillsTools.skills.uninstall'),
       () => {
-        void store.run(`uninstall:${name}`, () => store.source().uninstallSkill(name)).then((ok) => {
+        void store.uninstallSkill(name).then((ok) => {
           if (ok) store.closeDetail()
         })
       },

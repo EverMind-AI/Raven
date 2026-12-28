@@ -640,6 +640,23 @@ export function setView(view: SkillsView): void {
   else void hubStatsLoad()
 }
 
+function invalidateShelf(): void {
+  if (hubTimer) clearTimeout(hubTimer)
+  hubTimer = null
+  hubEpoch += 1
+  closeHubDetail()
+  set({ hubLoaded: false, hubLoading: false, hubItems: [], hubPage: 1, hubMore: false, hubTotal: 0, hubErr: '' })
+}
+
+export async function uninstallSkill(name: string): Promise<boolean> {
+  const ok = await run(`uninstall:${name}`, () => source().uninstallSkill(name))
+  if (ok) {
+    invalidateShelf()
+    if (get().view === 'hub') void hubLoad()
+  }
+  return ok
+}
+
 export async function hubLoad(more = false): Promise<void> {
   const cur = get()
   /* Only a second page waits: the rows already fetched are still on screen,
@@ -773,11 +790,13 @@ export function setHubEnable(on: boolean): void {
   set({ hubEnable: on })
 }
 
-async function afterHubWrite(): Promise<void> {
+async function afterHubWrite(reloadShelf = false): Promise<void> {
+  const shelf = reloadShelf ? hubLoad() : null
   await refresh()
   const dir = get().projectDir
   if (dir) await loadProjectSkills(dir)
-  void hubStatsLoad()
+  if (shelf) await shelf
+  else void hubStatsLoad()
 }
 
 function installedToast(out: HubInstallResult): string {
@@ -794,10 +813,7 @@ function installedToast(out: HubInstallResult): string {
   return parts.join(' · ')
 }
 
-/* The row a card draws is one search answer, and a hub install or removal
-   changes whether this machine holds the entry. Rather than refetch the page
-   -- which would drop the rows already loaded -- the row is patched to what
-   the write just said. */
+/* Installation identifies the entry, so it can keep the loaded pages. */
 function patchHubItem(id: string, patch: Partial<HubItem>): void {
   const cur = get()
   set({
@@ -806,9 +822,7 @@ function patchHubItem(id: string, patch: Partial<HubItem>): void {
   })
 }
 
-/* One directory name can belong to another hub entry: installing over it moves
-   the directory here and removing it takes it off disk, so every other row
-   that named the same directory must stop reading as installed. */
+/* Overwriting a directory transfers it from its previous owner. */
 function clearHubInstalled(name: string, exceptId = ''): void {
   if (!name) return
   const cur = get()
@@ -883,14 +897,14 @@ export async function removeHubSkill(item: HubItem, copies: HubCopies): Promise<
   const cur = get()
   const key = `hub:remove:${item.id}`
   const gone: string[] = []
+  let removedGlobal = false
   set({ busy: [...get().busy, key], err: '' })
   try {
     if (copies.global) {
       const removed = item.installed_name || item.name
       await source().hubRemove({ name: removed, scope: 'global' })
-      patchHubItem(item.id, { installed: false, installed_name: '' })
-      clearHubInstalled(removed, item.id)
-      gone.push(t('gui.skillsTools.hub.scope_global'))
+      removedGlobal = true
+      invalidateShelf()
     }
     if (copies.project && cur.projectDir) {
       await source().hubRemove({
@@ -900,10 +914,17 @@ export async function removeHubSkill(item: HubItem, copies: HubCopies): Promise<
       })
       gone.push(t('gui.skillsTools.hub.scope_project'))
     }
-    toast(t('gui.skillsTools.hub.toast_removed', { name: item.name, scopes: gone.join(' + ') }))
-    await afterHubWrite()
-    return true
+    await afterHubWrite(removedGlobal)
+    /* A name-only removal may have deleted a different entry's cached bundle. */
+    if (removedGlobal && get().hubItems.find((i) => i.id === item.id)?.installed === false) {
+      gone.unshift(t('gui.skillsTools.hub.scope_global'))
+    }
+    if (gone.length) {
+      toast(t('gui.skillsTools.hub.toast_removed', { name: item.name, scopes: gone.join(' + ') }))
+    }
+    return gone.length > 0
   } catch (e) {
+    if (removedGlobal) await afterHubWrite(true)
     if (!(e as { handled?: boolean }).handled) {
       toast(t('gui.plug.op_failed', { err: errorText(e) }))
     }
