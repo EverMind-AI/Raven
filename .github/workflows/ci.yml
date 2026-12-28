@@ -165,7 +165,27 @@ jobs:
         # verdict is portable; the flag stays off addopts because the Windows
         # job runs pytest with --noconftest, where the option does not exist.
         # Let idle workers take pending cases from a long parametrized suite.
-        run: make coverage-shard COVERAGE_SHARD=${{ matrix.shard }} PYTEST_ARGS="--idle-ceiling-strict --dist=worksteal"
+        run: >-
+          make coverage-shard COVERAGE_SHARD=${{ matrix.shard }}
+          PYTEST_ARGS="--idle-ceiling-strict --dist=worksteal --junitxml=${{ runner.temp }}/unit.xml"
+
+      - name: Report failing unit cases
+        if: failure()
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          path = Path(os.environ["RUNNER_TEMP"]) / "unit.xml"
+          if path.exists():
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  failure = case.find("failure")
+                  if failure is None:
+                      failure = case.find("error")
+                  if failure is not None:
+                      detail = (failure.text or failure.attrib.get("message", ""))[-6000:]
+                      detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                      print(f"::error title=Unit regression::{case.attrib['classname']}::{case.attrib['name']}%0A{detail}")
 
       - name: Test the ACP workspace handshake against the shipped launcher
         if: matrix.shard == '1/6' && steps.agent_checks.outputs.launch == 'true'
