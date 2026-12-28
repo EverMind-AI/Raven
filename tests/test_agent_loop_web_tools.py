@@ -12,6 +12,7 @@ so it is registered unconditionally and must stay that way.
 
 from __future__ import annotations
 
+import base64
 import json
 import tempfile
 from pathlib import Path
@@ -20,12 +21,14 @@ import pytest
 
 from raven.agent.loop import AgentLoop
 from raven.agent.subagent.backends.raven_loop import RavenLoopBackend
+from raven.agent.tools import web as web_mod
 from raven.agent.tools.registry import ToolRegistry
 from raven.agent.tools.web import (
     IMAGE_SEARCH_VENDORS,
     PPT_IMAGE_SEARCH_VENDORS,
     ImageSearchTool,
     WebSearchTool,
+    image_search_vendor,
     ppt_image_vendor,
 )
 from raven.contracts.tool import Tool
@@ -707,6 +710,197 @@ async def test_serply_image_search_sends_the_documented_request(monkeypatch) -> 
     assert headers["X-Api-Key"] == "sk-serply"
 
 
+class _PayloadResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self):
+        return self._payload
+
+
+class _DeepSeekSearch:
+    """Records each Search API request and serves ``payload``."""
+
+    calls: list[tuple] = []
+    payload: dict = {}
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        return None
+
+    async def post(self, url, json=None, headers=None, timeout=None):
+        type(self).calls.append((url, json, headers))
+        return _PayloadResponse(type(self).payload)
+
+
+@pytest.mark.asyncio
+async def test_deepseek_image_search_sends_text_to_image_and_reads_its_image_object(monkeypatch) -> None:
+    _DeepSeekSearch.calls = []
+    _DeepSeekSearch.payload = {
+        "type": "text_to_image",
+        "results": [
+            {
+                "title": "Forbidden City gate",
+                "url": "https://example.com/gate",
+                "site_name": "Example",
+                "image": {
+                    "originurl": "https://source.example/gate.jpg",
+                    "url": "https://cdn.deepseek.example/tmp/gate.jpg",
+                    "thumbnail_url": "https://cdn.deepseek.example/tmp/thumb.jpg",
+                    "image_alt": "gate",
+                },
+            },
+            {
+                "title": "",
+                "url": "https://wikimedia.example/file",
+                "image": {"originurl": "https://upload.example/origin-only.jpg", "image_alt": "origin only"},
+            },
+        ],
+    }
+    monkeypatch.setattr(web_mod.httpx, "AsyncClient", _DeepSeekSearch)
+    tool = ImageSearchTool(api_key="sk-deepseek", provider="deepseek")
+
+    said = await tool.execute(query="Forbidden City")
+
+    url, body, headers = _DeepSeekSearch.calls[0]
+    assert url == "https://api.deepseek.com/v1/tools/search"
+    assert body == {"type": "text_to_image", "query": "Forbidden City", "count": 10}
+    assert headers["Authorization"] == "Bearer sk-deepseek"
+    assert "1. Forbidden City gate" in said
+    assert "https://cdn.deepseek.example/tmp/gate.jpg" in said
+    assert "https://source.example/gate.jpg" not in said, "the DeepSeek-hosted link outranks originurl"
+    assert "size unknown -- check before use - Example" in said
+    assert "from: https://example.com/gate" in said
+    assert "2. origin only" in said and "https://upload.example/origin-only.jpg" in said
+
+
+@pytest.mark.asyncio
+async def test_deepseek_reverse_image_search_sends_the_image_and_region(monkeypatch) -> None:
+    _DeepSeekSearch.calls = []
+    _DeepSeekSearch.payload = {"type": "image_to_image", "results": []}
+    monkeypatch.setattr(web_mod.httpx, "AsyncClient", _DeepSeekSearch)
+    tool = ImageSearchTool(api_key="sk-deepseek", provider="deepseek")
+
+    said = await tool.execute(
+        query="the same building",
+        image={
+            "url": "https://example.com/photo.jpg",
+            "region": {"x_min": 0.1, "y_min": 0.2, "x_max": 0.9, "y_max": 0.8},
+        },
+    )
+
+    _, body, _ = _DeepSeekSearch.calls[0]
+    assert body == {
+        "type": "image_to_image",
+        "query": "the same building",
+        "image": {
+            "url": "https://example.com/photo.jpg",
+            "region": {"x_min": 0.1, "y_min": 0.2, "x_max": 0.9, "y_max": 0.8},
+        },
+        "count": 10,
+    }
+    assert "No images at least 640px wide for: the same building" in said
+
+
+@pytest.mark.asyncio
+async def test_deepseek_reverse_image_search_accepts_base64_without_a_query(monkeypatch) -> None:
+    _DeepSeekSearch.calls = []
+    _DeepSeekSearch.payload = {
+        "type": "image_to_image",
+        "results": [
+            {
+                "title": "match",
+                "url": "https://example.com/page",
+                "image": {"url": "https://cdn.example/m.jpg"},
+            }
+        ],
+    }
+    monkeypatch.setattr(web_mod.httpx, "AsyncClient", _DeepSeekSearch)
+    tool = ImageSearchTool(api_key="sk-deepseek", provider="deepseek")
+    encoded = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode()
+
+    said = await tool.execute(image={"base64": encoded})
+
+    _, body, _ = _DeepSeekSearch.calls[0]
+    assert body == {"type": "image_to_image", "image": {"base64": encoded}, "count": 10}
+    assert "Image results for: the supplied image" in said
+    assert "https://cdn.example/m.jpg" in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("image", "needle"),
+    [
+        ({}, "exactly one of image.url and image.base64"),
+        ({"url": "https://example.com/a.jpg", "base64": "AAAA"}, "exactly one of image.url and image.base64"),
+        ({"url": "ftp://example.com/a.jpg"}, "HTTP or HTTPS"),
+        ({"url": "https://user:pass@example.com/a.jpg"}, "credentials"),
+        ({"url": "https://example.com/" + "a" * 8200}, "8192"),
+        ({"base64": "data:image/png;base64,AAAA"}, "data:"),
+        ({"base64": "not base64!!"}, "valid standard base64"),
+        ({"url": "https://example.com/a.jpg", "region": {"x_min": 0.9, "x_max": 0.1}}, "x_max > x_min"),
+        ({"url": "https://example.com/a.jpg", "region": {"x_min": "0.1"}}, "number between 0 and 1"),
+        ({"url": "https://example.com/a.jpg", "region": {"xMin": 0.1}}, "unknown keys"),
+    ],
+)
+async def test_a_reverse_image_request_that_cannot_be_sent_is_refused_before_the_search(
+    image, needle, monkeypatch
+) -> None:
+    _DeepSeekSearch.calls = []
+    monkeypatch.setattr(web_mod.httpx, "AsyncClient", _DeepSeekSearch)
+
+    said = await ImageSearchTool(api_key="k", provider="deepseek").execute(image=image)
+
+    assert said.startswith("Error:") and needle in said
+    assert _DeepSeekSearch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_reverse_image_over_the_size_limit_is_refused_before_the_search(monkeypatch) -> None:
+    _DeepSeekSearch.calls = []
+    monkeypatch.setattr(web_mod.httpx, "AsyncClient", _DeepSeekSearch)
+    monkeypatch.setattr(web_mod, "DEEPSEEK_IMAGE_MAX_BYTES", 8)
+
+    said = await ImageSearchTool(api_key="k", provider="deepseek").execute(
+        image={"base64": base64.b64encode(b"123456789").decode()}
+    )
+
+    assert said.startswith("Error:") and "more than 8 bytes" in said
+    assert _DeepSeekSearch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_reverse_image_search_is_refused_on_a_vendor_without_an_image_input(monkeypatch) -> None:
+    class _Never:
+        def __init__(self, *args, **kwargs) -> None:
+            raise AssertionError("no request may be sent")
+
+    monkeypatch.setattr(web_mod.httpx, "AsyncClient", _Never)
+
+    said = await ImageSearchTool(api_key="k", provider="serper").execute(image={"url": "https://example.com/a.jpg"})
+
+    assert said.startswith("Error:") and "DeepSeek" in said and "Serper" in said
+
+
+def test_the_image_search_schema_offers_reverse_image_search() -> None:
+    schema = ImageSearchTool.parameters["properties"]["image"]
+    assert {"url", "base64", "region"} <= set(schema["properties"])
+    assert {"x_min", "y_min", "x_max", "y_max"} <= set(schema["properties"]["region"]["properties"])
+
+
+def test_image_search_uses_deepseek_when_selected_and_keyed() -> None:
+    assert image_search_vendor("deepseek", {"deepseek": "k"}.get) == "deepseek"
+    assert image_search_vendor("deepseek", {}.get) == "serper"
+
+
 @pytest.mark.asyncio
 async def test_require_dimensions_drops_a_hit_whose_size_the_vendor_did_not_report(monkeypatch) -> None:
     class _NoSize:
@@ -846,9 +1040,9 @@ def test_a_vendor_without_an_image_surface_is_refused_at_construction() -> None:
         ImageSearchTool(api_key="k", provider="exa")
 
 
-def test_the_ppt_set_is_the_host_set_without_tavily() -> None:
-    assert "tavily" in IMAGE_SEARCH_VENDORS
-    assert set(PPT_IMAGE_SEARCH_VENDORS) == set(IMAGE_SEARCH_VENDORS) - {"tavily"}
+def test_the_ppt_set_is_the_host_set_without_the_sizeless_vendors() -> None:
+    assert {"tavily", "deepseek"} <= set(IMAGE_SEARCH_VENDORS)
+    assert set(PPT_IMAGE_SEARCH_VENDORS) == set(IMAGE_SEARCH_VENDORS) - {"tavily", "deepseek"}
 
 
 def test_ppt_image_vendor_takes_a_keyed_ppt_vendor() -> None:

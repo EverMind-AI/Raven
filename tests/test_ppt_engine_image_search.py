@@ -160,6 +160,7 @@ async def test_the_schema_offers_the_batch_first() -> None:
     assert schema["properties"]["queries"]["items"] == {"type": "string"}
     assert "required" not in schema, "either form is enough on its own"
     assert "queries=[...]" in _tool().description
+    assert "image" not in schema["properties"], "the deck tool has no reverse-image surface"
 
 
 async def test_a_missing_key_is_said_once_rather_than_per_query() -> None:
