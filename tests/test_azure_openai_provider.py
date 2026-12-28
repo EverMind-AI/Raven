@@ -408,6 +408,13 @@ def test_later_gpt_generations_get_no_temperature(deployment: str) -> None:
     assert "temperature" not in payload
 
 
+@pytest.mark.parametrize("deployment", ["gpt6", "notgpt-6", "agpt-10", "mygpt-50"])
+def test_gpt_names_without_a_token_boundary_or_hyphen_keep_temperature(deployment: str) -> None:
+    """Only a standalone ``gpt-<number>`` token is recognized as a generation."""
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
+
+
 @pytest.mark.parametrize("deployment", ["gpt-4", "gpt-4o", "gpt-4.1", "gpt-4.5", "my-gpt-4-deployment"])
 def test_gpt4_family_keeps_temperature(deployment: str) -> None:
     payload = _gpt_payload(deployment, tools=False)
@@ -485,6 +492,20 @@ def test_the_effective_deployment_decides_temperature(
 def test_a_configured_gpt6_deployment_with_tools_stays_untouched_by_gpt5_rule() -> None:
     payload = _gpt_payload("azure_openai/gpt-4o", tools=True, configured_deployment="gpt-6-eu")
     assert "reasoning_effort" not in payload
+    assert "temperature" not in payload
+
+
+def test_gpt5_tools_rule_ignores_a_configured_deployment() -> None:
+    """The tools rule checks only the passed model id, not the configured deployment."""
+    payload = _gpt_payload("azure_openai/gpt-4o", tools=True, configured_deployment="gpt-5-eu")
+    assert "reasoning_effort" not in payload
+    assert "temperature" not in payload
+
+
+def test_gpt50_matches_the_existing_gpt5_tools_rule() -> None:
+    """The substring check also matches gpt-50; the tools gate is unchanged from main."""
+    payload = _gpt_payload("gpt-50", tools=True)
+    assert payload["reasoning_effort"] == "none"
     assert "temperature" not in payload
 
 

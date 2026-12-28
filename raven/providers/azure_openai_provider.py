@@ -107,9 +107,11 @@ class AzureOpenAIProvider(LLMProvider):
 
         The leading number after ``gpt-`` is the generation. Legacy ``gpt-35*``
         names are GPT-3.5, and two-digit 40-49 names such as ``gpt-40`` or
-        ``gpt-41`` are GPT-4.x shorthands; both keep temperature.
+        ``gpt-41`` are GPT-4.x shorthands; both keep temperature. The token must
+        start at a word boundary (not preceded by a letter or digit), and the
+        hyphen is required: ``notgpt-6`` and ``gpt6`` are not recognized.
         """
-        match = re.search(r"gpt-(\d+)", deployment_name.lower())
+        match = re.search(r"(?<![a-z0-9])gpt-(\d+)", deployment_name.lower())
         if match is None:
             return False
         generation = int(match.group(1))
@@ -169,6 +171,9 @@ class AzureOpenAIProvider(LLMProvider):
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice or "auto"
+            # Only the passed model id is checked, with a substring match: a
+            # separately configured deployment is ignored, and "gpt-50" also
+            # matches "gpt-5".
             if "gpt-5" in deployment_name.lower():
                 # GPT-5.x Chat Completions reject tools under any reasoning effort but "none".
                 payload["reasoning_effort"] = "none"
