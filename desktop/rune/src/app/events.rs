@@ -4,12 +4,17 @@ use super::*;
 use crate::protocol::{BoardUpdate, DelegatedRun};
 
 #[derive(Default)]
-pub(super) struct Realtime {
-    pub(super) episode_start: usize,
+pub(super) struct Episode {
+    pub(super) start: usize,
     pub(super) transient: Option<String>,
-    board_updating: bool,
     injected: BTreeMap<String, u64>,
     legacy_delivery: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Realtime {
+    pub(super) episode: Episode,
+    board_updating: bool,
     board_reads: BTreeSet<String>,
     boards_dirty: bool,
     tools_dirty: bool,
@@ -49,13 +54,13 @@ impl State {
     }
 
     pub(super) fn reset_episode(&mut self) {
-        self.realtime.episode_start = self.entries.len();
-        self.realtime.transient = None;
+        self.realtime.episode.start = self.entries.len();
+        self.realtime.episode.transient = None;
     }
 
     pub(super) fn reset_session_events(&mut self, session: &str) {
-        self.realtime.injected.clear();
-        self.realtime.legacy_delivery = false;
+        self.realtime.episode.injected.clear();
+        self.realtime.episode.legacy_delivery = false;
         self.realtime.board_updating = false;
         if self.task_boards.contains_key(session) {
             self.read_board(session);
@@ -63,17 +68,20 @@ impl State {
     }
 
     pub(super) fn receive_injection(&mut self, turn_id: String, content: String) {
-        if content.is_empty() || self.realtime.injected.contains_key(&turn_id) {
+        if content.is_empty() || self.realtime.episode.injected.contains_key(&turn_id) {
             return;
         }
         self.live = None;
         self.add_mid_turn(content);
-        self.realtime.injected.insert(turn_id, self.revision);
+        self.realtime
+            .episode
+            .injected
+            .insert(turn_id, self.revision);
     }
 
     pub(super) fn promote_injection(&mut self, turn_id: &str) {
         // A queued injection can become its own turn if its parent finishes first.
-        if let Some(id) = self.realtime.injected.remove(turn_id)
+        if let Some(id) = self.realtime.episode.injected.remove(turn_id)
             && let Some(at) = self
                 .entries
                 .iter()
@@ -82,20 +90,20 @@ impl State {
             self.entries.remove(at);
             self.revision += 1;
         }
-        self.realtime.legacy_delivery = false;
+        self.realtime.episode.legacy_delivery = false;
     }
 
     pub(super) fn legacy_delivery(&mut self, run: DelegatedRun) {
         self.receive_delivery(run, true);
-        self.realtime.legacy_delivery = true;
+        self.realtime.episode.legacy_delivery = true;
     }
 
     pub(super) fn start_runtime_turn(&mut self, turn_id: String, run: Option<DelegatedRun>) {
         if self.turn.as_ref() == Some(&turn_id) {
             return;
         }
-        let replay = (self.running && self.turn.is_none()) || self.realtime.legacy_delivery;
-        self.realtime.legacy_delivery = false;
+        let replay = (self.running && self.turn.is_none()) || self.realtime.episode.legacy_delivery;
+        self.realtime.episode.legacy_delivery = false;
         self.begin_turn(turn_id);
         if let Some(run) = run {
             self.receive_delivery(run, replay);
@@ -127,32 +135,32 @@ impl State {
 
     pub(super) fn start_episode(&mut self) {
         self.live = None;
-        self.realtime.injected.clear();
-        let start = self.realtime.episode_start.min(self.entries.len());
+        self.realtime.episode.injected.clear();
+        let start = self.realtime.episode.start.min(self.entries.len());
         let rows = &mut self.entries[start..];
         // Injected messages become input only at the next model call.
         if rows.iter().any(|row| row.mid_turn) {
             rows.sort_by_key(|row| row.mid_turn);
             self.revision += 1;
         }
-        self.realtime.episode_start = self.entries.len();
+        self.realtime.episode.start = self.entries.len();
     }
 
     pub(crate) fn transient_status(&self) -> Option<&str> {
-        self.realtime.transient.as_deref()
+        self.realtime.episode.transient.as_deref()
     }
 
     pub(super) fn receive_notice(&mut self, kind: String, mut detail: String, transient: bool) {
         if transient {
-            self.realtime.transient =
+            self.realtime.episode.transient =
                 Some(crate::i18n::shared(&format!("gui.notice.{kind}")).unwrap_or(kind));
             return;
         }
-        self.realtime.transient = None;
+        self.realtime.episode.transient = None;
         if kind == "silent_turn" {
             if !detail.is_empty()
                 && let Some(index) = self.live
-                && index >= self.realtime.episode_start
+                && index >= self.realtime.episode.start
                 && let Some(row) = self.entries.get_mut(index)
                 && row.role == Role::Raven
                 && row.text.ends_with(&detail)

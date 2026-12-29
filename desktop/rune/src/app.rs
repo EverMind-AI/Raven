@@ -2,6 +2,9 @@
 
 mod demo;
 mod events;
+mod sessions;
+
+pub(crate) use sessions::Unread;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -2850,6 +2853,7 @@ pub enum Action {
     },
     Refresh,
     Open(Session),
+    ResumeCached(Session),
     /// Start a conversation, in the folder the reader picked: the engine
     /// takes a working directory when the conversation is created, and never
     /// again.
@@ -3706,6 +3710,12 @@ pub enum Update {
         latest_version: String,
     },
     Sessions(Vec<Session>),
+    Resumed(Session),
+    Evicted(String),
+    SessionEvent {
+        session: String,
+        event: TurnEvent,
+    },
     Searched {
         query: String,
         hits: Vec<SearchHit>,
@@ -5816,6 +5826,7 @@ pub struct SavedRule {
 
 pub struct State {
     realtime: events::Realtime,
+    background: sessions::Background,
     pub connection: Connection,
     pub commands: Option<UnboundedSender<Action>>,
     pub origin: String,
@@ -6598,6 +6609,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             realtime: events::Realtime::default(),
+            background: sessions::Background::default(),
             connection: Connection::Connecting,
             commands: None,
             origin: String::new(),
@@ -7372,7 +7384,12 @@ impl State {
     }
 
     fn drain_queue(&mut self) {
-        if self.running || self.sending || self.connection != Connection::Online {
+        if self.background.replaying
+            || self.opening
+            || self.running
+            || self.sending
+            || self.connection != Connection::Online
+        {
             return;
         }
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
@@ -7471,6 +7488,10 @@ impl State {
     }
 
     pub fn dispatch(&mut self, action: Action) -> bool {
+        let action = match action {
+            Action::Open(session) if self.is_parked(&session.id) => Action::ResumeCached(session),
+            other => other,
+        };
         self.error = None;
         if self
             .commands
@@ -7646,7 +7667,8 @@ impl State {
             return;
         }
         if self.can_switch() {
-            self.opening = self.dispatch(action);
+            let switching = !matches!(action, Action::Refresh);
+            self.opening = self.dispatch(action) && switching;
         }
     }
 
@@ -8838,9 +8860,15 @@ impl State {
     /// Whether a conversation has a question standing on the reader: a turn
     /// blocked on one of them is still a running turn.
     pub fn waiting_in(&self, session: &str) -> bool {
-        self.approvals
-            .values()
-            .any(|pending| pending.conversation_id.as_deref() == Some(session))
+        self.background.confirms.contains_key(session)
+            || self
+                .confirm
+                .as_ref()
+                .is_some_and(|request| request.conversation_id.as_deref() == Some(session))
+            || self
+                .approvals
+                .values()
+                .any(|pending| pending.conversation_id.as_deref() == Some(session))
             || self
                 .clarify
                 .as_ref()
@@ -15887,6 +15915,7 @@ impl State {
             }
             Update::Connected => {
                 self.connection = Connection::Online;
+                self.drain_queue();
                 // The gateway is back: the upgrade it was installing is done.
                 self.upgrade_card = None;
                 // And the failure that stood over the window is gone with it.
@@ -15988,8 +16017,7 @@ impl State {
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
-                self.opening = false;
-                self.sessions = sessions;
+                self.merge_sessions(sessions);
                 if let Some(selected) = &self.selected
                     && !self
                         .sessions
@@ -16018,6 +16046,7 @@ impl State {
                 self.set_session_pinned(&session, pinned);
             }
             Update::Archived { session } => {
+                self.forget_session(&session);
                 self.sessions.retain(|entry| entry.id != session);
                 self.rail_menu = None;
                 self.rail_delete = None;
@@ -16058,6 +16087,9 @@ impl State {
                             .into(),
                     );
                 } else {
+                    self.forget_session(&session);
+                    self.drafts.remove(&session);
+                    self.queues.remove(&session);
                     self.sessions.retain(|entry| entry.id != session);
                     self.hits.retain(|hit| hit.session_id != session);
                     if self
@@ -16066,9 +16098,11 @@ impl State {
                         .is_some_and(|entry| entry.id == session)
                     {
                         self.selected = None;
+                        self.confirm = None;
                         self.entries.clear();
                         self.reset_transcript();
-                        self.approvals.clear();
+                        self.approvals
+                            .retain(|_, request| request.conversation_id.is_some());
                         self.task_rows.clear();
                         self.reset_dag();
                         self.task_epoch += 1;
@@ -17851,97 +17885,10 @@ impl State {
                 session,
                 messages,
                 knowledge,
-            } => {
-                let previous = self.selected.as_ref().map(|entry| entry.id.clone());
-                let changed = previous.as_deref() != Some(session.id.as_str());
-                self.knowledge_pick = knowledge;
-                if changed {
-                    self.context_used = 0;
-                    self.context_max = 0;
-                    self.context_parts = None;
-                    self.context_menu_open = false;
-                    self.reset_transcript();
-                    self.trajectory_export_job = None;
-                    self.trajectory_export_status = None;
-                    self.trajectory_export_notice = None;
-                    self.trajectory_export_busy = false;
-                    self.desk_changes.clear();
-                    self.desk_panes.clear();
-                    self.desk_solo = None;
-                    self.desk_deliverables = None;
-                    self.desk_busy = false;
-                    self.desk_status = None;
-                    self.composer_status = None;
-                    self.composer_confirm_clear = false;
-                    self.slash_busy = false;
-                    self.attachments.clear();
-                    self.seen_deliverables.clear();
-                    self.queue_edit_index = None;
-                    self.model_picker_open = false;
-                    self.model_search = TextEdit::new("");
-                    self.tier_mode = None;
-                    self.tier_options.clear();
-                    self.effort = None;
-                    self.effort_default = None;
-                    self.effort_options.clear();
-                    self.attach_open = false;
-                    self.attach_input = TextEdit::new("");
-                    self.attach_status = None;
-                    self.history_index = None;
-                    self.history_draft.clear();
-                    self.templates_open = false;
-                    self.template_selected = None;
-                    self.template_pages = None;
-                    self.template_pages_busy = false;
-                    self.templates_status = None;
-                    self.confirm = None;
-                    self.ask_busy = false;
-                    self.ask_error = None;
-                    let draft = self
-                        .drafts
-                        .remove(&session.id)
-                        .unwrap_or_else(|| TextEdit::new(""));
-                    if let Some(key) = previous {
-                        self.drafts
-                            .insert(key, std::mem::replace(&mut self.composer, draft));
-                    } else {
-                        self.composer = draft;
-                    }
-                }
-                self.reset_requests();
-                self.entries.clear();
-                self.finish_turn();
-                self.reset_session_events(&session.id);
-                self.running = session.running;
-                self.revision += 1;
-                self.selected = Some(session);
-                self.update_session_row();
-                self.refile_questions();
-                self.task_epoch += 1;
-                if changed {
-                    self.task_rows.clear();
-                    self.reset_dag();
-                    if self.dag_open {
-                        self.load_dag_runs();
-                    }
-                    if self.subagent_roster.is_none() {
-                        self.roster_requested = false;
-                    }
-                }
-                let epoch = self.task_epoch;
-                let _ = self.dispatch(Action::LoadTasks { epoch });
-                self.model_busy = self.dispatch(Action::LoadModels);
-                self.session_options_busy = self.dispatch(Action::LoadSessionOptions);
-                self.permission_busy = self.dispatch(Action::LoadPermission);
-                let _ = self.dispatch(Action::LoadArtifacts { seed: true });
-                self.restore_messages(messages);
-                if !self.reveal_jump(tx) && !self.reveal_turn(tx) {
-                    tx.scroll_to_bottom_instant("conversation");
-                }
-                if changed {
-                    tx.focus("composer", false);
-                }
-            }
+            } => self.show_session(session, Some(messages), knowledge, tx),
+            Update::Resumed(session) => self.show_session(session, None, Vec::new(), tx),
+            Update::Evicted(id) => self.evict_session(&id),
+            Update::SessionEvent { session, event } => self.session_event(session, event),
             Update::Sent {
                 text,
                 turn,
@@ -18259,10 +18206,7 @@ impl State {
                     self.credential_queue.remove(index);
                 }
             }
-            Update::Confirm(request) => {
-                self.ask_error = None;
-                self.confirm = Some(*request);
-            }
+            Update::Confirm(request) => self.receive_confirm(*request),
             Update::AskAnswered(kind) => {
                 match kind {
                     AskKind::Clarify => {
@@ -18289,6 +18233,8 @@ impl State {
     }
 
     fn reset_gateway_actions(&mut self) {
+        self.background = sessions::Background::default();
+        self.confirm = None;
         self.reset_realtime();
         self.agent_busy = None;
         self.agent_busy_note = None;
@@ -18783,7 +18729,7 @@ impl State {
                 | TurnEvent::Tool { .. }
                 | TurnEvent::ToolDone { .. }
         ) {
-            self.realtime.transient = None;
+            self.realtime.episode.transient = None;
         }
         match event {
             TurnEvent::User {
@@ -18866,7 +18812,7 @@ impl State {
                 }
             }
             TurnEvent::Thinking { text } => {
-                let thinking = self.entries.len() > self.realtime.episode_start
+                let thinking = self.entries.len() > self.realtime.episode.start
                     && self
                         .entries
                         .last()
@@ -19033,9 +18979,12 @@ impl State {
                 self.finish_turn();
                 self.fold_turn();
                 self.drain_queue();
-                let _ = self.dispatch(Action::LoadArtifacts { seed: false });
+                if !self.background.replaying {
+                    let _ = self.dispatch(Action::LoadArtifacts { seed: false });
+                }
             }
             TurnEvent::Error {
+                reason,
                 code,
                 turn_id,
                 message,
@@ -19048,14 +18997,18 @@ impl State {
             {
                 self.finish_turn();
                 self.fold_turn();
-                self.error = Some(if message == "turn_cancelled" {
-                    "Turn stopped.".into()
-                } else {
-                    code.map_or_else(
-                        || "The turn failed.".into(),
-                        |code| format!("The turn failed ({code})."),
-                    )
-                });
+                self.error = Some(
+                    if message == "turn_cancelled"
+                        || reason.as_deref() == Some("cancelled_by_client")
+                    {
+                        "Turn stopped.".into()
+                    } else {
+                        code.map_or_else(
+                            || "The turn failed.".into(),
+                            |code| format!("The turn failed ({code})."),
+                        )
+                    },
+                );
                 self.drain_queue();
             }
             TurnEvent::Delivered(run) => self.legacy_delivery(run),

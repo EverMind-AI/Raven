@@ -3299,6 +3299,7 @@ pub enum TurnEvent {
     #[serde(rename = "error")]
     Error {
         code: Option<i64>,
+        reason: Option<String>,
         turn_id: Option<String>,
         message: String,
         target: Option<Value>,

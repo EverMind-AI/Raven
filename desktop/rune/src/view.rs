@@ -477,6 +477,17 @@ fn session_row(state: &State, entry: &Session) -> El {
         item = item.child(
             label("Waiting on you", 10.5, 550.0, GOLD).key(format!("session-waiting-{}", entry.id)),
         );
+    } else if !selected
+        && !entry.running
+        && let Some(unread) = state.unread(&entry.id)
+    {
+        let (word, ink) = if unread == crate::app::Unread::Failed {
+            ("Failed", ERROR)
+        } else {
+            ("Done", GREEN)
+        };
+        item =
+            item.child(label(word, 10.5, 550.0, ink).key(format!("session-unread-{}", entry.id)));
     }
     if enabled {
         let entry = entry.clone();

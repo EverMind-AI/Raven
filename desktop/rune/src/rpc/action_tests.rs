@@ -312,7 +312,7 @@ async fn an_agent_probe_does_not_hold_back_the_active_subscription() {
                 .unwrap();
         }
         assert!(
-            matches!(observed.recv().await, Some(Update::Event(crate::protocol::TurnEvent::CronDelivered{name})) if name=="live")
+            matches!(observed.recv().await, Some(Update::SessionEvent{session,event:crate::protocol::TurnEvent::CronDelivered{name}}) if name=="live" && session=="s1")
         );
         gateway.answer(id, json!({"rows":[]}));
     };
@@ -343,4 +343,137 @@ async fn a_renamed_session_is_read_without_writing_a_fallback_title() {
     assert!(
         matches!(updates.as_slice(),[Update::Event(crate::protocol::TurnEvent::Named{session_id,title})] if session_id=="s1"&&title=="A better title")
     );
+}
+
+#[tokio::test]
+async fn switching_reuses_the_subscription_and_routes_frames_received_during_a_call() {
+    let (sent, requests) = mpsc::unbounded_channel();
+    let (replies, incoming) = mpsc::unbounded_channel();
+    let updates = RefCell::new(Vec::new());
+    let mut client = Client {
+        rpc: Rpc::new(TestWire {
+            sent,
+            replies: incoming,
+        }),
+        current: &mut Some(Session::new("a".into(), "A")),
+        subscription: Some("stream-a".into()),
+        notify: &|update| updates.borrow_mut().push(update),
+        ready: true,
+        last_import: None,
+        origin: String::new(),
+        include_completed: false,
+    };
+    let mut gateway = Gateway { requests, replies };
+    let script = async {
+        let id = gateway
+            .request("session.resume", json!({"session_id":"b"}))
+            .await;
+        gateway.answer(id, json!({"session_id":"b"}));
+        let id = gateway
+            .request("turn.subscribe", json!({"session_key":"b"}))
+            .await;
+        gateway.answer(id, json!({"subscription_id":"stream-b","running":false}));
+        for method in ["approval.pending", "credential.pending"] {
+            let id = gateway.request(method, json!({"session_id":"b"})).await;
+            gateway.answer(id, json!({"requests":[]}));
+        }
+        let id = gateway
+            .request("subagents.list", json!({"probe":true}))
+            .await;
+        for sub in ["unrelated", "stream-a", "stream-b"] {
+            gateway
+                .replies
+                .send(json!({"method":"event","params":{
+                    "subscription_id":sub,"event":{"type":"token.delta","payload":{"text":sub}}
+                }}))
+                .unwrap();
+        }
+        gateway.answer(id, json!({"rows":[]}));
+        let id = gateway
+            .request("session.archive", json!({"session_id":"b","archived":true}))
+            .await;
+        gateway.answer(id, json!({}));
+        let id = gateway
+            .request("turn.unsubscribe", json!({"subscription_id":"stream-b"}))
+            .await;
+        gateway.answer(id, json!({"unsubscribed":true}));
+    };
+    let drive = async {
+        client
+            .act(Action::Open(Session::new("b".into(), "B")))
+            .await
+            .unwrap();
+        client.act(Action::LoadExtAgents).await.unwrap();
+        client
+            .act(Action::ResumeCached(Session::new("a".into(), "A")))
+            .await
+            .unwrap();
+        assert_eq!(client.subscription.as_deref(), Some("stream-a"));
+        client
+            .act(Action::ArchiveSession {
+                session: "b".into(),
+            })
+            .await
+            .unwrap();
+        assert!(client.rpc.background.is_empty());
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(drive, script);
+    })
+    .await
+    .unwrap();
+    let owners: Vec<_> = updates
+        .into_inner()
+        .into_iter()
+        .filter_map(|update| match update {
+            Update::SessionEvent {
+                session,
+                event: crate::protocol::TurnEvent::Token { text, .. },
+            } => Some((session, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            ("a".into(), "stream-a".into()),
+            ("b".into(), "stream-b".into())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_oldest_parked_subscription_is_released_at_capacity() {
+    let (sent, requests) = mpsc::unbounded_channel();
+    let (replies, incoming) = mpsc::unbounded_channel();
+    let mut gateway = Gateway { requests, replies };
+    let updates = RefCell::new(Vec::new());
+    let mut client = Client {
+        rpc: Rpc::new(TestWire {
+            sent,
+            replies: incoming,
+        }),
+        current: &mut Some(Session::new("current".into(), "current")),
+        subscription: Some("active".into()),
+        notify: &|update| updates.borrow_mut().push(update),
+        ready: true,
+        last_import: None,
+        origin: String::new(),
+        include_completed: false,
+    };
+    client
+        .rpc
+        .background
+        .extend((0..BACKGROUND_LIMIT).map(|n| (format!("s{n}"), format!("id{n}"))));
+    let script = async {
+        let id = gateway
+            .request("turn.unsubscribe", json!({"subscription_id":"id0"}))
+            .await;
+        gateway.answer(id, json!({"unsubscribed":true}));
+    };
+    tokio::join!(client.activate("next", "new".into()), script)
+        .0
+        .unwrap();
+    assert_eq!(client.rpc.background.len(), BACKGROUND_LIMIT);
+    assert!(matches!(&updates.borrow()[0],Update::Evicted(id) if id=="s0"));
 }

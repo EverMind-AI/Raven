@@ -1,5 +1,7 @@
 //! JSON-RPC client shared by the native and browser gateway transports.
 
+use std::collections::VecDeque;
+
 use rune::Pixels;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -360,7 +362,14 @@ async fn with_timeout<F: std::future::Future>(seconds: u64, future: F) -> Result
     }
 }
 
-fn route_push(push: Push, session: Option<&str>, subscription: Option<&str>) -> Option<Update> {
+const BACKGROUND_LIMIT: usize = 16;
+
+fn route_push(
+    push: Push,
+    session: Option<&str>,
+    subscription: Option<&str>,
+    background: &VecDeque<(String, String)>,
+) -> Option<Update> {
     Some(match push {
         Push::McpStatus(server) => Update::McpStatus(server),
         Push::BrowserFrame(frame) => Update::BrowserFrame {
@@ -374,7 +383,6 @@ fn route_push(push: Push, session: Option<&str>, subscription: Option<&str>) -> 
             error,
         },
         Push::UpdateAvailable { latest_version } => Update::UpdateAvailable { latest_version },
-        _ if session.is_none() => return None,
         Push::Event {
             event: crate::protocol::TurnEvent::Other(_),
             ..
@@ -382,21 +390,28 @@ fn route_push(push: Push, session: Option<&str>, subscription: Option<&str>) -> 
         Push::Event {
             subscription_id,
             event,
-        } if Some(subscription_id.as_str()) == subscription => Update::Event(event),
+        } => {
+            let owner = if Some(subscription_id.as_str()) == subscription {
+                session?
+            } else {
+                &background
+                    .iter()
+                    .find(|(_, sub)| sub == &subscription_id)?
+                    .0
+            };
+            Update::SessionEvent {
+                session: owner.to_owned(),
+                event,
+            }
+        }
+        _ if session.is_none() => return None,
         Push::Approval(approval) => Update::Approval(approval),
         Push::ApprovalClosed { approval_id } => Update::ApprovalClosed(approval_id),
         Push::Clarify(request) => Update::Clarify(Box::new(request)),
         Push::ClarifyClosed { request_id, .. } => Update::ClarifyClosed(request_id),
         Push::Credential(request) => Update::Credential(Box::new(request)),
         Push::CredentialClosed { request_id, .. } => Update::CredentialClosed(request_id),
-        Push::Confirm(request)
-            if request
-                .conversation_id
-                .as_deref()
-                .is_none_or(|id| Some(id) == session) =>
-        {
-            Update::Confirm(Box::new(request))
-        }
+        Push::Confirm(request) => Update::Confirm(Box::new(request)),
         _ => return None,
     })
 }
@@ -409,6 +424,7 @@ struct LiveRoute<'a> {
 
 pub struct Rpc<'a, W> {
     wire: W,
+    background: VecDeque<(String, String)>,
     live: Option<LiveRoute<'a>>,
     request_id: u64,
     pub buffered: Vec<Push>,
@@ -424,6 +440,7 @@ impl<W: Wire> Rpc<'_, W> {
     pub fn new(wire: W) -> Self {
         Self {
             wire,
+            background: VecDeque::new(),
             live: None,
             request_id: 0,
             buffered: Vec::new(),
@@ -588,6 +605,7 @@ impl<W: Wire> Rpc<'_, W> {
                                 push,
                                 route.session.as_deref(),
                                 route.subscription.as_deref(),
+                                &self.background,
                             ) {
                                 (route.notify)(update);
                             }
@@ -675,6 +693,53 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
+    fn take_subscription(&mut self, session: &str) -> Option<String> {
+        let i = self
+            .rpc
+            .background
+            .iter()
+            .position(|(id, _)| id == session)?;
+        self.rpc.background.remove(i).map(|(_, sub)| sub)
+    }
+
+    async fn unsubscribe(&mut self, subscription_id: String) -> Result<()> {
+        match self
+            .rpc
+            .call::<Value>(
+                "turn.unsubscribe",
+                json!({"subscription_id":subscription_id}),
+            )
+            .await
+        {
+            Ok(_) | Err(Failure::Rejected { .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn forget_background(&mut self, session: &str) -> Result<()> {
+        if let Some(sub) = self.take_subscription(session) {
+            self.unsubscribe(sub).await?;
+        }
+        Ok(())
+    }
+
+    async fn activate(&mut self, session: &str, subscription: String) -> Result<()> {
+        if let Some(old) = self.subscription.replace(subscription) {
+            if let Some(previous) = self.current.as_ref().filter(|s| s.id != session) {
+                self.rpc.background.push_back((previous.id.clone(), old));
+            } else {
+                self.unsubscribe(old).await?;
+            }
+        }
+        if self.rpc.background.len() > BACKGROUND_LIMIT
+            && let Some((key, sub)) = self.rpc.background.pop_front()
+        {
+            (self.notify)(Update::Evicted(key));
+            self.unsubscribe(sub).await?;
+        }
+        Ok(())
+    }
+
     async fn open(
         &mut self,
         mut session: Session,
@@ -695,11 +760,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             // The turn finished before this subscription existed, so its final reply is on disk.
             view = self.resume(&session.id).await?;
         }
-        if let Some(old) = self.subscription.replace(sub.subscription_id) {
-            self.rpc
-                .call::<Value>("turn.unsubscribe", json!({"subscription_id": old}))
-                .await?;
-        }
+        self.forget_background(&session.id).await?;
+        self.activate(&session.id, sub.subscription_id).await?;
         session.running = sub.running;
         if let Some(title) = view.info.title {
             session.title = title;
@@ -1385,7 +1447,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
 
     fn push(&self, push: Push) {
         let session = self.current.as_ref().map(|s| s.id.as_str());
-        if let Some(update) = route_push(push, session, self.subscription.as_deref()) {
+        if let Some(update) = route_push(
+            push,
+            session,
+            self.subscription.as_deref(),
+            &self.rpc.background,
+        ) {
             (self.notify)(update);
         }
     }
@@ -1405,6 +1472,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         if !matches!(
             action,
             Action::Open(_)
+                | Action::ResumeCached(_)
+                | Action::ArchiveSession { .. }
                 | Action::New { .. }
                 | Action::Delete { .. }
                 | Action::Send { .. }
@@ -1453,6 +1522,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
+            Action::ResumeCached(session) => {
+                if let Some(sub) = self.take_subscription(&session.id) {
+                    self.activate(&session.id, sub).await?;
+                    *self.current = Some(session.clone());
+                    (self.notify)(Update::Resumed(session));
+                } else {
+                    let view = self.resume(&session.id).await?;
+                    self.open(session, view, false).await?;
+                }
+            }
             Action::Open(session) => {
                 let view = self.resume(&session.id).await?;
                 self.open(session, view, false).await?;
@@ -1487,6 +1566,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("session.delete", json!({"session_id": session}))
                     .await?;
                 if !reply.still_on_disk {
+                    self.forget_background(&session).await?;
                     if self
                         .current
                         .as_ref()
@@ -1535,6 +1615,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"session_id": session, "archived": true}),
                     )
                     .await?;
+                self.forget_background(&session).await?;
                 (self.notify)(Update::Archived { session });
             }
             Action::BranchSession { session } => {
