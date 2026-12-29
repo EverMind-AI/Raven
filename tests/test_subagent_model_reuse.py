@@ -1716,3 +1716,15 @@ async def test_unreadable_private_profile_records_a_safe_test_failure(tmp_path, 
     assert "private-data" not in result["detail"] and str(tmp_path) not in result["detail"]
     assert not TestStateStore().load([(agent, "config")])[f"config:{agent.name}"].ok
     verify.assert_not_called()
+
+
+def test_private_profiles_are_isolated_by_preset_even_with_the_same_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    pi, host, ref = configured("pi")
+    buddy, _, _ = configured("codebuddy")
+    buddy.name = pi.name
+    first = Path(prepare_launch(pi, ref, host).env["PI_CODING_AGENT_DIR"])
+    before = (first / "models.json").read_bytes()
+    second = Path(prepare_launch(buddy, ref, host).env["CODEBUDDY_CONFIG_DIR"])
+    assert first != second
+    assert (first / "models.json").read_bytes() == before

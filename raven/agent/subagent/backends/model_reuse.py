@@ -540,8 +540,8 @@ def model_choices(cfg: Any, config: Config) -> list[dict[str, Any]]:
             if stored in seen:
                 continue
             seen.add(stored)
-            ref = RavenModelRef(provider=provider, model=stored)
             try:
+                ref = RavenModelRef(provider=provider, model=stored)
                 _connection(cfg, ref, config, listed=listed, check_agent=False)
             except (ValueError, OSError):
                 continue
@@ -647,6 +647,7 @@ def prepare_launch(
         json.dumps(
             [
                 cfg.name,
+                cfg.preset,
                 ref.model,
                 ref.provider,
                 base,

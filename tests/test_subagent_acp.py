@@ -11823,3 +11823,48 @@ async def test_qoder_registered_byok_model_ids_are_forwarded_as_native_choices()
     client.request.assert_awaited_once_with(
         "session/set_config_option", {"sessionId": "session", "configId": "model", "value": model}, timeout=1
     )
+
+
+@pytest.mark.parametrize("reopen", ["session/load", "session/resume"])
+@pytest.mark.parametrize("refused", ["session/set_config_option", "session/set_mode", "session/set_title"])
+async def test_bound_session_settings_refusal_preserves_reopened_session(tmp_path, reopen, refused):
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch
+
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s", "a", "work", "held", kind="acp")
+    modes = refused == "session/set_mode"
+    snapshot = CapabilitySnapshot(
+        "a",
+        "fp",
+        "ready",
+        "ok",
+        1,
+        can_load=reopen == "session/load",
+        can_resume=reopen == "session/resume",
+        available_modes=(AcpMode("high"),) if modes else (),
+    )
+    backend = AcpAgentBackend(
+        name="a",
+        command="unused",
+        registry=registry,
+        snapshot=snapshot,
+        preset="codex" if refused == "session/set_title" else "opencode",
+    )
+    calls = []
+
+    async def request(method, params, **kwargs):
+        calls.append(method)
+        if method == refused:
+            raise AcpRemoteError(method, -32602, "setting refused")
+        return _menu_reply(models=[{"value": "x"}], efforts=None if modes else [{"value": "high"}])
+
+    client = _NamedClient()
+    client.request = request
+    client.raven_model_ids = ("x",)
+    client.raven_model_launch = ModelLaunch("unused", {}, ("x",), "x", "1", ("high",))
+    with pytest.raises(AcpRemoteError, match="setting refused"):
+        await backend._open_session(
+            client, cwd=str(tmp_path), skey="s", handle="work", budget=1, mcp_servers=[], session_effort="high"
+        )
+    assert calls == [reopen, refused]
+    assert await registry.lookup("s", "a", "work", kind="acp") == "held"

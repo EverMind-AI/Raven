@@ -5083,7 +5083,7 @@ async def test_a_refusal_about_the_model_names_the_models_the_agent_offers(
         return SimpleNamespace(model_choices=(SimpleNamespace(value="m-free"), SimpleNamespace(value="m-lite")))
 
     monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _refused)
-    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _menu)
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", _menu)
     with pytest.raises(SubagentNotReadyError) as refused:
         await subagents_add({"preset": "opencode"})
     assert refused.value.data["models"] == ["m-free", "m-lite"]
@@ -5104,7 +5104,7 @@ async def test_a_model_refusal_stands_when_the_menu_cannot_be_read(
         raise ConnectionError("the agent went away before its menu was read")
 
     monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _refused)
-    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _no_handshake)
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", _no_handshake)
     with pytest.raises(SubagentNotReadyError) as refused:
         await subagents_add({"preset": "opencode"})
     assert "no longer available" in str(refused.value)
@@ -6125,3 +6125,72 @@ async def test_bound_move_measurement_remains_cancellable(config_path, bound_mov
     with pytest.raises(SubagentNotReadyError, match="cancelled"):
         await asyncio.wait_for(update, timeout=5)
     assert json.loads(config_path.read_text())["subagents"]["agents"][0] == row
+
+
+@pytest.mark.parametrize("reason", ["model", "quota", "billing"])
+async def test_refused_bound_model_keeps_native_capabilities(config_path, bound_move, monkeypatch, reason):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.capabilities import (
+        AcpEffortChoice,
+        AcpModelChoice,
+        CapabilitySnapshot,
+        SnapshotStore,
+        snapshot_fingerprint,
+    )
+    from raven.agent.subagent.probe import PingResult
+    from raven.agent.subagent.probe_state import Remedy
+    from raven.rpc.methods import subagents
+
+    row, verify = bound_move
+    native = _as_configs([row])[0]
+    previous = CapabilitySnapshot(
+        native.name,
+        snapshot_fingerprint(native),
+        "ready",
+        "native",
+        1,
+        can_load=True,
+        model_choices=(AcpModelChoice("native-model"),),
+        effort_choices=(AcpEffortChoice("high"),),
+    )
+    store = SnapshotStore()
+    store.record(previous)
+    verify.return_value = CapabilitySnapshot(native.name, "private", "ready", "destination", 2)
+    monkeypatch.setattr(subagents, "ping_agent", AsyncMock(return_value=PingResult(False, "refused", Remedy(reason))))
+    ref = {"provider": "custom", "model": "custom/gpt-4.1"}
+    with pytest.raises(SubagentNotReadyError) as error:
+        await subagents.subagents_update({"name": native.name, "raven_model": ref})
+    assert error.value.data["models"] == ["native-model"]
+    assert store.load([native]) == {native.name: previous}
+    assert json.loads(config_path.read_text())["subagents"]["agents"][0] == row
+
+
+async def test_empty_provider_model_does_not_break_connector_listing(config_path):
+    provider = {
+        "apiBase": "https://models.test/v1",
+        "apiKey": "test",
+        "protocol": "responses",
+        "models": ["", "gpt-4.1"],
+    }
+    config_path.write_text(json.dumps({"providers": {"custom": provider}}))
+    rows = (await subagents_list({"probe": False}))["rows"]
+    codex = next(r for r in rows if r["preset"] == "codex")
+    assert [m["model"] for m in codex["raven_model_choices"]] == ["custom/gpt-4.1"]
+
+
+async def test_duplicate_connector_name_is_rejected_before_profile_creation(config_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from raven.agent.subagent.backends import model_reuse
+    from raven.agent.subagent.presets import third_party_subagent_preset
+    from raven.rpc.methods.subagents import subagents_add
+
+    ref = {"provider": "custom", "model": "custom/gpt-4.1"}
+    row = {**third_party_subagent_preset("pi"), "ravenModel": ref}
+    config_path.write_text(json.dumps({"subagents": {"agents": [row]}}))
+    render = Mock()
+    monkeypatch.setattr(model_reuse, "prepare_launch", render)
+    with pytest.raises(ConfigValidationError, match="duplicate"):
+        await subagents_add({"name": row["name"], "preset": "codebuddy", "raven_model": ref})
+    render.assert_not_called()

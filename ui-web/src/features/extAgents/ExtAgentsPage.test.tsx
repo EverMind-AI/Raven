@@ -2361,6 +2361,48 @@ describe('the model pill', () => {
     expect(acts).toEqual([['model', 'claude_code', { clear_model: true }]])
   })
 
+  it.each(['raven', 'native', 'clear'])('uses the new %s pick after a failed preset connect', async selection => {
+    const first = { provider: 'first', model: 'first/claude-sonnet-4-5' }
+    const second = { provider: 'second', model: 'second/claude-sonnet-4-5' }
+    const preset = row({ configured: false, enabled: false, model_source: 'agent', model_choices: choices,
+      raven_model_choices: [{ ...first, name: 'First' }, { ...second, name: 'Second' }] })
+    const { acts } = install([preset], { refuse: op => op === 'connect' ? 'wrong key' : null })
+    await mount()
+    await openSheet(preset.name)
+    await click(pill())
+    await click(modelButton('First'))
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    expect(sheetActs()).toEqual(['gui.retry'])
+    await click(pill())
+    await click(selection === 'clear' ? sheet()!.querySelector('.extAgents-modelrestore')
+      : modelButton(selection === 'raven' ? 'Second' : 'Sonnet'))
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    const expected = selection === 'raven' ? { raven_model: second } : selection === 'native' ? { model: 'v/sonnet' } : {}
+    expect(acts).toEqual([['connect', preset.name, { raven_model: first }], ['connect', preset.name, expected]])
+  })
+
+  it('refreshes the preset menu without committing or losing its Raven draft', async () => {
+    const ref = { provider: 'custom', model: 'custom/selected' }
+    const models = [{ ...ref, name: 'Selected' }]
+    const preset = row({ configured: false, enabled: false, model_source: 'agent', raven_model_choices: models })
+    const requests: ExtAgentRow[] = []
+    install([preset], { refreshMenus: async (r, force) => {
+      if (force) requests.push(r)
+      const fresh = { provider: 'custom', model: 'custom/new', name: 'New option' }
+      return { ok: true, detail: '', models: [], ravenModels: force ? [...models, fresh] : models, effortChoices: [] }
+    } })
+    await mount()
+    await openSheet(preset.name)
+    await click(pill())
+    await click(modelButton('Selected'))
+    await click(pill())
+    await click(sheet()!.querySelector('.extAgents-mrf'))
+    expect(modelButton('New option')).toBeDefined()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.raven_model).toBeFalsy()
+    expect(store.get().pickedRaven[preset.name]).toEqual(ref)
+  })
+
   it('clears a local Raven draft and hides Raven models when Runs on changes to a machine', async () => {
     const original = row({ configured: false, enabled: false, model_source: 'agent', model_choices: choices,
       raven_model_choices: [{ provider: 'custom', model: 'custom/model', name: 'Configured model' }] })

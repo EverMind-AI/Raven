@@ -40,6 +40,7 @@ from raven.agent.subagent.probe import (
     PingResult,
     ProbeResult,
     capabilities_wanted,
+    measure_capabilities,
     ping_agent,
     probe_all,
     record_capabilities,
@@ -633,10 +634,8 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     # when the agent's own default is the thing its provider refuses.
     if isinstance(params.get("model"), str) and params["model"].strip():
         entry["model"] = params["model"].strip()
-    if params.get("raven_model") is not None:
-        if entry.get("model"):
-            raise ConfigValidationError("Choose an agent model or a Raven model, not both", data={"field": "model"})
-        _set_raven_model(entry, params["raven_model"])
+    if params.get("raven_model") is not None and entry.get("model"):
+        raise ConfigValidationError("Choose an agent model or a Raven model, not both", data={"field": "model"})
     if params.get("api_key") is not None:
         entry["apiKey"] = params["api_key"]
     if params.get("mcps") is not None:
@@ -672,7 +671,9 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
         validate_agents(entries, config_path=get_config_path())
     except (ValueError, ValidationError) as exc:
         _raise_config_error(exc)
-    if entry.get("model") and entry.get("kind") == "acp":
+    if params.get("raven_model") is not None:
+        _set_raven_model(entry, params["raven_model"])
+    elif entry.get("model") and entry.get("kind") == "acp":
         await _refuse_a_model_it_does_not_offer(entry)
     # `force is not True` for the same reason the switch reads it that way: it is
     # declared a boolean, and `"no"` / `"0"` / `"false"` are all truthy in Python
@@ -1705,7 +1706,10 @@ async def _refuse_unless_it_answers(
             # without it the caller ran the agent's CLI four or five times to
             # learn what it could switch to.
             try:
-                snapshot = await record_capabilities(cfg)
+                # A refused change must not publish the candidate's capabilities.
+                snapshot = (
+                    acp_snapshot_for(cfg) if getattr(cfg, "raven_model", None) else await measure_capabilities(cfg)
+                )
                 models = [c.value for c in getattr(snapshot, "model_choices", ()) or ()] or list(
                     getattr(snapshot, "available_models", ()) or ()
                 )

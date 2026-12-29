@@ -1193,8 +1193,8 @@ async def ping_agent(cfg: Any) -> PingResult:
     on 2026-09-07 did exactly that.
 
     So this spends one call on the agent's own quota, which is why it is reached
-    only from an explicit switch-on and never from a listing. A Kimi Code ping
-    that fails without a reason is asked once more in print mode
+    only from an explicit switch-on and never from a listing. A native Kimi Code
+    ping that fails without a reason is asked once more in print mode
     (`kimi_code.explain`), which is a second call only when the failure has
     passed in between.
 
@@ -1433,7 +1433,7 @@ async def _record_capabilities(cfg: Any, token: object) -> Any:
     """
     from raven.acp_client.capabilities import SnapshotStore
 
-    snapshot = await _measure_capabilities(cfg)
+    snapshot = await measure_capabilities(cfg)
     if _CAPABILITY_READS.get(cfg.name) is not token:
         return replace(
             snapshot, status="attention", stale=True, detail="A newer capability read superseded this result."
@@ -1446,7 +1446,7 @@ async def _record_capabilities(cfg: Any, token: object) -> Any:
     return record if getattr(cfg, "raven_model", None) is not None else snapshot
 
 
-async def _measure_capabilities(cfg: Any) -> Any:
+async def measure_capabilities(cfg: Any) -> Any:
     """Verify the effective native or private model launch without publishing a snapshot."""
     from raven.acp_client.capabilities import (
         CapabilitySnapshot,
@@ -1960,7 +1960,7 @@ async def _verify_missing_snapshots(
                 if mirasim_has is not None and agent_id not in mirasim_has and not own_host:
                     logger.debug("acp agent {!r}: Mira lists no {} on its host; not handshaken", name, agent_id)
                     continue
-            result = await _measure_capabilities(cfg)
+            result = await measure_capabilities(cfg)
             _note_menu_re_measured(result, name)
             # Read again with nothing awaited between here and the write: the
             # handshake held the row for up to the ready timeout. A measurement
@@ -1999,6 +1999,7 @@ async def _verify_missing_snapshots(
 
 __all__ = [
     "capabilities_wanted",
+    "measure_capabilities",
     "record_capabilities",
     "PROBE_PROMPT",
     "PingResult",

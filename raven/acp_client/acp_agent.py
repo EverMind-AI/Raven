@@ -3717,20 +3717,6 @@ class AcpAgentBackend:
                             # refusal as a pruned id dropped a conversation
                             # that was still there.
                             reopened = None
-                    if reopened is not None:
-                        self._relearn_menus(reopened, client=client)
-                        self._note_session_model(client, known, reopened)
-                        self._note_session_effort(client, known, reopened)
-                        self._note_session_mode(client, known, reopened)
-                    await self._settle_session(
-                        client,
-                        known,
-                        mode=mode,
-                        session_model=session_model,
-                        session_effort=session_effort,
-                        budget=budget,
-                    )
-                    return known, True
                 except AcpRemoteError as exc:
                     # The agent's own store may have pruned this id, or refused
                     # the reopen for a reason of its own. Either way a fresh
@@ -3747,10 +3733,21 @@ class AcpAgentBackend:
                     await self._registry.unbind(skey, self.name, handle)
                     self._forget_session_and_spend(client, known)
                     lost = exc.message
-                except AcpError:
-                    # A transport-level failure is not evidence the session was
-                    # pruned, so the binding is kept and the caller is told.
-                    raise
+                else:
+                    if reopened is not None:
+                        self._relearn_menus(reopened, client=client)
+                        self._note_session_model(client, known, reopened)
+                        self._note_session_effort(client, known, reopened)
+                        self._note_session_mode(client, known, reopened)
+                    await self._settle_session(
+                        client,
+                        known,
+                        mode=mode,
+                        session_model=session_model,
+                        session_effort=session_effort,
+                        budget=budget,
+                    )
+                    return known, True
 
         opened = {"cwd": cwd, "mcpServers": mcp_servers}
         if session_meta is not None:

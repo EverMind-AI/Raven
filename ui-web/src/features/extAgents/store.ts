@@ -1317,9 +1317,14 @@ export function pickerOpen(family: string): void {
   set({ picking: family, sheet: null, msheet: null, mconnect: null })
 }
 
+function invalidateDraftRequest(name: string): void {
+  invalidateMenus(name)
+  if (get().failed[name]?.op === 'connect') set({ failed: without(get().failed, name) })
+}
+
 /* A model chosen for a member before it is connected; see `picked`. */
 export function pickModel(row: ExtAgentRow, model: string): void {
-  invalidateMenus(row.name)
+  invalidateDraftRequest(row.name)
   set({ picked: { ...get().picked, [row.name]: model }, pickedRaven: without(get().pickedRaven, row.name) })
 }
 
@@ -1328,12 +1333,12 @@ export function pickModel(row: ExtAgentRow, model: string): void {
    itself, and the add that follows runs the agent on its own default. */
 export function pickRavenModel(row: ExtAgentRow, ref: RavenModelRef): void {
   if (row.machine || whereOf(row.name).machine) return
-  invalidateMenus(row.name)
+  invalidateDraftRequest(row.name)
   set({ pickedRaven: { ...get().pickedRaven, [row.name]: { provider: ref.provider, model: ref.model } }, picked: without(get().picked, row.name) })
 }
 
 export function clearPicked(name: string): void {
-  invalidateMenus(name)
+  invalidateDraftRequest(name)
   const picked = { ...get().picked }
   delete picked[name]
   set({ picked, pickedRaven: without(get().pickedRaven, name) })

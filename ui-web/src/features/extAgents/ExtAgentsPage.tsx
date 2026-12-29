@@ -897,6 +897,7 @@ function sayOf(row: ExtAgentRow, shown: Shown, s: ExtAgentsState): { tone: Tone;
    change lands as it is made, so there is no Save. The shared drawer's own
    close control floats at the top right; the head leaves it room. */
 function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; press: RefObject<string | null> }): JSX.Element {
+  const menuRow = row
   if (!row.configured && s.pickedRaven[row.name]) row = { ...row, raven_model: s.pickedRaven[row.name] }
   const dHost = store.detailHost()
   const ms = useSyncExternalStore(machines.subscribe, machines.get)
@@ -1059,7 +1060,7 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
                 predates the model field, on a row with nothing else to set --
                 the group draws nothing (`:empty` in the sheet). */}
             <div className="extAgents-grp">
-              <ModelPill busy={shown === 'pending'} held={s.picked[row.name]} row={asAsked(row, s)} s={s} testing={testing} />
+              <ModelPill busy={shown === 'pending'} held={s.picked[row.name]} row={asAsked(menuRow, s)} s={s} testing={testing} />
               {/* Only a preset not yet on the roster picks where it runs -- at
                   the add stage, or at the key stage an openai preset waits in
                   until its key is typed: the machine is written with the add,
