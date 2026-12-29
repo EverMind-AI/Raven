@@ -12,6 +12,17 @@ macOS behind `RAVEN_RUNE_WEB_HOST=1`.
 See the [desktop build and verification guide (Chinese)](README.zh-CN.md) for
 checkout, packaging, and smoke-test steps.
 
+## Conversations and navigation
+
+Below 640 logical pixels, the session rail opens as a drawer and a bottom
+bar links to Chat, Agents, Skills, Memory and Tasks. The composer leaves
+room for the on-screen keyboard. The desktop rail still resizes by dragging.
+
+A new conversation stays local until the first send. Choose a folder,
+knowledge bases, model, reasoning settings and permissions before sending.
+Switching conversations saves the Desk layout and selected DAG run for
+each session. Light, Dark and System persist across launches.
+
 ## Workspace HTML preview
 
 Open an `.html` or `.htm` file in Workspace to read it inline. Switch between
@@ -134,6 +145,13 @@ meta tag and an inline SVG favicon read from
 `ui-web/src/assets/raven-mark.svg`, gives the page the dark background and
 loading style, and changes `Loading…` to `Loading Raven...`.
 
+`web_bundle.py` copies `web/manifest.webmanifest.in` to `manifest.webmanifest`
+and adds icons and a service worker. The worker tries the network first
+and versions the cache by bundle contents. Open `/?view=connections` to go
+straight to Agent Hub. Other shortcuts include `new`, `memory`, `tasks` and
+`skills`. Use `/?preview=1&path=README.md` for a standalone file preview.
+An optional `session` parameter identifies the file's conversation.
+
 The bundle talks to the Gateway that serves it, using the sign-in cookie the
 `/auth` page mints. Point `raven web` at the build:
 
@@ -154,8 +172,16 @@ uv build --wheel   # from the repository root
 
 The hook packages `desktop/rune/target/web` as `raven/ui/dist`, so an installed
 `raven web` serves the Rune page with no `RAVEN_UI_DIST` override. In a source
-checkout point `RAVEN_UI_DIST` at the build as above, or run `make build-rune`
-from the repository root.
+checkout, `make build-page` (also run by `make build`) and the Docker web
+stage prefer Rune and fall back to `ui-web/dist` if the toolchain is missing
+or the build fails. Use `RAVEN_UI=rune` to require Rune or `RAVEN_UI=react`
+to build React. Selecting React moves a previous Rune bundle under
+`desktop/rune/target/previous-web.*/` so it cannot shadow the new page.
+`make build-rune` builds Rune directly.
+
+The server looks first at `RAVEN_UI_DIST`, then the packaged page, then a
+complete `desktop/rune/target/web` bundle and finally `ui-web/dist`. An
+invalid explicit override stops the lookup.
 
 ## Headless checks
 
@@ -169,11 +195,13 @@ protocol and view helpers. `cargo test --locked` runs those and the scripted
 smoke suite below.
 
 The snapshot uses built-in data and runs without a Gateway or a display
-server. Choose a preview scene with `--scene`.
+server. Choose one of 30 preview scenes with `--scene`.
 
 | Area | Scenes |
 | --- | --- |
 | Main fixture and page previews | `demo`, `onboard`, `browser`, `dag`, `desk` |
+| Sessions and connections | `session-restore`, `draft`, `agent-hub` |
+| Browser routes | `web-connections`, `preview-window` |
 | Tasks | `tasks-sessions`, `tasks-no-questions` |
 | Memory | `memory-cloud`, `memory-everme`, `memory-note`, `memory-error`, `memory-store`, `memory-everme-ready`, `memory-everme-empty`, `memory-everme-session`, `memory-everme-session-page`, `memory-profile`, `memory-switching` |
 | Trajectory | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations`, `trajectory-waterfall`, `trajectory-waterfall-long` |
@@ -185,7 +213,7 @@ conversation when available. Pins last until the app closes or the browser
 page reloads. The two waterfall scenes show overlapping workers and a
 300-turn scroll test.
 
-The smoke tests drive the window headlessly. Run them serially because
+The 147 smoke tests drive the window headlessly. Run them serially because
 each starts its own graphics context.
 
 ```sh

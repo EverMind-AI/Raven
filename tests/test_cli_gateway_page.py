@@ -362,6 +362,7 @@ async def test_the_mounted_page_says_when_it_is_behind_its_sources(
     changed = 2_000 if behind else 500
     os.utime(ui / "src" / "main.tsx", (changed, changed))
     monkeypatch.setattr(serve_commands, "_PACKAGED_UI_DIST", tmp_path / "nowhere")
+    monkeypatch.setattr(serve_commands, "_RUNE_WEB_DIST", tmp_path / "nowhere")
     monkeypatch.setattr(serve_commands, "_UI_DIR", ui)
 
     started = threading.Event()

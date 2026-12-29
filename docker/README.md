@@ -19,14 +19,18 @@ One container, two processes:
 
 | process | what it does |
 |---|---|
-| nginx (`:80`) | serves the built page from `/app/ui-web/dist`, proxies `/rpc`, `/auth*`, `/health`, `/file`, `/files/`, `/oauth/callback` to the engine |
+| nginx (`:80`) | serves the built page from `/app/web-dist`, proxies `/rpc`, `/auth*`, `/health`, `/file`, `/files/`, `/oauth/callback` to the engine |
 | the Raven engine | the RPC gateway on `127.0.0.1:18793` inside the container |
 
 They share a container because the engine binds loopback only
 (`web.TCPSite(runner, "127.0.0.1", port)`), so a proxy in a second container
-would have nothing to dial. The image builds the page in a Node stage and the
-Python environment with `uv sync --frozen`, so both halves come from the same
-commit.
+would have nothing to dial. The image builds the page in a Node stage (with the
+Rust wasm toolchain for Rune) and the Python environment with `uv sync --frozen`,
+so both halves come from the same commit. It builds the Rune page when that
+toolchain is available and falls back to the legacy React page otherwise. Set
+`RAVEN_UI=react` to force the legacy page or `RAVEN_UI=rune` to require Rune,
+either in the environment Compose reads or as a Docker build argument
+(`--build-arg RAVEN_UI=react`); `RAVEN_UI=auto` is the default.
 
 ## Signing in
 

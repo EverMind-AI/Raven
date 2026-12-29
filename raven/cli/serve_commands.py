@@ -27,9 +27,10 @@ is still there, still looks live, and every send fails. `raven web --stop` is ho
 you end it, and `--foreground` is the old behaviour for someone debugging.
 
 A page is served from ``RAVEN_UI_DIST``, the wheel's packaged copy when one is
-present, or the checkout's ``ui-web/dist``; with none built, ``/`` answers with
-a short notice and the WebSocket endpoint stays live. `web` refuses instead,
-because the page is the whole point of it.
+present, the checkout's Rune bundle when one is built, or the checkout's
+``ui-web/dist`` fallback; with none built, ``/`` answers with a short notice
+and the WebSocket endpoint stays live. `web` refuses instead, because the page
+is the whole point of it.
 
 ``ui-web/`` is one front end, not two: the desktop window is a browser view of the
 same page a browser gets, so nothing here distinguishes them and nothing should.
@@ -62,6 +63,7 @@ from raven.utils.heap import start_trimmer
 # writes (the Rune web bundle when built, else the React page) and
 # `_install_guard` reads back out of the RECORD.
 _UI_DIR = Path(__file__).resolve().parent.parent.parent / "ui-web"
+_RUNE_WEB_DIST = Path(__file__).resolve().parent.parent.parent / "desktop" / "rune" / "target" / "web"
 _PACKAGED_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
 _WEB_DEV_ORIGIN = "http://127.0.0.1:5173"
 
@@ -104,10 +106,13 @@ def resolve_ui_dist() -> Optional[Path]:
 
     The wheel's copy is the Rune wasm bundle when the wheel was built with one
     (``hatch_build`` maps ``desktop/rune/target/web`` to ``raven/ui/dist``),
-    falling back to the legacy React build. ``RAVEN_UI_DIST`` names a built
-    page directly, so a source checkout can point the Gateway at either build
-    without repackaging the wheel. An override that does not hold a page
-    resolves to None rather than falling through to another front end.
+    falling back to the legacy React build. In a source checkout the Rune
+    bundle built by ``make build`` is preferred and ``ui-web/dist`` is the
+    legacy fallback; a Rune directory missing its JS or wasm is ignored.
+    ``RAVEN_UI_DIST`` names a built page directly, so a source checkout can
+    point the Gateway at either build without repackaging the wheel. An
+    override that does not hold a page resolves to None rather than falling
+    through to another front end.
 
     A source-tree page older than what it is built from is reported here on
     every resolve, because every path that serves or opens the page resolves
@@ -118,16 +123,21 @@ def resolve_ui_dist() -> Optional[Path]:
     if override:
         candidate = Path(override).expanduser()
         return candidate if (candidate / "index.html").exists() else None
-    for candidate in (_PACKAGED_UI_DIST, _UI_DIR / "dist"):
-        if (candidate / "index.html").exists():
-            if page_behind_sources(candidate):
-                from loguru import logger
+    for candidate in (_PACKAGED_UI_DIST, _RUNE_WEB_DIST, _UI_DIR / "dist"):
+        if not (candidate / "index.html").exists():
+            continue
+        if candidate == _RUNE_WEB_DIST and not (
+            (candidate / "app.js").is_file() and (candidate / "app_bg.wasm").is_file()
+        ):
+            continue
+        if page_behind_sources(candidate):
+            from loguru import logger
 
-                logger.warning(
-                    "the built page is older than ui-web/src, i18n/messages.json or ui-shared; "
-                    "run `make build-ui` to rebuild it"
-                )
-            return candidate
+            logger.warning(
+                "the built page is older than ui-web/src, i18n/messages.json or ui-shared; "
+                "run `make build-ui` to rebuild it"
+            )
+        return candidate
     return None
 
 
@@ -1944,7 +1954,7 @@ def _web(
         return
 
     if resolve_ui_dist() is None:
-        say("No page is built. Run `make build-ui`, or install raven from a release wheel.")
+        say("No page is built. Run `make build`, or install raven from a release wheel.")
         raise typer.Exit(1)
 
     if supervise:

@@ -21,6 +21,9 @@
 # two are not always the same commit.
 ui-web/dist
 ui-web/.modern
+desktop/rune/target
+desktop/rune/build
+desktop/rune/HANDOVER*.md
 
 # Not reached from `raven serve` / `raven gateway`.
 ui-tui

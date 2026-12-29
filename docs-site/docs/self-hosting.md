@@ -76,12 +76,17 @@ Build the image using the Makefile target:
 make docker-build
 ```
 
+The image builds the Rune page when its Rust wasm toolchain is available and
+falls back to the legacy React page otherwise. Pass `RAVEN_UI=react` to force
+the legacy page or `RAVEN_UI=rune` to require Rune.
+
 The default image tag is `raven:local`. You can set the tag explicitly or choose
 which optional dependencies to include:
 
 ```bash
 make docker-build DOCKER_IMAGE=raven:local
 docker build -t raven:local --build-arg RAVEN_EXTRAS="channels,tools,sandbox" .
+docker build -t raven:local --build-arg RAVEN_UI=react .
 ```
 
 To run the local image without rebuilding it, set `RAVEN_IMAGE=raven:local` and
@@ -96,9 +101,14 @@ From the repository root:
 
 ```bash
 make install-deps
-make build-ui
+make build-page
 uv run raven web
 ```
+
+`make build-page` (also run by `make build`) builds the Rune browser bundle when the Rust wasm toolchain (Rust
+1.99.1, `wasm32-unknown-unknown` and `wasm-bindgen-cli` 0.2.130) is available
+and falls back to the legacy React page otherwise. Set `RAVEN_UI=react` to
+force the legacy page, or `RAVEN_UI=rune` to require Rune.
 
 `raven web` opens the WebUI and keeps the engine running after the
 terminal exits. It defaults to `http://127.0.0.1:18792`. Use

@@ -55,7 +55,8 @@ python3 build.py       # splice into src/page.html -> dist/index.html (+ .gz), c
 
 They are separate because `build.py` must run where npm may not be on PATH:
 the installer adds npm inside a subshell, and the python step is what the
-release wheel and `make build-ui` call. `build.py` is three substitutions and a
+release wheel and `make build-ui` call. `make build` and the Docker image
+prefer the Rune page and use this React build as the legacy fallback. `build.py` is three substitutions and a
 copy -- every line of JavaScript the page runs comes from the one bundle, and
 the one `<style>` block is `styles/page.css` followed by the domains' own
 sheets, which Vite collects into `.modern/domains.css` -- plus the page's gzip

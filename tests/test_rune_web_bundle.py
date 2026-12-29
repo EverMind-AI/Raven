@@ -92,6 +92,14 @@ def test_a_rebuilt_bundle_gets_a_new_worker_cache_name(bundle: ModuleType, tmp_p
     assert first.splitlines()[9] != second.splitlines()[9]
 
 
+def test_reassembling_an_unchanged_page_preserves_the_worker_version(bundle: ModuleType, tmp_path: Path) -> None:
+    out = _rune_out(tmp_path)
+    bundle.assemble(out)
+    first = {file: file.read_bytes() for file in out.rglob("*") if file.is_file()}
+    bundle.assemble(out)
+    assert {file: file.read_bytes() for file in out.rglob("*") if file.is_file()} == first
+
+
 def test_a_page_that_is_not_rune_generated_is_left_alone(bundle: ModuleType, tmp_path: Path) -> None:
     out = tmp_path / "custom"
     out.mkdir()

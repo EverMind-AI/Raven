@@ -63,13 +63,14 @@ def _patch_page(html: str) -> str:
             '<link rel="manifest" href="manifest.webmanifest">\n'
             '<link rel="apple-touch-icon" sizes="180x180" href="pwa/apple-touch-icon.png">',
         )
-    html = html.replace(
-        "</style>",
-        "</style>\n<style>html,body{background:#1a1713;color:#f1e9da}"
-        "#status{display:grid;place-items:center;min-height:100vh;box-sizing:border-box;"
-        "margin:0;color:#f0b94d;font:600 15px Inter,system-ui,sans-serif}</style>",
-        1,
-    )
+    if 'id="raven-loading"' not in html:
+        html = html.replace(
+            "</style>",
+            '</style>\n<style id="raven-loading">html,body{background:#1a1713;color:#f1e9da}'
+            "#status{display:grid;place-items:center;min-height:100vh;box-sizing:border-box;"
+            "margin:0;color:#f0b94d;font:600 15px Inter,system-ui,sans-serif}</style>",
+            1,
+        )
     html = html.replace("Loading\u2026", "Loading Raven...")
     if "navigator.serviceWorker.register" not in html:
         registration = (
@@ -95,19 +96,14 @@ def assemble(out: pathlib.Path) -> None:
     if MARK not in html:
         return
     index.write_text(_patch_page(html), encoding="utf-8")
-    if PWA_ASSETS.is_dir():
-        dest = out / "pwa"
-        dest.mkdir(parents=True, exist_ok=True)
-        for name in PWA_FILES:
-            source = PWA_ASSETS / name
-            if source.is_file():
-                shutil.copy2(source, dest / name)
+    dest = out / "pwa"
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in PWA_FILES:
+        shutil.copy2(PWA_ASSETS / name, dest / name)
     shutil.copy2(ROOT / "web" / "manifest.webmanifest.in", out / "manifest.webmanifest")
-    template = ROOT / "web" / "sw.js"
-    if template.is_file():
-        build_id = _build_id(out)
-        worker = template.read_text(encoding="utf-8").replace(SW_BUILD_MARK, build_id)
-        (out / "sw.js").write_text(worker, encoding="utf-8", newline="")
+    template = (ROOT / "web" / "sw.js").read_text(encoding="utf-8")
+    worker = template.replace(SW_BUILD_MARK, _build_id(out))
+    (out / "sw.js").write_text(worker, encoding="utf-8", newline="")
 
 
 def main(argv: list[str]) -> int:

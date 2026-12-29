@@ -47,11 +47,14 @@ Raven 将配置、会话、工作区文件、日志和记忆保存在 `RAVEN_HOM
 make docker-build
 ```
 
+镜像在 Rust wasm 工具链可用时会构建 Rune 页面，否则回退到旧版 React 页面。传入 `RAVEN_UI=react` 可强制使用旧版页面，传入 `RAVEN_UI=rune` 则要求必须构建 Rune。
+
 默认镜像标签为 `raven:local`。你也可以显式指定标签，或选择要包含的可选依赖：
 
 ```bash
 make docker-build DOCKER_IMAGE=raven:local
 docker build -t raven:local --build-arg RAVEN_EXTRAS="channels,tools,sandbox" .
+docker build -t raven:local --build-arg RAVEN_UI=react .
 ```
 
 要通过 Compose 运行本地镜像且不重新构建，请设置 `RAVEN_IMAGE=raven:local`，然后在
@@ -65,9 +68,11 @@ docker build -t raven:local --build-arg RAVEN_EXTRAS="channels,tools,sandbox" .
 
 ```bash
 make install-deps
-make build-ui
+make build-page
 uv run raven web
 ```
+
+`make build-page`（也是 `make build` 的一环）在 Rust wasm 工具链（Rust 1.99.1、`wasm32-unknown-unknown` 与 `wasm-bindgen-cli` 0.2.130）可用时构建 Rune 浏览器包，否则回退到旧版 React 页面。设置 `RAVEN_UI=react` 可强制使用旧版页面，设置 `RAVEN_UI=rune` 则要求必须构建 Rune。
 
 `raven web` 会打开 WebUI，并在终端退出后保持引擎运行。默认地址为 `http://127.0.0.1:18792`。调试时可使用 `uv run raven web --foreground`，停止后台引擎可使用 `uv run raven web --stop`。Raven 可以在尚未配置模型时启动；之后在 **设置 > 模型服务商（Settings > Model providers）** 中添加配置，或运行 `uv run raven onboard`。
 

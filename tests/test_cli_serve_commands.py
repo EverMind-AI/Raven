@@ -49,14 +49,26 @@ def two_candidates(tmp_path: Path, monkeypatch):
     packaged = tmp_path / "wheel" / "raven" / "ui" / "dist"
     source = tmp_path / "repo" / "ui-web"
     monkeypatch.setattr(serve_commands, "_PACKAGED_UI_DIST", packaged)
+    monkeypatch.setattr(serve_commands, "_RUNE_WEB_DIST", tmp_path / "repo" / "desktop" / "rune" / "target" / "web")
     monkeypatch.setattr(serve_commands, "_UI_DIR", source)
     monkeypatch.delenv("RAVEN_UI_DIST", raising=False)
     return packaged, source / "dist"
 
 
+@pytest.fixture
+def source_rune(tmp_path: Path) -> Path:
+    return tmp_path / "repo" / "desktop" / "rune" / "target" / "web"
+
+
 def _build(dist: Path, marker: str) -> None:
     dist.mkdir(parents=True, exist_ok=True)
     (dist / "index.html").write_text(marker, encoding="utf-8")
+
+
+def _complete_rune_bundle(dist: Path, marker: str) -> None:
+    _build(dist, marker)
+    (dist / "app.js").write_text("export default async () => {};", encoding="utf-8")
+    (dist / "app_bg.wasm").write_bytes(b"\0asm")
 
 
 async def test_web_generations_release_only_their_own_installation_service_lease(monkeypatch):
@@ -104,6 +116,33 @@ def test_the_packaged_copy_wins_over_a_stale_source_tree(two_candidates) -> None
     packaged, source = two_candidates
     _build(source, "source")
     _build(packaged, "packaged")
+
+    assert serve_commands.resolve_ui_dist() == packaged
+
+
+def test_the_source_rune_bundle_wins_over_the_react_fallback(two_candidates, source_rune: Path) -> None:
+    """A checkout that ran the default build serves Rune without an override."""
+    _packaged, source = two_candidates
+    _build(source, "react")
+    _complete_rune_bundle(source_rune, "rune")
+
+    assert serve_commands.resolve_ui_dist() == source_rune
+
+
+def test_an_incomplete_source_rune_bundle_falls_back_to_the_react_page(two_candidates, source_rune: Path) -> None:
+    """A failed Rune build leaves an index without the wasm; it must not hide
+    the legacy page the checkout already built."""
+    _packaged, source = two_candidates
+    _build(source, "react")
+    _build(source_rune, "rune")
+
+    assert serve_commands.resolve_ui_dist() == source
+
+
+def test_the_packaged_copy_wins_over_a_source_rune_bundle(two_candidates, source_rune: Path) -> None:
+    packaged, _source = two_candidates
+    _build(packaged, "packaged")
+    _complete_rune_bundle(source_rune, "rune")
 
     assert serve_commands.resolve_ui_dist() == packaged
 

@@ -14,36 +14,73 @@
 # Build:
 #   docker build -t raven:local .
 #   docker build -t raven:local --build-arg RAVEN_EXTRAS="channels,tools,sandbox" .
+#   docker build -t raven:local --build-arg RAVEN_UI=react .
 #
 # Run: see docker/docker-compose.yml.
 
 ARG PYTHON_VERSION=3.12
 ARG NODE_VERSION=22
+ARG RUST_VERSION=1.99.1
 
 # --- the page ---------------------------------------------------------------
-# `make build-ui` in a stage: vite emits the island bundle, then ui-web/build.py
-# assembles dist/index.html around it. build.py is stdlib-only but it is the
-# second half of one build, so python3 comes along rather than the page being
-# split across two stages.
+# Builds the served page through scripts/build_web_page.sh, the same policy as
+# `make build`: auto (default) builds the Rune wasm bundle when its Rust
+# toolchain is available and falls back to the legacy React page otherwise;
+# rune requires Rune; react builds the legacy React page only. The Rune bundle
+# is built here with the same Rust and wasm-bindgen versions as the release
+# workflow.
 FROM node:${NODE_VERSION}-bookworm-slim AS web
 
+ARG RUST_VERSION
+ARG RAVEN_UI=auto
+
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        git \
+        pkg-config \
+        python3 \
     && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH="/usr/local/cargo/bin:${PATH}"
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    set -eu; \
+    if [ "${RAVEN_UI}" != "react" ]; then \
+        if curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh \
+            && sh /tmp/rustup.sh -y --profile minimal \
+                --default-toolchain "${RUST_VERSION}" --target wasm32-unknown-unknown \
+            && cargo install wasm-bindgen-cli --version 0.2.130 --locked; then \
+            rm -f /tmp/rustup.sh; \
+        elif [ "${RAVEN_UI}" = "rune" ]; then \
+            echo "Rune toolchain installation failed and RAVEN_UI=rune requires it." >&2; \
+            exit 1; \
+        else \
+            rm -f /tmp/rustup.sh; \
+            echo "Rune toolchain unavailable; falling back to the legacy React page." >&2; \
+        fi; \
+    fi
 
 WORKDIR /build
 
-COPY ui-web/package.json ui-web/package-lock.json ./ui-web/
-RUN --mount=type=cache,target=/root/.npm npm ci --prefix ui-web
-
-# i18n/messages.json is the catalogue build.py inlines; it is shared with the
-# TUI and lives at the repo root, not under ui-web. ui-shared/ is the same kind
-# of input: the page imports its catalogues at build time, so the directory has
-# to be in this stage too.
+# desktop/rune/web.sh reads ui-web/src/assets/raven-mark.svg and the Rune build
+# embeds i18n/messages.json; ui-web also needs ui-shared for the React
+# fallback.
 COPY ui-web ./ui-web
-COPY i18n ./i18n
 COPY ui-shared ./ui-shared
-RUN npm run --prefix ui-web build && python3 ui-web/build.py
+COPY i18n ./i18n
+COPY desktop/rune ./desktop/rune
+COPY scripts/build_web_page.sh ./scripts/build_web_page.sh
+
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    RAVEN_UI="${RAVEN_UI}" sh scripts/build_web_page.sh --out /build/page-dist
 
 # --- the engine's dependencies ----------------------------------------------
 FROM python:${PYTHON_VERSION}-slim AS deps
@@ -213,12 +250,12 @@ ENV HOME=/data \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     RAVEN_PAGE_PORT=18792 \
-    RAVEN_DIST_ROOT=/app/ui-web/dist
+    RAVEN_DIST_ROOT=/app/web-dist
 
 WORKDIR /app
 
 COPY --from=deps /app /app
-COPY --from=web /build/ui-web/dist /app/ui-web/dist
+COPY --from=web /build/page-dist /app/web-dist
 
 COPY docker/nginx/nginx.conf docker/nginx/proxy.conf /etc/nginx/
 COPY docker/nginx/raven.conf.template /etc/nginx/templates/raven.conf.template

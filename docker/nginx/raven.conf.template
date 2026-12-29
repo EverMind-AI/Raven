@@ -81,12 +81,24 @@ server {
         try_files $uri =404;
     }
 
-    # dist/index.html is the whole page: one file, everything inlined.
+    location = /app_bg.wasm {
+        types { application/wasm wasm; }
+        add_header Cache-Control "no-cache";
+        try_files $uri =404;
+    }
+
+    location = /manifest.webmanifest {
+        types { application/manifest+json webmanifest; }
+        add_header Cache-Control "no-cache";
+        try_files $uri =404;
+    }
+
     location / {
         # Compose defaults to local auto-login so opening the published page is
         # enough to configure the first provider. An empty value emits no
         # header when RAVEN_AUTO_LOGIN is disabled.
         add_header Set-Cookie "${RAVEN_AUTO_LOGIN_COOKIE}" always;
+        add_header Cache-Control "no-cache";
         index index.html;
         try_files $uri $uri/ /index.html;
     }

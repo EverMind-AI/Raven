@@ -1,7 +1,11 @@
-.PHONY: help install install-deps fetch-resources lint lint-python lint-imports lint-deps lint-types lint-tui lint-bridge test test-python test-tui build build-tui build-bridge build-ui build-rune build-core check-commits check-pr-title check-large-files check-source-language check-soul-legacy check-core-wheel fetch-templates verify-templates beta ci clean coverage coverage-shard coverage-combine coverage-summary coverage-diff coverage-ratchet coverage-baseline-check coverage-baseline-candidate docker-build docker-up docker-down docs-serve docs-build
+.PHONY: help install install-deps fetch-resources lint lint-python lint-imports lint-deps lint-types lint-tui lint-bridge test test-python test-tui build build-tui build-bridge build-page build-ui build-rune build-core check-commits check-pr-title check-large-files check-source-language check-soul-legacy check-core-wheel fetch-templates verify-templates beta ci clean coverage coverage-shard coverage-combine coverage-summary coverage-diff coverage-ratchet coverage-baseline-check coverage-baseline-candidate docker-build docker-up docker-down docs-serve docs-build
 
 PYTHON ?= python3
 PYTHON_VERSION ?= 3.12
+# The served page to build: auto prefers the Rune wasm bundle when its
+# toolchain is available and falls back to the legacy React page; rune requires
+# Rune; react builds the legacy React page only.
+RAVEN_UI ?= auto
 PYTHON_LINT_TARGETS ?= raven evolver agents plugins-dist tests scripts docs-site
 COMMIT_RANGE ?= origin/main..HEAD
 COVERAGE_BASE_REF ?= origin/main
@@ -30,7 +34,10 @@ help:
 	@echo "  install        Install Python deps, Node deps, git hooks and the fetched resources"
 	@echo "  fetch-resources Download the tokenizer dictionary and the deepdoc models (idempotent)"
 	@echo "  install-deps   Install Python deps only (CI uses this)"
+	@echo "  build          Build the TUI, bridge and served page (Rune preferred)"
+	@echo "  build-page     Build the served page (RAVEN_UI=auto|rune|react)"
 	@echo "  build-rune     Build the Rune wasm page (desktop/rune/target/web)"
+	@echo "  build-ui       Build the legacy React page (ui-web/dist)"
 	@echo "  lint           Run Python, TUI, and bridge lint gates"
 	@echo "  lint-python    Ruff check + format gate over raven/, evolver/, tests/, scripts/"
 	@echo "  lint-tui       TypeScript lint + RPC drift check"
@@ -153,10 +160,13 @@ coverage-baseline-candidate:
 test-tui:
 	npm test --prefix ui-tui
 
-build: build-tui build-bridge build-ui
+build: build-tui build-bridge build-page
 
 build-tui:
 	npm run build --prefix ui-tui
+
+build-page:
+	RAVEN_UI="$(RAVEN_UI)" RUNE_WEB_FLAGS="$(RUNE_WEB_FLAGS)" sh scripts/build_web_page.sh
 
 build-ui:
 	npm ci --prefix ui-web
@@ -170,7 +180,7 @@ build-ui:
 	uv run --frozen --python $(PYTHON_VERSION) python ui-web/build.py
 
 build-rune:
-	cd desktop/rune && sh web.sh --out target/web $(RUNE_WEB_FLAGS)
+	cd desktop/rune && cargo fetch --locked && sh web.sh --out target/web $(RUNE_WEB_FLAGS)
 
 build-bridge:
 	npm run build --prefix bridge
@@ -202,7 +212,7 @@ check-core-wheel:
 # The image builds the page and the Python environment itself, so these need
 # no prior `make build`. Compose reads docker/.env for ports and extras.
 docker-build:
-	docker build -t $(DOCKER_IMAGE) .
+	docker build --build-arg RAVEN_UI="$(RAVEN_UI)" -t $(DOCKER_IMAGE) .
 
 docker-up:
 	cd docker && docker compose up --build $(COMPOSE_ARGS)
