@@ -42,25 +42,43 @@ import base64
 import contextlib
 import hashlib
 import os
+import secrets
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from raven.acp_client import protocol as acp_protocol
 from raven.acp_client import remote
 from raven.acp_client.client import AcpClient
 from raven.acp_client.protocol import AcpConnectionError, AcpError, AcpRemoteError, AcpTimeoutError
 from raven.mcp.bridge import iter_raw_frames
 from raven.mcp.transport import open_endpoint
 from raven.node import bundle, protocol
-from raven.node.model_gateway import ConfigApplied, ConfigApply, ContractError, Device, Refusal
+from raven.node.model_gateway import (
+    ConfigApplied,
+    ConfigApply,
+    ContractError,
+    Device,
+    DispatchStatus,
+    Grant,
+    GrantInstall,
+    GrantReceipt,
+    GrantTarget,
+    Refusal,
+    RoutePlan,
+)
 from raven.ops import remote_path
 from raven.utils import mirrors
+
+if TYPE_CHECKING:
+    from raven.config.schema import Config
+    from raven.providers.gateway_keys import GatewayKeys
 
 #: Where a machine keeps its nodes when its registry row names nowhere else
 #: (``node_dir``). ``~`` is the registered user's home there.
@@ -458,17 +476,66 @@ class _Node:
         return str(self.hello.get("home") or "")
 
 
+class _GatewayClient(AcpClient):
+    """Only strict SSH links to Raven nodes can carry a sensitive install."""
+
+    async def install_grant(self, delivery: GrantInstall, *, timeout: float) -> GrantReceipt:
+        """Use only request correlation on an unjournaled, authenticated Node link."""
+        if type(delivery) is not GrantInstall or self._journal is not None:
+            raise ContractError(Refusal.OPERATION_DENIED)
+        if not self.alive:
+            raise AcpConnectionError("model gateway connection closed")
+        self._next_id += 1
+        request_id = self._next_id
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        grant = delivery.grant
+        refusal: Refusal | None = None
+        try:
+            async with asyncio.timeout(timeout):
+                await self._endpoint.write(
+                    acp_protocol.encode(
+                        acp_protocol.request(
+                            request_id,
+                            protocol.MODEL_GRANT_INSTALL,
+                            {**grant.to_wire(), "api_key": delivery.upstream_key()},
+                        )
+                    )
+                )
+                receipt = GrantReceipt.from_wire(await future)
+                if receipt != GrantReceipt(grant.task, grant.grant_id, grant.key_version, "installed"):
+                    raise ContractError()
+                return receipt
+        except AcpRemoteError as exc:
+            refusal = Refusal(exc.message) if exc.message in Refusal else Refusal.GATEWAY_UNAVAILABLE
+        except ContractError:
+            refusal = Refusal.INVALID_MESSAGE
+        except Exception:
+            # A broken endpoint may include the failed write verbatim, even in the exception context.
+            pass
+        finally:
+            if future.done() and not future.cancelled():
+                future.exception()
+            self._pending.pop(request_id, None)
+        if refusal is not None:
+            raise ContractError(refusal)
+        raise AcpConnectionError("model gateway install outcome unknown")
+
+
 class NodePool:
     """Live links, at most one per machine, shared by every caller in this process."""
 
     def __init__(
         self,
         *,
+        strict_host_key: bool = False,
         idle_close_s: float = IDLE_CLOSE_S,
         heartbeat_s: float = HEARTBEAT_S,
         lost_after_s: float = HEARTBEAT_LOST_S,
         backoff_s: tuple[float, ...] = RECONNECT_BACKOFF_S,
     ) -> None:
+        self._strict_host_key = strict_host_key is True
+        self._grant_locks: dict[str, asyncio.Lock] = {}
         self._nodes: dict[str, _Node] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._errors: dict[str, str] = {}
@@ -491,6 +558,8 @@ class NodePool:
         self, machine_id: str, method: str, params: dict[str, Any], *, timeout: float = _CALL_TIMEOUT_S
     ) -> dict[str, Any]:
         """``method`` on the node of ``machine_id``, starting one if none is live."""
+        if method == protocol.MODEL_GRANT_INSTALL:
+            raise NodeError(Refusal.OPERATION_DENIED.value)
         node = await self._acquire(machine_id)
         return await self._call_node(machine_id, node, method, params, timeout=timeout)
 
@@ -502,7 +571,7 @@ class NodePool:
         try:
             result = await node.client.request(method, params, timeout=timeout)
         except AcpRemoteError as exc:
-            if method == protocol.MODEL_CONFIG_APPLY:
+            if method in protocol.MODEL_CONTROL:
                 refused = exc.message if exc.message in Refusal else Refusal.GATEWAY_UNAVAILABLE.value
                 raise NodeError(refused, reason=refused) from None
             raise NodeError(
@@ -563,6 +632,21 @@ class NodePool:
             raise NodeError(Refusal.INVALID_MESSAGE.value)
         if device.machine != machine_id or config.device != device:
             raise NodeError(Refusal.DEVICE_MISMATCH.value)
+        node = await self._gateway_node(machine_id, device, grants=False)
+        result = await self._call_node(machine_id, node, protocol.MODEL_CONFIG_APPLY, config.to_wire())
+        try:
+            receipt = ConfigApplied.from_wire(result)
+        except ContractError:
+            raise NodeError(Refusal.INVALID_MESSAGE.value) from None
+        if receipt.device != device or receipt.revision != config.revision:
+            raise NodeError(Refusal.INVALID_MESSAGE.value)
+        return receipt
+
+    async def _gateway_node(self, machine_id: str, device: Device, *, grants: bool = True) -> _Node:
+        if type(device) is not Device or device.machine != machine_id or machine_id == "local":
+            raise NodeError(Refusal.DEVICE_MISMATCH.value)
+        if grants and not self._strict_host_key:
+            raise NodeError(Refusal.DEVICE_UNAUTHORIZED.value)
         node = await self._acquire(machine_id)
         params = {**self._gateway_hello(), "component": bundle.gateway_identity()}
         hello = await self._call_node(machine_id, node, protocol.HELLO, params)
@@ -572,14 +656,112 @@ class NodePool:
             raise NodeError(Refusal.DEVICE_UNAUTHORIZED.value)
         if hello["device"] != device.to_wire():
             raise NodeError(Refusal.DEVICE_MISMATCH.value)
-        result = await self._call_node(machine_id, node, protocol.MODEL_CONFIG_APPLY, config.to_wire())
+        if grants and hello.get("grant_install") is not True:
+            raise NodeError(Refusal.UNSUPPORTED_CAPABILITY.value)
+        return node
+
+    async def dispatch_status(self, machine_id: str, target: GrantTarget, *, device: Device) -> DispatchStatus:
+        """Reconcile an issued grant on a newly verified link, without resending the credential."""
+        if type(target) is not GrantTarget or target.device != device:
+            raise NodeError(Refusal.DEVICE_MISMATCH.value)
+        node = await self._gateway_node(machine_id, device)
+        result = await self._call_node(machine_id, node, protocol.DISPATCH_STATUS, target.to_wire())
         try:
-            receipt = ConfigApplied.from_wire(result)
+            status = DispatchStatus.from_wire(result)
         except ContractError:
             raise NodeError(Refusal.INVALID_MESSAGE.value) from None
-        if receipt.device != device or receipt.revision != config.revision:
-            raise NodeError(Refusal.INVALID_MESSAGE.value)
+        if status.target != target:
+            raise NodeError(Refusal.DISPATCH_CONFLICT.value)
+        return status
+
+    async def revoke_model_grant(self, machine_id: str, target: GrantTarget, *, device: Device) -> GrantReceipt:
+        """Release the grant explicitly. A lost link leaves revocation unconfirmed."""
+        if type(target) is not GrantTarget or target.device != device:
+            raise NodeError(Refusal.DEVICE_MISMATCH.value)
+        node = await self._gateway_node(machine_id, device)
+        result = await self._call_node(machine_id, node, protocol.MODEL_GRANT_REVOKE, target.to_wire())
+        try:
+            receipt = GrantReceipt.from_wire(result)
+        except ContractError:
+            raise NodeError(Refusal.INVALID_MESSAGE.value) from None
+        if receipt.grant_id != target.grant_id or receipt.status != "released":
+            raise NodeError(Refusal.GRANT_CONFLICT.value)
         return receipt
+
+    async def _confirm_install(self, machine_id: str, grant: Grant) -> GrantReceipt:
+        status = await self.dispatch_status(machine_id, grant.target, device=grant.plan.device)
+        if status.grant_status == "released":
+            raise NodeError(Refusal.GRANT_CLOSED.value)
+        if status.grant_status != "installed" or status.status not in ("pending", "accepted"):
+            raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value)
+        if status.task != grant.task:
+            raise NodeError(Refusal.DISPATCH_CONFLICT.value)
+        return GrantReceipt(grant.task, grant.grant_id, grant.key_version, "installed")
+
+    async def install_model_grant(
+        self,
+        machine_id: str,
+        plan: RoutePlan,
+        *,
+        keys: GatewayKeys,
+        config: Config,
+        subject: str,
+        device: Device,
+        workspace: str,
+        dispatch_id: str,
+        task: str,
+    ) -> GrantReceipt:
+        """Prepare one actual dispatch after preflight. Repeated calls can only reconcile."""
+        if type(plan) is not RoutePlan or plan.device != device or type(workspace) is not str:
+            raise NodeError(Refusal.INVALID_MESSAGE.value)
+        async with self._grant_locks.setdefault(machine_id, asyncio.Lock()):
+            try:
+                policy = await asyncio.to_thread(keys.select, plan, subject=subject, device=device)
+                previous = await asyncio.to_thread(keys.issued, device, dispatch_id, workspace=workspace)
+                grant = Grant(
+                    plan,
+                    dispatch_id,
+                    task,
+                    previous.grant_id if previous else secrets.token_urlsafe(24),
+                    policy.key_id,
+                    policy.key_version,
+                )
+                if previous is not None:
+                    if previous != grant:
+                        raise ContractError(Refusal.DISPATCH_CONFLICT)
+                    return await self._confirm_install(machine_id, grant)
+                node = await self._gateway_node(machine_id, device)
+                if not isinstance(node.client, _GatewayClient) or node.client.journal is not None:
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                params = {"grant": grant.to_wire(), "workspace": workspace}
+                result = await self._call_node(machine_id, node, protocol.MODEL_GRANT_PREFLIGHT, params)
+                if Grant.from_wire(result) != grant:
+                    raise ContractError(Refusal.DISPATCH_CONFLICT)
+                delivery = await asyncio.to_thread(
+                    keys.issue,
+                    plan,
+                    config=config,
+                    subject=subject,
+                    device=device,
+                    dispatch_id=dispatch_id,
+                    task=task,
+                    grant_id=grant.grant_id,
+                    expected=policy,
+                    workspace=workspace,
+                )
+                node.calls += 1
+                try:
+                    return await node.client.install_grant(delivery, timeout=_CALL_TIMEOUT_S)
+                except (AcpConnectionError, AcpTimeoutError):
+                    pass
+                finally:
+                    del delivery
+                    node.calls -= 1
+                    node.used = time.monotonic()
+                await self._lost(machine_id, node, "model gateway install outcome unknown")
+                return await self._confirm_install(machine_id, grant)
+            except ContractError as exc:
+                raise NodeError(exc.code.value, reason=exc.code.value) from None
 
     async def home(self, machine_id: str) -> str:
         """The login home on ``machine_id``, as its node reported it; starts the node if none is live."""
@@ -1063,6 +1245,12 @@ class NodePool:
         )
         try:
             argv = remote.ssh_command(target, command, ssh_log=log)
+            if self._strict_host_key:
+                option = "StrictHostKeyChecking=accept-new"
+                if argv.count(option) != 1:
+                    raise ValueError("cannot enforce strict SSH host key verification")
+                argv[argv.index(option)] = "StrictHostKeyChecking=yes"
+                argv[1:1] = ["-o", "ControlPath=none"]
         except ValueError as exc:
             raise remote.RemoteMachineError(f"machine {target.label}: {exc}") from None
         # A password machine's ssh asks askpass; the environment names the
@@ -1076,7 +1264,8 @@ class NodePool:
             raise NodeError(str(exc)) from None
         channels: dict[int, ChannelEndpoint] = {}
         try:
-            client = await AcpClient.launch(
+            client_type = _GatewayClient if self._strict_host_key else AcpClient
+            client = await client_type.launch(
                 name=f"raven-node@{target.id}",
                 # The argv itself: a line would be read by this host's own
                 # grammar, which is not the far shell's (a Windows host's is not).

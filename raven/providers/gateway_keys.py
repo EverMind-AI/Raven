@@ -137,6 +137,11 @@ class GatewayKeys:
                     UNIQUE(authority_id, installation_id, dispatch_id),
                     UNIQUE(authority_id, installation_id, grant_id)
                 );
+                CREATE TABLE IF NOT EXISTS issued_grants (
+                    authority_id TEXT NOT NULL, installation_id TEXT NOT NULL, dispatch_id TEXT NOT NULL,
+                    binding TEXT NOT NULL, workspace TEXT NOT NULL,
+                    PRIMARY KEY(authority_id, installation_id, dispatch_id)
+                );
             """)
 
     @contextmanager
@@ -246,6 +251,29 @@ class GatewayKeys:
         with closing(sqlite3.connect(self._path)) as db:
             return self._select(db, plan, subject, device)
 
+    def issued(self, device: Device, dispatch_id: str, *, workspace: str | None = None) -> Grant | None:
+        """Recover a remote workspace binding for reconciliation without resolving a credential."""
+        if not _name(dispatch_id):
+            raise ContractError()
+        if type(device) is not Device or device.authority_id != self._authority:
+            raise ContractError(Refusal.DEVICE_MISMATCH)
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                """SELECT binding, workspace FROM issued_grants
+                   WHERE authority_id = ? AND installation_id = ? AND dispatch_id = ?""",
+                (self._authority, device.installation_id, dispatch_id),
+            ).fetchone()
+        if not row:
+            return None
+        grant = Grant.from_wire(json.loads(row[0]))
+        if (
+            grant.plan.device != device
+            or grant.dispatch_id != dispatch_id
+            or (workspace is not None and row[1] != workspace)
+        ):
+            raise ContractError(Refusal.DISPATCH_CONFLICT)
+        return grant
+
     def issue(
         self,
         plan: RoutePlan,
@@ -257,6 +285,7 @@ class GatewayKeys:
         task: str,
         grant_id: str,
         expected: ProviderKeyPolicy | None = None,
+        workspace: str | None = None,
     ) -> GrantInstall:
         """Prepare one new dispatch after Host preflight. Reconcile a lost receipt separately."""
         with self._transaction() as db:
@@ -283,4 +312,9 @@ class GatewayKeys:
             if not result.rowcount:
                 raise ContractError(Refusal.KEY_UNAVAILABLE)
             self._record(db, "issue", policy, grant)
+            if workspace is not None:
+                db.execute(
+                    "INSERT INTO issued_grants VALUES (?, ?, ?, ?, ?)",
+                    (self._authority, device.installation_id, dispatch_id, json.dumps(grant.to_wire()), workspace),
+                )
             return install

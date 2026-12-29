@@ -2646,6 +2646,28 @@ class AcpAgentBackend:
         """
         return self._snapshot is not None and reopens_sessions(self._snapshot)
 
+    def _gateway_sessions(self, client: Any) -> dict[tuple[str, str], str] | None:
+        # Each managed process has a disposable private home. Its session IDs must never
+        # replace native bindings or follow a handle across key and workspace changes.
+        if self._gateway_binding is not None:
+            return getattr(client.endpoint, "gateway_sessions", None)
+        return None
+
+    def _stateful_on(self, client: Any) -> bool:
+        return self._gateway_sessions(client) is not None or self.is_stateful
+
+    async def _bind_session(self, client: Any, skey: str, handle: str, session_id: str | None) -> None:
+        sessions = self._gateway_sessions(client)
+        if sessions is not None:
+            if session_id is None:
+                sessions.pop((skey, handle), None)
+            else:
+                sessions[skey, handle] = session_id
+        elif session_id is None:
+            await self._registry.unbind(skey, self.name, handle)
+        else:
+            await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
+
     async def _model_options(
         self, session_model: str | None, binding: dict[str, str], workspace: Path, cwd: str
     ) -> tuple[Any, dict[str, Any]]:
@@ -3052,18 +3074,18 @@ class AcpAgentBackend:
                         ) and await self._close_stopped_session(
                             client, connection, session_id, prompt_out=prompt_out, tracker=tracker
                         )
-                        if not self.is_stateful:
+                        if not self._stateful_on(client):
                             self._forget_session_and_spend(client, session_id)
                         elif unsettled and not closed:
                             # A turn that outlived the cancel budget can still be
                             # running unless close confirmed it was released.
-                            await self._registry.unbind(skey, self.name, handle)
+                            await self._bind_session(client, skey, handle, None)
                             self._forget_session_and_spend(client, session_id)
                         elif not resumed:
                             # The regular commit is unreachable here. Keep the
                             # partial first exchange addressable after a settled
                             # cancel or a successful close.
-                            await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
+                            await self._bind_session(client, skey, handle, session_id)
                         # The frames of a turn that was cut short are the ones worth
                         # having, and this path returns no result to hang them off:
                         # published here or the record of a timed-out call points at
@@ -3230,14 +3252,14 @@ class AcpAgentBackend:
                         span.error("the reply is the model provider's refusal")
                         raise AcpProviderRefusalError(refused, said=collector.reply)
 
-                    if not resumed and self.is_stateful:
+                    if not resumed and self._stateful_on(client):
                         # Deferred commit, as the cli transport does it: binding a handle
                         # before the first turn succeeded would resume a session that
                         # never produced anything. A settled cancel binds it above
                         # instead -- that session did produce something, and is the one
                         # the next turn has to continue.
                         bound = True
-                        await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
+                        await self._bind_session(client, skey, handle, session_id)
                 finally:
                     if not bound:
                         self._forget_session_and_spend(client, session_id)
@@ -3268,12 +3290,12 @@ class AcpAgentBackend:
         self, client: Any, skey: str, handle: str, session_id: str, *, resumed: bool
     ) -> None:
         unsettled = client.take_unsettled_cancel(session_id)
-        if not self.is_stateful or not resumed:
+        if not self._stateful_on(client) or not resumed:
             self._forget_session_and_spend(client, session_id)
         elif unsettled:
             # A timed-out turn that outlived the cancel budget can still be running.
             try:
-                await self._registry.unbind(skey, self.name, handle)
+                await self._bind_session(client, skey, handle, None)
             except Exception:  # noqa: BLE001 - the prompt's own error is the one to raise
                 logger.warning(
                     "acp agent {!r}: unbinding failed session {!r} for {} failed",
@@ -3565,7 +3587,7 @@ class AcpAgentBackend:
             return
         before = self._session_spend.get(_spend_slot(client, session_id), None if resumed else 0.0)
         cost, spent = _turn_cost(collector.usage, before)
-        if spent is not None and self.is_stateful:
+        if spent is not None and self._stateful_on(client):
             self._session_spend[_spend_slot(client, session_id)] = spent
         counts = _ledger_counts(collector.turn_counts(answered))
         if counts is None and cost is None:
@@ -3685,14 +3707,19 @@ class AcpAgentBackend:
                 ) from None
 
         lost: str | None = None
-        if self.is_stateful:
-            known = await self._registry.lookup(skey, self.name, handle, kind="acp")
+        if self._stateful_on(client):
+            sessions = self._gateway_sessions(client)
+            known = (
+                sessions.get((skey, handle))
+                if sessions is not None
+                else await self._registry.lookup(skey, self.name, handle, kind="acp")
+            )
             if known is not None:
                 reopen = {"sessionId": known, "cwd": cwd, "mcpServers": mcp_servers}
                 if session_meta is not None:
                     reopen["_meta"] = session_meta
                 try:
-                    if self._snapshot is not None and self._snapshot.can_load:
+                    if sessions is not None or (self._snapshot is not None and self._snapshot.can_load):
                         # `session/load` is not a getter: the agent answers it by
                         # replaying the whole transcript as `session/update` frames
                         # (see the fork's `raven/acp/replay.py`). No run is attached
@@ -3744,7 +3771,7 @@ class AcpAgentBackend:
                         known,
                         exc.message,
                     )
-                    await self._registry.unbind(skey, self.name, handle)
+                    await self._bind_session(client, skey, handle, None)
                     self._forget_session_and_spend(client, known)
                     lost = exc.message
                 else:

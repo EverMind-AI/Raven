@@ -152,6 +152,39 @@ class GatewayConfig:
             raise ContractError(Refusal.MODEL_UNAVAILABLE)
         _check_routes(current, policy)
 
+    def check_workspace(self, workspace: str) -> None:
+        try:
+            if type(workspace) is not str or not os.path.isabs(workspace):
+                raise ValueError
+            path = Path(workspace).resolve(strict=True)
+            root = self.directory.parent.resolve(strict=True)
+            if (
+                path.is_relative_to(root)
+                or root.is_relative_to(path)
+                or not path.is_dir()
+                or not os.access(path, os.R_OK | os.W_OK | os.X_OK)
+            ):
+                raise ValueError
+        except (OSError, RuntimeError, ValueError):
+            raise ContractError(Refusal.OPERATION_DENIED) from None
+
+    async def preflight(
+        self,
+        plan: RoutePlan,
+        workspace: str,
+        gateway: GatewayProcess,
+        env: Callable[[], Awaitable[dict[str, str]]],
+    ) -> None:
+        self.verify(plan)
+        policy = self._policy()
+        self.check_workspace(workspace)
+        await asyncio.to_thread(_check_build, (await env()).get("PATH", ""), policy)
+        if not await gateway.check_endpoint(plan.endpoint):
+            raise ContractError(Refusal.ENDPOINT_DENIED)
+        if self._policy() != policy:
+            raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
+        self.verify(plan)
+
     def _repeated(self, request: ConfigApply) -> bool:
         current = self._current(request.device)
         if current is None or current.revision < request.revision:

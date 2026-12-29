@@ -6,21 +6,29 @@ import asyncio
 import json
 import os
 import secrets
+import shlex
 import sys
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
 
+from raven.acp_client.acp_agent import AcpAgentBackend
+from raven.acp_client.capabilities import CapabilitySnapshot, SnapshotStore, default_snapshot_path
+from raven.acp_client.client import AcpClient
 from raven.acp_client.model_gateway import LocalModelGateway
-from raven.acp_client.protocol import AcpConnectionError
+from raven.acp_client.pool import AcpConnectionPool
+from raven.acp_client.protocol import AcpConnectionError, AcpRemoteError
 from raven.agent.subagent.backends.model_routes import RouteCapabilities, RoutePolicy
 from raven.agent.subagent.presets import third_party_subagent_preset
+from raven.agent.subagent.probe import PROBE_PROMPT
 from raven.config.schema import Config, RavenModelRef, ThirdPartyAcpSubagentConfig
-from raven.node.model_gateway import ContractError, Device, GrantTarget
+from raven.node.model_gateway import ContractError, Device, GrantTarget, TokenUsage
 from raven.providers.gateway_keys import GatewayKeys, ProviderKeyPolicy
 from raven.providers.gateway_routes import RouteBinding
+from raven.providers.model_gateway.credentials import CredentialStore
 
 pytestmark = [
     pytest.mark.integration,
@@ -56,6 +64,65 @@ for line in sys.stdin:
 """
 
 
+class _Provider:
+    def __init__(self, workspace):
+        self.keys = {"first": os.environ["LAB_KEY"], "second": secrets.token_hex(32), "native": secrets.token_hex(32)}
+        self.calls = []
+        self.refuse = False
+        self.proofs = {name: secrets.token_hex(12) for name in ("proof", "other")}
+        self.workspace = workspace
+        for name, proof in self.proofs.items():
+            (workspace / f"{name}.txt").write_text(proof)
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.closed = asyncio.Event()
+
+    async def __call__(self, request):
+        body = await request.json()
+        auth = request.headers.get("Authorization")
+        key = next((name for name, secret in self.keys.items() if auth == f"Bearer {secret}"), None)
+        self.calls.append((key, body))
+        last = body["messages"][-1]
+        prompt = str(last["content"]) if body.get("tools") and last["role"] == "user" else ""
+        if self.refuse:
+            return web.json_response({"error": {"message": "invalid key"}}, status=401)
+        chunk = {"id": "chatcmpl-lab", "object": "chat.completion.chunk", "model": body["model"], "created": 1}
+        if "READ" in prompt:
+            calls = [
+                {
+                    "index": index,
+                    "type": "function",
+                    "id": name,
+                    "function": {
+                        "name": "read",
+                        "arguments": json.dumps({"filePath": str(self.workspace / f"{name}.txt")}),
+                    },
+                }
+                for index, name in enumerate(self.proofs)
+            ]
+            delta, reason = {"role": "assistant", "tool_calls": calls}, "tool_calls"
+        else:
+            content = "RAVEN_GATEWAY_OK" if body.get("tools") else "Proof title"
+            delta, reason = {"role": "assistant", "content": content}, "stop"
+        values = [
+            {**chunk, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+            {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
+            {**chunk, "choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}},
+        ]
+        stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await stream.prepare(request)
+        for index, value in enumerate(values):
+            await stream.write(f"data: {json.dumps(value)}\n\n".encode())
+            if not index and "HOLD" in prompt:
+                self.started.set()
+                try:
+                    await self.release.wait()
+                finally:
+                    self.closed.set()
+        await stream.write(b"data: [DONE]\n\n")
+        return stream
+
+
 @pytest.fixture
 async def lab(tmp_path, monkeypatch):
     monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "host"))
@@ -63,43 +130,12 @@ async def lab(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", secrets.token_hex(32))
     monkeypatch.setenv("Http_Proxy", "http://proxy.invalid")
     monkeypatch.setenv("NODE_OPTIONS", "--require=not-for-this-agent")
-    requests = []
-    proof = secrets.token_hex(12)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    fixture = workspace / "proof.txt"
-    fixture.write_text(proof)
-
-    async def provider(request):
-        body = await request.json()
-        assert request.headers["Authorization"] == "Bearer " + os.environ["LAB_KEY"]
-        assert body["model"] in ("demo", "other")
-        requests.append(body)
-        chunk = {"id": "chatcmpl-lab", "object": "chat.completion.chunk", "model": body["model"], "created": 1}
-        if body.get("tools") and sum(bool(r.get("tools")) for r in requests) == 1:
-            call = {
-                "index": 0,
-                "type": "function",
-                "id": "proof",
-                "function": {"name": "read", "arguments": json.dumps({"filePath": str(fixture)})},
-            }
-            delta, reason = {"role": "assistant", "tool_calls": [call]}, "tool_calls"
-        else:
-            delta, reason = {"role": "assistant", "content": "RAVEN_GATEWAY_OK"}, "stop"
-        values = [
-            {**chunk, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
-            {
-                **chunk,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
-                "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
-            },
-        ]
-        text = "".join(f"data: {json.dumps(value)}\n\n" for value in values) + "data: [DONE]\n\n"
-        return web.Response(text=text, content_type="text/event-stream")
-
+    provider = _Provider(workspace)
     app = web.Application()
-    app.router.add_post("/v1/chat/completions", provider)
-    runner = web.AppRunner(app)
+    app.router.add_post("/v1/chat/completions", provider.__call__)
+    runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=1)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 0).start()
     endpoint = f"http://127.0.0.1:{runner.addresses[0][1]}/v1"
@@ -118,7 +154,9 @@ async def lab(tmp_path, monkeypatch):
     )
     keys = GatewayKeys(tmp_path / "keys.sqlite", authority_id=device.authority_id)
     keys.add(ProviderKeyPolicy("lab", "custom", "alice", (device,), ("custom/demo", "custom/other")))
-    gateway = LocalModelGateway(device, keys, local_endpoints=frozenset({endpoint}))
+    ledger = tmp_path / "gateway-ledger"
+    ledger.mkdir(mode=0o700)
+    gateway = LocalModelGateway(device, keys, local_endpoints=frozenset({endpoint}), directory=ledger)
     row = ThirdPartyAcpSubagentConfig(**third_party_subagent_preset("opencode"))
     binary = tmp_path / "opencode"
     binary.write_text(f"#!{sys.executable}\n" + _STUB.replace("TEST_VERSION", "1.18.25"))
@@ -130,7 +168,7 @@ async def lab(tmp_path, monkeypatch):
         )
 
     try:
-        yield gateway, backend, workspace, requests, proof, binary, policy
+        yield gateway, backend, workspace, provider, endpoint, binary, policy
     finally:
         await gateway.close()
         await runner.cleanup()
@@ -188,32 +226,213 @@ async def test_unapproved_route_and_verification_failure_do_not_leave_a_live_gra
     assert gateway.store.resolve(GrantTarget(policy.device, event.dispatch_id, event.grant_id)) is None
 
 
-@pytest.mark.skipif(not os.getenv("RAVEN_TEST_OPENCODE_BIN"), reason="Set RAVEN_TEST_OPENCODE_BIN to OpenCode 1.18.25")
-async def test_installed_opencode_reads_a_file_and_returns_over_the_same_connection(lab):
-    gateway, backend, workspace, requests, proof, _, _ = lab
-    agent = backend(executable=Path(os.environ["RAVEN_TEST_OPENCODE_BIN"]))
-    for turn in range(2):
-        async with asyncio.timeout(35):
-            result = await agent.run(
-                "Read proof.txt and reply with RAVEN_GATEWAY_OK.",
-                task_id=f"turn-{turn}",
-                session_key="demo",
-                instance="selected",
-                workspace=workspace,
-                executor=None,
-            )
-        assert "RAVEN_GATEWAY_OK" in result
-    assert any(proof in json.dumps(r) for r in requests)
-    assert any(not r.get("tools") for r in requests)
+@pytest.fixture
+def installed(lab, monkeypatch, tmp_path):
+    binary = os.getenv("RAVEN_TEST_OPENCODE_BIN")
+    if not binary or not Path(binary).is_file():
+        pytest.skip("Unverified without RAVEN_TEST_OPENCODE_BIN set to OpenCode 1.18.25")
+    gateway, backend, workspace, provider, endpoint, _, _ = lab
+    home = tmp_path / "native"
+    native = home / ".config/opencode/opencode.json"
+    native.parent.mkdir(parents=True)
+    native.write_text(
+        json.dumps(
+            {
+                "$schema": "https://opencode.ai/config.json",
+                "model": "native/demo",
+                "small_model": "native/demo",
+                "enabled_providers": ["native"],
+                "provider": {
+                    "native": {
+                        "npm": "@ai-sdk/openai-compatible",
+                        "options": {"baseURL": endpoint, "apiKey": "{env:NATIVE_KEY}"},
+                        "models": {"demo": {"name": "Demo", "limit": {"context": 131072, "output": 8192}}},
+                    }
+                },
+            }
+        )
+    )
+    environment = {
+        "PATH": os.defpath,
+        "HOME": str(home),
+        "NATIVE_KEY": provider.keys["native"],
+        "OPENCODE_DISABLE_AUTOUPDATE": "true",
+        "OPENCODE_DISABLE_MODELS_FETCH": "true",
+        "OPENCODE_DISABLE_DEFAULT_PLUGINS": "true",
+    }
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("raven.agent.subagent.backends.env.login_shell_env", lambda: dict(environment))
+    project = workspace / "opencode.json"
+    project.write_text('{"$schema":"https://opencode.ai/config.json","model":"native/demo"}')
+    originals = {path: path.read_bytes() for path in (native, project)}
+    agent = backend(executable=Path(binary))
+    yield gateway, agent, provider
+    assert all(path.read_bytes() == content for path, content in originals.items())
+
+
+async def _turn(agent, provider, task, *, instance="selected", on_delta=None):
+    async with asyncio.timeout(35):
+        return await agent.run(
+            task,
+            task_id=secrets.token_hex(8),
+            session_key="demo",
+            instance=instance,
+            workspace=provider.workspace,
+            executor=None,
+            on_delta=on_delta,
+        )
+
+
+def _check_usage(gateway, provider, *, cancelled=0, failed=0):
+    events = gateway.store.usage
+    assert len(events) == len(provider.calls)
+    assert len({e.request_id for e in events}) == len(events)
+    assert [e.seq for e in events] == list(range(1, len(events) + 1))
+    assert all(e.attempt == 1 and e.provider == "custom" and e.wire_model == "demo" for e in events)
+    assert sum(e.status == "cancelled" for e in events) == cancelled
+    assert sum(e.status == "failed" for e in events) == failed
+    assert sum(e.status == "completed" for e in events) == len(events) - cancelled - failed
+    assert all(e.usage == (TokenUsage(4, 2) if e.status == "completed" else None) for e in events)
+    assert all(body["model"] == "demo" and body["stream"] for _, body in provider.calls)
+    grants = {e.dispatch_id: e for e in gateway.keys.audit() if e.action == "issue"}
+    for event in events:
+        grant = grants[event.dispatch_id]
+        assert event.grant_id == grant.grant_id
+        assert event.key_id == grant.key_id and event.key_version == grant.key_version
+
+
+async def test_installed_opencode_returns_tool_results_and_loads_the_session(installed, monkeypatch):
+    gateway, agent, provider = installed
+    methods = []
+    original = AcpClient.request
+
+    async def trace(self, method, params, **kwargs):
+        result = await original(self, method, params, **kwargs)
+        if method in {"session/load", "session/new"}:
+            methods.append((method, params.get("sessionId") or result.get("sessionId")))
+        return result
+
+    monkeypatch.setattr(AcpClient, "request", trace)
+    assert "RAVEN_GATEWAY_OK" in await _turn(agent, provider, "READ both files.")
+    assert "RAVEN_GATEWAY_OK" in await _turn(agent, provider, "Continue.")
+    created, loaded = methods
+    assert created[0] == "session/new" and created[1]
+    assert loaded == ("session/load", created[1])
+    assert len(provider.calls) == 4
+    assert all(key == "first" for key, _ in provider.calls)
+    (title,) = [body for _, body in provider.calls if not body.get("tools")]
+    assert "title generator" in title["messages"][0]["content"]
+    initial, followup, resumed = [body for _, body in provider.calls if body.get("tools")]
+    assert any(t["function"]["name"] == "read" for t in initial["tools"])
+    for body in (followup, resumed):
+        outputs = {m["tool_call_id"]: m["content"] for m in body["messages"] if m["role"] == "tool"}
+        assert outputs.keys() == provider.proofs.keys()
+        for name, proof in provider.proofs.items():
+            assert proof in outputs[name]
+    assert resumed["messages"][-1]["content"] == "Continue."
+    assert resumed["messages"][-2]["content"] == "RAVEN_GATEWAY_OK"
     assert len(gateway.keys.audit()) == 2
-    assert len(gateway.pool.connections("OpenCode")) == 1
-    assert len(gateway.store.usage) >= 3
-    endpoint = gateway.pool.connections("OpenCode")[0].client.endpoint
+    (connection,) = gateway.pool.connections("OpenCode")
+    endpoint = connection.client.endpoint
+    _check_usage(gateway, provider)
+    assert {e.dispatch_id for e in gateway.store.usage} == {endpoint._target.dispatch_id}
+    for key in provider.keys.values():
+        assert key not in connection.client.stderr_tail(100000) + repr(connection.client.session_identity)
     for path in endpoint._root.rglob("*"):
         if path.is_file() and not path.is_symlink():
             data = path.read_bytes()
-            assert os.environ["LAB_KEY"].encode() not in data
+            assert all(key.encode() not in data for key in provider.keys.values())
             assert endpoint._token not in data
+
+
+@pytest.mark.production_timing
+async def test_installed_opencode_cancels_a_stream(installed):
+    gateway, agent, provider = installed
+    seen = asyncio.Event()
+
+    async def delta(text):
+        if "RAVEN_GATEWAY_OK" in text:
+            seen.set()
+
+    async with asyncio.timeout(35), asyncio.TaskGroup() as tasks:
+        task = tasks.create_task(_turn(agent, provider, "HOLD", on_delta=delta))
+        await seen.wait()
+        task.cancel()
+        await provider.closed.wait()
+    assert task.cancelled()
+    assert [key for key, _ in provider.calls] == ["first", "first"]
+    _check_usage(gateway, provider, cancelled=1)
+
+
+async def test_installed_opencode_rotates_during_a_tool_call(installed, monkeypatch):
+    gateway, agent, provider = installed
+    async with asyncio.timeout(45), asyncio.TaskGroup() as tasks:
+        old = tasks.create_task(_turn(agent, provider, "HOLD READ both files."))
+        await provider.started.wait()
+        monkeypatch.setenv("LAB_KEY", provider.keys["second"])
+        gateway.keys.rotate("lab")
+        assert "RAVEN_GATEWAY_OK" in await _turn(agent, provider, "New turn.")
+        provider.release.set()
+    assert "RAVEN_GATEWAY_OK" in old.result()
+    assert len(gateway.pool.connections("OpenCode")) == 2
+    assert [key for key, body in provider.calls if body.get("tools")] == ["first", "second", "first"]
+    assert len(provider.calls) == 5
+    grants = [e for e in gateway.keys.audit() if e.action == "issue"]
+    assert [g.key_version for g in grants] == [1, 2]
+    assert [sum(e.dispatch_id == g.dispatch_id for e in gateway.store.usage) for g in grants] == [3, 2]
+    assert sorted(key for key, _ in provider.calls) == ["first"] * 3 + ["second"] * 2
+    _check_usage(gateway, provider)
+
+
+async def test_installed_opencode_refuses_a_rejected_credential(installed):
+    gateway, agent, provider = installed
+    SnapshotStore().record(CapabilitySnapshot("OpenCode", "native", "ready", "existing", 1))
+    snapshot = default_snapshot_path().read_bytes()
+    provider.refuse = True
+    with (
+        patch.object(AcpClient, "launch", side_effect=AssertionError("unexpected native launch")),
+        pytest.raises(AcpRemoteError, match="upstream_auth_failed"),
+    ):
+        await _turn(agent, provider, PROBE_PROMPT)
+    assert snapshot == default_snapshot_path().read_bytes()
+    assert all(key == "first" for key, _ in provider.calls)
+    assert len(provider.calls) == 2
+    assert sum(bool(body.get("tools")) for _, body in provider.calls) == 1
+    _check_usage(gateway, provider, failed=2)
+
+
+async def test_installed_opencode_rolls_back_only_by_explicit_selection(installed, tmp_path):
+    gateway, agent, provider = installed
+    assert "RAVEN_GATEWAY_OK" in await _turn(agent, provider, "Managed.")
+    (connection,) = gateway.pool.connections("OpenCode")
+    endpoint = connection.client.endpoint
+    _check_usage(gateway, provider)
+    before = gateway.store.usage
+    await gateway.close()
+    assert gateway.store.resolve(endpoint._target) is None
+    assert not endpoint._root.exists()
+    assert not gateway.pool.connections("OpenCode")
+    with pytest.raises(ContractError, match="gateway_unavailable"):
+        await _turn(agent, provider, "Managed again.")
+    assert len(provider.calls) == 2
+    native = AcpAgentBackend(
+        name="OpenCode",
+        preset="opencode",
+        command=shlex.join([os.environ["RAVEN_TEST_OPENCODE_BIN"], "acp"]),
+        pool=AcpConnectionPool(),
+    )
+    try:
+        assert "RAVEN_GATEWAY_OK" in await _turn(native, provider, "Native.")
+    finally:
+        await native.pool.close_all()
+    assert [key for key, _ in provider.calls] == ["first", "first", "native", "native"]
+    store = CredentialStore(gateway.device, directory=tmp_path / "gateway-ledger")
+    try:
+        assert store.usage == before
+        assert store.resolve(endpoint._target) is None
+    finally:
+        store.close()
 
 
 async def test_abandoned_handshake_releases_private_profile_and_token(lab):

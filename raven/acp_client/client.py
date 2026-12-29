@@ -45,6 +45,7 @@ from raven.acp_client.protocol import (
     AcpRemoteError,
     AcpTimeoutError,
 )
+from raven.node.protocol import MODEL_GRANT_INSTALL
 from raven.utils import mirrors
 from raven.utils.commands import command_argv
 
@@ -1223,6 +1224,8 @@ class AcpClient:
         ``session`` names the session for a frame whose own shape cannot -- the
         response to an agent-initiated request carries only the id it answers.
         """
+        if frame.get("method") == MODEL_GRANT_INSTALL:
+            raise AcpProtocolError("reserved model gateway operation")
         if self._journal is not None:
             self._journal.note("out", frame=redact_acp_frame(frame), session=session or self._frame_session(frame))
         try:

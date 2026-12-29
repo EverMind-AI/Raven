@@ -5,16 +5,23 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import secrets
 import sys
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from raven.acp_client import remote
+from raven.acp_client.client import AcpClient
+from raven.acp_client.protocol import AcpConnectionError, AcpProtocolError
+from raven.config.schema import Config
 from raven.node import bundle, protocol
-from raven.node.client import NodeError, NodePool
-from raven.node.model_gateway import ConfigApplied, ConfigApply, ContractError, Device, RoutePlan
+from raven.node.client import NodeError, NodePool, _GatewayClient
+from raven.node.model_gateway import ConfigApplied, ConfigApply, ContractError, Device, Grant, GrantInstall, RoutePlan
+from raven.providers.gateway_keys import GatewayKeys, ProviderKeyPolicy
+from raven.providers.model_gateway.credentials import CredentialStore
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Persistent Linux Raven node")
 
@@ -119,11 +126,8 @@ async def test_requires_both_handshakes_on_the_same_persistent_link(daemon, node
     daemon.gateway.check_endpoint.assert_not_called()
 
 
-async def test_only_config_apply_enabled(node):
+async def test_usage_transport_is_not_enabled(node):
     for method in (
-        protocol.MODEL_GRANT_INSTALL,
-        protocol.MODEL_GRANT_REVOKE,
-        protocol.DISPATCH_STATUS,
         protocol.USAGE_PULL,
         protocol.USAGE_ACK,
     ):
@@ -347,3 +351,221 @@ async def test_cancelled_endpoint_check_drains_the_worker_reply(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert drained.is_set()
+
+
+@pytest.fixture
+async def grants(node, daemon, tmp_path_factory, monkeypatch):
+    from raven.node import server
+
+    workspace = tmp_path_factory.mktemp("workspace")
+    pool = NodePool(strict_host_key=True)
+    store = CredentialStore(DEVICE, verify=daemon.gateway_config.verify)
+    monkeypatch.setattr(daemon.gateway, "install", AsyncMock(side_effect=store.install))
+    monkeypatch.setattr(daemon.gateway, "status", AsyncMock(side_effect=store.status))
+    monkeypatch.setattr(daemon.gateway, "revoke", AsyncMock(side_effect=store.release))
+    assert "result" in await _call(node)
+    secret = secrets.token_urlsafe(32)
+    keys = GatewayKeys(workspace / "host.db", authority_id=DEVICE.authority_id)
+    keys.add(ProviderKeyPolicy("key", PLAN.provider, "alice", (DEVICE,), (PLAN.stored_model,)))
+    section = {"apiBase": PLAN.endpoint, "protocol": "chat", "models": [PLAN.wire_model], "apiKey": secret}
+    params = dict(
+        keys=keys,
+        subject="alice",
+        device=DEVICE,
+        workspace=str(workspace),
+        task="task",
+        dispatch_id="dispatch",
+        config=Config.model_validate({"providers": {PLAN.provider: section}}),
+    )
+    methods = []
+
+    async def write(line):
+        frame = json.loads(line)
+        method = frame["method"]
+        methods.append(method)
+        assert (secret.encode() in line) == (method == protocol.MODEL_GRANT_INSTALL)
+        reply = await server.handle(frame, node)
+        assert secret not in str(reply)
+        client._resolve(reply)
+
+    client = _GatewayClient(name="lab", endpoint=SimpleNamespace(returncode=None, write=write))
+    link = SimpleNamespace(client=client, target=SimpleNamespace(label="lab"), calls=0)
+    monkeypatch.setattr(pool, "_acquire", AsyncMock(return_value=link))
+    return SimpleNamespace(
+        params=params, pool=pool, secret=secret, methods=methods, client=client, keys=keys, workspace=workspace
+    )
+
+
+def test_strict_ssh_does_not_accept_a_first_contact_or_reuse_a_master(monkeypatch, tmp_path):
+    target = remote.Machine("lab", "lab", {"host": "example.test", "port": 22, "key": "key", "user": "user"})
+    monkeypatch.setattr(remote, "machine", lambda machine: target)
+    monkeypatch.setattr(remote, "ssh_log_path", lambda machine: tmp_path / "ssh.log")
+    argv = NodePool(strict_host_key=True)._prepare("lab")[2]
+    assert "ControlPath=none" in argv
+    assert "StrictHostKeyChecking=yes" in argv
+    assert "StrictHostKeyChecking=accept-new" not in argv
+    assert "StrictHostKeyChecking=accept-new" in NodePool()._prepare("lab")[2]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "trust",
+        "subject",
+        "peer",
+        "build",
+        "network",
+        "workspace",
+        "task",
+        "stale",
+        "capability",
+        "journal",
+        "echo",
+    ],
+)
+async def test_failed_preflight_never_issues_or_transmits_a_key(grants, daemon, node, monkeypatch, reason):
+    from raven.node import gateway_config
+
+    plan, pool, params = PLAN, grants.pool, grants.params
+    if reason == "trust":
+        pool = NodePool()
+    elif reason == "subject":
+        params["subject"] = "other"
+    elif reason == "peer":
+        _policy(
+            daemon.gateway_config.directory / "policy.json", device=replace(DEVICE, installation_id="other").to_wire()
+        )
+    elif reason == "build":
+        monkeypatch.setattr(gateway_config, "_check_build", Mock(side_effect=ContractError()))
+    elif reason == "network":
+        daemon.gateway.check_endpoint.return_value = False
+    elif reason == "workspace":
+        params["workspace"] = str(daemon.root)
+    elif reason == "task":
+        daemon.record_dir("task").mkdir()
+    elif reason == "stale":
+        plan = replace(plan, revision=6)
+    elif reason == "capability":
+        monkeypatch.setattr(
+            node,
+            "hello",
+            AsyncMock(
+                return_value={
+                    **_hello(),
+                    "device": DEVICE.to_wire(),
+                    "capabilities": {protocol.MODEL_GATEWAY_CAPABILITY: bundle.gateway_identity()},
+                }
+            ),
+        )
+    elif reason == "journal":
+        grants.client._journal = Mock()
+    elif reason == "echo":
+        monkeypatch.setattr(
+            node, "gateway_request", AsyncMock(return_value=Grant(plan, "x", "task", "g", "key", 1).to_wire())
+        )
+    with pytest.raises(NodeError):
+        await pool.install_model_grant("lab", plan, **params)
+    assert not grants.keys.issued(DEVICE, "dispatch")
+    assert len(grants.keys.audit()) == 1
+    assert protocol.MODEL_GRANT_INSTALL not in grants.methods
+    daemon.gateway.install.assert_not_called()
+
+
+async def test_repeated_dispatch_only_confirms_matching_binding(grants, daemon):
+    pool, params = grants.pool, grants.params
+    first, second = await asyncio.gather(*(pool.install_model_grant("lab", PLAN, **params) for _ in range(2)))
+    assert first == second
+    assert grants.methods.count(protocol.MODEL_GRANT_INSTALL) == grants.methods.count(protocol.DISPATCH_STATUS) == 1
+    assert set(first.to_wire()) == {"task", "grant_id", "key_version", "status"}
+    grant = grants.keys.issued(DEVICE, "dispatch")
+    assert grant.task == first.task
+    for plan, change in [
+        (PLAN, {"task": "another"}),
+        (PLAN, {"subject": "another"}),
+        (PLAN, {"workspace": "/another"}),
+        (replace(PLAN, revision=8), {}),
+    ]:
+        with pytest.raises(NodeError):
+            await pool.install_model_grant("lab", plan, **(params | change))
+    grants.keys.rotate("key")
+    with pytest.raises(NodeError, match="dispatch_conflict"):
+        await pool.install_model_grant("lab", PLAN, **params)
+    assert daemon.gateway.install.await_count == 1
+    assert not daemon.tasks
+
+
+async def test_unknown_receipt_does_not_reissue_after_host_restart(grants, monkeypatch):
+    params = grants.params
+    pool = grants.pool
+    monkeypatch.setattr(grants.client, "install_grant", AsyncMock(side_effect=AcpConnectionError("lost")))
+    for _ in range(2):
+        with pytest.raises(NodeError, match="gateway_unavailable"):
+            await pool.install_model_grant("lab", PLAN, **params)
+        params["keys"] = GatewayKeys(grants.workspace / "host.db", authority_id=DEVICE.authority_id)
+    grants.client.install_grant.assert_awaited_once()
+    assert grants.methods.count(protocol.DISPATCH_STATUS) == 2
+    assert len(grants.keys.audit()) == 2
+
+
+async def test_control_install_is_never_an_ordinary_request_notification_or_journal_entry(grants):
+    delivery = GrantInstall(Grant(PLAN, "dispatch", "task", "grant", "key", 1), grants.secret)
+    params = {**delivery.grant.to_wire(), "api_key": grants.secret}
+    journal = Mock()
+    grants.client._journal = journal
+    with pytest.raises(NodeError):
+        await grants.pool.call("lab", protocol.MODEL_GRANT_INSTALL, params)
+    with pytest.raises(ContractError):
+        await grants.client.install_grant(delivery, timeout=1)
+    client = AcpClient(name="agent", endpoint=grants.client.endpoint, journal=journal)
+    assert not hasattr(client, "install_grant")
+    for send in (client.request, client.notify):
+        with pytest.raises(AcpProtocolError):
+            await send(protocol.MODEL_GRANT_INSTALL, params)
+    journal.note.assert_not_called()
+    assert not grants.methods
+
+
+@pytest.mark.parametrize("failure", ["write", "receipt", "refusal"])
+async def test_install_exceptions_carry_only_public_codes(grants, failure):
+    client = grants.client
+    delivery = GrantInstall(Grant(PLAN, "dispatch", "task", "grant", "key", 1), grants.secret)
+
+    async def write(line):
+        if failure == "write":
+            raise RuntimeError(line)
+        reply = (
+            {"error": {"code": -1, "message": grants.secret}}
+            if failure == "refusal"
+            else {"result": {"echo": grants.secret}}
+        )
+        client._resolve({"id": json.loads(line)["id"], **reply})
+
+    client.endpoint.write = write
+    with pytest.raises((ContractError, AcpConnectionError)) as exc:
+        await client.install_grant(delivery, timeout=1)
+    assert grants.secret not in repr(exc.value)
+    assert exc.value.__context__ is None and exc.value.__cause__ is None
+    assert not client._pending
+
+
+async def test_install_bound_to_preflight_and_rechecks_catalogue(grants, daemon, node):
+    grant = Grant(PLAN, "dispatch", "task", "grant", "key", 1)
+    params = {**grant.to_wire(), "api_key": grants.secret}
+    install = protocol.MODEL_GRANT_INSTALL
+    assert (await _call(node, install, params))["error"]["message"] == "operation_denied"
+    preflight = {"grant": grant.to_wire(), "workspace": str(grants.workspace)}
+    assert (await _call(node, protocol.MODEL_GRANT_PREFLIGHT, preflight))["result"] == grant.to_wire()
+    assert await _call(node, install, params, request_id=None) is None
+    assert (await _call(node, install, {**params, "key_version": 2}))["error"]["message"] == "operation_denied"
+    assert (await _call(node, install, params, request_id=grants.secret))["id"] is None
+    await _call(node, params=ConfigApply(DEVICE, 8, ()).to_wire())
+    assert (await _call(node, install, params))["error"]["message"] == "stale_revision"
+    daemon.gateway.install.assert_not_called()
+    assert not daemon.tasks
+
+
+async def test_ordinary_launch_cannot_claim_a_reserved_task(node, daemon, monkeypatch):
+    monkeypatch.setattr(daemon.gateway, "reserves", lambda task: task == "reserved")
+    result = await _call(node, protocol.AGENT_LAUNCH, {"channel": 1, "task": "reserved"})
+    assert result["error"]["message"] == "dispatch_conflict"
+    assert not daemon.tasks and not daemon.record_dir("reserved").exists()

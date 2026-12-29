@@ -16,7 +16,8 @@ The contract opens no listener, chooses no route and issues no credentials.
   Never write a managed row for an old reader that could ignore the transport.
 - Raven node v6 keeps its exact protocol and code digest checks. Source
   changes still change the bundle digest. Only the explicit v7 handshake
-  can enable configuration sync. Remote inference remains disabled. Require
+  can enable configuration sync and grant delivery. Managed remote launch
+  remains disabled. Require
   matching protocol and digest, negotiated `modelGatewayV1`, an authorized
   device and a verified build and route before enabling a managed launch.
   Refuse an unavailable route without retrying direct or native credentials.
@@ -105,6 +106,14 @@ The decoder withholds tool calls and completion until a valid finish and
 the SSE terminator arrive. An interrupted committed response closes without
 a second response. Revocation cancels pending requests.
 
+A managed OpenCode process that advertises session loading keeps its session
+IDs in that process's pool slot. Subsequent turns on the same session key and
+instance load that session. A new private home starts with no inherited
+sessions. The native account and the existing direct adapter retain their
+own state. The gateway reports a provider authentication refusal as HTTP 403
+with `upstream_auth_failed` so OpenCode does not repeatedly retry a 502.
+Returning to a native account requires an explicit selection.
+
 To exercise a locally installed build against a synthetic provider, set
 `RAVEN_TEST_OPENCODE_BIN` to its absolute path and run
 `uv run pytest -m integration tests/integration/test_opencode_gateway_real_process.py`.
@@ -134,9 +143,10 @@ change files outside the relay and must be trusted as well.
 
 ## SSH messages
 
-Only `model/config.apply` is implemented on the wire. The remaining methods
-are reserved. The optional worker runs endpoint checks but cannot yet
-receive an upstream credential or launch a managed remote task.
+A persistent Node accepts the public catalogue and, after explicit component
+and device verification, grant preflight, installation, status and revocation.
+`grant_install` describes this capability independently of `managed_launch`.
+The two usage methods are reserved for a later Host replay consumer.
 
 Use the existing authenticated SSH control connection. Each row names the
 JSON-RPC params and result records. Fields use snake case. The caller checks
@@ -146,6 +156,7 @@ for a rejection, never the offending input.
 | Method | Params | Successful result |
 | --- | --- | --- |
 | `model/config.apply` | `ConfigApply(device, revision, plans)` | `ConfigApplied(device, revision)` |
+| `model/grant.preflight` | Public `grant` and absolute Node `workspace` | The verified public `Grant` |
 | `model/grant.install` | Sensitive `GrantInstall`, the fields of `Grant` plus `api_key` | `GrantReceipt(task, grant_id, key_version, "installed")` |
 | `model/grant.revoke` | `GrantTarget(device, dispatch_id, grant_id)` | `GrantReceipt(task, grant_id, key_version, "released")` |
 | `dispatch/status` | `GrantTarget` | `DispatchStatus(target, task, status, grant_status)` |
@@ -159,6 +170,44 @@ identical contents and use a newer revision for rollback. A plan's optional
 context and output limits describe one model request. Endpoint syntax checks
 do not approve an address. The execution machine must independently verify
 the plan against the active catalogue, build, network and device policy.
+
+## Installing a remote grant
+
+Use a trusted account and a preverified SSH host key. For grant operations
+the Host requires `NodePool(strict_host_key=True)`, which uses OpenSSH
+`StrictHostKeyChecking=yes` and disables multiplexing through existing control
+sockets. Normal machine connections keep their existing behavior.
+
+After syncing the catalogue, the Host uses the following Python API for an
+actual dispatch. The workspace must already exist on the execution device
+and must be separate from the Node state directory.
+
+```python
+receipt = await pool.install_model_grant(
+    device.machine, plan, keys=keys, config=config, subject=subject,
+    device=device, workspace=remote_workspace, dispatch_id=dispatch_id, task=task,
+)
+target = GrantTarget(device, dispatch_id, receipt.grant_id)
+state = await pool.dispatch_status(device.machine, target, device=device)
+```
+
+The Host selects public key metadata first. The Node checks its policy,
+active catalogue, executable, network destination, task and workspace before
+the Host resolves the credential. Installation then travels on a dedicated
+unjournaled request and the worker's private pipe. The gateway verifies the
+active catalogue under a shared lock and records public metadata before
+acknowledging. An ordinary Agent launch cannot claim the reserved task ID.
+
+An installation receipt leaves dispatch status pending. It confirms neither
+process launch nor prompt acceptance. If the receipt is lost, the Host uses
+the recorded grant target to query status. Repeating the same dispatch
+reconciles the existing record without sending the secret again. An unknown
+outcome must be reconciled before executing the task. Explicit release uses
+`await pool.revoke_model_grant(device.machine, target, device=device)`.
+Until remote launch is enabled, callers must release test installations
+explicitly. Relay detach and ordinary daemon idle checks preserve active
+grants. If the worker exits, recovery marks unfinished grants interrupted
+and rejects reuse of their IDs. It cannot recover the in-memory credential.
 
 ## Credential and dispatch boundaries
 
@@ -194,8 +243,26 @@ reporting failures never revoke a grant or stop execution.
 
 ## Usage replay
 
-The current gateway keeps terminal observations in memory. The following
-replay rules describe the pending durable transport.
+The Node worker uses a private directory per Host authority and device
+installation under `<node_dir>/model-gateway`. Only one worker may own that
+directory at a time. Local callers can opt in with
+`LocalModelGateway(device, keys, directory=path)`. Omitting the directory
+keeps local observations in memory.
+
+The grant journal stores task IDs, key identifiers and versions, revisions
+and lifecycle states. An unavailable journal blocks new durable installs.
+The separate usage database stores terminal observations through a background
+writer. A disk fault leaves inference enabled and signals incomplete
+statistics. A crash can lose queued events. A marker survives an unclean
+shutdown so the next worker exposes `usage_degraded` and the daemon warns
+on its next control reply. Never reconstruct missing usage by rerunning a
+model request.
+
+The execution-side `CredentialStore.pull` and `ack` operations are local.
+SSH replay and Host ingestion remain pending. Managed task records retain
+their output until `Daemon.ack_result` confirms both terminal stream counts
+for the same grant target. This protection applies to cleanup and reuse
+of the task ID. Ordinary task retention stays unchanged.
 
 Each attempt has one terminal event. Keep `request_id` stable across attempts
 and increment `attempt` from one. Missing provider counts are `usage: null`.

@@ -7,6 +7,7 @@ import hashlib
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Literal
 
@@ -22,8 +23,12 @@ from raven.node.model_gateway import (
     Refusal,
     RoutePlan,
     TokenUsage,
+    UsageAck,
+    UsageBatch,
     UsageEvent,
+    UsagePull,
 )
+from raven.providers.model_gateway.storage import GrantJournal
 from raven.providers.model_gateway.usage import Terminal, UsageLog
 
 if TYPE_CHECKING:
@@ -71,7 +76,13 @@ def _revoke(gateway: ModelGateway, owner: asyncio.AbstractEventLoop, target: Gra
 class CredentialStore:
     """Hold one credential per remote task or local ACP connection. Only install checks the current catalogue."""
 
-    def __init__(self, device: Device, *, verify: Callable[[RoutePlan], None] | None = None) -> None:
+    def __init__(
+        self,
+        device: Device,
+        *,
+        verify: Callable[[RoutePlan], None] | None = None,
+        directory: Path | None = None,
+    ) -> None:
         self._device = device
         self._verify = verify
         self._entries: dict[str, _Entry] = {}
@@ -79,7 +90,8 @@ class CredentialStore:
         self._tasks: set[str] = set()
         self._revision = 0
         self._versions: dict[str, tuple[int, bytes]] = {}
-        self._log = UsageLog()
+        self._journal = GrantJournal(directory, device) if directory is not None else None
+        self._log = UsageLog(device, self._journal.directory if self._journal else None)
         self._closed = False
         self._lifecycle = Lock()
 
@@ -101,6 +113,10 @@ class CredentialStore:
 
     def install(self, delivery: GrantInstall) -> GrantReceipt:
         """Install once. An identical replay confirms the active grant even after rotation."""
+        with self._lifecycle:
+            return self._install(delivery)
+
+    def _install(self, delivery: GrantInstall) -> GrantReceipt:
         if self._closed:
             raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
         if type(delivery) is not GrantInstall:
@@ -108,12 +124,11 @@ class CredentialStore:
         grant = delivery.grant
         existing = self._lookup(grant.target)
         if existing is not None:
-            with self._lifecycle:
-                if existing.delivery is None:
-                    raise ContractError(Refusal.GRANT_CLOSED)
-                if existing.grant != grant or existing.delivery.upstream_key() != delivery.upstream_key():
-                    raise ContractError(Refusal.GRANT_CONFLICT)
-                return existing.receipt()
+            if existing.delivery is None:
+                raise ContractError(Refusal.GRANT_CLOSED)
+            if existing.grant != grant or existing.delivery.upstream_key() != delivery.upstream_key():
+                raise ContractError(Refusal.GRANT_CONFLICT)
+            return existing.receipt()
         if grant.task in self._tasks:
             raise ContractError(Refusal.DISPATCH_CONFLICT)
         version, previous = self._versions.get(grant.key_id, (0, b""))
@@ -125,6 +140,8 @@ class CredentialStore:
         if self._verify is not None:
             self._verify(grant.plan)
 
+        if self._journal:
+            self._journal.install(grant)
         entry = _Entry(grant, GrantInstall(grant, delivery.upstream_key()))
         self._entries[grant.dispatch_id] = entry
         self._grants.add(grant.grant_id)
@@ -134,10 +151,12 @@ class CredentialStore:
         return entry.receipt()
 
     def status(self, target: GrantTarget) -> DispatchStatus:
-        entry = self._lookup(target)
-        if entry is None:
-            return DispatchStatus(target, None, "unknown", "unknown")
         with self._lifecycle:
+            entry = self._lookup(target)
+            if entry is None:
+                if self._journal and (previous := self._journal.previous(target)):
+                    return previous[0]
+                return DispatchStatus(target, None, "unknown", "unknown")
             return DispatchStatus(target, entry.grant.task, entry.status, entry.receipt().status)
 
     def resolve(self, target: GrantTarget) -> Grant | None:
@@ -168,6 +187,8 @@ class CredentialStore:
             except BaseException:
                 entry.delivery = None
                 entry.status = "failed"
+                if self._journal:
+                    self._journal.update(grant, entry.status)
                 raise
 
     def accept(self, target: GrantTarget) -> DispatchStatus:
@@ -177,6 +198,8 @@ class CredentialStore:
             if entry.issuer is None:
                 raise ContractError(Refusal.OPERATION_DENIED)
             entry.status = "accepted"
+            if self._journal:
+                self._journal.update(entry.grant, entry.status)
         return self.status(target)
 
     def complete(self, target: GrantTarget) -> DispatchStatus:
@@ -187,32 +210,57 @@ class CredentialStore:
 
     def release(self, target: GrantTarget, status: Terminal = "cancelled") -> GrantReceipt:
         """Close the task or local connection on completion, startup failure, cancellation or revocation."""
-        entry = self._lookup(target)
-        if entry is None:
-            raise ContractError(Refusal.GRANT_CLOSED)
         if status not in ("completed", "failed", "cancelled", "interrupted"):
             raise ContractError()
         with self._lifecycle:
+            entry = self._lookup(target)
+            if entry is None:
+                if self._journal and (previous := self._journal.previous(target)):
+                    return previous[1]
+                raise ContractError(Refusal.GRANT_CLOSED)
             if entry.delivery is None:
                 return entry.receipt()
             entry.status = status
             entry.delivery = None
             issuer, entry.issuer = entry.issuer, None
+            if self._journal:
+                self._journal.update(entry.grant, status)
         if issuer is not None:
             _revoke(*issuer, target)
         return entry.receipt()
 
     def close(self) -> None:
-        self._closed = True
+        with self._lifecycle:
+            if self._closed:
+                return
+            self._closed = True
         for entry in self._entries.values():
             if entry.delivery is not None:
                 self.release(entry.grant.target, "interrupted")
 
-    def observe(self, grant: Grant, request_id: str, status: Terminal, usage: TokenUsage | None) -> None:
+        try:
+            self._log.close()
+        finally:
+            if self._journal:
+                self._journal.close()
+
+    def observe(
+        self, grant: Grant, request_id: str, status: Terminal, usage: TokenUsage | None, *, attempt: int = 1
+    ) -> None:
         # Cancellation can report its terminal event after release has discarded the credential.
         entry = self._entries.get(grant.dispatch_id)
         if entry and entry.grant == grant:
-            self._log.observe(grant, request_id, status, usage)
+            self._log.observe(grant, request_id, status, usage, attempt=attempt)
+
+    def pull(self, request: UsagePull, *, limit: int = 100) -> UsageBatch:
+        return self._log.pull(request, limit=limit)
+
+    def ack(self, request: UsageAck) -> UsageAck:
+        return self._log.ack(request)
+
+    @property
+    def usage_degraded(self) -> bool:
+        return self._log.degraded
 
     @property
     def usage(self) -> tuple[UsageEvent, ...]:

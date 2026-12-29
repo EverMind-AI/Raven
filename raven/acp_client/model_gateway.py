@@ -10,6 +10,7 @@ import secrets
 import shutil
 import sys
 import tempfile
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -39,13 +40,20 @@ _AUTH_VARIABLE = "RAVEN_LOCAL_MODEL_TOKEN"
 class LocalModelGateway:
     """Own a listener and its ACP pool for one local device and event loop."""
 
-    def __init__(self, device: Device, keys: GatewayKeys, *, local_endpoints: frozenset[str] = frozenset()):
+    def __init__(
+        self,
+        device: Device,
+        keys: GatewayKeys,
+        *,
+        local_endpoints: frozenset[str] = frozenset(),
+        directory: Path | None = None,
+    ):
         if device.machine != "local":
             raise ContractError(Refusal.DEVICE_MISMATCH)
         self.device = device
         self.keys = keys
         self.pool = AcpConnectionPool()
-        self.store = CredentialStore(device)
+        self.store = CredentialStore(device, directory=directory)
         self._local = frozenset(local_endpoints)
         self._transport = ChatTransport(self.store.credential, observe=self.store.observe, local_endpoints=self._local)
         self._gateway = ModelGateway(resolve=self.store.resolve, infer=self._transport)
@@ -86,14 +94,12 @@ class LocalModelGateway:
 
     async def close(self) -> None:
         self._closed = True
-        self.store.close()
-        try:
+        async with AsyncExitStack() as cleanup:
+            # Drain active transport callbacks before closing their usage writer.
+            cleanup.push_async_callback(asyncio.to_thread, self.store.close)
+            cleanup.push_async_callback(self._transport.close)
+            cleanup.push_async_callback(self._gateway.close)
             await self.pool.close_all()
-        finally:
-            try:
-                await self._gateway.close()
-            finally:
-                await self._transport.close()
 
 
 @dataclass(frozen=True, repr=False)
@@ -267,12 +273,15 @@ class _GatewayEndpoint(_ProcessEndpoint):
         self._build = grant.plan.build
         self._root = root
         self._token = token.encode()
+        self.gateway_sessions: dict[tuple[str, str], str] | None = None
 
     def verify_gateway_build(self, initialize: object) -> None:
-        from raven.acp_client.capabilities import verify_model_agent_build
+        from raven.acp_client.capabilities import handshake_of, verify_model_agent_build
 
         try:
             verify_model_agent_build(self._build, initialize)
+            if handshake_of(initialize).can_load:
+                self.gateway_sessions = {}
         except AcpConnectionError:
             self._store.release(self._target, "failed")
             raise

@@ -34,7 +34,8 @@ class ChatAttempt:
 
 def _check_response(response: aiohttp.ClientResponse, expected: str) -> None:
     if response.status in (401, 403):
-        raise UpstreamError(502, "upstream_auth_failed")
+        # OpenCode retries 5xx. A refused upstream credential cannot recover by replaying the prompt.
+        raise UpstreamError(403, "upstream_auth_failed")
     if response.status == 429:
         delay = response.headers.get("Retry-After", "")
         raise UpstreamError(429, "upstream_rate_limited", delay if re.fullmatch(r"[0-9]{1,5}", delay) else None)

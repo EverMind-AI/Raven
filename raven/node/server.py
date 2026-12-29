@@ -72,7 +72,16 @@ from typing import Any, BinaryIO
 from raven.node import bundle, protocol
 from raven.node.gateway_config import GatewayConfig
 from raven.node.gateway_process import GatewayProcess, GatewayUnavailableError
-from raven.node.model_gateway import ContractError, Device, Refusal
+from raven.node.model_gateway import (
+    ContractError,
+    Device,
+    Grant,
+    GrantInstall,
+    GrantReceipt,
+    GrantTarget,
+    Refusal,
+    public_params,
+)
 from raven.utils import mirrors
 
 _PARSE_ERROR = -32700
@@ -901,9 +910,18 @@ class _Task:
     """
 
     def __init__(
-        self, task_id: str, proc: asyncio.subprocess.Process, daemon: Daemon, record: Path, *, command: str, cwd: str
+        self,
+        task_id: str,
+        proc: asyncio.subprocess.Process,
+        daemon: Daemon,
+        record: Path,
+        *,
+        command: str,
+        cwd: str,
+        target: GrantTarget | None = None,
     ) -> None:
         self.id = task_id
+        self.target = target
         self.proc = proc
         self.daemon = daemon
         self.record = record
@@ -947,6 +965,8 @@ class _Task:
             "ended": self.ended,
             "frames": self.frames,
         }
+        if self.target is not None:
+            data.update(target=self.target.to_wire(), result_ack=False, stderr_lines=self.stderr_lines)
         _write_json(self.record / "task.json", data)
 
     def summary(self) -> dict[str, Any]:
@@ -1137,7 +1157,7 @@ class Daemon:
     def __init__(self, root: Path, *, ephemeral: bool = False) -> None:
         self.root = root
         self.ephemeral = ephemeral
-        self.gateway = GatewayProcess()
+        self.gateway = GatewayProcess(root=root)
         self.gateway_config = GatewayConfig(root)
         self.tasks: dict[str, _Task] = {}
         self._starting: set[str] = set()
@@ -1246,8 +1266,12 @@ class Daemon:
         for stream in list(task.streams.values()):
             await self.close_stream(stream, reason, by=None)
 
-    async def launch(self, node: Node, channel: int, params: dict[str, Any]) -> _Task:
+    async def launch(self, node: Node, channel: int, params: dict[str, Any], *, grant: Grant | None = None) -> _Task:
         task_id = _task_id(params)
+        if grant is None and self.gateway.reserves(task_id) is True:
+            raise _RefusedError(_INVALID_PARAMS, Refusal.DISPATCH_CONFLICT.value)
+        if grant is not None and grant.task != task_id:
+            raise ContractError(Refusal.DISPATCH_CONFLICT)
         known = self.tasks.get(task_id)
         if (known is not None and known.rc is None) or task_id in self._starting:
             raise _RefusedError(_INVALID_PARAMS, f"task {task_id!r} is already running; attach to it")
@@ -1283,6 +1307,10 @@ class Daemon:
             try:
                 cwd.mkdir(parents=True, exist_ok=True)
                 if record.exists():
+                    if (record / "task.json").exists():
+                        info = _read_record(record)
+                        if info is None or _pending_result(info):
+                            raise _RefusedError(_INVALID_PARAMS, "task record unavailable for reuse")
                     shutil.rmtree(record)
                 record.mkdir(mode=0o700, parents=True)
             except OSError as exc:
@@ -1302,7 +1330,15 @@ class Daemon:
                 )
             except OSError as exc:
                 raise _RefusedError(_INTERNAL_ERROR, f"could not start {argv[0]!r}: {exc.strerror or exc}") from None
-            task = _Task(task_id, proc, self, record, command=shlex.join(argv), cwd=str(cwd))
+            task = _Task(
+                task_id,
+                proc,
+                self,
+                record,
+                command=shlex.join(argv),
+                cwd=str(cwd),
+                target=grant.target if grant is not None else None,
+            )
             task.subscriber = (node, channel)
             self.tasks[task_id] = task
         finally:
@@ -1389,8 +1425,26 @@ class Daemon:
                 }
         return sorted(out.values(), key=lambda row: row.get("started") or 0)
 
+    def ack_result(self, grant: Grant, *, after: int, stderr_after: int) -> None:
+        """Confirm a terminal result only after the Host has committed both output streams and exit."""
+        record = self.record_dir(grant.task)
+        info = _read_record(record)
+        if info is None or info.get("target") != grant.target.to_wire() or info.get("task") != grant.task:
+            raise ContractError(Refusal.DISPATCH_CONFLICT)
+        if info.get("state") not in ("exited", "lost") or type(after) is not int or type(stderr_after) is not int:
+            raise ContractError()
+        if info["state"] == "lost":
+            # A killed daemon only wrote the initial counts. Use the same line numbering as attach.
+            for name, key in (("frames.jsonl", "frames"), ("stderr.log", "stderr_lines")):
+                with (record / name).open("rb") as handle:
+                    info[key] = sum(1 for _ in handle)
+        if after != info.get("frames") or stderr_after != info.get("stderr_lines"):
+            raise ContractError()
+        info["result_ack"] = True
+        _write_json(record / "task.json", info)
+
     def sweep(self) -> int:
-        """Remove the records of tasks that ended longer ago than :data:`protocol.TASK_KEEP_S`; how many."""
+        """Remove expired task records except for managed results awaiting Host confirmation."""
         gone = 0
         tasks_dir = self.root / TASKS_DIR
         for record in list(tasks_dir.iterdir()) if tasks_dir.is_dir() else []:
@@ -1398,7 +1452,7 @@ class Daemon:
                 continue
             info = _read_record(record)
             ended = info.get("ended") if info else None
-            if info is None or info.get("state") == "running":
+            if info is None or info.get("state") == "running" or _pending_result(info):
                 continue
             if isinstance(ended, (int, float)) and time.time() - ended > protocol.TASK_KEEP_S:
                 shutil.rmtree(record, ignore_errors=True)
@@ -1412,6 +1466,10 @@ class Daemon:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(task.proc.wait(), timeout=_END_WAIT_S)
         await self.gateway.close()
+
+
+def _pending_result(info: dict[str, Any]) -> bool:
+    return "target" in info and info.get("result_ack") is not True
 
 
 def _read_record(record: Path) -> dict[str, Any] | None:
@@ -1435,6 +1493,7 @@ class Node:
         self._out = _StreamOut(out)
         self._base_hello = False
         self._gateway_config: tuple[Device, dict[str, Any]] | None = None
+        self._preflight: tuple[Grant, str] | None = None
         self.daemon = daemon or Daemon(Path(tempfile.mkdtemp(prefix="raven-node-")), ephemeral=True)
         self.channels: dict[int, _Task] = {}
         self.peer = peer
@@ -1483,6 +1542,7 @@ class Node:
                 task.subscriber = None
         self.channels.clear()
         self._gateway_config = None
+        self._preflight = None
         self._base_hello = False
         for stream in [s for s in self.daemon.streams.values() if s.host is self]:
             await self.daemon.close_stream(stream, "the host's link ended", by=self)
@@ -1551,6 +1611,7 @@ class Node:
         return self.channels[self._channel(params, free=False)]
 
     async def hello(self, params: dict[str, Any]) -> dict[str, Any]:
+        previous = self._gateway_config
         self._gateway_config = None
         if params.get("protocol") == protocol.MODEL_GATEWAY_PROTOCOL:
             if (
@@ -1567,14 +1628,18 @@ class Node:
             if self._base_hello and identity and params.get("component") == identity:
                 with contextlib.suppress(ContractError):
                     self._gateway_config = self.daemon.gateway_config.device(), identity
+            if self._gateway_config != previous:
+                self._preflight = None
             return {
                 "protocol": protocol.MODEL_GATEWAY_PROTOCOL,
                 **({"device": self._gateway_config[0].to_wire()} if self._gateway_config else {}),
                 "digest": bundle.digest(),
                 "capabilities": {protocol.MODEL_GATEWAY_CAPABILITY: identity} if identity else {},
                 "managed_launch": False,
+                "grant_install": self._gateway_config is not None,
             }
         self._base_hello = False
+        self._preflight = None
         answer = await _hello(params)
         self._base_hello = type(params.get("protocol")) is int and params["protocol"] == protocol.PROTOCOL
         answer["mode"] = "stdio" if self.daemon.ephemeral else "daemon"
@@ -1587,19 +1652,60 @@ class Node:
             answer["bridge"] = [sys.executable, "-I", "-m", "raven.node", "--mcp", "--dir", str(self.daemon.root)]
         return answer
 
-    async def apply_model_config(self, params: dict[str, Any]) -> dict[str, Any]:
+    async def gateway_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         try:
             if self.daemon.ephemeral or self._gateway_config is None or self.stream is not None:
                 raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
             device, identity = self._gateway_config
-            if await self.daemon.gateway.probe() != identity:
+            gateway = self.daemon.gateway
+            config = self.daemon.gateway_config
+            if await gateway.probe() != identity:
                 raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
-            applied = await self.daemon.gateway_config.apply(params, device, self.daemon.gateway, self.env)
-            return applied.to_wire()
+            if config.device() != device:
+                raise ContractError(Refusal.DEVICE_MISMATCH)
+            if method == protocol.MODEL_CONFIG_APPLY:
+                return (await config.apply(params, device, gateway, self.env)).to_wire()
+            if method == protocol.MODEL_GRANT_PREFLIGHT:
+                if params.keys() != {"grant", "workspace"}:
+                    raise ContractError()
+                grant = Grant.from_wire(params["grant"])
+                if grant.plan.device != device:
+                    raise ContractError(Refusal.DEVICE_MISMATCH)
+                self._preflight = None
+                await config.preflight(grant.plan, params["workspace"], gateway, self.env)
+                self._check_task(grant.task)
+                self._preflight = grant, params["workspace"]
+                return grant.to_wire()
+            if method == protocol.MODEL_GRANT_INSTALL:
+                delivery = GrantInstall.from_sensitive_params(params, device=device)
+                grant = delivery.grant
+                checked = self._preflight
+                if checked is None or checked[0] != grant:
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                await config.preflight(grant.plan, checked[1], gateway, self.env)
+                if self._preflight is not checked or self._gateway_config != (device, identity):
+                    raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
+                self._check_task(grant.task)
+                receipt = await gateway.install(delivery)
+                if receipt != GrantReceipt(grant.task, grant.grant_id, grant.key_version, "installed"):
+                    raise ContractError()
+                return receipt.to_wire()
+            target = public_params(method, params, device=device)
+            if not isinstance(target, GrantTarget):
+                raise ContractError()
+            if method == protocol.MODEL_GRANT_REVOKE:
+                if self._preflight and self._preflight[0].target == target:
+                    self._preflight = None
+                return (await gateway.revoke(target)).to_wire()
+            return (await gateway.status(target)).to_wire()
         except ContractError as exc:
             raise _RefusedError(_INVALID_PARAMS, exc.code.value) from None
         except Exception:
             raise _RefusedError(_INTERNAL_ERROR, Refusal.GATEWAY_UNAVAILABLE.value) from None
+
+    def _check_task(self, task: str) -> None:
+        if task in self.daemon.tasks or task in self.daemon._starting or self.daemon.record_dir(task).exists():
+            raise ContractError(Refusal.DISPATCH_CONFLICT)
 
     async def launch(self, params: dict[str, Any]) -> dict[str, Any]:
         channel = self._channel(params, free=True)
@@ -1758,7 +1864,7 @@ _HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {
 def _node_handlers(node: Node) -> dict[str, Callable[[dict[str, Any]], Awaitable[Any]]]:
     return {
         protocol.HELLO: node.hello,
-        protocol.MODEL_CONFIG_APPLY: node.apply_model_config,
+        **{method: partial(node.gateway_request, method) for method in protocol.MODEL_CONTROL},
         protocol.AGENT_LAUNCH: node.launch,
         protocol.AGENT_ATTACH: node.attach,
         protocol.AGENT_FRAME: node.frame,
@@ -1791,7 +1897,7 @@ async def handle(frame: Any, node: Node | None = None) -> dict[str, Any] | None:
         handler = _hello
     if request_id is None:
         # A notification: answered by doing, never by a frame.
-        if method in (protocol.MODEL_CONFIG_APPLY, protocol.HELLO):
+        if method in protocol.MODEL_CONTROL or method == protocol.HELLO:
             return None
         if handler is not None and isinstance(params, dict):
             with contextlib.suppress(Exception):
@@ -1800,6 +1906,8 @@ async def handle(frame: Any, node: Node | None = None) -> dict[str, Any] | None:
     try:
         if handler is None:
             raise _RefusedError(_METHOD_NOT_FOUND, f"unknown method {method!r}")
+        if method in protocol.MODEL_CONTROL and type(request_id) is not int:
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": _INVALID_REQUEST, "message": "invalid_message"}}
         params = params or {}
         if not isinstance(params, dict):
             raise _RefusedError(_INVALID_PARAMS, "params must be an object")
@@ -1820,7 +1928,7 @@ async def _serve_one(node: Node, text: bytes) -> None:
     """Answer one line, on a task of its own, so a slow call holds nothing behind it."""
     try:
         frame = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         answer: dict[str, Any] | None = {
             "jsonrpc": "2.0",
             "id": None,
@@ -1866,6 +1974,7 @@ async def serve(
             if not text:
                 continue
             task = asyncio.create_task(_serve_one(node, text))
+            del text, line, reading, done
             answering.add(task)
             task.add_done_callback(answering.discard)
     finally:
@@ -1946,7 +2055,7 @@ async def run_daemon_async(root: Path, *, idle_s: float = IDLE_EXIT_S) -> int:
     async def _idle_watch() -> None:
         while not stop.is_set():
             await asyncio.sleep(min(_IDLE_CHECK_S, max(0.1, idle_s / 2)))
-            quiet = not daemon.connections and not daemon.running()
+            quiet = not daemon.connections and not daemon.running() and not daemon.gateway.has_grants
             if quiet and time.monotonic() - daemon.last_activity > idle_s:
                 stop.set()
 

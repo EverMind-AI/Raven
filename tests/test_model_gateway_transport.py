@@ -243,8 +243,8 @@ async def test_disconnect_or_revoke_closes_blocked_upstream(lab, revoke):
 @pytest.mark.parametrize(
     ("status", "downstream", "code"),
     [
-        (401, 502, "upstream_auth_failed"),
-        (403, 502, "upstream_auth_failed"),
+        (401, 403, "upstream_auth_failed"),
+        (403, 403, "upstream_auth_failed"),
         (429, 429, "upstream_rate_limited"),
         (503, 503, "upstream_unavailable"),
         (504, 504, "upstream_timeout"),

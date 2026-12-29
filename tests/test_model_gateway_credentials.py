@@ -3,10 +3,14 @@
 import asyncio
 import json
 import secrets
+import sqlite3
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -22,6 +26,8 @@ from raven.node.model_gateway import (
     Refusal,
     RoutePlan,
     TokenUsage,
+    UsageAck,
+    UsagePull,
 )
 from raven.providers.model_gateway.credentials import CredentialStore
 from raven.providers.model_gateway.ingress import ModelGateway
@@ -244,3 +250,161 @@ def test_release_on_aborted_owner_loop_is_idempotent(delivery):
     assert store.release(GRANT.target) == store.release(GRANT.target)
     assert store.resolve(GRANT.target) is None
     gateway.revoke.assert_called_once_with(GRANT.target)
+
+
+@pytest.fixture
+def directory(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("The execution machine uses POSIX directory locks")
+    return tmp_path
+
+
+def test_durable_attempts_replay_ack_and_retain_identity_after_ack(directory, delivery):
+    first = UsagePull(DEVICE, 0)
+    ack = UsageAck(DEVICE, 1)
+    with closing(CredentialStore(DEVICE, directory=directory)) as store:
+        store.install(delivery)
+        store.observe(GRANT, "request", "failed", None)
+        store.observe(GRANT, "request", "completed", TokenUsage(5, 2), attempt=2)
+        store.complete(GRANT.target)
+        store.observe(GRANT, "request", "cancelled", None, attempt=2)
+        batch = store.pull(first)
+        assert batch.through(first) == 2
+        assert store.pull(first, limit=1).events == batch.events[:1]
+        assert [(e.status, e.attempt, e.usage) for e in batch.events] == [
+            ("failed", 1, None),
+            ("completed", 2, TokenUsage(5, 2)),
+        ]
+        for event in batch.events:
+            assert (event.grant_id, event.key_id, event.key_version) == ("grant", "alias", 2)
+            assert event.revision == PLAN.revision
+            assert event.request_id == "request"
+        assert store.pull(first) == batch
+        with pytest.raises(ContractError):
+            store.ack(UsageAck(DEVICE, 3))
+        assert store.ack(ack) == ack
+        store.observe(GRANT, "request", "failed", None)
+        assert store.usage == batch.events[1:]
+    with closing(CredentialStore(DEVICE, directory=directory)) as reopened:
+        assert reopened.status(GRANT.target).status == "completed"
+        assert reopened.release(GRANT.target).status == "released"
+        with pytest.raises(ContractError, match=Refusal.GRANT_CLOSED):
+            reopened.install(delivery)
+        assert reopened.ack(ack) == ack
+        later = UsagePull(DEVICE, 1)
+        assert reopened.pull(later).events == batch.events[1:]
+        assert reopened.ack(UsageAck(DEVICE, 2)).through == 2
+        reopened.install(GrantInstall(NEXT, delivery.upstream_key()))
+        reopened.observe(NEXT, "request", "interrupted", None)
+        assert reopened.pull(UsagePull(DEVICE, 2)).events[0].seq == 3
+    for db in directory.glob("*/*.sqlite3"):
+        assert db.stat().st_mode & 0o777 == 0o600
+        assert delivery.upstream_key().encode() not in db.read_bytes()
+
+
+def test_gap_cannot_advance_the_usage_cursor_or_discard_pending_events(directory, delivery):
+    with closing(CredentialStore(DEVICE, directory=directory)) as store:
+        store.install(delivery)
+        for i in range(3):
+            store.observe(GRANT, str(i), "completed", None)
+    with closing(sqlite3.connect(next(directory.glob("*/usage.sqlite3")))) as db, db:
+        db.execute("DELETE FROM events WHERE seq=2")
+    with closing(CredentialStore(DEVICE, directory=directory)) as store:
+        with pytest.raises(ContractError, match=Refusal.GATEWAY_UNAVAILABLE):
+            store.pull(UsagePull(DEVICE, 0))
+        with pytest.raises(ContractError, match=Refusal.GATEWAY_UNAVAILABLE):
+            store.ack(UsageAck(DEVICE, 3))
+        assert store.usage_degraded
+        assert store.pull(UsagePull(DEVICE, 0), limit=1).events[0].seq == 1
+        assert store.pull(UsagePull(DEVICE, 2)).events[0].seq == 3
+
+
+def test_recover_leftover_metadata_and_reject_reused_grants(directory):
+    from raven.providers.model_gateway.storage import GrantJournal
+
+    with closing(GrantJournal(directory, DEVICE)) as journal:
+        journal.install(GRANT)
+        (journal.directory / "usage.incomplete").touch(mode=0o600)
+    with closing(CredentialStore(DEVICE, directory=directory)) as store:
+        assert store.usage_degraded
+        assert store.status(GRANT.target) == DispatchStatus(GRANT.target, GRANT.task, "interrupted", "released")
+        assert store.resolve(GRANT.target) is None
+        for grant, refusal in (
+            (GRANT, Refusal.GRANT_CLOSED),
+            (replace(NEXT, grant_id=GRANT.grant_id), Refusal.GRANT_CONFLICT),
+            (replace(NEXT, task=GRANT.task), Refusal.DISPATCH_CONFLICT),
+            (replace(NEXT, key_version=1), Refusal.STALE_REVISION),
+            (replace(NEXT, plan=replace(PLAN, revision=1)), Refusal.STALE_REVISION),
+        ):
+            with pytest.raises(ContractError, match=refusal):
+                store.install(GrantInstall(grant, secrets.token_hex(32)))
+
+
+def test_live_owner_and_device_generation_isolation(directory, delivery):
+    other = replace(DEVICE, installation_id="other")
+    grant = replace(GRANT, plan=replace(PLAN, device=other))
+    with (
+        closing(CredentialStore(DEVICE, directory=directory)) as store,
+        closing(CredentialStore(other, directory=directory)) as another,
+        ThreadPoolExecutor(max_workers=4) as executor,
+    ):
+        assert len(set(executor.map(store.install, [delivery] * 8))) == 1
+        with pytest.raises(ContractError, match=Refusal.GATEWAY_UNAVAILABLE):
+            CredentialStore(DEVICE, directory=directory)
+        assert store.status(GRANT.target).grant_status == "installed"
+        another.install(GrantInstall(grant, "other"))
+        another.observe(grant, "one", "completed", None)
+        list(executor.map(lambda i: store.observe(GRANT, str(i), "failed", None), list(range(50)) * 2))
+        assert store.pull(UsagePull(DEVICE, 0)).through(UsagePull(DEVICE, 0)) == 50
+        assert another.pull(UsagePull(other, 0)).through(UsagePull(other, 0)) == 1
+        with pytest.raises(ContractError, match=Refusal.DEVICE_MISMATCH):
+            store.pull(UsagePull(other, 0))
+        with pytest.raises(ContractError, match=Refusal.DEVICE_MISMATCH):
+            another.ack(UsageAck(DEVICE, 1))
+    with pytest.raises(ContractError, match=Refusal.DEVICE_MISMATCH):
+        CredentialStore(replace(DEVICE, machine="renamed"), directory=directory)
+
+
+def test_disk_error_marks_incomplete_usage_but_keeps_credentials_and_recovers(directory, delivery, monkeypatch, caplog):
+    with closing(CredentialStore(DEVICE, directory=directory)) as store:
+        store.install(delivery)
+        store.observe(GRANT, "before", "completed", None)
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "raven.providers.model_gateway.usage.private_database", Mock(side_effect=OSError(delivery.upstream_key()))
+        )
+        with closing(CredentialStore(DEVICE, directory=directory)) as store:
+            store.install(GrantInstall(NEXT, delivery.upstream_key()))
+            store.observe(NEXT, "during", "completed", None)
+            assert store.usage_degraded
+            assert store.credential(NEXT) == delivery.upstream_key()
+            with pytest.raises(ContractError, match=Refusal.GATEWAY_UNAVAILABLE):
+                store.pull(UsagePull(DEVICE, 0))
+    assert "Statistics may be incomplete" in caplog.text
+    assert delivery.upstream_key() not in caplog.text
+    with closing(CredentialStore(DEVICE, directory=directory)) as store:
+        assert store.usage_degraded
+        assert [e.request_id for e in store.usage] == ["before"]
+
+
+def test_inference_never_waits_for_blocked_usage_writer(directory, delivery, monkeypatch):
+    with closing(CredentialStore(DEVICE, directory=directory)) as store:
+        store.install(delivery)
+        blocked, unblock = Event(), Event()
+        append = store._log._append
+
+        def slow_writer(event):
+            blocked.set()
+            unblock.wait(timeout=5)
+            append(event)
+
+        monkeypatch.setattr(store._log, "_append", slow_writer)
+        try:
+            store.observe(GRANT, "first", "completed", None)
+            assert blocked.wait(timeout=2)
+            for i in range(100):
+                store.observe(GRANT, str(i), "completed", None)
+                assert store.credential(GRANT) == delivery.upstream_key()
+        finally:
+            unblock.set()
+        assert len(store.usage) == 101

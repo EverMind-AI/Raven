@@ -333,6 +333,9 @@ class UsageEvent(_Record):
     wire_model: str
     status: Literal["completed", "failed", "cancelled", "interrupted"]
     usage: TokenUsage | None
+    grant_id: str | None = None
+    key_id: str | None = None
+    key_version: int | None = None
     _nested = {"device": Device.from_wire, "usage": lambda u: None if u is None else TokenUsage.from_wire(u)}
 
     def __post_init__(self) -> None:
@@ -341,6 +344,11 @@ class UsageEvent(_Record):
         _integer(self.attempt)
         _integer(self.revision)
         _names(self.dispatch_id, self.request_id, self.provider, self.wire_model)
+        if self.grant_id is not None or self.key_id is not None or self.key_version is not None:
+            if self.grant_id is None or self.key_id is None or self.key_version is None:
+                raise ContractError()
+            _names(self.grant_id, self.key_id)
+            _integer(self.key_version)
         _require(self.status in ("completed", "failed", "cancelled", "interrupted"))
 
 
