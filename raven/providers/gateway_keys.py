@@ -223,6 +223,29 @@ class GatewayKeys:
             self._record(db, action, updated)
             return updated
 
+    def _select(self, db: sqlite3.Connection, plan: RoutePlan, subject: str, device: Device) -> ProviderKeyPolicy:
+        if type(plan) is not RoutePlan or type(device) is not Device or not _name(subject):
+            raise ContractError()
+        if plan.device != device or device.authority_id != self._authority:
+            raise ContractError(Refusal.DEVICE_MISMATCH)
+        matches = [
+            p
+            for p in self._policies(db)
+            if p.enabled
+            and p.subject == subject
+            and device in p.devices
+            and p.provider == plan.provider
+            and plan.stored_model in p.stored_models
+        ]
+        if len(matches) != 1:
+            raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
+        return matches[0]
+
+    def select(self, plan: RoutePlan, *, subject: str, device: Device) -> ProviderKeyPolicy:
+        """Read the candidate key identity for connection lookup without opening the credential source."""
+        with closing(sqlite3.connect(self._path)) as db:
+            return self._select(db, plan, subject, device)
+
     def issue(
         self,
         plan: RoutePlan,
@@ -233,25 +256,13 @@ class GatewayKeys:
         dispatch_id: str,
         task: str,
         grant_id: str,
+        expected: ProviderKeyPolicy | None = None,
     ) -> GrantInstall:
         """Prepare one new dispatch after Host preflight. Reconcile a lost receipt separately."""
-        if type(plan) is not RoutePlan or type(device) is not Device or not _name(subject):
-            raise ContractError()
-        if plan.device != device or device.authority_id != self._authority:
-            raise ContractError(Refusal.DEVICE_MISMATCH)
         with self._transaction() as db:
-            matches = [
-                p
-                for p in self._policies(db)
-                if p.enabled
-                and p.subject == subject
-                and device in p.devices
-                and p.provider == plan.provider
-                and plan.stored_model in p.stored_models
-            ]
-            if len(matches) != 1:
-                raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
-            policy = matches[0]
+            policy = self._select(db, plan, subject, device)
+            if expected is not None and expected != policy:
+                raise ContractError(Refusal.STALE_REVISION)
             grant = Grant(plan, dispatch_id, task, grant_id, policy.key_id, policy.key_version)
             if db.execute(
                 """SELECT 1 FROM events WHERE authority_id = ? AND installation_id = ?

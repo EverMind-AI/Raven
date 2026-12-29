@@ -4,41 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import re
 import secrets
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass, field
-from typing import Any
+from urllib.parse import urlsplit
 
 from aiohttp import HttpVersion11, web
 from aiohttp.web_request import BaseRequest
 
 from raven.node.model_gateway import ContractError, Grant, GrantTarget, LocalToken, Refusal
+from raven.providers.model_gateway.codecs.chat import Body, chat_body
+from raven.providers.model_gateway.transport import ChatAttempt, UpstreamError
 
 _LOOPBACK = "127.0.0.1"
 _MAX_BODY = 8 * 1024 * 1024
 _OTHER_AUTH = ("Proxy-Authorization", "X-Api-Key", "Api-Key", "X-Goog-Api-Key", "X-Auth-Token")
 _OPERATIONS = {("POST", "/v1/chat/completions"): "chat", ("GET", "/v1/models"): "models"}
-_CHAT_FIELDS = {
-    "model",
-    "messages",
-    "temperature",
-    "top_p",
-    "stop",
-    "max_tokens",
-    "max_completion_tokens",
-    "frequency_penalty",
-    "presence_penalty",
-    "tools",
-    "tool_choice",
-    "parallel_tool_calls",
-    "n",
-    "stream",
-}
 _JSON_TYPE = re.compile(r'application/json(?:\s*;\s*charset=(?:utf-8|"utf-8"))?', re.IGNORECASE)
-type _Body = dict[str, Any]
 
 
 @dataclass(slots=True)
@@ -59,32 +44,35 @@ def _error(status: int, code: Refusal) -> web.Response:
     return response
 
 
-def _unique_object(pairs: list[tuple[str, Any]]) -> _Body:
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ContractError()
-    return obj
-
-
-def _chat_body(raw: bytes, grant: Grant) -> _Body:
-    body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
-    if not isinstance(body, dict) or not body.keys() <= _CHAT_FIELDS:
-        raise ContractError()
-    # Reject escaped lone surrogates and non-finite floats, including overflowed exponents.
-    json.dumps(body, allow_nan=False, ensure_ascii=False).encode("utf-8")
-    plan = grant.plan
-    if body.get("model") != plan.client_model:
-        raise ContractError(Refusal.MODEL_UNAVAILABLE)
-    if not isinstance(body.get("messages"), list) or not body["messages"]:
-        raise ContractError()
-    if type(body.get("n", 1)) is not int or body.get("n", 1) != 1 or body.get("stream", False) is not False:
-        raise ContractError(Refusal.UNSUPPORTED_CAPABILITY)
-    if {"tools", "tool_choice", "parallel_tool_calls"} & body.keys() and "tools" not in plan.capabilities:
-        raise ContractError(Refusal.UNSUPPORTED_CAPABILITY)
-    if body.get("parallel_tool_calls") and "parallel_tools" not in plan.capabilities:
-        raise ContractError(Refusal.UNSUPPORTED_CAPABILITY)
-    body["model"] = plan.wire_model
-    return body
+async def _relay(request: BaseRequest, attempt: ChatAttempt, *, stream: bool) -> web.StreamResponse:
+    headers = {"X-Request-ID": attempt.request_id}
+    response = None
+    try:
+        async with aclosing(attempt.chunks) as chunks:
+            if not stream:
+                data = b"".join([chunk async for chunk in chunks])
+                return web.Response(body=data, content_type="application/json", headers=headers)
+            async for chunk in chunks:
+                if response is None:
+                    response = web.StreamResponse(headers=headers)
+                    response.content_type = "text/event-stream"
+                    await response.prepare(request)
+                await response.write(chunk)
+    except (Exception, asyncio.CancelledError) as exc:
+        if response is not None:
+            # Do not signal success with a clean chunked EOF after partial output.
+            if request.transport is not None:
+                request.transport.close()
+            return response
+        if not isinstance(exc, UpstreamError):
+            raise
+        if exc.retry_after is not None:
+            headers["Retry-After"] = exc.retry_after
+        error = {"code": exc.code, "message": exc.code, "request_id": attempt.request_id}
+        return web.json_response({"error": error}, status=exc.status, headers=headers)
+    if response is None:
+        return _error(502, Refusal.GATEWAY_UNAVAILABLE)
+    return response
 
 
 class ModelGateway:
@@ -94,7 +82,7 @@ class ModelGateway:
         self,
         *,
         resolve: Callable[[GrantTarget], Grant | None] | None = None,
-        infer: Callable[[Grant, _Body], Awaitable[_Body]] | None = None,
+        infer: Callable[[Grant, Body], Awaitable[Body | ChatAttempt]] | None = None,
     ) -> None:
         self._resolve = resolve
         self._infer = infer
@@ -179,7 +167,7 @@ class ModelGateway:
             raise ContractError(Refusal.OPERATION_DENIED)
         return binding
 
-    async def _handle(self, request: BaseRequest) -> web.Response:
+    async def _handle(self, request: BaseRequest) -> web.StreamResponse:
         headers = request.headers
         operation = _OPERATIONS.get((request.method, request.raw_path))
         if (
@@ -206,7 +194,7 @@ class ModelGateway:
         except Exception:
             return _error(503, Refusal.GATEWAY_UNAVAILABLE)
 
-    async def _chat(self, request: BaseRequest, binding: _Binding) -> web.Response:
+    async def _chat(self, request: BaseRequest, binding: _Binding) -> web.StreamResponse:
         grant = binding.grant
         content_types = request.headers.getall("Content-Type", [])
         if len(content_types) != 1 or not _JSON_TYPE.fullmatch(content_types[0]):
@@ -220,17 +208,19 @@ class ModelGateway:
             await request.writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
         try:
             raw = await request.clone(client_max_size=_MAX_BODY).read()
-            body = _chat_body(raw, grant)
+            body = chat_body(raw, grant, local_token=request.headers["Authorization"].split(" ")[1])
         except web.HTTPRequestEntityTooLarge:
             return _error(413, Refusal.INVALID_MESSAGE)
         except ContractError as exc:
             return _error(400, exc.code)
-        except (ValueError, RecursionError):
+        except (ValueError, TypeError, RecursionError):
             return _error(400, Refusal.INVALID_MESSAGE)
 
         # The grant or token could have been released while waiting for the body.
         if self._authorize(request, "chat") is not binding:
             return _error(403, Refusal.GRANT_CLOSED)
+        if urlsplit(grant.plan.endpoint).netloc == self._host:
+            return _error(403, Refusal.ENDPOINT_DENIED)
         task = asyncio.current_task()
         if self._infer is None or task is None:
             return _error(503, Refusal.GATEWAY_UNAVAILABLE)
@@ -239,7 +229,9 @@ class ModelGateway:
             result = await self._infer(grant, body)
             if binding.released:
                 return _error(403, Refusal.GRANT_CLOSED)
-            if not isinstance(result, dict) or "error" in result:
+            if isinstance(result, ChatAttempt):
+                return await _relay(request, result, stream=body.get("stream", False))
+            if body.get("stream") or not isinstance(result, dict) or "error" in result:
                 return _error(502, Refusal.GATEWAY_UNAVAILABLE)
             if "model" in result:
                 result = {**result, "model": grant.plan.client_model}

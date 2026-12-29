@@ -70,7 +70,9 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from raven.node import bundle, protocol
+from raven.node.gateway_config import GatewayConfig
 from raven.node.gateway_process import GatewayProcess, GatewayUnavailableError
+from raven.node.model_gateway import ContractError, Device, Refusal
 from raven.utils import mirrors
 
 _PARSE_ERROR = -32700
@@ -1136,6 +1138,7 @@ class Daemon:
         self.root = root
         self.ephemeral = ephemeral
         self.gateway = GatewayProcess()
+        self.gateway_config = GatewayConfig(root)
         self.tasks: dict[str, _Task] = {}
         self._starting: set[str] = set()
         """The task ids whose launch is under way: they take a place before their task is registered."""
@@ -1430,6 +1433,8 @@ class Node:
         self, out: BinaryIO | asyncio.StreamWriter, daemon: Daemon | None = None, *, peer: int | None = None
     ) -> None:
         self._out = _StreamOut(out)
+        self._base_hello = False
+        self._gateway_config: tuple[Device, dict[str, Any]] | None = None
         self.daemon = daemon or Daemon(Path(tempfile.mkdtemp(prefix="raven-node-")), ephemeral=True)
         self.channels: dict[int, _Task] = {}
         self.peer = peer
@@ -1477,6 +1482,8 @@ class Node:
             if task.subscriber is not None and task.subscriber[0] is self:
                 task.subscriber = None
         self.channels.clear()
+        self._gateway_config = None
+        self._base_hello = False
         for stream in [s for s in self.daemon.streams.values() if s.host is self]:
             await self.daemon.close_stream(stream, "the host's link ended", by=self)
         if self.stream is not None and self.stream.id in self.daemon.streams:
@@ -1544,6 +1551,7 @@ class Node:
         return self.channels[self._channel(params, free=False)]
 
     async def hello(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._gateway_config = None
         if params.get("protocol") == protocol.MODEL_GATEWAY_PROTOCOL:
             if (
                 self.daemon.ephemeral
@@ -1556,13 +1564,19 @@ class Node:
                 identity = await self.daemon.gateway.probe()
             except GatewayUnavailableError:
                 raise _RefusedError(_INVALID_REQUEST, "check or upgrade the model gateway component") from None
+            if self._base_hello and identity and params.get("component") == identity:
+                with contextlib.suppress(ContractError):
+                    self._gateway_config = self.daemon.gateway_config.device(), identity
             return {
                 "protocol": protocol.MODEL_GATEWAY_PROTOCOL,
+                **({"device": self._gateway_config[0].to_wire()} if self._gateway_config else {}),
                 "digest": bundle.digest(),
                 "capabilities": {protocol.MODEL_GATEWAY_CAPABILITY: identity} if identity else {},
                 "managed_launch": False,
             }
+        self._base_hello = False
         answer = await _hello(params)
+        self._base_hello = type(params.get("protocol")) is int and params["protocol"] == protocol.PROTOCOL
         answer["mode"] = "stdio" if self.daemon.ephemeral else "daemon"
         answer["tasks"] = len(self.daemon.running())
         if not self.daemon.ephemeral:
@@ -1572,6 +1586,20 @@ class Node:
             # has no socket for a bridge to reach, so it offers none.
             answer["bridge"] = [sys.executable, "-I", "-m", "raven.node", "--mcp", "--dir", str(self.daemon.root)]
         return answer
+
+    async def apply_model_config(self, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if self.daemon.ephemeral or self._gateway_config is None or self.stream is not None:
+                raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
+            device, identity = self._gateway_config
+            if await self.daemon.gateway.probe() != identity:
+                raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
+            applied = await self.daemon.gateway_config.apply(params, device, self.daemon.gateway, self.env)
+            return applied.to_wire()
+        except ContractError as exc:
+            raise _RefusedError(_INVALID_PARAMS, exc.code.value) from None
+        except Exception:
+            raise _RefusedError(_INTERNAL_ERROR, Refusal.GATEWAY_UNAVAILABLE.value) from None
 
     async def launch(self, params: dict[str, Any]) -> dict[str, Any]:
         channel = self._channel(params, free=True)
@@ -1697,10 +1725,18 @@ _FILES = _FileGate()
 
 
 def _apart(
-    handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]], params: dict[str, Any], *, writes: bool
+    handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+    params: dict[str, Any],
+    *,
+    writes: bool,
+    protected: Path | None = None,
 ) -> dict[str, Any]:
     """``handler`` run to completion in this worker thread, on a loop of its own, through the file gate."""
     with _FILES.writing() if writes else _FILES.reading():
+        if writes and protected is not None:
+            path = (Path.home() / Path(_text(params, "path")).expanduser()).resolve()
+            if path.is_relative_to(protected.resolve()):
+                raise _RefusedError(_INVALID_PARAMS, Refusal.OPERATION_DENIED.value)
         return asyncio.run(handler(params))
 
 
@@ -1722,6 +1758,7 @@ _HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {
 def _node_handlers(node: Node) -> dict[str, Callable[[dict[str, Any]], Awaitable[Any]]]:
     return {
         protocol.HELLO: node.hello,
+        protocol.MODEL_CONFIG_APPLY: node.apply_model_config,
         protocol.AGENT_LAUNCH: node.launch,
         protocol.AGENT_ATTACH: node.attach,
         protocol.AGENT_FRAME: node.frame,
@@ -1754,6 +1791,8 @@ async def handle(frame: Any, node: Node | None = None) -> dict[str, Any] | None:
         handler = _hello
     if request_id is None:
         # A notification: answered by doing, never by a frame.
+        if method in (protocol.MODEL_CONFIG_APPLY, protocol.HELLO):
+            return None
         if handler is not None and isinstance(params, dict):
             with contextlib.suppress(Exception):
                 await handler(params)
@@ -1765,7 +1804,8 @@ async def handle(frame: Any, node: Node | None = None) -> dict[str, Any] | None:
         if not isinstance(params, dict):
             raise _RefusedError(_INVALID_PARAMS, "params must be an object")
         if method in _WHOLE_FILE:
-            result = await asyncio.to_thread(_apart, handler, params, writes=method in _WRITERS)
+            protected = node.daemon.gateway_config.directory if node is not None else None
+            result = await asyncio.to_thread(_apart, handler, params, writes=method in _WRITERS, protected=protected)
         else:
             result = await handler(params)
         return {"jsonrpc": "2.0", "id": request_id, "result": result}

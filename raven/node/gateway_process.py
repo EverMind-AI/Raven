@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -32,6 +33,19 @@ class GatewayProcess:
         if self._process is None and not self._python.is_file():
             return None
         return await self._request("probe")
+
+    async def check_endpoint(self, endpoint: str) -> bool:
+        command = "endpoint " + json.dumps(endpoint)
+        if len(command) >= 8192:
+            return False
+        # Losing a relay mid-DNS must leave the worker and its private pipe usable.
+        reply = asyncio.create_task(self._request(command))
+        try:
+            return (await asyncio.shield(reply))["approved"]
+        except asyncio.CancelledError:
+            with contextlib.suppress(GatewayUnavailableError):
+                await reply
+            raise
 
     async def start(self) -> str:
         """Start an empty listener. Its address stays on the execution machine."""
@@ -94,6 +108,9 @@ class GatewayProcess:
                 )
             ):
                 raise GatewayUnavailableError("model gateway needs an upgrade")
+        elif action.startswith("endpoint "):
+            if not isinstance(response, dict) or type(response.get("approved")) is not bool:
+                raise GatewayUnavailableError("invalid gateway response")
         else:
             url = response.get("base_url") if isinstance(response, dict) else None
             port = urlsplit(url).port if isinstance(url, str) else None

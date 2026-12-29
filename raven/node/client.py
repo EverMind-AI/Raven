@@ -58,6 +58,7 @@ from raven.acp_client.protocol import AcpConnectionError, AcpError, AcpRemoteErr
 from raven.mcp.bridge import iter_raw_frames
 from raven.mcp.transport import open_endpoint
 from raven.node import bundle, protocol
+from raven.node.model_gateway import ConfigApplied, ConfigApply, ContractError, Device, Refusal
 from raven.ops import remote_path
 from raven.utils import mirrors
 
@@ -491,11 +492,19 @@ class NodePool:
     ) -> dict[str, Any]:
         """``method`` on the node of ``machine_id``, starting one if none is live."""
         node = await self._acquire(machine_id)
+        return await self._call_node(machine_id, node, method, params, timeout=timeout)
+
+    async def _call_node(
+        self, machine_id: str, node: _Node, method: str, params: dict[str, Any], *, timeout: float = _CALL_TIMEOUT_S
+    ) -> dict[str, Any]:
         label = node.target.label
         node.calls += 1
         try:
             result = await node.client.request(method, params, timeout=timeout)
         except AcpRemoteError as exc:
+            if method == protocol.MODEL_CONFIG_APPLY:
+                refused = exc.message if exc.message in Refusal else Refusal.GATEWAY_UNAVAILABLE.value
+                raise NodeError(refused, reason=refused) from None
             raise NodeError(
                 f"the Raven node on machine {label} refused {method}: {exc.message}", reason=_REASONS.get(exc.code)
             ) from None
@@ -521,15 +530,19 @@ class NodePool:
 
     async def model_gateway_available(self, machine_id: str) -> bool:
         """Check component readiness only. This never authorizes a dispatch."""
-        hello = await self.call(
-            machine_id,
-            protocol.HELLO,
-            {
-                "protocol": protocol.MODEL_GATEWAY_PROTOCOL,
-                "digest": bundle.digest(),
-                "capabilities": [protocol.MODEL_GATEWAY_CAPABILITY],
-            },
-        )
+        hello = await self.call(machine_id, protocol.HELLO, self._gateway_hello())
+        return self._gateway_ready(hello)
+
+    @staticmethod
+    def _gateway_hello() -> dict[str, Any]:
+        return {
+            "protocol": protocol.MODEL_GATEWAY_PROTOCOL,
+            "digest": bundle.digest(),
+            "capabilities": [protocol.MODEL_GATEWAY_CAPABILITY],
+        }
+
+    @staticmethod
+    def _gateway_ready(hello: dict[str, Any]) -> bool:
         capabilities = hello.get("capabilities")
         if (
             type(hello.get("protocol")) is not int
@@ -543,6 +556,30 @@ class NodePool:
         if capabilities[protocol.MODEL_GATEWAY_CAPABILITY] != bundle.gateway_identity():
             raise NodeError("Model gateway component mismatch. Upgrade the gateway installation.")
         return True
+
+    async def apply_model_config(self, machine_id: str, config: ConfigApply, *, device: Device) -> ConfigApplied:
+        """Apply a complete public catalogue on the same link that verified the component and trusted device."""
+        if type(config) is not ConfigApply or type(device) is not Device:
+            raise NodeError(Refusal.INVALID_MESSAGE.value)
+        if device.machine != machine_id or config.device != device:
+            raise NodeError(Refusal.DEVICE_MISMATCH.value)
+        node = await self._acquire(machine_id)
+        params = {**self._gateway_hello(), "component": bundle.gateway_identity()}
+        hello = await self._call_node(machine_id, node, protocol.HELLO, params)
+        if not self._gateway_ready(hello):
+            raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value)
+        if "device" not in hello:
+            raise NodeError(Refusal.DEVICE_UNAUTHORIZED.value)
+        if hello["device"] != device.to_wire():
+            raise NodeError(Refusal.DEVICE_MISMATCH.value)
+        result = await self._call_node(machine_id, node, protocol.MODEL_CONFIG_APPLY, config.to_wire())
+        try:
+            receipt = ConfigApplied.from_wire(result)
+        except ContractError:
+            raise NodeError(Refusal.INVALID_MESSAGE.value) from None
+        if receipt.device != device or receipt.revision != config.revision:
+            raise NodeError(Refusal.INVALID_MESSAGE.value)
+        return receipt
 
     async def home(self, machine_id: str) -> str:
         """The login home on ``machine_id``, as its node reported it; starts the node if none is live."""

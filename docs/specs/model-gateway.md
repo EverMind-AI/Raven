@@ -11,11 +11,12 @@ The contract opens no listener, chooses no route and issues no credentials.
   reference with absent or explicit `ravenModelTransport: "direct"`. An omitted
   field stays absent. Selecting a native model clears both fields.
 - A remote row cannot use direct or borrow keys. Config rejects `gateway`
-  until a managed launcher exists. RPC transport overrides are unavailable.
+  on stored rows. Managed launch is opt-in through the Host Python API.
+  RPC transport overrides are unavailable.
   Never write a managed row for an old reader that could ignore the transport.
 - Raven node v6 keeps its exact protocol and code digest checks. Source
-  changes still change the bundle digest. The six methods below remain
-  unregistered. An explicit v7 probe checks component readiness only. Require
+  changes still change the bundle digest. Only the explicit v7 handshake
+  can enable configuration sync. Remote inference remains disabled. Require
   matching protocol and digest, negotiated `modelGatewayV1`, an authorized
   device and a verified build and route before enabling a managed launch.
   Refuse an unavailable route without retrying direct or native credentials.
@@ -65,14 +66,77 @@ on a random IPv4 loopback port. The relay cannot start a listener or obtain
 its URL. Detaching the relay leaves the worker with the daemon. A dead worker
 requires recovery and cannot silently recreate the old grants.
 
-[`ModelGateway`](../../raven/providers/model_gateway/ingress.py) accepts
-authenticated JSON Chat requests and a per-grant model list. It checks the
-executing grant against a local resolver and passes an allowed body to an
-injected callback. Revocation cancels active calls. Streaming, upstream
-transport, remote grant delivery and managed Agent launch are pending.
-The installed worker has no active grants or inference callback.
+## Local OpenCode
 
-## Reserved SSH messages
+Use [`LocalModelGateway`](../../raven/acp_client/model_gateway.py) with a
+Host key registry, a device whose machine is `local`, and an approved route
+policy. The backend takes a trusted absolute path to the installed OpenCode
+1.18.25 executable on Linux or macOS. This path supports Chat with tools
+and streaming. The existing direct launcher remains separate.
+
+```python
+gateway = LocalModelGateway(device, keys)
+try:
+    backend = gateway.opencode(row, ref, config, policy, subject=subject, executable=binary)
+    result = await backend.run(task, task_id=task_id, workspace=workspace, executor=executor)
+finally:
+    await gateway.close()
+```
+
+Keep the gateway open across turns on one event loop for connection reuse.
+The pool binding includes the plan, authenticated subject, key alias and
+version, executable and gateway generation. Only a pool miss prepares a
+private home, verifies the build, starts the listener and issues a grant.
+The Host verifies that the key policy still matches inside the issuance
+transaction. The Agent gets a process token, an isolated environment and
+a single provider for both its main and small models. Its ACP handshake
+must also report the expected build. Connection exit releases the grant.
+A newly selected model or rotated key uses a separate slot without closing
+an older turn. A native session override remains a separate explicit choice.
+
+[`ChatTransport`](../../raven/providers/model_gateway/transport.py) connects
+directly from the execution device with aiohttp. It resolves the configured
+endpoint, rejects mixed public/private answers, pins one approved address,
+and preserves the original HTTPS host for TLS. No incoming authentication
+or routing headers are forwarded. Local loopback testing requires the exact
+approved IP, port and base URL in `local_endpoints`. The client ignores
+environment proxies and follows no redirects. It makes one POST per call.
+The decoder withholds tool calls and completion until a valid finish and
+the SSE terminator arrive. An interrupted committed response closes without
+a second response. Revocation cancels pending requests.
+
+To exercise a locally installed build against a synthetic provider, set
+`RAVEN_TEST_OPENCODE_BIN` to its absolute path and run
+`uv run pytest -m integration tests/integration/test_opencode_gateway_real_process.py`.
+
+## Device configuration sync
+
+Provision `<node_dir>/model-gateway/policy.json` locally under the dedicated
+SSH account. The account owns the node directory, which must disallow group
+and other writes. Use mode 0700 for the model-gateway directory and 0600
+for the policy file. The file contains exactly four fields.
+
+| Field | Value |
+| --- | --- |
+| `device` | The confirmed `authority_id`, `installation_id` and registered `machine` |
+| `authorized` | Boolean `true` to allow sync |
+| `opencode_sha256` | Lowercase SHA-256 digest of the verified executable on the Node |
+| `endpoints` | List of approved public HTTPS provider base URLs |
+
+The Host calls `await pool.apply_model_config(machine_id, config, device=device)`
+with a public `ConfigApply`. The same persistent connection must verify the
+v6 baseline, v7 component and device. The daemon validates new revisions
+against local policy, the executable digest, version and network policy.
+It atomically replaces the catalogue for that authority and installation.
+File operations through the relay cannot edit the policy or catalogue.
+The policy assumes a trusted OS account. Code running as that user can
+change files outside the relay and must be trusted as well.
+
+## SSH messages
+
+Only `model/config.apply` is implemented on the wire. The remaining methods
+are reserved. The optional worker runs endpoint checks but cannot yet
+receive an upstream credential or launch a managed remote task.
 
 Use the existing authenticated SSH control connection. Each row names the
 JSON-RPC params and result records. Fields use snake case. The caller checks
@@ -98,6 +162,14 @@ the plan against the active catalogue, build, network and device policy.
 
 ## Credential and dispatch boundaries
 
+The [grant preparation API](../../raven/providers/model_gateway/grants.py)
+requires an actual dispatch or an explicit Test or Connect that needs
+inference. Other purposes such as warmup and refresh issue nothing.
+The [credential store](../../raven/providers/model_gateway/credentials.py)
+uses a remote task or local ACP connection as the lifetime boundary.
+Installation is idempotent for an identical live grant. A repeated Host
+dispatch must reconcile its existing grant before attempting delivery.
+
 Only the Host manages provider keys. After preflight, an actual inference
 task receives one specific key version. No key accompanies discovery, menu
 refresh, ordinary probes, configuration sync or launch. Route the sensitive
@@ -121,6 +193,9 @@ interrupts the task. SSH loss, elapsed time, heartbeat loss, usage volume and
 reporting failures never revoke a grant or stop execution.
 
 ## Usage replay
+
+The current gateway keeps terminal observations in memory. The following
+replay rules describe the pending durable transport.
 
 Each attempt has one terminal event. Keep `request_id` stable across attempts
 and increment `attempt` from one. Missing provider counts are `usage: null`.

@@ -115,6 +115,7 @@ from raven.utils.paths import safe_path_segment
 from raven.utils.pid import pid_alive
 
 if TYPE_CHECKING:
+    from raven.acp_client.model_gateway import OpenCodeBinding
     from raven.contracts.llm_provider import LLMProvider
 
 # A tool call ends whatever message was being written: an agent that says what
@@ -2013,6 +2014,7 @@ class AcpAgentBackend:
         remote_cwd: str | None = None,
         preset: str | None = None,
         raven_model: Any = None,
+        gateway_binding: OpenCodeBinding | None = None,
     ) -> None:
         self.name = name
         self.command = command
@@ -2024,6 +2026,9 @@ class AcpAgentBackend:
         # Which shipped preset this row is, for the readings measured per agent.
         self.preset = preset
         self.raven_model = raven_model
+        if gateway_binding is not None and (self.machine or raven_model or preset != "opencode" or env):
+            raise ValueError("A managed OpenCode binding requires a dedicated local agent.")
+        self._gateway_binding = gateway_binding
         self.env = env or {}
         self.ready_timeout_ms = ready_timeout_ms
         self.timeout = timeout
@@ -2641,6 +2646,15 @@ class AcpAgentBackend:
         """
         return self._snapshot is not None and reopens_sessions(self._snapshot)
 
+    async def _model_options(
+        self, session_model: str | None, binding: dict[str, str], workspace: Path, cwd: str
+    ) -> tuple[Any, dict[str, Any]]:
+        if self._gateway_binding is not None and not session_model:
+            managed = await self._gateway_binding.prepare(binding, cwd)
+            return managed.launch, {"launcher": managed.spawn}
+        reuse = await self._model_launch(session_model, binding, workspace=workspace)
+        return reuse, {"launch_command": reuse.command, "launch_env": reuse.env} if reuse is not None else {}
+
     async def _model_launch(
         self, session_model: str | None, binding: dict[str, str], *, workspace: Path | None = None
     ) -> Any:
@@ -2781,9 +2795,9 @@ class AcpAgentBackend:
                 # parent's model is not one of its choices.
                 if not session_model and model and parent_provider and self._follows_parent:
                     session_model = model if model.startswith(f"{parent_provider}/") else f"{parent_provider}/{model}"
-                reuse = await self._model_launch(session_model, binding, workspace=workspace)
+                reuse, launch_options = await self._model_options(session_model, binding, workspace, launch_cwd)
                 budget = max(budget, 60.0 if reuse is not None and self.preset in {"hermes", "openclaw"} else 0.0)
-                launch_options = {"launch_command": reuse.command, "launch_env": reuse.env} if reuse is not None else {}
+                launcher = launched.launcher if launched is not None else launch_options.pop("launcher", None)
                 connection = await self.pool.acquire(
                     name=self.name,
                     command=self.command,
@@ -2796,7 +2810,7 @@ class AcpAgentBackend:
                     # On a machine the node starts the process (`launcher`);
                     # the command, root and env still key the connection.
                     machine=self.machine,
-                    launcher=launched.launcher if launched is not None else None,
+                    launcher=launcher,
                 )
                 client = connection.client
                 if reuse is not None:

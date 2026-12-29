@@ -18,6 +18,7 @@ from raven.node import protocol
 from raven.node.model_gateway import ContractError, Device, GrantInstall, Refusal, RoutePlan, public_params
 from raven.providers import gateway_keys
 from raven.providers.gateway_keys import GatewayKeys, ProviderKeyPolicy
+from raven.providers.model_gateway.grants import prepare_grant
 
 DEVICE = Device("host", "install", "lab")
 FOREIGN = replace(DEVICE, authority_id="foreign")
@@ -296,3 +297,56 @@ def test_flat_source_reused_only_for_distinct_dispatches(keys, dispatch):
         keys.rotate(POLICY.key_id)
     with pytest.raises(ContractError):
         keys.add(POLICY)
+
+
+def test_pool_identity_selection_and_issuance_recheck(keys, dispatch, reader):
+    keys.add(POLICY)
+    scope = dict(subject=POLICY.subject, device=DEVICE)
+    candidate = keys.select(PLAN, **scope)
+    assert candidate == POLICY
+    assert keys.select(PLAN, **scope) == candidate
+    assert len(keys.audit()) == 1
+    with pytest.raises(ContractError, match=Refusal.DEVICE_UNAUTHORIZED):
+        keys.select(PLAN, subject="other", device=DEVICE)
+    updated = keys.rotate(POLICY.key_id)
+    with pytest.raises(ContractError, match=Refusal.STALE_REVISION):
+        keys.issue(**dispatch, expected=candidate)
+    assert keys.select(PLAN, **scope) == updated
+    keys.disable(POLICY.key_id)
+    with pytest.raises(ContractError, match=Refusal.DEVICE_UNAUTHORIZED):
+        keys.select(PLAN, **scope)
+    with pytest.raises(ContractError, match=Refusal.DEVICE_UNAUTHORIZED):
+        keys.issue(**dispatch, expected=updated)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize("purpose", ["browse", "sync", "probe", "refresh", "warmup", "test", "connect"])
+def test_metadata_operations_never_read_or_issue_a_key(keys, dispatch, reader, purpose):
+    dispatch.pop("grant_id")
+    keys.add(POLICY)
+    for _ in range(3):
+        assert prepare_grant(keys, **dispatch, purpose=purpose) is None
+        if purpose not in ("test", "connect"):
+            assert prepare_grant(keys, **dispatch, purpose=purpose, requires_inference=True) is None
+    for change in ({"purpose": "unknown"}, {"purpose": "test", "requires_inference": "yes"}):
+        with pytest.raises(ContractError):
+            prepare_grant(keys, **dispatch, **change)
+    reader.assert_not_called()
+    assert [event.action for event in keys.audit()] == ["add"]
+
+
+@pytest.mark.parametrize("purpose", ["dispatch", "test", "connect"])
+def test_explicit_inference_issues_once_for_the_selected_device(keys, dispatch, reader, purpose):
+    dispatch.pop("grant_id")
+    other = replace(DEVICE, installation_id="other")
+    keys.add(replace(POLICY, key_id="other", devices=(other,)))
+    keys.add(POLICY)
+    expected = keys.select(PLAN, subject=POLICY.subject, device=DEVICE)
+    params = dict(dispatch, purpose=purpose, requires_inference=purpose != "dispatch", expected=expected)
+    delivery = prepare_grant(keys, **params)
+    assert delivery.grant.key_id == POLICY.key_id
+    assert delivery.grant.key_version == 1
+    assert keys.audit()[-1].grant_id == delivery.grant.grant_id
+    with pytest.raises(ContractError, match=Refusal.DISPATCH_CONFLICT):
+        prepare_grant(keys, **params)
+    reader.assert_called_once()

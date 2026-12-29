@@ -1117,6 +1117,8 @@ class AcpConnectionPool:
                         protocol.initialize_params(),
                         timeout=ready_timeout_s or _HANDSHAKE_TIMEOUT_S,
                     )
+                    if launcher is not None and (verify := getattr(endpoint, "verify_gateway_build", None)):
+                        verify(initialize)
                 except BaseException:
                     # A connection that never handshook is unusable, and leaving the
                     # process running would leak it behind a failed acquire. Catching

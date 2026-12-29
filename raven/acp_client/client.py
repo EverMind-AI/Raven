@@ -691,6 +691,9 @@ class AcpClient:
         """
         if self._closed or self._endpoint.returncode is not None:
             return False
+        active = getattr(self._endpoint, "gateway_active", None)
+        if active is not None and not active():
+            return False
         return self._reader_task is None or not self._reader_task.done()
 
     async def close(self) -> None:

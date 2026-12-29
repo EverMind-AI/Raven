@@ -43,7 +43,7 @@ from __future__ import annotations
 #: disagree refuse each other at ``node/hello`` instead of misreading a reply.
 PROTOCOL = 6
 
-# Only an explicit component handshake uses v7. The six control methods remain reserved.
+# Only an explicit component handshake uses v7. Only configuration sync is enabled.
 MODEL_GATEWAY_PROTOCOL = 7
 MODEL_GATEWAY_REQUIREMENTS = ("aiohttp", "httpx")
 MODEL_GATEWAY_CAPABILITY = "modelGatewayV1"
