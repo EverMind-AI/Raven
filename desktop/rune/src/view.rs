@@ -11,6 +11,7 @@ use rune::{
 use rune_kit::{CodeFrame, Kit, Markdown};
 use serde_json::{Map, Value};
 
+use crate::app::knowledge::{BaseMark, BaseTab, PAGE_SIZE};
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
@@ -22673,6 +22674,12 @@ fn knowledge_base_row(state: &State, base: &KnowledgeBase) -> El {
                     MUTED,
                 )),
         );
+    if base.pinned {
+        item = item.child(label("◆", 11.0, 600.0, GOLD));
+    }
+    if base.starred {
+        item = item.child(label("★", 12.0, 600.0, GOLD));
+    }
     item = item.on_press(move |s: &mut State| s.select_knowledge_base(&id));
     item
 }
@@ -22945,6 +22952,62 @@ fn knowledge_add_url_form(state: &State) -> El {
         )
 }
 
+fn knowledge_embedding_menu(state: &State, base: &KnowledgeBase) -> El {
+    let mut menu = col().w_full().gap(4.0);
+    if base.chunks > 0 {
+        return menu.child(label(kb_word("set_embed_help"), 11.5, 450.0, MUTED).wrap_anywhere());
+    }
+    let (provider, model) = state
+        .knowledge_embedding
+        .as_ref()
+        .map(|(p, m)| (p.as_str(), m.as_str()))
+        .unwrap_or((&base.embedding_provider, &base.embedding_model));
+    let mut choices = row().w_full().flex_wrap().gap(6.0).child(button(
+        "knowledge-model-off",
+        &kb_word("set_embed_none"),
+        model.is_empty(),
+        !state.knowledge_busy,
+        |s| s.knowledge_embedding = Some(Default::default()),
+    ));
+    for account in role_providers(state, "chat") {
+        for id in &account.models {
+            let Some(meta) = account
+                .model_labels
+                .get(id)
+                .filter(|meta| meta.kind == "embedding")
+            else {
+                continue;
+            };
+            let name = if meta.label.is_empty() {
+                id
+            } else {
+                &meta.label
+            };
+            let label = format!("{} / {name}", account.name);
+            let selected = id == model && account.slug == provider;
+            let pair = (account.slug.clone(), id.clone());
+            choices = choices.child(
+                button(
+                    &format!("knowledge-model-{}-{id}", account.slug),
+                    &label,
+                    selected,
+                    !state.knowledge_busy,
+                    move |s| s.knowledge_embedding = Some(pair.clone()),
+                )
+                .checked(selected),
+            );
+        }
+    }
+    menu = menu.child(label(kb_word("set_embed_free"), 11.5, 450.0, MUTED).wrap_anywhere());
+    menu.child(
+        col()
+            .w_full()
+            .max_h(94.0)
+            .scroll(ScrollSpec::default())
+            .child(choices),
+    )
+}
+
 fn knowledge_settings_form(state: &State, base: &KnowledgeBase) -> El {
     let busy = state.knowledge_busy;
     let can_save = !state.knowledge_set_name.text.trim().is_empty() && !busy;
@@ -23054,6 +23117,7 @@ fn knowledge_settings_form(state: &State, base: &KnowledgeBase) -> El {
                 .child(label("Embedding model", 11.0, 500.0, MUTED))
                 .child(label(model, 12.0, 500.0, TEXT)),
         )
+        .child(knowledge_embedding_menu(state, base))
         .child(row().w_full().gap(8.0).center_y().child(name).child(desc))
         .child(
             row()
@@ -23472,10 +23536,30 @@ fn knowledge_page(state: &State) -> El {
         .h_full()
         .scroll(ScrollSpec::default())
         .gap(3.0);
-    if bases.is_empty() {
-        list = list.child(label("No knowledge bases.", 12.0, 450.0, MUTED));
+    let mut tabs = row().w_full().gap(4.0).flex_wrap();
+    for (tab, key) in [
+        (BaseTab::All, "tab_all"),
+        (BaseTab::Recent, "tab_recent"),
+        (BaseTab::Starred, "tab_starred"),
+    ] {
+        tabs = tabs.child(knowledge_option(
+            key,
+            state.knowledge_tab == tab,
+            true,
+            move |s| s.knowledge_tab = tab,
+        ));
     }
-    for base in bases {
+    list = list.child(tabs);
+    let visible = state.visible_bases();
+    if visible.is_empty() {
+        let empty = if state.knowledge_tab == BaseTab::Starred {
+            kb_word("none_starred")
+        } else {
+            "No knowledge bases.".into()
+        };
+        list = list.child(label(empty, 12.0, 450.0, MUTED));
+    }
+    for base in visible {
         list = list.child(knowledge_base_row(state, base));
     }
     let detail = match state
@@ -23483,8 +23567,9 @@ fn knowledge_page(state: &State) -> El {
         .as_deref()
         .and_then(|id| bases.iter().find(|base| base.id == id))
     {
+        Some(_) if state.knowledge_chunk_document.is_some() => knowledge_chunks_panel(state),
         Some(base) => {
-            let mut head = row().w_full().center_y().gap(8.0).child(
+            let mut head = row().w_full().center_y().gap(8.0).flex_wrap().child(
                 label(base.name.as_str(), 16.0, 620.0, TEXT)
                     .grow(1.0)
                     .truncate(),
@@ -23519,7 +23604,22 @@ fn knowledge_page(state: &State) -> El {
                         )),
                 );
             } else {
+                let (star, pin) = (!base.starred, !base.pinned);
+                let star_id = base.id.clone();
+                let pin_id = base.id.clone();
                 head = head
+                    .child(caption_button(
+                        "knowledge-star",
+                        &kb_word(if star { "star" } else { "unstar" }),
+                        !state.knowledge_busy,
+                        move |s| s.mark_base(&star_id, BaseMark::Star(star)),
+                    ))
+                    .child(caption_button(
+                        "knowledge-pin",
+                        &kb_word(if pin { "pin" } else { "unpin" }),
+                        !state.knowledge_busy,
+                        move |s| s.mark_base(&pin_id, BaseMark::Pin(pin)),
+                    ))
                     .child(button(
                         "knowledge-base-settings",
                         "Settings",
@@ -23599,9 +23699,6 @@ fn knowledge_page(state: &State) -> El {
             }
             if let Some(sheet) = knowledge_move_sheet(state) {
                 detail = detail.child(sheet);
-            }
-            if let Some(panel) = knowledge_chunks_panel(state) {
-                detail = detail.child(panel);
             }
             let mut search = text_input(&state.knowledge_query, TextStyle::new(12.5, 450.0))
                 .key("knowledge-search")
@@ -28359,102 +28456,364 @@ fn knowledge_pages_view(state: &State) -> Option<El> {
     Some(panel)
 }
 
-fn knowledge_chunks_panel(state: &State) -> Option<El> {
-    let document_id = state.knowledge_chunk_document.clone()?;
+fn kb_word(key: &str) -> String {
+    crate::i18n::shared_fill(&format!("gui.knowledge.{key}"), &[])
+}
+
+fn knowledge_option(
+    key: &str,
+    selected: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = kb_word(key);
+    let control = row()
+        .key(format!("kb-{key}"))
+        .role("button")
+        .label(&title)
+        .checked(selected)
+        .disabled(!enabled)
+        .focusable(enabled)
+        .h(28.0)
+        .px(9.0)
+        .center()
+        .radius(7.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .hover_fill(color(WASH))
+        .child(label(
+            title,
+            12.0,
+            550.0,
+            if selected { GOLD } else { MUTED },
+        ));
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+fn chunk_toolbar(state: &State) -> El {
+    let chunks = &state.chunk_panel;
+    let ready = !state.knowledge_chunks_busy;
+    let picked = chunks.selected.len();
+    let count = state.selectable_chunks().count();
+    let all = count > 0 && count == picked;
+    let mut bar = row().w_full().center_y().flex_wrap().gap(6.0);
+    if chunks.confirm_batch {
+        return bar
+            .child(label(
+                crate::i18n::shared_fill(
+                    "gui.knowledge.chunk_picked",
+                    &[("n", &picked.to_string())],
+                ),
+                12.5,
+                600.0,
+                ERROR,
+            ))
+            .child(button(
+                "chunk-delete-cancel",
+                "Cancel",
+                false,
+                true,
+                State::cancel_delete_knowledge_chunk,
+            ))
+            .child(button(
+                "chunk-delete-confirm",
+                &kb_word("chunk_delete_sure"),
+                true,
+                ready,
+                State::confirm_delete_knowledge_chunk,
+            ));
+    }
+    bar = bar.child(
+        button(
+            "chunk-select-all",
+            &kb_word("chunk_all"),
+            all,
+            ready && count > 0,
+            State::select_chunk_page,
+        )
+        .checked(all),
+    );
+    if picked > 0 {
+        return bar
+            .child(label(
+                crate::i18n::shared_fill(
+                    "gui.knowledge.chunk_picked",
+                    &[("n", &picked.to_string())],
+                ),
+                12.0,
+                550.0,
+                GOLD,
+            ))
+            .child(button(
+                "chunk-enable-selected",
+                &kb_word("chunk_enable"),
+                false,
+                ready,
+                |s| s.switch_selected_chunks(true),
+            ))
+            .child(button(
+                "chunk-disable-selected",
+                &kb_word("chunk_disable"),
+                false,
+                ready,
+                |s| s.switch_selected_chunks(false),
+            ))
+            .child(button(
+                "chunk-delete-selected",
+                &kb_word("chunk_delete"),
+                false,
+                ready,
+                State::ask_delete_selected_chunks,
+            ))
+            .child(caption_button(
+                "chunk-clear-selection",
+                "Clear",
+                ready,
+                |s| s.chunk_panel.selected.clear(),
+            ));
+    }
+    for (key, value) in [
+        ("chunk_any", None),
+        ("chunk_on", Some(true)),
+        ("chunk_off_only", Some(false)),
+    ] {
+        let selected = chunks.available == value && chunks.query.is_empty();
+        bar = bar.child(knowledge_option(key, selected, !chunks.writing, move |s| {
+            s.filter_chunks(value)
+        }));
+    }
+    bar.child(el().grow(1.0))
+        .child(knowledge_option("chunk_full", !chunks.clipped, true, |s| {
+            s.chunk_panel.clipped = false
+        }))
+        .child(knowledge_option("chunk_clip", chunks.clipped, true, |s| {
+            s.chunk_panel.clipped = true
+        }))
+}
+
+fn knowledge_chunks_panel(state: &State) -> El {
+    let document_id = state
+        .knowledge_chunk_document
+        .as_deref()
+        .unwrap_or_default();
     let source = state
         .knowledge_docs
-        .as_ref()
-        .and_then(|docs| docs.iter().find(|doc| doc.id == document_id))
-        .map(|doc| doc.source.clone())
-        .unwrap_or_else(|| document_id.clone());
-    let chunks = state.knowledge_chunks.clone().unwrap_or_default();
+        .iter()
+        .flatten()
+        .find(|doc| doc.id == document_id)
+        .map(|doc| doc.source.as_str())
+        .unwrap_or(document_id);
+    let panel_state = &state.chunk_panel;
+    let ready = !state.knowledge_chunks_busy;
     let mut panel = col()
         .key("knowledge-chunks")
         .w_full()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(9.0)
+        .h_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(9.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(
+                        crate::i18n::fill("Chunks of {name}", &[("name", source)]),
+                        16.0,
+                        620.0,
+                        TEXT,
+                    )
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+                )
+                .child(caption_button("knowledge-source", "Download", true, {
+                    let url = state.knowledge_file_url(document_id);
+                    let name = source.to_owned();
+                    move |s| s.request_download(&url, &name)
+                }))
+                .child(button(
+                    "knowledge-pages-toggle",
+                    if state.knowledge_pages_open {
+                        "Hide pages"
+                    } else {
+                        "Pages"
+                    },
+                    state.knowledge_pages_open,
+                    ready,
+                    State::toggle_knowledge_pages,
+                ))
+                .child(button_tx(
+                    "knowledge-chunk-write",
+                    "Write a piece",
+                    false,
+                    ready,
+                    |s, tx| {
+                        s.draft_knowledge_chunk();
+                        tx.scroll_into_view_in("knowledge-chunk-list", "knowledge-chunk-draft-row");
+                        tx.focus("knowledge-chunk-draft-input", false);
+                    },
+                ))
+                .child(button(
+                    "knowledge-chunks-close",
+                    "Close",
+                    false,
+                    !panel_state.writing,
+                    State::close_knowledge_chunks,
+                )),
+        );
+    let search = text_input(&panel_state.search, TextStyle::new(12.5, 450.0))
+        .key("chunk-query")
+        .py(8.0)
+        .label(kb_word("chunk_search"))
+        .single_line()
+        .grow(1.0)
+        .min_w(80.0)
+        .h(34.0)
+        .px(10.0)
+        .radius(7.0)
         .fill(color(PANEL))
-        .border_sides([1.0; 4], color(GOLD));
-    panel = panel.child(
-        row()
+        .color(color(TEXT))
+        .placeholder(kb_word("chunk_search"), color(MUTED))
+        .disabled(panel_state.writing)
+        .on_edit(|s: &mut State| &mut s.chunk_panel.search)
+        .on_submit(|s: &mut State, _| s.search_chunks());
+    let mut line = row().w_full().center_y().gap(8.0).child(search);
+    if !panel_state.search.text.is_empty() {
+        line = line.child(caption_button(
+            "chunk-search-clear",
+            "Clear",
+            !panel_state.writing,
+            |s| {
+                s.chunk_panel.search = TextEdit::new("");
+                s.search_chunks();
+            },
+        ));
+    }
+    panel = panel.child(line).child(chunk_toolbar(state));
+    if let Some(error) = &panel_state.error {
+        let mut failure = row()
             .w_full()
             .center_y()
-            .justify_between()
-            .gap(10.0)
-            .child(
-                label(
-                    crate::i18n::fill("Chunks of {name}", &[("name", &source)]),
-                    13.0,
-                    600.0,
-                    TEXT,
-                )
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-            )
-            .child(button(
-                "knowledge-pages-toggle",
-                if state.knowledge_pages_open {
-                    "Hide pages"
+            .gap(6.0)
+            .child(label(error, 12.0, 500.0, ERROR).grow(1.0).wrap_anywhere());
+        if state.knowledge_chunks.is_none() {
+            failure = failure.child(caption_button(
+                "chunk-retry",
+                "Retry",
+                ready,
+                State::load_chunk_page,
+            ));
+        }
+        panel = panel.child(failure);
+    }
+    if !ready {
+        return panel.child(label(
+            if panel_state.writing {
+                "Saving."
+            } else {
+                "Loading chunks..."
+            },
+            12.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    let chunks = state.knowledge_chunks.as_deref().unwrap_or_default();
+    let mut body = row().w_full().grow(1.0).min_h(0.0).gap(12.0);
+    if state.knowledge_pages_open {
+        let pages = knowledge_pages_view(state).unwrap_or_else(|| {
+            label(
+                if state.knowledge_page_busy {
+                    "Loading..."
                 } else {
-                    "Pages"
+                    "The gateway drew no picture of this page."
                 },
-                state.knowledge_pages_open,
-                !state.knowledge_chunks_busy,
-                State::toggle_knowledge_pages,
-            ))
-            .child(button(
-                "knowledge-chunk-write",
-                "Write a piece",
-                false,
-                !state.knowledge_chunks_busy,
-                State::draft_knowledge_chunk,
-            ))
-            .child(button(
-                "knowledge-chunks-close",
-                "Close",
-                false,
-                true,
-                State::close_knowledge_chunks,
-            )),
-    );
+                12.0,
+                500.0,
+                MUTED,
+            )
+            .wrap_anywhere()
+        });
+        body = body.child(
+            col()
+                .w(284.0)
+                .h_full()
+                .scroll(ScrollSpec::default())
+                .child(pages),
+        );
+    }
+    let mut list = col()
+        .key("knowledge-chunk-list")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(7.0);
     if state.knowledge_chunk_drafting {
-        panel = panel.child(knowledge_chunk_editor(
+        list = list.child(knowledge_chunk_editor(
             state,
             "knowledge-chunk-draft",
             false,
         ));
     }
-    if state.knowledge_pages_open {
-        if let Some(pages) = knowledge_pages_view(state) {
-            panel = panel.child(pages);
-        }
+    if chunks.is_empty() && panel_state.error.is_none() {
+        let empty = if !panel_state.query.is_empty() || panel_state.available.is_some() {
+            kb_word("chunk_nomatch")
+        } else {
+            "This document indexed to no pieces.".to_owned()
+        };
+        list = list.child(label(empty, 12.5, 500.0, MUTED));
     }
-    if state.knowledge_chunks_busy {
-        return Some(panel.child(label("Loading chunks...", 12.0, 500.0, MUTED)));
+    for chunk in chunks {
+        list = list.child(knowledge_chunk_row(state, document_id, chunk));
     }
-    if chunks.is_empty() {
-        return Some(panel.child(label(
-            "This document indexed to no pieces.",
+    panel = panel.child(body.child(list));
+    let page = panel_state.page;
+    let total = state.knowledge_chunk_total;
+    let pages = state.chunk_pages();
+    let mut footer = row().w_full().center_y().gap(8.0);
+    if pages > 1 && panel_state.query.is_empty() {
+        let first = (page - 1) * PAGE_SIZE + 1;
+        let range = crate::i18n::shared_fill(
+            "gui.knowledge.chunk_range",
+            &[
+                ("a", &first.to_string()),
+                ("b", &(page * PAGE_SIZE).min(total).to_string()),
+                ("n", &total.to_string()),
+            ],
+        );
+        footer = footer
+            .child(label(range, 12.0, 550.0, MUTED).grow(1.0))
+            .child(button(
+                "chunk-prev",
+                &kb_word("chunk_prev"),
+                false,
+                page > 1,
+                move |s| s.set_chunk_page(page - 1),
+            ))
+            .child(button(
+                "chunk-next",
+                &kb_word("chunk_next"),
+                false,
+                page < pages,
+                move |s| s.set_chunk_page(page + 1),
+            ));
+    } else {
+        footer = footer.child(label(
+            crate::i18n::fill("{n} pieces", &[("n", &total.to_string())]),
             12.0,
             500.0,
             MUTED,
-        )));
+        ));
     }
-    panel = panel.child(label(
-        crate::i18n::fill(
-            "{n} pieces",
-            &[("n", &state.knowledge_chunk_total.to_string())],
-        ),
-        11.5,
-        450.0,
-        MUTED,
-    ));
-    for chunk in &chunks {
-        panel = panel.child(knowledge_chunk_row(state, &document_id, chunk));
-    }
-    Some(panel)
+    panel.child(footer)
 }
 
 /// The box a reader writes a piece into. The draft at the top of the list
@@ -28507,10 +28866,43 @@ fn knowledge_chunk_editor(state: &State, key: &str, editing: bool) -> El {
         )
 }
 
-/// One indexed piece: where it sits, what it came from, what it says,
-/// and the two things a reader may do about it.
+/// One indexed piece, its source and its editing controls.
 fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk) -> El {
-    let busy = state.knowledge_chunks_busy;
+    let busy = state.knowledge_chunks_busy || chunk.chunk_id.is_empty();
+    let selected = state.chunk_panel.selected.contains(&chunk.chunk_id);
+    let picked_id = chunk.chunk_id.clone();
+    let mut box_mark = el()
+        .size(15.0, 15.0)
+        .radius(4.0)
+        .border_sides([1.0; 4], color(if selected { GOLD } else { MUTED }))
+        .fill(if selected {
+            color(GOLD)
+        } else {
+            Color::TRANSPARENT
+        })
+        .center();
+    if selected {
+        box_mark = box_mark.child(glyph(&icons::TICK, 12.0, BASE));
+    }
+    let number = format!("#{}", chunk.chunk_index + 1);
+    let mut select = row()
+        .key(format!("knowledge-chunk-pick-{}", chunk.chunk_index))
+        .role("checkbox")
+        .label(number.as_str())
+        .checked(selected)
+        .disabled(busy)
+        .focusable(!busy)
+        .gap(7.0)
+        .center_y()
+        .h(28.0)
+        .px(5.0)
+        .radius(5.0)
+        .hover_fill(color(WASH))
+        .child(box_mark)
+        .child(label(number, 12.0, 600.0, TEXT));
+    if !busy {
+        select = select.on_press(move |s: &mut State| s.select_chunk(&picked_id));
+    }
     let chunk_id = chunk.chunk_id.clone();
     let toggle_id = chunk_id.clone();
     let delete_id = chunk_id.clone();
@@ -28521,15 +28913,14 @@ fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk)
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(label(
-            format!("#{}", chunk.chunk_index + 1),
-            11.0,
-            700.0,
-            GOLD,
-        ))
+        .child(select)
         .child(label(chunk.layout_type.as_str(), 10.5, 500.0, MUTED));
     if let Some(page) = chunk.page_number {
-        head = head.child(label(format!("page {page}"), 10.5, 500.0, MUTED));
+        let extent = match chunk.page_end {
+            Some(end) if end > page => format!("pages {page}-{end}"),
+            _ => format!("page {page}"),
+        };
+        head = head.child(label(extent, 10.5, 500.0, MUTED));
     }
     if !chunk.heading_path.is_empty() {
         head = head.child(
@@ -28552,14 +28943,28 @@ fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk)
         .gap(3.0)
         .padding(8.0)
         .radius(6.0)
-        .fill(color(BASE))
+        .fill(color(
+            if selected || state.chunk_panel.target == Some(chunk.chunk_index) {
+                WASH
+            } else {
+                PANEL
+            },
+        ))
         .child(head);
     // While the piece is being corrected, the box holds its text: showing
     // the old wording beside it says two things about one piece.
     if !editing {
-        panel = panel.child(label(chunk.text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere());
+        let text = label(chunk.text.as_str(), 12.5, 450.0, TEXT);
+        panel = panel.child(if state.chunk_panel.clipped {
+            text.truncate()
+        } else {
+            text.wrap_anywhere()
+        });
     }
-    let mut actions = row().w_full().gap(8.0).center_y();
+    if chunk.chunk_id.is_empty() {
+        return panel.child(label(kb_word("chunk_noid"), 11.5, 500.0, MUTED).wrap_anywhere());
+    }
+    let mut actions = row().w_full().gap(8.0).center_y().flex_wrap();
     if chunk.enabled {
         actions = actions.child(caption_button(&toggle_key, "Disable", !busy, move |s| {
             s.set_knowledge_chunk_enabled(&toggle_doc, &toggle_id, false);
@@ -28578,6 +28983,19 @@ fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk)
     actions = actions.child(caption_button(&edit_key, "Edit", !busy, move |s| {
         s.edit_knowledge_chunk(&edit_id, &edit_text);
     }));
+    if chunk.has_crop {
+        let id = chunk.chunk_id.clone();
+        let name = crate::i18n::shared_fill(
+            "gui.knowledge.chunk_crop",
+            &[("n", &(chunk.chunk_index + 1).to_string())],
+        );
+        actions = actions.child(caption_button(
+            &format!("knowledge-crop-{}", chunk.chunk_index),
+            &name,
+            !busy,
+            move |s| s.open_chunk_crop(&id),
+        ));
+    }
     // The piece names the page it was cut from, and that page can be brought
     // up to be looked at.
     if let Some(page) = chunk.page_number {

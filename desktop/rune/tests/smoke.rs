@@ -1774,6 +1774,12 @@ fn the_knowledge_page_shows_the_pieces_of_a_document() {
     for key in [
         "knowledge-chunks",
         "knowledge-chunks-close",
+        "chunk-query",
+        "kb-chunk_on",
+        "kb-chunk_off_only",
+        "kb-chunk_clip",
+        "chunk-select-all",
+        "knowledge-chunk-pick-0",
         "knowledge-chunk-0",
         "knowledge-chunk-1",
     ] {

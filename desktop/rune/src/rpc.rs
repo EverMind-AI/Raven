@@ -1163,12 +1163,41 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
+    async fn index_pending_documents(&mut self, base_id: &str) -> Result<()> {
+        let docs: KnowledgeDocuments = self
+            .rpc
+            .call("knowledge.documents.list", json!({"base_id": base_id}))
+            .await?;
+        for doc in docs
+            .documents
+            .into_iter()
+            .filter(|doc| doc.status == "pending")
+        {
+            let result = self
+                .rpc
+                .call_within::<Value>(
+                    "knowledge.documents.index",
+                    json!({"document_id":doc.id}),
+                    180,
+                )
+                .await;
+            match result {
+                Ok(_) => {}
+                Err(error @ Failure::Rejected { .. }) => {
+                    (self.notify)(Update::KnowledgeDocumentFailed(error.message()))
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     async fn reload_knowledge_docs(&mut self, base_id: &str) -> Result<()> {
         let docs: KnowledgeDocuments = self
             .rpc
             .call("knowledge.documents.list", json!({"base_id": base_id}))
             .await?;
-        (self.notify)(Update::KnowledgeDocs(docs.documents));
+        (self.notify)(Update::KnowledgeDocs(base_id.to_owned(), docs.documents));
         Ok(())
     }
 
@@ -1179,22 +1208,65 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             .await
             .map(|reply| reply.folders)
             .unwrap_or_default();
-        (self.notify)(Update::KnowledgeFolders(folders));
+        (self.notify)(Update::KnowledgeFolders(base_id.to_owned(), folders));
     }
 
-    /// The indexed pieces of one document, read back.
-    async fn load_knowledge_chunks(&mut self, document_id: String) -> Result<()> {
-        let reply: KnowledgeChunksReply = self
-            .rpc
-            .call(
-                "knowledge.documents.chunks",
-                json!({"document_id": document_id, "page": 1, "page_size": 50}),
-            )
-            .await?;
-        (self.notify)(Update::KnowledgeChunks {
+    async fn knowledge_chunks(
+        &mut self,
+        document_id: String,
+        epoch: u64,
+        op: crate::app::knowledge::ChunkOp,
+    ) -> Result<()> {
+        use crate::app::knowledge::{ChunkOp, PAGE_SIZE};
+        let (method, params) = match op {
+            ChunkOp::Read {
+                page,
+                query,
+                available,
+            } => {
+                let mut params =
+                    json!({"document_id":document_id,"page":page,"page_size":PAGE_SIZE});
+                // Search returns the top matches, independent of offset and availability.
+                if !query.is_empty() {
+                    params["query"] = json!(query);
+                } else if let Some(available) = available {
+                    params["available"] = json!(available);
+                }
+                let reply: KnowledgeChunksReply =
+                    self.rpc.call("knowledge.documents.chunks", params).await?;
+                (self.notify)(Update::KnowledgeChunks {
+                    document_id,
+                    epoch,
+                    chunks: reply.chunks,
+                    total: reply.total,
+                });
+                return Ok(());
+            }
+            ChunkOp::Switch { ids, enabled } => (
+                "knowledge.chunks.switch",
+                json!({"document_id":document_id, "chunk_ids":ids, "enabled":enabled}),
+            ),
+            ChunkOp::Delete(ids) => (
+                "knowledge.chunks.delete",
+                json!({"document_id":document_id, "chunk_ids":ids}),
+            ),
+            ChunkOp::Create(text) => (
+                "knowledge.chunks.create",
+                json!({"document_id":document_id, "text":text}),
+            ),
+            ChunkOp::Edit { chunk_id, text } => (
+                "knowledge.chunks.update",
+                json!({"document_id":document_id, "chunk_id":chunk_id, "text":text}),
+            ),
+        };
+        let reply: Value = self.rpc.call(method, params).await?;
+        let count = reply["remaining"]
+            .as_u64()
+            .or_else(|| reply["chunk"]["total_chunks"].as_u64().filter(|n| *n > 0));
+        (self.notify)(Update::ChunksChanged {
             document_id,
-            chunks: reply.chunks,
-            total: reply.total,
+            epoch,
+            count,
         });
         Ok(())
     }
@@ -3178,7 +3250,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"base_ids": [base_id], "query": query, "top_k": 10}),
                     )
                     .await?;
-                (self.notify)(Update::KnowledgeHits(reply.hits));
+                (self.notify)(Update::KnowledgeHits(base_id, reply.hits));
             }
             Action::UploadKnowledgeDocument {
                 base_id,
@@ -3253,8 +3325,35 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 self.reload_knowledge(&base_id).await?;
             }
-            Action::LoadKnowledgeChunks { document_id } => {
-                self.load_knowledge_chunks(document_id).await?;
+            Action::KnowledgeChunks {
+                document_id,
+                epoch,
+                op,
+            } => match self.knowledge_chunks(document_id, epoch, op).await {
+                Ok(()) => {}
+                Err(error @ Failure::Rejected { .. }) => (self.notify)(Update::ChunkFailed {
+                    epoch,
+                    message: error.message(),
+                }),
+                Err(error) => return Err(error),
+            },
+            Action::LoadChunkCrop { epoch, url } => {
+                let image = match self.rpc.fetch_image(&url).await {
+                    Ok(image) => image,
+                    Err(Failure::Download(_)) => None,
+                    Err(error) => return Err(error),
+                };
+                (self.notify)(Update::ChunkCrop { epoch, image });
+            }
+            Action::MarkKnowledgeBase { base_id, mark } => {
+                use crate::app::knowledge::BaseMark;
+                let params = match mark {
+                    BaseMark::Pin(pinned) => json!({"base_id":base_id,"pinned":pinned}),
+                    BaseMark::Star(starred) => json!({"base_id":base_id,"starred":starred}),
+                };
+                let reply: KnowledgeBaseReply =
+                    self.rpc.call("knowledge.bases.settings", params).await?;
+                (self.notify)(Update::KnowledgeMarked(reply.base));
             }
             Action::LoadKnowledgePages { document_id } => {
                 let reply: KnowledgePagesReply = self
@@ -3280,65 +3379,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     page,
                     image,
                 });
-            }
-            Action::SetKnowledgeChunkEnabled {
-                document_id,
-                chunk_id,
-                enabled,
-            } => {
-                let _: serde_json::Value = self
-                    .rpc
-                    .call(
-                        "knowledge.chunks.switch",
-                        json!({
-                            "document_id": document_id,
-                            "chunk_ids": [chunk_id],
-                            "enabled": enabled,
-                        }),
-                    )
-                    .await?;
-                self.load_knowledge_chunks(document_id).await?;
-            }
-            Action::DeleteKnowledgeChunk {
-                document_id,
-                chunk_id,
-            } => {
-                let _: serde_json::Value = self
-                    .rpc
-                    .call(
-                        "knowledge.chunks.delete",
-                        json!({"document_id": document_id, "chunk_ids": [chunk_id]}),
-                    )
-                    .await?;
-                self.load_knowledge_chunks(document_id).await?;
-            }
-            Action::CreateKnowledgeChunk { document_id, text } => {
-                let _: serde_json::Value = self
-                    .rpc
-                    .call(
-                        "knowledge.chunks.create",
-                        json!({"document_id": document_id, "text": text}),
-                    )
-                    .await?;
-                self.load_knowledge_chunks(document_id).await?;
-            }
-            Action::UpdateKnowledgeChunk {
-                document_id,
-                chunk_id,
-                text,
-            } => {
-                let _: serde_json::Value = self
-                    .rpc
-                    .call(
-                        "knowledge.chunks.update",
-                        json!({
-                            "document_id": document_id,
-                            "chunk_id": chunk_id,
-                            "text": text,
-                        }),
-                    )
-                    .await?;
-                self.load_knowledge_chunks(document_id).await?;
             }
             Action::DeleteKnowledgeDoc {
                 base_id,
@@ -3428,6 +3468,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.reload_knowledge(&base_id).await?;
             }
             Action::SaveKnowledgeSettings {
+                embedding,
                 base_id,
                 name,
                 description,
@@ -3449,21 +3490,23 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         }),
                     )
                     .await?;
-                let _: serde_json::Value = self
-                    .rpc
-                    .call(
-                        "knowledge.bases.settings",
-                        json!({
-                            "base_id": &base_id,
-                            "top_k": top_k,
-                            "chunk_size": chunk_size,
-                            "chunk_overlap": chunk_overlap,
-                            "table_context_size": table_context_size,
-                            "image_context_size": image_context_size,
-                            "separator": separator,
-                        }),
-                    )
-                    .await?;
+                let mut params = json!({
+                    "base_id": &base_id,
+                    "top_k": top_k,
+                    "chunk_size": chunk_size,
+                    "chunk_overlap": chunk_overlap,
+                    "table_context_size": table_context_size,
+                    "image_context_size": image_context_size,
+                    "separator": separator,
+                });
+                if let Some((provider, model)) = &embedding {
+                    params["embedding_provider"] = json!(provider);
+                    params["embedding_model"] = json!(model);
+                }
+                let _: Value = self.rpc.call("knowledge.bases.settings", params).await?;
+                if embedding.is_some_and(|(_, model)| !model.is_empty()) {
+                    self.index_pending_documents(&base_id).await?;
+                }
                 self.reload_knowledge(&base_id).await?;
             }
             Action::LoadSubagents => {

@@ -767,11 +767,15 @@ impl State {
             provider: "local".into(),
         });
         self.knowledge_bases = Some(vec![KnowledgeBase {
+            pinned: false,
+            starred: false,
+            created_at: String::new(),
             id: "demo".into(),
             name: "Release notes".into(),
             description: "Notes and specs for the release checklist.".into(),
             documents: 1,
             chunks: 2,
+            embedding_provider: String::new(),
             embedding_model: "bge-m3".into(),
             top_k: 6,
             separator: "\n\n".into(),

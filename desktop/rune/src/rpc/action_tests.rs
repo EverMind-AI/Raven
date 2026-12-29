@@ -611,3 +611,127 @@ async fn a_refused_key_never_enables_the_agent() {
         );
     }
 }
+
+#[tokio::test]
+async fn document_chunk_reads_distinguish_a_filter_from_a_ranked_search() {
+    use crate::app::knowledge::ChunkOp;
+    for (page, available, query, params) in [
+        (
+            2,
+            None,
+            "",
+            json!({"document_id":"d","page":2,"page_size":50}),
+        ),
+        (
+            1,
+            Some(false),
+            "",
+            json!({"document_id":"d","page":1,"page_size":50,"available":false}),
+        ),
+        (
+            1,
+            Some(true),
+            "term",
+            json!({"document_id":"d","page":1,"page_size":50,"query":"term"}),
+        ),
+    ] {
+        let action = Action::KnowledgeChunks {
+            epoch: 9,
+            document_id: "d".into(),
+            op: ChunkOp::Read {
+                page,
+                available,
+                query: query.into(),
+            },
+        };
+        let updates = run_action(action, async move |mut gateway| {
+            let id = gateway.request("knowledge.documents.chunks", params).await;
+            gateway.answer(id, json!({"chunks":[{"chunk_index":50}],"total":61}));
+        })
+        .await;
+        assert!(
+            matches!(updates.as_slice(),[Update::KnowledgeChunks{epoch:9,total:61,chunks,..}] if chunks[0].enabled)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_batch_is_one_call_and_refusal_is_scoped_to_the_panel() {
+    use crate::app::knowledge::ChunkOp;
+    let ids = vec!["a".into(), "b".into()];
+    let updates = run_action(
+        Action::KnowledgeChunks {
+            document_id: "d".into(),
+            epoch: 3,
+            op: ChunkOp::Switch {
+                ids: ids.clone(),
+                enabled: false,
+            },
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "knowledge.chunks.switch",
+                    json!({"document_id":"d","chunk_ids":["a","b"],"enabled":false}),
+                )
+                .await;
+            gateway.answer(id, json!({"changed":2}));
+        },
+    )
+    .await;
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::ChunksChanged {
+            epoch: 3,
+            count: None,
+            ..
+        }]
+    ));
+    let updates=run_action(Action::KnowledgeChunks{document_id:"d".into(),epoch:4,op:ChunkOp::Delete(ids)},async |mut gateway|{
+        let id=gateway.request("knowledge.chunks.delete",json!({"document_id":"d","chunk_ids":["a","b"]})).await;
+        gateway.replies.send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"unknown document"}})).unwrap();
+    }).await;
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::ChunkFailed { epoch: 4, .. }]
+    ));
+}
+
+#[tokio::test]
+async fn changing_an_empty_bases_model_indexes_only_pending_documents() {
+    let action = Action::SaveKnowledgeSettings {
+        base_id: "b".into(),
+        name: "Notes".into(),
+        description: String::new(),
+        embedding: Some(("vendor".into(), "embed".into())),
+        top_k: 6,
+        chunk_size: 512,
+        chunk_overlap: 20,
+        separator: ".".into(),
+        table_context_size: 0,
+        image_context_size: 0,
+    };
+    let updates=run_action(action,async |mut gateway|{
+        let id=gateway.request("knowledge.bases.rename",json!({"base_id":"b","name":"Notes","description":""})).await;
+        gateway.answer(id,json!({}));
+        let id=gateway.request("knowledge.bases.settings",json!({"base_id":"b","embedding_provider":"vendor","embedding_model":"embed","top_k":6,"chunk_size":512,"chunk_overlap":20,"separator":".","table_context_size":0,"image_context_size":0})).await;
+        gateway.answer(id,json!({}));
+        let id=gateway.request("knowledge.documents.list",json!({"base_id":"b"})).await;
+        gateway.answer(id,json!({"documents":[{"id":"a","status":"indexed"},{"id":"d","status":"pending"}]}));
+        let id=gateway.request("knowledge.documents.index",json!({"document_id":"d"})).await;
+        gateway.answer(id,json!({}));
+        for method in ["knowledge.documents.list","knowledge.bases.list","knowledge.folders.list"] {
+            let params=if method=="knowledge.bases.list" {json!({})}else{json!({"base_id":"b"})};
+            let id=gateway.request(method,params).await;
+            gateway.answer(id,json!({}));
+        }
+    }).await;
+    assert!(matches!(
+        updates.as_slice(),
+        [
+            Update::KnowledgeDocs(..),
+            Update::KnowledgeBases(_),
+            Update::KnowledgeFolders(..)
+        ]
+    ));
+}

@@ -3,6 +3,8 @@
 mod agents;
 mod demo;
 mod events;
+pub mod knowledge;
+use knowledge::{ChunkOp, ChunkPanel};
 mod sessions;
 
 pub(crate) use sessions::Unread;
@@ -3110,9 +3112,18 @@ pub enum Action {
         base_id: String,
         folder_id: String,
     },
-    /// Read the indexed pieces of one document.
-    LoadKnowledgeChunks {
+    KnowledgeChunks {
         document_id: String,
+        epoch: u64,
+        op: ChunkOp,
+    },
+    LoadChunkCrop {
+        epoch: u64,
+        url: String,
+    },
+    MarkKnowledgeBase {
+        base_id: String,
+        mark: knowledge::BaseMark,
     },
     /// Read one block of a trajectory entry in full.
     LoadTrajectoryBlock {
@@ -3136,12 +3147,6 @@ pub enum Action {
         epoch: String,
         after_revision: u64,
     },
-    /// Take one piece out of the search, or put it back.
-    SetKnowledgeChunkEnabled {
-        document_id: String,
-        chunk_id: String,
-        enabled: bool,
-    },
     /// Read the pages of one document, numbered and measured.
     LoadKnowledgePages {
         document_id: String,
@@ -3151,22 +3156,6 @@ pub enum Action {
         document_id: String,
         page: u32,
         url: String,
-    },
-    /// Remove one piece from the index.
-    DeleteKnowledgeChunk {
-        document_id: String,
-        chunk_id: String,
-    },
-    /// Write one piece of a document by hand.
-    CreateKnowledgeChunk {
-        document_id: String,
-        text: String,
-    },
-    /// Rewrite one piece's text, which embeds it again.
-    UpdateKnowledgeChunk {
-        document_id: String,
-        chunk_id: String,
-        text: String,
     },
     MoveKnowledgeDocument {
         base_id: String,
@@ -3179,6 +3168,7 @@ pub enum Action {
         name: String,
     },
     SaveKnowledgeSettings {
+        embedding: Option<(String, String)>,
         base_id: String,
         name: String,
         description: String,
@@ -3929,10 +3919,25 @@ pub enum Update {
     SessionKnowledge {
         bases: Vec<String>,
     },
-    KnowledgeDocs(Vec<KnowledgeDocument>),
+    KnowledgeDocs(String, Vec<KnowledgeDocument>),
+    KnowledgeMarked(KnowledgeBase),
+    ChunkCrop {
+        epoch: u64,
+        image: Option<Pixels>,
+    },
+    ChunkFailed {
+        epoch: u64,
+        message: String,
+    },
+    ChunksChanged {
+        epoch: u64,
+        document_id: String,
+        count: Option<u64>,
+    },
     /// The indexed pieces of one document, read back.
     KnowledgeChunks {
         document_id: String,
+        epoch: u64,
         chunks: Vec<KnowledgeChunk>,
         total: usize,
     },
@@ -3947,9 +3952,9 @@ pub enum Update {
         page: u32,
         image: Option<Pixels>,
     },
-    KnowledgeHits(Vec<KnowledgeHit>),
+    KnowledgeHits(String, Vec<KnowledgeHit>),
     KnowledgeCreated(KnowledgeBase),
-    KnowledgeFolders(Vec<KnowledgeFolder>),
+    KnowledgeFolders(String, Vec<KnowledgeFolder>),
     Subagents(Vec<SubagentCall>),
     SubagentContext(Box<SubagentContext>),
     SubagentStatus(String),
@@ -6348,6 +6353,8 @@ pub struct State {
     pub knowledge_base: Option<String>,
     pub knowledge_docs: Option<Vec<KnowledgeDocument>>,
     /// The document whose pieces are open, and the pieces themselves.
+    pub chunk_panel: ChunkPanel,
+    pub knowledge_tab: knowledge::BaseTab,
     pub knowledge_chunk_document: Option<String>,
     pub knowledge_chunks: Option<Vec<KnowledgeChunk>>,
     /// The pages of the document being read, and the picture of the one on
@@ -6388,6 +6395,7 @@ pub struct State {
     pub knowledge_new_no_embed: bool,
     pub knowledge_base_delete: Option<String>,
     pub knowledge_settings_open: bool,
+    pub knowledge_embedding: Option<(String, String)>,
     pub knowledge_set_name: TextEdit,
     pub knowledge_set_desc: TextEdit,
     pub knowledge_set_top_k: TextEdit,
@@ -7019,6 +7027,8 @@ impl Default for State {
             knowledge_menu_open: false,
             knowledge_base: None,
             knowledge_docs: None,
+            chunk_panel: ChunkPanel::default(),
+            knowledge_tab: knowledge::BaseTab::All,
             knowledge_chunk_document: None,
             knowledge_chunks: None,
             knowledge_pages: Vec::new(),
@@ -7049,6 +7059,7 @@ impl Default for State {
             knowledge_new_no_embed: false,
             knowledge_base_delete: None,
             knowledge_settings_open: false,
+            knowledge_embedding: None,
             knowledge_set_name: TextEdit::new(""),
             knowledge_set_desc: TextEdit::new(""),
             knowledge_set_top_k: TextEdit::new(""),
@@ -11634,6 +11645,9 @@ impl State {
         self.subagents_open = false;
         self.extagents_open = false;
         self.trajectory_open = false;
+        if self.models.is_none() && !self.model_busy && self.commands.is_some() {
+            self.model_busy = self.dispatch(Action::LoadModels);
+        }
         if self.knowledge_bases.is_none() && !self.knowledge_busy {
             self.knowledge_busy = self.dispatch(Action::LoadKnowledge);
         }
@@ -11747,6 +11761,7 @@ impl State {
         });
     }
     pub fn select_knowledge_base(&mut self, id: &str) {
+        self.close_knowledge_chunks();
         self.knowledge_base = Some(id.to_owned());
         self.knowledge_docs = None;
         self.knowledge_hits = None;
@@ -11907,17 +11922,7 @@ impl State {
         {
             self.select_knowledge_base(&citation.base_id);
         }
-        self.open_knowledge_chunks(&citation.document_id);
-    }
-
-    pub fn open_knowledge_chunks(&mut self, document_id: &str) {
-        self.knowledge_chunk_document = Some(document_id.to_owned());
-        self.knowledge_chunks_busy = false;
-        if self.commands.is_some() {
-            self.knowledge_chunks_busy = self.dispatch(Action::LoadKnowledgeChunks {
-                document_id: document_id.to_owned(),
-            });
-        }
+        self.open_chunks_at(&citation.document_id, Some(citation.chunk_index as usize));
     }
 
     /// Open or close the pages of the document beside its pieces. The pages
@@ -12009,126 +12014,6 @@ impl State {
         };
         let page = self.knowledge_pages[at].number;
         self.show_knowledge_page(page);
-    }
-
-    pub fn close_knowledge_chunks(&mut self) {
-        self.knowledge_chunk_document = None;
-        self.knowledge_chunks = None;
-        self.knowledge_chunk_total = 0;
-        self.knowledge_chunks_busy = false;
-        self.knowledge_chunk_delete = None;
-        self.knowledge_chunk_drafting = false;
-        self.knowledge_chunk_editing = None;
-        self.knowledge_chunk_input = TextEdit::new("");
-        self.knowledge_pages = Vec::new();
-        self.knowledge_page_at = 0;
-        self.knowledge_page_image = None;
-        self.knowledge_page_busy = false;
-        self.knowledge_page_wanted = None;
-        self.knowledge_pages_open = false;
-    }
-
-    /// Take one piece out of the search, or put it back. A piece that is
-    /// switched off stays in the index and stays on screen: it is a piece the
-    /// reader does not want answers from, not one that is gone.
-    pub fn set_knowledge_chunk_enabled(
-        &mut self,
-        document_id: &str,
-        chunk_id: &str,
-        enabled: bool,
-    ) {
-        if self.knowledge_chunks_busy {
-            return;
-        }
-        self.knowledge_chunks_busy = self.dispatch(Action::SetKnowledgeChunkEnabled {
-            document_id: document_id.to_owned(),
-            chunk_id: chunk_id.to_owned(),
-            enabled,
-        });
-    }
-
-    pub fn ask_delete_knowledge_chunk(&mut self, chunk_id: &str) {
-        self.knowledge_chunk_delete = Some(chunk_id.to_owned());
-    }
-
-    pub fn cancel_delete_knowledge_chunk(&mut self) {
-        self.knowledge_chunk_delete = None;
-    }
-
-    pub fn confirm_delete_knowledge_chunk(&mut self) {
-        let Some(chunk_id) = self.knowledge_chunk_delete.clone() else {
-            return;
-        };
-        let Some(document_id) = self.knowledge_chunk_document.clone() else {
-            return;
-        };
-        self.knowledge_chunk_delete = None;
-        self.knowledge_chunks_busy = self.dispatch(Action::DeleteKnowledgeChunk {
-            document_id,
-            chunk_id,
-        });
-    }
-
-    /// Write a piece of the document by hand. It is embedded like every
-    /// other piece, so it answers a search the way the parsed ones do.
-    pub fn draft_knowledge_chunk(&mut self) {
-        self.knowledge_chunk_drafting = true;
-        self.knowledge_chunk_editing = None;
-        self.knowledge_chunk_input = TextEdit::new("");
-    }
-
-    pub fn cancel_knowledge_chunk_draft(&mut self) {
-        self.knowledge_chunk_drafting = false;
-        self.knowledge_chunk_input = TextEdit::new("");
-    }
-
-    /// Put the piece the reader wrote into the index.
-    pub fn save_knowledge_chunk_draft(&mut self) {
-        let Some(document_id) = self.knowledge_chunk_document.clone() else {
-            return;
-        };
-        let text = self.knowledge_chunk_input.text.trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        self.knowledge_chunk_drafting = false;
-        self.knowledge_chunk_input = TextEdit::new("");
-        self.knowledge_chunks_busy =
-            self.dispatch(Action::CreateKnowledgeChunk { document_id, text });
-    }
-
-    /// Correct one piece's text. The text is what the search matches
-    /// against, so a piece whose words changed and whose vector did not
-    /// would be found by the old wording and read as the new.
-    pub fn edit_knowledge_chunk(&mut self, chunk_id: &str, text: &str) {
-        self.knowledge_chunk_editing = Some(chunk_id.to_owned());
-        self.knowledge_chunk_drafting = false;
-        self.knowledge_chunk_input = TextEdit::new(text);
-    }
-
-    pub fn cancel_knowledge_chunk_edit(&mut self) {
-        self.knowledge_chunk_editing = None;
-        self.knowledge_chunk_input = TextEdit::new("");
-    }
-
-    pub fn save_knowledge_chunk_edit(&mut self) {
-        let Some(document_id) = self.knowledge_chunk_document.clone() else {
-            return;
-        };
-        let Some(chunk_id) = self.knowledge_chunk_editing.clone() else {
-            return;
-        };
-        let text = self.knowledge_chunk_input.text.trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        self.knowledge_chunk_editing = None;
-        self.knowledge_chunk_input = TextEdit::new("");
-        self.knowledge_chunks_busy = self.dispatch(Action::UpdateKnowledgeChunk {
-            document_id,
-            chunk_id,
-            text,
-        });
     }
 
     pub fn reindex_knowledge_doc(&mut self, id: &str) {
@@ -12276,6 +12161,7 @@ impl State {
         else {
             return;
         };
+        self.knowledge_embedding = None;
         self.knowledge_settings_open = true;
         self.knowledge_base_delete = None;
         self.knowledge_set_name = TextEdit::new(base.name);
@@ -12318,7 +12204,18 @@ impl State {
         }
         let description = self.knowledge_set_desc.text.trim().to_owned();
         let separator = knowledge_separator_unescape(&self.knowledge_set_separator.text);
+        let embedding = self
+            .knowledge_embedding
+            .clone()
+            .filter(|(provider, model)| {
+                self.knowledge_bases.iter().flatten().any(|b| {
+                    b.id == base_id
+                        && b.chunks == 0
+                        && (&b.embedding_provider != provider || &b.embedding_model != model)
+                })
+            });
         self.knowledge_busy = self.dispatch(Action::SaveKnowledgeSettings {
+            embedding,
             base_id,
             name,
             description,
@@ -17088,6 +16985,7 @@ impl State {
                 if let Some(selected) = &self.knowledge_base
                     && !bases.iter().any(|base| base.id == *selected)
                 {
+                    self.close_knowledge_chunks();
                     self.knowledge_base = None;
                     self.knowledge_docs = None;
                     self.knowledge_hits = None;
@@ -17121,22 +17019,53 @@ impl State {
             Update::Permission { mode } => {
                 self.apply_permission(&mode);
             }
+            Update::ChunkCrop { epoch, image } => {
+                if self.knowledge_open && self.chunk_panel.epoch == epoch {
+                    if let Some(image) = image {
+                        self.open_lightbox(image, "Chunk".into());
+                    } else {
+                        self.notify("Could not load the image.");
+                    }
+                }
+            }
+            Update::KnowledgeMarked(base) => {
+                self.knowledge_busy = false;
+                if let Some(row) = self
+                    .knowledge_bases
+                    .iter_mut()
+                    .flatten()
+                    .find(|b| b.id == base.id)
+                {
+                    *row = base;
+                }
+            }
             Update::KnowledgeChunks {
                 document_id,
+                epoch,
                 chunks,
                 total,
             } => {
-                self.knowledge_chunks_busy = false;
-                if self.knowledge_chunk_document.as_deref() == Some(document_id.as_str()) {
-                    self.knowledge_chunks = Some(chunks);
-                    self.knowledge_chunk_total = total;
+                self.receive_chunks(&document_id, epoch, chunks, total, tx);
+            }
+            Update::ChunksChanged {
+                epoch,
+                document_id,
+                count,
+            } => {
+                self.chunks_changed(&document_id, epoch, count);
+            }
+            Update::ChunkFailed { epoch, message } => {
+                if self.chunk_panel.epoch == epoch {
+                    self.knowledge_chunks_busy = false;
+                    self.chunk_panel.writing = false;
+                    self.chunk_panel.error = Some(message);
                 }
             }
             Update::KnowledgePages { document_id, pages } => {
-                self.knowledge_page_busy = false;
                 if self.knowledge_chunk_document.as_deref() != Some(document_id.as_str()) {
                     return;
                 }
+                self.knowledge_page_busy = false;
                 self.knowledge_pages = pages;
                 self.knowledge_page_at = 0;
                 self.knowledge_page_image = None;
@@ -17155,7 +17084,6 @@ impl State {
                 page,
                 image,
             } => {
-                self.knowledge_page_busy = false;
                 if self.knowledge_chunk_document.as_deref() != Some(document_id.as_str()) {
                     return;
                 }
@@ -17165,10 +17093,21 @@ impl State {
                     .map(|row| row.number == page)
                     .unwrap_or(false);
                 if on_screen {
+                    self.knowledge_page_busy = false;
                     self.knowledge_page_image = image;
                 }
             }
-            Update::KnowledgeDocs(documents) => {
+            Update::KnowledgeDocs(base_id, documents) => {
+                if self.knowledge_base.as_ref() != Some(&base_id) {
+                    return;
+                }
+                if self
+                    .knowledge_chunk_document
+                    .as_ref()
+                    .is_some_and(|id| !documents.iter().any(|doc| &doc.id == id))
+                {
+                    self.close_knowledge_chunks();
+                }
                 self.knowledge_docs = Some(documents);
                 self.knowledge_busy = false;
                 self.knowledge_doc_delete = None;
@@ -17180,11 +17119,16 @@ impl State {
                 self.knowledge_move_naming = false;
                 self.knowledge_move_folder_name = TextEdit::new("");
             }
-            Update::KnowledgeHits(hits) => {
+            Update::KnowledgeHits(base_id, hits) => {
+                if self.knowledge_base.as_ref() != Some(&base_id) {
+                    return;
+                }
                 self.knowledge_hits = Some(hits);
                 self.knowledge_busy = false;
             }
             Update::KnowledgeCreated(base) => {
+                self.close_knowledge_chunks();
+                self.knowledge_tab = knowledge::BaseTab::All;
                 self.knowledge_bases
                     .get_or_insert_with(Vec::new)
                     .push(base.clone());
@@ -17200,7 +17144,10 @@ impl State {
                 self.knowledge_new_no_embed = false;
                 self.knowledge_busy = false;
             }
-            Update::KnowledgeFolders(folders) => {
+            Update::KnowledgeFolders(base_id, folders) => {
+                if self.knowledge_base.as_ref() != Some(&base_id) {
+                    return;
+                }
                 if !self.knowledge_folder.is_empty()
                     && !folders
                         .iter()
@@ -18361,6 +18308,9 @@ impl State {
     }
 
     fn reset_gateway_actions(&mut self) {
+        if self.knowledge_chunks_busy {
+            self.close_knowledge_chunks();
+        }
         self.background = sessions::Background::default();
         self.confirm = None;
         self.reset_realtime();
@@ -24873,11 +24823,15 @@ mod knowledge_manage_tests {
 
     fn base(id: &str, name: &str) -> KnowledgeBase {
         KnowledgeBase {
+            pinned: false,
+            starred: false,
+            created_at: String::new(),
             id: id.into(),
             name: name.into(),
             description: String::new(),
             documents: 0,
             chunks: 0,
+            embedding_provider: String::new(),
             embedding_model: "bge-m3".into(),
             top_k: 6,
             separator: "\n\n".into(),
@@ -25071,8 +25025,9 @@ mod knowledge_manage_tests {
         state.knowledge_note_text.text = "Body".into();
         state.knowledge_doc_delete = Some("doc-1".into());
         state.knowledge_busy = true;
+        state.knowledge_base = Some("kb-a".into());
         state.apply(
-            Update::KnowledgeDocs(vec![doc("doc-1")]),
+            Update::KnowledgeDocs("kb-a".into(), vec![doc("doc-1")]),
             &mut Tx::default(),
         );
         assert_eq!(state.knowledge_docs.as_ref().map(Vec::len), Some(1));
@@ -25132,7 +25087,11 @@ mod knowledge_manage_tests {
         state.knowledge_folder_naming = true;
         state.knowledge_folder_name.text = "Extra".into();
         state.knowledge_busy = true;
-        state.apply(Update::KnowledgeFolders(Vec::new()), &mut Tx::default());
+        state.knowledge_base = Some("kb-a".into());
+        state.apply(
+            Update::KnowledgeFolders("kb-a".into(), Vec::new()),
+            &mut Tx::default(),
+        );
         assert!(state.knowledge_folder.is_empty());
         assert_eq!(state.knowledge_folders.as_ref().map(Vec::len), Some(0));
         assert!(!state.knowledge_folder_naming);
@@ -25264,6 +25223,7 @@ mod knowledge_manage_tests {
         state.knowledge_set_separator.text = "\\n---\\n".into();
         state.save_knowledge_settings();
         let Action::SaveKnowledgeSettings {
+            embedding: None,
             base_id,
             name,
             description,
@@ -25398,6 +25358,7 @@ mod knowledge_tests {
         state.open_knowledge_chunks("doc-1");
         state.apply(
             Update::KnowledgeChunks {
+                epoch: state.chunk_panel.epoch,
                 document_id: "doc-2".into(),
                 chunks: Vec::new(),
                 total: 0,
@@ -25407,6 +25368,7 @@ mod knowledge_tests {
         assert!(state.knowledge_chunks.is_none());
         state.apply(
             Update::KnowledgeChunks {
+                epoch: state.chunk_panel.epoch,
                 document_id: "doc-1".into(),
                 chunks: vec![KnowledgeChunk {
                     chunk_index: 0,
@@ -25437,16 +25399,16 @@ mod knowledge_tests {
         state.commands = Some(sender);
         state.set_knowledge_chunk_enabled("doc-1", "chunk-1", false);
         let action = actions.try_recv().expect("the switch is written through");
-        let Action::SetKnowledgeChunkEnabled {
+        let Action::KnowledgeChunks {
             document_id,
-            chunk_id,
-            enabled,
+            op: ChunkOp::Switch { ids, enabled },
+            ..
         } = action
         else {
             panic!("expected the piece to be switched");
         };
         assert_eq!(document_id, "doc-1");
-        assert_eq!(chunk_id, "chunk-1");
+        assert_eq!(ids, ["chunk-1"]);
         assert!(!enabled);
     }
 
@@ -25464,15 +25426,16 @@ mod knowledge_tests {
         state.ask_delete_knowledge_chunk("chunk-1");
         state.confirm_delete_knowledge_chunk();
         let action = actions.try_recv().expect("the removal is written through");
-        let Action::DeleteKnowledgeChunk {
+        let Action::KnowledgeChunks {
             document_id,
-            chunk_id,
+            op: ChunkOp::Delete(ids),
+            ..
         } = action
         else {
             panic!("expected the piece to be removed");
         };
         assert_eq!(document_id, "doc-1");
-        assert_eq!(chunk_id, "chunk-1");
+        assert_eq!(ids, ["chunk-1"]);
         assert!(state.knowledge_chunk_delete.is_none());
     }
 
@@ -25493,18 +25456,28 @@ mod knowledge_tests {
     fn a_piece_written_by_hand_goes_into_the_index() {
         let (mut state, mut actions) = wired();
         state.open_knowledge_chunks("doc-1");
-        let _ = actions.try_recv();
+        let Action::KnowledgeChunks {
+            document_id, epoch, ..
+        } = actions.try_recv().unwrap()
+        else {
+            panic!("expected a chunk read")
+        };
+        state.receive_chunks(&document_id, epoch, vec![], 0, &mut Tx::default());
         state.draft_knowledge_chunk();
         assert!(state.knowledge_chunk_drafting);
         state.knowledge_chunk_input.text = "  a paragraph nobody parsed  ".into();
         state.save_knowledge_chunk_draft();
-        let Action::CreateKnowledgeChunk { document_id, text } =
-            actions.try_recv().expect("the written piece is saved")
+        let Action::KnowledgeChunks {
+            document_id,
+            op: ChunkOp::Create(text),
+            epoch,
+        } = actions.try_recv().expect("the written piece is saved")
         else {
             panic!("expected the piece to be written");
         };
         assert_eq!(document_id, "doc-1");
         assert_eq!(text, "a paragraph nobody parsed");
+        state.chunks_changed(&document_id, epoch, Some(1));
         assert!(!state.knowledge_chunk_drafting);
         assert!(state.knowledge_chunk_input.text.is_empty());
     }
@@ -25525,16 +25498,22 @@ mod knowledge_tests {
     fn a_corrected_piece_carries_its_new_words() {
         let (mut state, mut actions) = wired();
         state.open_knowledge_chunks("doc-1");
-        let _ = actions.try_recv();
+        let Action::KnowledgeChunks {
+            document_id, epoch, ..
+        } = actions.try_recv().unwrap()
+        else {
+            panic!("expected a chunk read")
+        };
+        state.receive_chunks(&document_id, epoch, vec![], 0, &mut Tx::default());
         state.edit_knowledge_chunk("chunk-1", "said one way");
         assert_eq!(state.knowledge_chunk_editing.as_deref(), Some("chunk-1"));
         assert_eq!(state.knowledge_chunk_input.text, "said one way");
         state.knowledge_chunk_input.text = "said another way".into();
         state.save_knowledge_chunk_edit();
-        let Action::UpdateKnowledgeChunk {
+        let Action::KnowledgeChunks {
             document_id,
-            chunk_id,
-            text,
+            op: ChunkOp::Edit { chunk_id, text },
+            epoch,
         } = actions.try_recv().expect("the correction is saved")
         else {
             panic!("expected the piece to be corrected");
@@ -25542,6 +25521,7 @@ mod knowledge_tests {
         assert_eq!(document_id, "doc-1");
         assert_eq!(chunk_id, "chunk-1");
         assert_eq!(text, "said another way");
+        state.chunks_changed(&document_id, epoch, None);
         assert!(state.knowledge_chunk_editing.is_none());
     }
 

@@ -1887,6 +1887,12 @@ pub struct KnowledgeStatus {
 
 #[derive(Clone, Deserialize)]
 pub struct KnowledgeBase {
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default)]
+    pub created_at: String,
     pub id: String,
     #[serde(default)]
     pub name: String,
@@ -1898,6 +1904,8 @@ pub struct KnowledgeBase {
     pub chunks: u64,
     #[serde(default)]
     pub embedding_model: String,
+    #[serde(default)]
+    pub embedding_provider: String,
     #[serde(default)]
     pub top_k: u64,
     #[serde(default)]
@@ -1994,7 +2002,7 @@ pub struct KnowledgeChunk {
     pub heading_path: Vec<String>,
     #[serde(default)]
     pub chunk_id: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub manual: bool,
