@@ -113,6 +113,13 @@ async fn a_finished_run_is_not_reported_as_interrupted() {
             )
             .await;
         gateway.answer(id, json!({"found":false}));
+        let list = gateway
+            .request("tasks.list", json!({"session_key":"s1","kind":"dag"}))
+            .await;
+        gateway.answer(
+            list,
+            json!({"tasks":[{"id":"run-1","kind":"dag","status":"completed"}]}),
+        );
         let id = gateway
             .request("dag.get", json!({"session_key":"s1","run_id":"run-1"}))
             .await;
@@ -120,7 +127,7 @@ async fn a_finished_run_is_not_reported_as_interrupted() {
     })
     .await;
     assert!(
-        matches!(updates.as_slice(), [Update::DagStopped { run_id, found: false }, Update::DagSnapshot(run)]
+        matches!(updates.as_slice(), [Update::DagStopped { run_id, found: false }, Update::DagRuns(_), Update::DagSnapshot(run)]
         if run_id == "run-1" && run.finalized)
     );
 }

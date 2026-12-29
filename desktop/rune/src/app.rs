@@ -11226,8 +11226,11 @@ impl State {
             self.dag_status = Some("Open a session to see its DAG runs.".into());
             return;
         }
-        if self.dag_runs.is_none() && !self.dag_busy {
+        if self.commands.is_some() {
             self.load_dag_runs();
+            if let Some(id) = self.dag_selected.clone() {
+                self.select_dag(&id);
+            }
         }
     }
 
@@ -16794,6 +16797,15 @@ impl State {
                 self.roster_requested = false;
             }
             Update::DagRuns(runs) => {
+                if let Some(id) = &self.dag_selected
+                    && let Some(run) = runs.iter().find(|run| run.id == *id)
+                    && let Some(task) = self
+                        .task_rows
+                        .iter_mut()
+                        .find(|task| task.kind == "dag" && task.id == *id)
+                {
+                    task.status.clone_from(&run.status);
+                }
                 self.dag_runs = Some(runs);
                 self.dag_busy = false;
             }
@@ -20224,7 +20236,7 @@ mod agent_sheet_tests {
         agent.installation = Some(AgentInstallation {
             availability: "auto".into(),
             reason: String::new(),
-            method: "npx".into(),
+            method: Some("npx".into()),
             prepared: None,
             operation: None,
         });
@@ -20249,7 +20261,7 @@ mod agent_sheet_tests {
         agent.installation = Some(AgentInstallation {
             availability: "excluded".into(),
             reason: "excluded".into(),
-            method: String::new(),
+            method: None,
             prepared: None,
             operation: None,
         });

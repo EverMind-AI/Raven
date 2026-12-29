@@ -2749,6 +2749,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         run_id: run_id.clone(),
                         found,
                     });
+                    self.load_dag_runs().await?;
                     self.load_dag(run_id).await?;
                 }
             }

@@ -1439,7 +1439,7 @@ pub struct AgentInstallation {
     #[serde(default)]
     pub reason: String,
     #[serde(default)]
-    pub method: String,
+    pub method: Option<String>,
     /// Whether the install is already in place, when the installer knows.
     #[serde(default)]
     pub prepared: Option<bool>,
@@ -1467,7 +1467,7 @@ pub struct AgentInstallOperation {
     #[serde(default)]
     pub detail: String,
     #[serde(default)]
-    pub error_code: String,
+    pub error_code: Option<String>,
     #[serde(default)]
     pub retryable: bool,
 }
@@ -4000,6 +4000,32 @@ mod session_option_tests {
 mod ext_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn agent_installation_accepts_null_method_and_operation_error() {
+        let roster: ExtAgentRows = serde_json::from_value(json!({"rows": [
+            {"name": "local", "installation": {
+                "availability": "excluded", "reason": "unknown_preset",
+                "method": null, "prepared": null, "operation": null
+            }},
+            {"name": "preset", "installation": {
+                "availability": "auto", "method": "npx",
+                "operation": {"state": "running", "phase": "install", "error_code": null}
+            }}
+        ]}))
+        .unwrap();
+        assert!(
+            roster.rows[0]
+                .installation
+                .as_ref()
+                .unwrap()
+                .method
+                .is_none()
+        );
+        let install = roster.rows[1].installation.as_ref().unwrap();
+        assert_eq!(install.method.as_deref(), Some("npx"));
+        assert!(install.operation.as_ref().unwrap().error_code.is_none());
+    }
 
     #[test]
     fn parses_the_tool_and_server_rows() {

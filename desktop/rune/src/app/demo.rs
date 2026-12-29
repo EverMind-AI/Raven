@@ -355,7 +355,7 @@ impl State {
                 installation: Some(AgentInstallation {
                     availability: "auto".into(),
                     reason: String::new(),
-                    method: "npx".into(),
+                    method: Some("npx".into()),
                     prepared: None,
                     operation: None,
                 }),

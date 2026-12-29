@@ -21073,6 +21073,47 @@ fn dag_node_detail_view(state: &State) -> El {
     panel
 }
 
+fn dag_summary(snapshot: &DagRunSnapshot) -> String {
+    let summary = &snapshot.summary;
+    let interrupted = snapshot
+        .files
+        .iter()
+        .filter(|node| node.status == "interrupted")
+        .count();
+    let mut text = crate::i18n::fill(
+        if summary.total == 1 {
+            "1 node: {completed} completed / {failed} failed / {skipped} skipped / {cancelled} cancelled"
+        } else {
+            "{total} nodes: {completed} completed / {failed} failed / {skipped} skipped / {cancelled} cancelled"
+        },
+        &[
+            ("total", &summary.total.to_string()),
+            ("completed", &summary.completed.to_string()),
+            ("failed", &summary.failed.to_string()),
+            ("skipped", &summary.skipped.to_string()),
+            ("cancelled", &summary.cancelled.to_string()),
+        ],
+    );
+    if interrupted > 0 {
+        text.push_str(&crate::i18n::fill(
+            " / {count} interrupted",
+            &[("count", &interrupted.to_string())],
+        ));
+    }
+    text
+}
+
+fn dag_run_state(finalized: bool, status: Option<&str>) -> (&'static str, bool) {
+    // An interrupted run can leave an unfinalized manifest on disk.
+    match status {
+        Some("cancelled" | "interrupted") => ("Stopped", false),
+        Some("failed") => ("Failed", false),
+        Some("completed") => ("Finalized", false),
+        _ if finalized => ("Finalized", false),
+        _ => ("Running", true),
+    }
+}
+
 fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
     let mut panel = col()
         .key("dag-page")
@@ -21139,7 +21180,11 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
     }
     let detail = match &state.dag_snapshot {
         Some(snapshot) => {
-            let summary = &snapshot.summary;
+            let status = runs
+                .iter()
+                .find(|run| run.id == snapshot.run_id)
+                .map(|run| run.status.as_str());
+            let (phase, running) = dag_run_state(snapshot.finalized, status);
             let mut detail = col()
                 .w_full()
                 .grow(1.0)
@@ -21157,30 +21202,14 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                     )
                     .wrap_anywhere(),
                 )
+                .child(label(dag_summary(snapshot), 11.5, 450.0, MUTED))
                 .child(label(
-                    format!(
-                        "{} nodes: {} completed / {} failed / {} skipped / {} cancelled",
-                        summary.total,
-                        summary.completed,
-                        summary.failed,
-                        summary.skipped,
-                        summary.cancelled
-                    ),
-                    11.5,
-                    450.0,
-                    MUTED,
-                ))
-                .child(label(
-                    if snapshot.finalized {
-                        "Finalized"
-                    } else {
-                        "Running"
-                    },
+                    phase,
                     12.0,
                     500.0,
-                    if snapshot.finalized { MUTED } else { GOLD },
+                    if running { GOLD } else { MUTED },
                 ));
-            if !snapshot.finalized {
+            if running {
                 detail = detail.child(button(
                     "dag-interrupt",
                     "Interrupt",
@@ -28689,6 +28718,39 @@ mod task_words_tests {
             events: 0,
             sub_agents: 0,
         }
+    }
+
+    #[test]
+    fn an_interrupted_node_is_counted_separately_from_cancelled_nodes() {
+        crate::i18n::set_language("en");
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "run_id": "run", "finalized": false,
+            "summary": {"total":1,"cancelled":0},
+            "files": [{"node":"step","status":"interrupted"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            super::dag_summary(&snapshot),
+            "1 node: 0 completed / 0 failed / 0 skipped / 0 cancelled / 1 interrupted"
+        );
+    }
+
+    #[test]
+    fn a_stopped_dag_without_a_final_manifest_cannot_be_interrupted_again() {
+        for status in ["interrupted", "cancelled"] {
+            assert_eq!(
+                super::dag_run_state(false, Some(status)),
+                ("Stopped", false)
+            );
+        }
+        assert_eq!(
+            super::dag_run_state(false, Some("running")),
+            ("Running", true)
+        );
+        assert_eq!(
+            super::dag_run_state(true, Some("running")),
+            ("Finalized", false)
+        );
     }
 
     #[test]
