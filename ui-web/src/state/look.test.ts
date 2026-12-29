@@ -83,6 +83,16 @@ describe('the appearance owner', () => {
     expect(avatars.get()).toEqual({ flat: true, paused: false })
   })
 
+  it('pauses avatars through the motion setting and restores that choice', () => {
+    set({ motion: 'off' })
+    expect(avatars.get()).toEqual({ flat: false, paused: true })
+    load()
+    expect(get().motion).toBe('off')
+    expect(avatars.get().paused).toBe(true)
+    set({ motion: 'on' })
+    expect(avatars.get().paused).toBe(false)
+  })
+
   it('falls back to the full default after malformed storage', () => {
     set({ theme: 'dark', codeFont: 'sf', motion: 'off' })
     localStorage.setItem('raven.gui.look', '{broken')

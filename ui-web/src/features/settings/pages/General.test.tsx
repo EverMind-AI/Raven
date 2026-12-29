@@ -65,12 +65,38 @@ describe('general page', () => {
     expect(calls).toEqual([])
   })
 
+  it('turns motion off from General, pausing avatars and persisting the choice', async () => {
+    const { calls } = install()
+    await mount('general')
+    const sw = screen.getByRole('switch', { name: 'gui.set.motion' })
+    expect(sw.getAttribute('aria-checked')).toBe('false')
+    await act(async () => { fireEvent.click(sw) })
+    expect(sw.getAttribute('aria-checked')).toBe('true')
+    expect(look.get().motion).toBe('off')
+    expect(document.documentElement.dataset.motion).toBe('off')
+    expect(look.avatars.get()).toEqual({ flat: false, paused: true })
+    expect(JSON.parse(localStorage.getItem('raven.gui.look') || '{}')).toMatchObject({ motion: 'off' })
+    look.load()
+    expect(look.get().motion).toBe('off')
+    expect(look.avatars.get().paused).toBe(true)
+    await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'gui.set.motion' })) })
+    expect(look.get().motion).toBe('on')
+    expect(look.avatars.get().paused).toBe(false)
+    expect(calls).toEqual([])
+  })
+
   it('says what each setting is for under its name', async () => {
     install()
     await mount('general')
-    for (const k of ['language', 'theme', 'avatar']) {
-      const title = screen.getByText('gui.settings.general.' + k, { selector: '.settings-gen-t' })
-      expect(title.nextElementSibling!.textContent).toBe('gui.settings.general.' + k + '_sub')
+    const rows: Array<[string, string]> = [
+      ['gui.settings.general.language', 'gui.settings.general.language_sub'],
+      ['gui.settings.general.theme', 'gui.settings.general.theme_sub'],
+      ['gui.settings.general.avatar', 'gui.settings.general.avatar_sub'],
+      ['gui.set.motion', 'gui.set.motion_hint'],
+    ]
+    for (const [title, sub] of rows) {
+      const el = screen.getByText(title, { selector: '.settings-gen-t' })
+      expect(el.nextElementSibling!.textContent).toBe(sub)
     }
   })
 
@@ -81,7 +107,7 @@ describe('general page', () => {
     Object.defineProperty(window, 'Notification', { value: { permission: 'granted', requestPermission: async () => 'granted' }, configurable: true })
     install()
     await mount('general')
-    expect(screen.queryByRole('switch')).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'gui.settings.general.notify' })).toBeNull()
     expect(screen.queryByText('gui.settings.general.notify')).toBeNull()
   })
 })

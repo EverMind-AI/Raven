@@ -170,6 +170,28 @@ describe('the dock', () => {
     expect(sent).toEqual([])
   })
 
+  it('leaves the draft alone when the field is disabled, read-only or showing an imported session', () => {
+    render()
+    composer.install()
+    const button = dock().querySelector<HTMLButtonElement>('.chrome-quick-tasks button')!
+    const input = vi.fn()
+    ta().addEventListener('input', input)
+    const cases: Array<[string, () => void, () => void]> = [
+      ['disabled', () => { ta().disabled = true }, () => { ta().disabled = false }],
+      ['read-only', () => { ta().readOnly = true }, () => { ta().readOnly = false }],
+      ['imported', () => { session.setCurrent('imported:' + 'a'.repeat(32)) }, () => { session.setCurrent(null) }],
+    ]
+    for (const [label, arm, disarm] of cases) {
+      ta().value = 'Keep this draft'
+      arm()
+      act(() => button.click())
+      expect(ta().value, label).toBe('Keep this draft')
+      expect(input, label).not.toHaveBeenCalled()
+      expect(document.activeElement, label).not.toBe(ta())
+      disarm()
+    }
+  })
+
   it('renders every id the chrome, the islands and the writers reach for, once each', () => {
     render()
     for (const id of [

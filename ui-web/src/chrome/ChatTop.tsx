@@ -1,6 +1,7 @@
 /* The chat column's chrome above the dock: the session header, the scroller's
- * three grounds, the back-to-bottom pill's glyph and the wordmark -- four
- * regions src/page.html used to carry as markup.
+ * three grounds, the back-to-bottom pill's glyph and the welcome lockup
+ * (src/chrome/Welcome.tsx) -- four regions src/page.html used to carry as
+ * markup.
  *
  * One file per region of the page, under src/chrome/, beside src/features/
  * (islands), src/state/ and src/chrome/behaviour/ (the modules that own
@@ -8,8 +9,8 @@
  * is a transcription -- tag, id, class, data-*, role, aria, the svg path data and
  * the text exactly as page.html spelled them, attributes in the same order --
  * and src/test/__golden__/region-app.txt is what says so. The containers are
- * here too now: src/App.tsx renders div.chat and this is the first seven of its
- * eight children, with the composer dock (src/chrome/Dock.tsx) eighth.
+ * here too now: src/App.tsx renders div.chat and this is the first eight of its
+ * nine children, with the composer dock (src/chrome/Dock.tsx) ninth.
  *
  * What this does NOT own, though it renders the elements:
  *   - h1#title's text. Seven modules write it -- features/rail/source.ts and
@@ -202,8 +203,11 @@ function Scroll(): JSX.Element {
   )
 }
 
-/* The first seven children of div.chat, the ones page.html carried in the
- * order it had them; #trajHost and #turnNav are the two boxes added since.
+/* The first eight children of div.chat: .top, .scroll, #trajHost, #toppill,
+ * #backpill, #turnNav, #wsGrip and the welcome lockup (#brand); the composer
+ * dock (src/chrome/Dock.tsx) renders the ninth. #trajHost and #turnNav are the
+ * two boxes added after page.html, and a floating fault banner renders between
+ * .scroll and #trajHost while one is up.
  *
  * The language subscription is the region's, not each component's: the five
  * interiors carry keys and this is what draws them from the catalogue on a

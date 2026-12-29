@@ -182,29 +182,49 @@ function markFor(
   return preset && Object.hasOwn(MARKS, preset) ? MARKS[preset] : undefined
 }
 
-const calm = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')
+let calm: MediaQueryList | null | undefined
+
+function motionQuery(): MediaQueryList | null {
+  if (calm === undefined) {
+    calm = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null
+  }
+  return calm
+}
+
 function watchMotion(listener: () => void): () => void {
-  if (!calm) return () => {}
-  calm.addEventListener('change', listener)
-  return () => calm.removeEventListener('change', listener)
+  const query = motionQuery()
+  if (!query) return () => {}
+  query.addEventListener('change', listener)
+  return () => query.removeEventListener('change', listener)
+}
+
+function motionReduced(): boolean {
+  return !!motionQuery()?.matches
 }
 
 type Activity = 'live' | 'hover' | 'still'
 
 function Avatar({ file, activity }: { file: string; activity: Activity }): JSX.Element {
   const { flat, paused } = useSyncExternalStore(avatars.subscribe, avatars.get)
-  const reduced = useSyncExternalStore(watchMotion, () => !!calm && calm.matches)
+  const reduced = useSyncExternalStore(watchMotion, motionReduced)
   const [hover, setHover] = useState(false)
-  const animate = !paused && !reduced && (activity === 'live' || (activity === 'hover' && hover))
-  const path = flat
-    ? `assets/${animate ? 'avatars' : 'agents'}/${file}.svg`
-    : `assets/avatars/${file}${animate ? '' : '-still'}.webp`
+  const [stillLoaded, setStillLoaded] = useState<string | null>(null)
+  const moving = !paused && !reduced && (activity === 'live' || (activity === 'hover' && hover))
+  const stillPath = flat ? `assets/agents/${file}.svg` : `assets/avatars/${file}-still.webp`
+  const movingPath = flat ? `assets/avatars/${file}.svg` : `assets/avatars/${file}.webp`
+  /* Decode the small still first, so the welcome flock does not start five
+     animated WebPs at once; the animation replaces it once the still is up. */
+  const src = moving && stillLoaded === stillPath ? movingPath : stillPath
   return (
     <img
       alt=""
       draggable="false"
       loading="lazy"
-      src={path + assetStamp()}
+      decoding="async"
+      src={src + assetStamp()}
+      onLoad={src === stillPath ? () => setStillLoaded(stillPath) : undefined}
       onPointerEnter={activity === 'hover' ? () => setHover(true) : undefined}
       onPointerLeave={activity === 'hover' ? () => setHover(false) : undefined}
     />

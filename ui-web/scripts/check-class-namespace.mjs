@@ -388,6 +388,8 @@ const LEGACY_CHROME = {
      tally. */
   /* Down three with the search row: `.find`, `.ic` and `.clr` left with it,
      and the dialog that replaced it writes `chrome-find-*`. */
+  /* Down two with the welcome lockup: `.mk` and `.wl` left with the static
+     wordmark they drew. */
   chrome: 86,
   components: 36,
   /* A new root with no history: every class the dev panel writes carries its

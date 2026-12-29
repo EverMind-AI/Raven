@@ -1,4 +1,4 @@
-/* Language is shared with the agent. Theme and avatar style stay in this browser.
+/* Language is shared with the agent. Theme, avatar style and motion stay in this browser.
 
    Desktop notifications are not offered here, because half of what the row
    promised does not exist. Its line read "when tasks finish or need your
@@ -16,7 +16,7 @@ import { useSyncExternalStore } from 'react'
 
 import { code as langCode, t } from '../../../i18n/t'
 import * as look from '../../../state/look'
-import { Seg } from '../Fields'
+import { Seg, Switch } from '../Fields'
 import * as store from '../store'
 
 import type { JSX, ReactNode } from 'react'
@@ -64,7 +64,7 @@ function Preview({ theme }: { theme: Theme }): JSX.Element {
 
 export function General(): JSX.Element {
   const theme = look.get().theme as Theme
-  const { flat } = useSyncExternalStore(look.avatars.subscribe, look.avatars.get)
+  const { flat, paused } = useSyncExternalStore(look.avatars.subscribe, look.avatars.get)
   return (
     <div className="settings-genlist">
       <Setting title={t('gui.settings.general.language')} sub={t('gui.settings.general.language_sub')}>
@@ -102,6 +102,13 @@ export function General(): JSX.Element {
           ]}
           value={flat ? 'flat' : 'material'}
           onPick={(v) => look.set({ avatar: v === 'flat' ? 'flat' : 'material' })}
+        />
+      </Setting>
+      <Setting title={t('gui.set.motion')} sub={t('gui.set.motion_hint')}>
+        <Switch
+          on={paused}
+          label={t('gui.set.motion')}
+          onChange={(on) => look.set({ motion: on ? 'off' : 'on' })}
         />
       </Setting>
     </div>

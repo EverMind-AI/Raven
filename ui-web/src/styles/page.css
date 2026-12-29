@@ -4315,7 +4315,8 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
   font-size: clamp(.875rem, .5rem + .85cqw, .9375rem);
 }
 .chrome-flock .agent-mark {
-  width: 100%; height: auto; aspect-ratio: 1;
+  /* The avatar bitmaps are 160px; cap the slot so the centre face is never upscaled. */
+  width: 100%; max-width: 160px; height: auto; aspect-ratio: 1;
   border: 0; background: none; overflow: visible; position: relative;
 }
 .chrome-flock button:not(:nth-child(3)) .agent-mark { width: 92%; }
