@@ -1526,11 +1526,12 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
 
     let query = state.search.text.trim();
     let matches = state.search_matches();
+    let short = layout.visible_height() - layout.safe_top - layout.safe_bottom < 700.0;
     let mut list = col()
         .key("session-list")
         .w_full()
         .grow(1.0)
-        .min_h(0.0)
+        .min_h(if short { 96.0 } else { 0.0 })
         .scroll(ScrollSpec::default())
         .gap(4.0);
     if query.is_empty() {
@@ -1629,6 +1630,9 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
             )
             .w_full(),
         );
+    if short {
+        rail = rail.scroll(ScrollSpec::default());
+    }
     // The engine takes a working directory when the conversation is created
     // and never again, so the folder is chosen before the conversation is.
     if state.new_session_menu_open {
@@ -26445,7 +26449,7 @@ fn agent_detail_view(state: &State) -> El {
                 .child(label(operation.detail.as_str(), 11.5, 450.0, MUTED).wrap_anywhere()),
         );
     }
-    let mut actions = row().key("agent-actions").w_full().wrap().gap(8.0);
+    let mut actions = row().key("agent-actions").w_full().flex_wrap().gap(8.0);
     let typed_key = form.is_some_and(|f| !f.api_key.text.trim().is_empty());
     let key_connect = agent.kind == "openai" && stage == "off" && (!agent.has_api_key || typed_key);
     if key_connect {
@@ -27407,7 +27411,7 @@ fn machine_detail_view(state: &State, machine: &MachineRow) -> El {
                 .wrap_anywhere(),
         );
     }
-    let mut actions = row().w_full().gap(8.0).wrap();
+    let mut actions = row().w_full().gap(8.0).flex_wrap();
     if machine.transport == "ssh" && !machine.node_current {
         actions = actions.child(button(
             "machine-detail-install",

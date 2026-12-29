@@ -8724,20 +8724,28 @@ fn the_phone_landscape_fits_the_shell_and_the_composer() {
     let dir = std::env::temp_dir().join(format!("raven-rune-landscape-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the landscape directory");
     let tree = dir.join("tree.json");
+    let script = dir.join("scroll.json");
+    std::fs::write(
+        &script,
+        r#"{"events":[{"t":0.30,"type":"wheel","key":"session-rail","dy":-900}]}"#,
+    )
+    .expect("write the landscape scroll script");
     App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
             "--size".to_owned(),
             "844x390".to_owned(),
-            "--at".to_owned(),
-            "0.20".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.20,0.90".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the landscape run must finish");
-    let raw = std::fs::read_to_string(&tree).expect("read the landscape tree");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the landscape tree");
     let tree: serde_json::Value =
         serde_json::from_str(&raw).expect("the landscape tree is valid JSON");
     let keys = tree_keys(&tree);
@@ -8756,6 +8764,18 @@ fn the_phone_landscape_fits_the_shell_and_the_composer() {
     assert!(
         !keys.iter().any(|found| found == "phone-tabs"),
         "the tab bar stands in the landscape desktop shell: {keys:?}"
+    );
+    let list = element_rect(&tree, "session-list").expect("the rail has a session list");
+    assert!(
+        list[3] >= 38.0 && list[1] + 38.0 <= 390.0,
+        "no room for a session: {list:?}"
+    );
+    let bottom: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("tree.1.json")).unwrap()).unwrap();
+    let settings = element_rect(&bottom, "settings").expect("the rail has a settings button");
+    assert!(
+        settings[1] >= 0.0 && settings[1] + settings[3] <= 390.0,
+        "the last navigation button is unreachable: {settings:?}"
     );
     let send = element_rect(&tree, "send").expect("the send button is laid out");
     assert!(
