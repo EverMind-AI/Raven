@@ -7,6 +7,8 @@ pub(crate) mod html;
 pub mod knowledge;
 use knowledge::{ChunkOp, ChunkPanel};
 mod sessions;
+pub mod trajectory;
+pub use trajectory::{TrajectoryView, trajectory_visible_tabs};
 
 pub(crate) use sessions::Unread;
 
@@ -3189,6 +3191,7 @@ pub enum Action {
     },
     /// Read one block of a trajectory entry in full.
     LoadTrajectoryBlock {
+        request: u64,
         session_key: String,
         entry_id: String,
         entry_revision: u64,
@@ -3516,6 +3519,8 @@ pub enum Action {
     },
     CloseBrowser,
     LoadTrajectoryDetail {
+        session_key: String,
+        request: u64,
         entry_id: String,
         revision: u64,
     },
@@ -4085,6 +4090,7 @@ pub enum Update {
     InstanceTurnFailed(String),
     /// One block of a trajectory entry, read in full.
     TrajectoryBlock {
+        request: u64,
         block_id: String,
         renderer: String,
         availability: String,
@@ -4182,6 +4188,7 @@ pub enum Update {
     MachineRemoved(Box<MachineRemoved>),
     TrajectoryState(TrajectoryState),
     TrajectoryEntries {
+        session_key: String,
         entries: Vec<TrajectoryEntry>,
         index_state: TrajectoryIndexState,
         epoch: String,
@@ -4203,15 +4210,22 @@ pub enum Update {
     /// A trajectory read failed; the list on screen stays and the status line says so.
     TrajectoryFault(String),
     /// One entry's detail could not be read.
-    TrajectoryDetailFailed(String),
+    TrajectoryDetailFailed {
+        request: u64,
+        reason: String,
+    },
     /// One block could not be read.
     TrajectoryBlockFailed {
+        request: u64,
         block_id: String,
         reason: String,
     },
     /// What the trajectory changed by since the last read.
     TrajectoryChanges(TrajectoryChangesReply),
-    TrajectoryDetail(Box<TrajectoryDetail>),
+    TrajectoryDetail {
+        request: u64,
+        detail: Box<TrajectoryDetail>,
+    },
     TrajectoryStatus(String),
     ExportDone {
         path: Option<String>,
@@ -6893,6 +6907,22 @@ pub struct State {
     /// Bumped whenever the entry list is replaced or edited in place, so the
     /// virtual list re-keys its rows.
     pub trajectory_entries_version: u64,
+    pub trajectory_view: TrajectoryView,
+    /// The tab chosen for each entry, and the entry whose arrival is still to
+    /// be decided by the pinned tab.
+    pub trajectory_tabs: BTreeMap<String, String>,
+    pub trajectory_tab_arrival: Option<String>,
+    /// The pinned tab by conversation.
+    pub trajectory_pins: BTreeMap<String, String>,
+    /// Whether each waterfall agent is open, and the turns opened beneath them.
+    pub trajectory_agent_folds: BTreeMap<String, bool>,
+    pub trajectory_open_turns: BTreeSet<String>,
+    pub trajectory_waterfall: trajectory::Waterfall,
+    pub trajectory_figures: trajectory::Figures,
+    pub trajectory_waterfall_axis: trajectory::TimeAxis,
+    pub trajectory_waterfall_rows: Vec<trajectory::DisplayRow>,
+    pub trajectory_waterfall_version: u64,
+    trajectory_waterfall_index: trajectory::WaterfallIndex,
     pub trajectory_selected: Option<String>,
     pub trajectory_detail: Option<TrajectoryDetail>,
     pub trajectory_detail_busy: bool,
@@ -7514,6 +7544,18 @@ impl Default for State {
             trajectory_busy: false,
             trajectory_more_busy: false,
             trajectory_entries_version: 0,
+            trajectory_view: TrajectoryView::List,
+            trajectory_tabs: BTreeMap::new(),
+            trajectory_tab_arrival: None,
+            trajectory_pins: BTreeMap::new(),
+            trajectory_agent_folds: BTreeMap::new(),
+            trajectory_open_turns: BTreeSet::new(),
+            trajectory_waterfall: trajectory::Waterfall::default(),
+            trajectory_figures: trajectory::Figures::default(),
+            trajectory_waterfall_axis: trajectory::TimeAxis::default(),
+            trajectory_waterfall_rows: Vec::new(),
+            trajectory_waterfall_version: 0,
+            trajectory_waterfall_index: trajectory::WaterfallIndex::default(),
             trajectory_selected: None,
             trajectory_detail: None,
             trajectory_detail_busy: false,
@@ -13321,40 +13363,6 @@ impl State {
         true
     }
 
-    /// Ask the trajectory what changed since the last read. The page follows
-    /// the conversation it is about, the way a reader expects.
-    pub fn poll_trajectory(&mut self, seconds: f64) -> bool {
-        // A poll nobody asked for must not raise an error bar of its own.
-        if !self.trajectory_open || self.commands.is_none() {
-            return false;
-        }
-        let Some(session) = self.trajectory_session.clone() else {
-            return false;
-        };
-        if self.trajectory_entries.is_none() || self.trajectory_epoch.is_empty() {
-            return false;
-        }
-        // The feed continues from a whole snapshot; a walk with pages still
-        // to read is not one yet.
-        if !self.trajectory_complete || self.trajectory_next_cursor.is_some() {
-            return false;
-        }
-        if self.trajectory_live_busy {
-            return true;
-        }
-        if seconds < self.trajectory_poll_at {
-            return true;
-        }
-        self.trajectory_poll_at = seconds + 2.0;
-        self.trajectory_live_busy = true;
-        self.dispatch(Action::LoadTrajectoryChanges {
-            session_key: session,
-            epoch: self.trajectory_epoch.clone(),
-            after_revision: self.trajectory_revision,
-        });
-        true
-    }
-
     pub fn open_extagents(&mut self) {
         self.nav_drawer_open = false;
         self.extagents_open = true;
@@ -14018,187 +14026,6 @@ impl State {
         self.machine_busy = Some(id.to_owned());
         self.machine_failed.remove(id);
         self.machines_busy = self.dispatch(Action::RemoveMachine { id: id.to_owned() });
-    }
-
-    pub fn open_trajectory(&mut self) {
-        self.nav_drawer_open = false;
-        self.trajectory_open = true;
-        self.browser_open = false;
-        self.settings_open = false;
-        self.skills_open = false;
-        self.workspace_open = false;
-        self.tasks_open = false;
-        self.dag_open = false;
-        self.memory_open = false;
-        self.knowledge_open = false;
-        self.subagents_open = false;
-        self.extagents_open = false;
-        if self.selected.is_none() {
-            self.trajectory_session = None;
-            self.trajectory_state = None;
-            self.trajectory_entries = None;
-            self.trajectory_index_state = None;
-            self.trajectory_next_cursor = None;
-            self.trajectory_complete = false;
-            self.trajectory_fault = None;
-            self.trajectory_detail = None;
-            self.trajectory_selected = None;
-            self.trajectory_blocks.clear();
-            self.trajectory_block_meta.clear();
-            self.trajectory_block_cursors.clear();
-            self.trajectory_json_folds.clear();
-            self.trajectory_json_shown.clear();
-            self.trajectory_detail_version = self.trajectory_detail_version.wrapping_add(1);
-            self.trajectory_status = Some("Open a session to see its trajectory.".into());
-            return;
-        }
-        let current = self
-            .selected
-            .as_ref()
-            .map(|session| session.id.clone())
-            .unwrap_or_default();
-        if self.trajectory_session.as_deref() != Some(current.as_str()) {
-            self.trajectory_session = Some(current);
-            self.trajectory_state = None;
-            self.trajectory_entries = None;
-            self.trajectory_index_state = None;
-            self.trajectory_next_cursor = None;
-            self.trajectory_complete = false;
-            self.trajectory_walk_restarts = 0;
-            self.trajectory_fault = None;
-            self.trajectory_detail = None;
-            self.trajectory_selected = None;
-            self.trajectory_blocks.clear();
-            self.trajectory_block_meta.clear();
-            self.trajectory_block_cursors.clear();
-            self.trajectory_json_folds.clear();
-            self.trajectory_json_shown.clear();
-            self.trajectory_detail_version = self.trajectory_detail_version.wrapping_add(1);
-            self.trajectory_status = None;
-        }
-        if self.trajectory_entries.is_none() && !self.trajectory_busy {
-            self.trajectory_busy = self.dispatch(Action::LoadTrajectory);
-        }
-    }
-
-    pub fn close_trajectory(&mut self) {
-        self.trajectory_open = false;
-        self.trajectory_busy = false;
-        self.trajectory_more_busy = false;
-        self.trajectory_detail_busy = false;
-    }
-
-    pub fn refresh_trajectory(&mut self) {
-        if self.trajectory_busy {
-            return;
-        }
-        self.trajectory_fault = None;
-        self.trajectory_walk_restarts = 0;
-        self.trajectory_busy = self.dispatch(Action::LoadTrajectory);
-    }
-
-    /// Read the next page of the entry list from the snapshot cursor. A
-    /// cursor whose snapshot is gone starts the walk over in the handler.
-    pub fn load_more_trajectory(&mut self) {
-        if self.trajectory_more_busy || self.trajectory_busy || self.commands.is_none() {
-            return;
-        }
-        let Some(cursor) = self.trajectory_next_cursor.clone() else {
-            return;
-        };
-        let Some(session) = self.trajectory_session.clone() else {
-            return;
-        };
-        self.trajectory_more_busy = self.dispatch(Action::LoadTrajectoryPage {
-            session_key: session,
-            cursor,
-        });
-    }
-
-    /// Fold or open one JSON subtree of a block body.
-    pub fn set_trajectory_json_fold(&mut self, path: &str, open: bool) {
-        self.trajectory_json_folds.insert(path.to_owned(), open);
-    }
-
-    /// Draw the next chunk of children of one JSON node or list block.
-    pub fn show_more_trajectory_json(&mut self, path: &str, shown: usize) {
-        self.trajectory_json_shown.insert(path.to_owned(), shown);
-    }
-
-    pub fn select_trajectory(&mut self, entry_id: &str, revision: u64) {
-        self.trajectory_selected = Some(entry_id.to_owned());
-        self.trajectory_detail = None;
-        self.trajectory_detail_busy = true;
-        self.trajectory_detail_version += 1;
-        // The blocks on screen belong to the entry that was open before.
-        self.trajectory_blocks.clear();
-        self.trajectory_block_meta.clear();
-        self.trajectory_block_cursors.clear();
-        self.trajectory_json_folds.clear();
-        self.trajectory_json_shown.clear();
-        self.trajectory_copied = None;
-        self.trajectory_copied_at = None;
-        if !self.dispatch(Action::LoadTrajectoryDetail {
-            entry_id: entry_id.to_owned(),
-            revision,
-        }) {
-            self.trajectory_detail_busy = false;
-        }
-    }
-
-    /// Read one block of the trajectory entry in full. The descriptor holds
-    /// a preview of it; the body is read on a press.
-    pub fn open_trajectory_block(&mut self, block_id: &str) {
-        if self.trajectory_block_busy {
-            return;
-        }
-        let Some(detail) = self.trajectory_detail.clone() else {
-            return;
-        };
-        let Some(session) = self.trajectory_session.clone() else {
-            return;
-        };
-        if detail.epoch.trim().is_empty() {
-            self.trajectory_status =
-                Some("This gateway does not say which version of the entry this is.".into());
-            return;
-        }
-        self.trajectory_block_busy = self.commands.is_some();
-        if self.trajectory_block_busy {
-            self.dispatch(Action::LoadTrajectoryBlock {
-                session_key: session,
-                entry_id: detail.entry_id,
-                entry_revision: detail.entry_revision,
-                epoch: detail.epoch,
-                block_id: block_id.to_owned(),
-                cursor: None,
-            });
-        }
-    }
-
-    /// Read the next page of a block whose list outgrew one answer: the
-    /// items are joined onto the pages already on screen.
-    pub fn load_more_trajectory_block(&mut self, block_id: &str) {
-        if self.trajectory_block_busy || self.commands.is_none() {
-            return;
-        }
-        let Some(cursor) = self.trajectory_block_cursors.get(block_id).cloned() else {
-            return;
-        };
-        let Some(detail) = self.trajectory_detail.as_ref() else {
-            return;
-        };
-        let Some(session) = self.trajectory_session.clone() else {
-            return;
-        };
-        self.trajectory_block_busy = self.dispatch(Action::LoadTrajectoryBlock {
-            session_key: session,
-            entry_id: detail.entry_id.clone(),
-            entry_revision: detail.entry_revision,
-            epoch: detail.epoch.clone(),
-            block_id: block_id.to_owned(),
-            cursor: Some(cursor),
-        });
     }
 
     pub fn use_system(&mut self) {
@@ -16660,6 +16487,9 @@ impl State {
                 self.machines_busy = false;
                 self.machine_busy = None;
                 self.trajectory_busy = false;
+                self.trajectory_more_busy = false;
+                self.trajectory_live_busy = false;
+                self.trajectory_block_busy = false;
                 self.trajectory_detail_busy = false;
                 self.browser_busy = false;
                 self.browser_watch_busy = false;
@@ -18409,6 +18239,7 @@ impl State {
                 self.trajectory_state = Some(state);
             }
             Update::TrajectoryEntries {
+                session_key,
                 entries,
                 index_state,
                 epoch,
@@ -18416,6 +18247,9 @@ impl State {
                 next_cursor,
                 complete,
             } => {
+                if self.trajectory_session.as_deref() != Some(&session_key) {
+                    return;
+                }
                 self.trajectory_phase = index_state.phase.clone();
                 self.trajectory_index_state = Some(index_state);
                 self.trajectory_entries = Some(entries);
@@ -18428,6 +18262,8 @@ impl State {
                 self.trajectory_fault = None;
                 self.trajectory_walk_restarts = 0;
                 self.trajectory_entries_version = self.trajectory_entries_version.wrapping_add(1);
+                self.refresh_trajectory_waterfall_from_entries();
+                self.reconcile_trajectory_selection(tx);
             }
             Update::TrajectoryPage {
                 entries,
@@ -18438,7 +18274,9 @@ impl State {
                 complete,
             } => {
                 self.trajectory_more_busy = false;
-                if !self.trajectory_epoch.is_empty() && epoch != self.trajectory_epoch {
+                if self.trajectory_entries.is_none()
+                    || (!self.trajectory_epoch.is_empty() && epoch != self.trajectory_epoch)
+                {
                     return;
                 }
                 if self.trajectory_epoch.is_empty() {
@@ -18451,15 +18289,21 @@ impl State {
                 self.trajectory_complete = complete;
                 self.trajectory_fault = None;
                 let mut rows = self.trajectory_entries.take().unwrap_or_default();
-                let known: BTreeSet<String> =
+                let mut known: BTreeSet<String> =
                     rows.iter().map(|entry| entry.entry_id.clone()).collect();
-                for entry in entries {
-                    if !known.contains(&entry.entry_id) {
-                        rows.push(entry);
-                    }
-                }
+                let first = rows.len();
+                rows.extend(
+                    entries
+                        .into_iter()
+                        .filter(|entry| known.insert(entry.entry_id.clone())),
+                );
+                self.trajectory_waterfall_index
+                    .set_now(crate::clock::now_ms() as i64);
+                self.trajectory_waterfall_index.add(&rows[first..]);
                 self.trajectory_entries = Some(rows);
                 self.trajectory_entries_version = self.trajectory_entries_version.wrapping_add(1);
+                self.update_trajectory_waterfall();
+                self.reconcile_trajectory_selection(tx);
             }
             Update::TrajectoryCursorExpired => {
                 self.trajectory_more_busy = false;
@@ -18479,73 +18323,51 @@ impl State {
                 self.trajectory_live_busy = false;
                 self.trajectory_fault = Some(message);
             }
-            Update::TrajectoryDetailFailed(reason) => {
+            Update::TrajectoryDetailFailed { request, reason } => {
+                if request != self.trajectory_detail_version {
+                    return;
+                }
                 self.trajectory_detail_busy = false;
                 self.trajectory_detail_version = self.trajectory_detail_version.wrapping_add(1);
                 self.trajectory_status = Some(reason);
             }
-            Update::TrajectoryBlockFailed { block_id, reason } => {
+            Update::TrajectoryBlockFailed {
+                request,
+                block_id,
+                reason,
+            } => {
+                if request != self.trajectory_detail_version {
+                    return;
+                }
                 self.trajectory_block_busy = false;
                 self.trajectory_block_cursors.remove(&block_id);
                 self.trajectory_status = Some(reason);
+                if self.trajectory_tab() != block_id {
+                    self.read_trajectory_tab();
+                }
             }
-            Update::TrajectoryChanges(batch) => {
-                self.trajectory_live_busy = false;
-                // The index was rebuilt under the reader, or another index
-                // answered: the snapshot on screen is not this one, so it is
-                // read over rather than patched.
-                if batch.reset_required || batch.epoch != self.trajectory_epoch {
-                    self.trajectory_epoch = String::new();
-                    self.trajectory_revision = 0;
-                    self.trajectory_next_cursor = None;
-                    self.trajectory_complete = false;
-                    self.trajectory_walk_restarts = 0;
-                    self.trajectory_busy = self.dispatch(Action::LoadTrajectory);
+            Update::TrajectoryChanges(batch) => self.apply_trajectory_changes(batch, tx),
+            Update::TrajectoryDetail { request, detail } => {
+                if request != self.trajectory_detail_version
+                    || self.trajectory_selected.as_deref() != Some(&detail.entry_id)
+                {
                     return;
                 }
-                self.trajectory_phase = batch.index_state.phase.clone();
-                self.trajectory_index_state = Some(batch.index_state);
-                self.trajectory_revision = batch.to_revision;
-                self.trajectory_fault = None;
-                let changed = !batch.upserts.is_empty() || !batch.removed.is_empty();
-                if let Some(entries) = self.trajectory_entries.as_mut() {
-                    for entry in &batch.upserts {
-                        insert_sorted(entries, entry.clone());
-                    }
-                    entries.retain(|row| {
-                        !batch
-                            .removed
-                            .iter()
-                            .any(|gone| gone.entry_id == row.entry_id)
-                    });
-                }
-                if changed {
-                    self.trajectory_entries_version =
-                        self.trajectory_entries_version.wrapping_add(1);
-                }
-                // The entry on screen may be one that moved on.
-                let moved = self
-                    .trajectory_detail
-                    .as_ref()
-                    .filter(|detail| {
-                        batch
-                            .upserts
-                            .iter()
-                            .any(|entry| entry.entry_id == detail.entry_id)
-                    })
-                    .map(|detail| (detail.entry_id.clone(), detail.entry_revision));
-                if let Some((entry_id, revision)) = moved {
-                    self.select_trajectory(&entry_id, revision);
-                }
-            }
-            Update::TrajectoryDetail(detail) => {
-                self.trajectory_detail = Some(*detail);
                 self.trajectory_detail_busy = false;
-                self.trajectory_busy = false;
+                if !self.trajectory_epoch.is_empty()
+                    && !detail.epoch.is_empty()
+                    && self.trajectory_epoch != detail.epoch
+                {
+                    self.refresh_trajectory();
+                    return;
+                }
+                self.land_trajectory_tab(&detail);
+                self.trajectory_detail = Some(*detail);
                 self.trajectory_status = None;
-                self.trajectory_detail_version = self.trajectory_detail_version.wrapping_add(1);
+                self.show_trajectory_tab(tx);
             }
             Update::TrajectoryBlock {
+                request,
                 block_id,
                 renderer,
                 availability,
@@ -18557,7 +18379,11 @@ impl State {
                 next_cursor,
                 append,
             } => {
+                if request != self.trajectory_detail_version {
+                    return;
+                }
                 self.trajectory_block_busy = false;
+                let changed_tab = self.trajectory_tab() != block_id;
                 self.trajectory_block_meta.insert(
                     block_id.clone(),
                     TrajectoryBlockMeta {
@@ -18595,6 +18421,9 @@ impl State {
                             reason.unwrap_or_else(|| "This block has nothing to show.".into()),
                         );
                     }
+                }
+                if changed_tab {
+                    self.read_trajectory_tab();
                 }
             }
             Update::TrajectoryStatus(message) => {
@@ -25263,6 +25092,7 @@ mod trajectory_block_tests {
         assert!(state.trajectory_block_busy);
         match actions.try_recv() {
             Ok(Action::LoadTrajectoryBlock {
+                request: _,
                 session_key,
                 entry_id,
                 entry_revision,
@@ -25303,6 +25133,7 @@ mod trajectory_block_tests {
         let mut state = state_with_entry();
         state.apply(
             Update::TrajectoryBlock {
+                request: 0,
                 block_id: "block-1".into(),
                 renderer: "json".into(),
                 availability: "available".into(),
@@ -25329,6 +25160,7 @@ mod trajectory_block_tests {
         let mut state = state_with_entry();
         state.apply(
             Update::TrajectoryBlock {
+                request: 0,
                 block_id: "block-1".into(),
                 renderer: "json".into(),
                 availability: "available".into(),
@@ -25355,7 +25187,7 @@ mod trajectory_block_tests {
         let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
         state.commands = Some(sender);
         state.trajectory_blocks.insert("block-1".into(), json!({}));
-        state.select_trajectory("entry-2", 1);
+        state.select_trajectory("entry-2", 1, &mut Tx::default());
         assert!(state.trajectory_blocks.is_empty());
         state.trajectory_copied = Some("block-1".into());
         state.trajectory_copied_at = Some(10.0);
@@ -25368,6 +25200,7 @@ mod trajectory_block_tests {
         let mut state = state_with_entry();
         state.apply(
             Update::TrajectoryBlock {
+                request: 0,
                 block_id: "block-1".into(),
                 renderer: "items".into(),
                 availability: "available".into(),
@@ -25390,6 +25223,7 @@ mod trajectory_block_tests {
         );
         state.apply(
             Update::TrajectoryBlock {
+                request: 0,
                 block_id: "block-1".into(),
                 renderer: "items".into(),
                 availability: "available".into(),
@@ -25424,7 +25258,10 @@ mod trajectory_block_tests {
         assert!(state.trajectory_block_busy);
         match actions.try_recv() {
             Ok(Action::LoadTrajectoryBlock {
-                block_id, cursor, ..
+                request: _,
+                block_id,
+                cursor,
+                ..
             }) => {
                 assert_eq!(block_id, "block-1");
                 assert_eq!(cursor.as_deref(), Some("cursor-2"));
@@ -26399,6 +26236,7 @@ mod trajectory_live_tests {
         state.trajectory_block_busy = true;
         state.apply(
             Update::TrajectoryBlock {
+                request: 0,
                 block_id: "block-1".into(),
                 renderer: "items".into(),
                 availability: "truncated".into(),
@@ -26429,7 +26267,10 @@ mod trajectory_live_tests {
         let mut state = State::default();
         state.trajectory_detail_busy = true;
         state.apply(
-            Update::TrajectoryDetailFailed("entry_not_found".into()),
+            Update::TrajectoryDetailFailed {
+                request: 0,
+                reason: "entry_not_found".into(),
+            },
             &mut Tx::default(),
         );
         assert!(!state.trajectory_detail_busy);

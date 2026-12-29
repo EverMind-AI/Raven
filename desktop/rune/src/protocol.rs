@@ -1161,7 +1161,7 @@ pub struct TrajectoryExportStatus {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct TrajectoryEntry {
     pub entry_id: String,
     #[serde(default)]
@@ -1187,6 +1187,14 @@ pub struct TrajectoryEntry {
     #[serde(default)]
     pub turn_number: Option<u64>,
     #[serde(default)]
+    pub turn_start: bool,
+    #[serde(default)]
+    pub subagent_scope: Option<String>,
+    #[serde(default)]
+    pub opens_subagent_scope: Option<String>,
+    #[serde(default)]
+    pub dispatched_by_subagent_scope: Option<String>,
+    #[serde(default)]
     pub origin: String,
     #[serde(default)]
     pub event_time: String,
@@ -1194,6 +1202,10 @@ pub struct TrajectoryEntry {
     pub preview: Option<String>,
     #[serde(default)]
     pub operation_status: String,
+    #[serde(default)]
+    pub operation_start: Option<String>,
+    #[serde(default)]
+    pub operation_end: Option<String>,
     #[serde(default)]
     pub status_evidence: Vec<String>,
     #[serde(default)]

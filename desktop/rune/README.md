@@ -169,16 +169,23 @@ protocol and view helpers. `cargo test --locked` runs those and the scripted
 smoke suite below.
 
 The snapshot uses built-in data and runs without a Gateway or a display
-server. Choose one of 23 preview scenes with `--scene`.
+server. Choose a preview scene with `--scene`.
 
 | Area | Scenes |
 | --- | --- |
 | Main fixture and page previews | `demo`, `onboard`, `browser`, `dag`, `desk` |
 | Tasks | `tasks-sessions`, `tasks-no-questions` |
 | Memory | `memory-cloud`, `memory-everme`, `memory-note`, `memory-error`, `memory-store`, `memory-everme-ready`, `memory-everme-empty`, `memory-everme-session`, `memory-everme-session-page`, `memory-profile`, `memory-switching` |
-| Trajectory | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations` |
+| Trajectory | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations`, `trajectory-waterfall`, `trajectory-waterfall-long` |
 
-The 133 smoke tests drive the window headlessly. Run them serially because
+In Trajectory, switch between List and Waterfall to follow the same entry.
+Expand an agent and a turn to compare calls on the shared time axis.
+The pin beside the detail tabs opens that tab on other entries in the
+conversation when available. Pins last until the app closes or the browser
+page reloads. The two waterfall scenes show overlapping workers and a
+300-turn scroll test.
+
+The smoke tests drive the window headlessly. Run them serially because
 each starts its own graphics context.
 
 ```sh

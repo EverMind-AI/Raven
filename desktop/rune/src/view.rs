@@ -1,5 +1,7 @@
 //! Native conversation window, session rail and composer.
 
+mod waterfall;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,19 +14,20 @@ use rune_kit::{CodeFrame, Kit, Markdown};
 use serde_json::{Map, Value};
 
 use crate::app::knowledge::{BaseMark, BaseTab, PAGE_SIZE};
+use crate::app::trajectory;
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
     ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn, PERMISSION_TIERS, Role,
     RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb,
     SubagentsTab, TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH, TaskBoardView, TasksView,
-    Theme, UpgradeCard, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
-    channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
-    is_image_path, looks_binary, role_clearable, role_everos_missing, role_everos_section,
-    role_follows_chat, role_kind, role_locked, role_media_kind, role_name, role_offered_models,
-    role_optional, role_provider_name, role_providers, role_use, role_value, role_visible,
-    split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor,
-    web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    Theme, TrajectoryView, UpgradeCard, ask_is_clipped, channel_console_url, channel_edit_groups,
+    channel_foot, channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort,
+    chat_iter_cap, is_image_path, looks_binary, role_clearable, role_everos_missing,
+    role_everos_section, role_follows_chat, role_kind, role_locked, role_media_kind, role_name,
+    role_offered_models, role_optional, role_provider_name, role_providers, role_use, role_value,
+    role_visible, split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file,
+    web_vendor, web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::{self, Moment};
 use crate::cron::Freq;
@@ -9577,7 +9580,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.browser_open {
         browser_page(state)
     } else if state.trajectory_open {
-        trajectory_page(state)
+        trajectory_page(state, layout.width)
     } else if state.extagents_open {
         extagents_page(state)
     } else if state.subagents_open {
@@ -27355,6 +27358,7 @@ fn trajectory_entry_row(state: &State, entry: &TrajectoryEntry) -> El {
         .key(format!("trajectory-{}", entry.entry_id))
         .role("button")
         .label(title.as_str())
+        .checked(selected)
         .focusable(true)
         .h(46.0)
         .center_y()
@@ -27397,7 +27401,8 @@ fn trajectory_entry_row(state: &State, entry: &TrajectoryEntry) -> El {
                 ),
         )
         .child(label(entry.event_time.as_str(), 10.0, 450.0, MUTED).truncate());
-    item = item.on_press(move |s: &mut State| s.select_trajectory(&id, revision));
+    item = item
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select_trajectory(&id, revision, tx));
     item
 }
 
@@ -27911,9 +27916,20 @@ fn trajectory_relation_link(key: String, target: Option<&TrajectoryEntry>, text:
         Some(entry) => {
             let id = entry.entry_id.clone();
             let revision = entry.revision;
-            caption_button(&key, &text, true, move |s: &mut State| {
-                s.select_trajectory(&id, revision)
-            })
+            row()
+                .key(key)
+                .role("button")
+                .label(text.as_str())
+                .focusable(true)
+                .h(20.0)
+                .px(6.0)
+                .center()
+                .radius(5.0)
+                .hover_fill(color(WASH))
+                .child(label(text, 10.5, 600.0, MUTED))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.select_trajectory(&id, revision, tx)
+                })
         }
         None => label(text.as_str(), 11.5, 450.0, MUTED),
     }
@@ -28289,13 +28305,159 @@ fn trajectory_crash_panel(fault: &str) -> El {
         )))
 }
 
-fn trajectory_page(state: &State) -> El {
+fn trajectory_tabs(state: &State, detail: &crate::protocol::TrajectoryDetail) -> El {
+    let tabs = std::sync::Arc::new(crate::app::trajectory_visible_tabs(detail));
+    let current = state.trajectory_tab();
+    let at = tabs.iter().position(|id| id == current).unwrap_or(0);
+    let keys = tabs.clone();
+    let values = tabs.clone();
+    let strip = row()
+        .key("trajectory-tabs")
+        .role("tablist")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(36.0)
+        .scroll_x()
+        .child(
+            row()
+                .key("trajectory-tab-items")
+                .h_full()
+                .center_y()
+                .gap(3.0)
+                .virtual_cols(
+                    tabs.len(),
+                    92.0,
+                    move |_: &State, i| Cow::Owned(format!("trajectory-tab-{}", keys[i])),
+                    move |s: &State, i| {
+                        let id = values[i].clone();
+                        let selected = s.trajectory_tab() == id;
+                        let pinned = s.trajectory_pinned_tab() == Some(&id);
+                        let title = crate::i18n::localize(
+                            if id == "overview" {
+                                "Overview"
+                            } else {
+                                trajectory_block_title(&id)
+                            }
+                            .to_owned(),
+                        );
+                        let muted = s.trajectory_detail.as_ref().is_some_and(|d| {
+                            d.blocks
+                                .iter()
+                                .any(|block| block.id == id && block.availability != "available")
+                        });
+                        let mut tab = row()
+                            .key(format!("trajectory-tab-{id}"))
+                            .role("tab")
+                            .label(title.as_str())
+                            .focusable(true)
+                            .checked(selected)
+                            .px(9.0)
+                            .h(28.0)
+                            .gap(4.0)
+                            .center()
+                            .radius(6.0)
+                            .fill(if selected {
+                                color(WASH)
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .hover_fill(color(PANEL))
+                            .child(label(
+                                title,
+                                11.5,
+                                600.0,
+                                if selected { GOLD } else { MUTED },
+                            ));
+                        if muted {
+                            tab = tab.child(el().size(4.0, 4.0).radius(2.0).fill(color(FAINT)));
+                        }
+                        if pinned {
+                            tab = tab.child(
+                                glyph(&icons::PIN, 11.0, GOLD)
+                                    .key("trajectory-pinned")
+                                    .label(crate::i18n::localize("Pinned tab".into())),
+                            );
+                        }
+                        tab.on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                            s.set_trajectory_tab(&id, tx)
+                        })
+                    },
+                )
+                .virtual_rows_version((
+                    state.trajectory_detail_version,
+                    detail.entry_id.clone(),
+                    detail.entry_revision,
+                    state.trajectory_pinned_tab().map(str::to_owned),
+                )),
+        );
+    let arrow = |key: &str, caption: &str, name: &str, target: Option<&String>| {
+        let control = row()
+            .key(key)
+            .role("button")
+            .label(crate::i18n::localize(name.into()))
+            .focusable(target.is_some())
+            .disabled(target.is_none())
+            .size(20.0, 28.0)
+            .center()
+            .radius(5.0)
+            .hover_fill(color(WASH))
+            .child(label(
+                caption,
+                14.0,
+                500.0,
+                if target.is_some() { MUTED } else { FAINT },
+            ));
+        if let Some(id) = target.cloned() {
+            control.on_press(move |s: &mut State, tx: &mut rune::Tx| s.set_trajectory_tab(&id, tx))
+        } else {
+            control
+        }
+    };
+    let pinned = state.trajectory_pinned_tab() == Some(current);
+    row()
+        .w_full()
+        .center_y()
+        .gap(3.0)
+        .child(arrow(
+            "trajectory-tab-prev",
+            "<",
+            "Previous tab",
+            at.checked_sub(1).and_then(|i| tabs.get(i)),
+        ))
+        .child(strip)
+        .child(arrow(
+            "trajectory-tab-next",
+            ">",
+            "Next tab",
+            tabs.get(at + 1),
+        ))
+        .child(
+            icon_button(
+                "trajectory-pin",
+                &icons::PIN,
+                if pinned {
+                    "Unpin this tab"
+                } else {
+                    "Pin this tab"
+                },
+                pinned,
+                true,
+                State::toggle_trajectory_pin,
+            )
+            .checked(pinned),
+        )
+}
+
+fn trajectory_page(state: &State, width: f32) -> El {
+    let compact = width < 920.0;
+    let padding = if compact { 14.0 } else { 28.0 };
+    let left = ((width - 2.0 * padding - 19.0) * 0.5).max(276.0);
     let mut panel = col()
         .key("trajectory-page")
         .w_full()
         .h_full()
-        .padding(28.0)
-        .gap(14.0)
+        .padding(padding)
+        .gap(if compact { 7.0 } else { 12.0 })
         .fill(color(BASE));
     panel = panel.child(
         row()
@@ -28306,6 +28468,26 @@ fn trajectory_page(state: &State) -> El {
             .child(
                 row()
                     .gap(8.0)
+                    .child(
+                        button_tx(
+                            "trajectory-list-view",
+                            "List",
+                            state.trajectory_view == TrajectoryView::List,
+                            true,
+                            |s, tx| s.set_trajectory_view(TrajectoryView::List, tx),
+                        )
+                        .checked(state.trajectory_view == TrajectoryView::List),
+                    )
+                    .child(
+                        button_tx(
+                            "trajectory-waterfall-view",
+                            "Waterfall",
+                            state.trajectory_view == TrajectoryView::Waterfall,
+                            true,
+                            |s, tx| s.set_trajectory_view(TrajectoryView::Waterfall, tx),
+                        )
+                        .checked(state.trajectory_view == TrajectoryView::Waterfall),
+                    )
                     .child(button(
                         "trajectory-refresh",
                         "Refresh",
@@ -28388,45 +28570,56 @@ fn trajectory_page(state: &State) -> El {
         500.0,
         MUTED,
     ));
-    let mut list = col()
-        .key("trajectory-entries")
-        .w(440.0)
-        .h_full()
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(3.0);
-    if entries.is_empty() {
-        list = list.child(label("No trajectory entries.", 12.0, 450.0, MUTED));
+    let mut list = if state.trajectory_view == TrajectoryView::Waterfall && !entries.is_empty() {
+        waterfall::waterfall(state, left)
     } else {
-        let count = entries.len();
-        let version = state.trajectory_entries_version;
-        list = list.child(
-            col()
-                .key("trajectory-entry-rows")
-                .w_full()
-                .gap(3.0)
-                .growth(GrowthSpec::default())
-                .virtual_rows(
-                    count,
-                    49.0,
-                    |s: &State, i| {
-                        s.trajectory_entries
-                            .as_ref()
-                            .and_then(|rows| rows.get(i))
-                            .map(|entry| Cow::Owned(format!("trajectory-{}", entry.entry_id)))
-                            .unwrap_or_else(|| Cow::Owned(format!("trajectory-row-{i}")))
-                    },
-                    |s: &State, i| {
-                        s.trajectory_entries
-                            .as_ref()
-                            .and_then(|rows| rows.get(i))
-                            .map(|entry| trajectory_entry_row(s, entry))
-                            .unwrap_or_else(|| el())
-                    },
-                )
-                .virtual_rows_version(version),
-        );
-    }
+        let mut list = col()
+            .key("trajectory-entries")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .gap(3.0);
+        if entries.is_empty() {
+            list = list.child(label("No trajectory entries.", 12.0, 450.0, MUTED));
+        } else {
+            let count = entries.len();
+            let version = state.trajectory_entries_version;
+            list = list.child(
+                col()
+                    .key("trajectory-entry-rows")
+                    .w_full()
+                    .gap(3.0)
+                    .growth(GrowthSpec::default())
+                    .virtual_rows(
+                        count,
+                        49.0,
+                        |s: &State, i| {
+                            s.trajectory_entries
+                                .as_ref()
+                                .and_then(|rows| rows.get(i))
+                                .map(|entry| Cow::Owned(format!("trajectory-{}", entry.entry_id)))
+                                .unwrap_or_else(|| Cow::Owned(format!("trajectory-row-{i}")))
+                        },
+                        |s: &State, i| {
+                            s.trajectory_entries
+                                .as_ref()
+                                .and_then(|rows| rows.get(i))
+                                .map(|entry| trajectory_entry_row(s, entry))
+                                .unwrap_or_else(|| el())
+                        },
+                    )
+                    .virtual_rows_version(version),
+            );
+        }
+        col()
+            .key("trajectory-list-pane")
+            .w(left.min(440.0))
+            .h_full()
+            .min_h(0.0)
+            .gap(5.0)
+            .child(list)
+    };
     if state.trajectory_next_cursor.is_some() {
         list = list.child(row().w_full().justify_center().child(caption_button(
             "trajectory-load-more",
@@ -28475,6 +28668,7 @@ fn trajectory_page(state: &State) -> El {
             if detail.truncated {
                 detail_view = detail_view.child(label("Detail truncated.", 11.0, 450.0, MUTED));
             }
+            detail_view = detail_view.child(trajectory_tabs(state, detail));
             let mut blocks = col()
                 .key("trajectory-blocks")
                 .w_full()
@@ -28482,7 +28676,13 @@ fn trajectory_page(state: &State) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .gap(5.0);
-            if detail.blocks.is_empty() {
+            if let Some(block) = detail
+                .blocks
+                .iter()
+                .find(|block| block.id == state.trajectory_tab())
+            {
+                blocks = blocks.child(trajectory_block_row(state, block));
+            } else if detail.blocks.is_empty() {
                 blocks = blocks.child(label("No blocks.", 12.0, 450.0, MUTED));
             } else {
                 let count = detail.blocks.len();

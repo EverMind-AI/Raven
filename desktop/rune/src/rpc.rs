@@ -4319,6 +4319,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::LoadTrajectory => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     (self.notify)(Update::TrajectoryEntries {
+                        session_key: String::new(),
                         entries: Vec::new(),
                         index_state: Default::default(),
                         epoch: String::new(),
@@ -4354,6 +4355,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 };
                 (self.notify)(Update::TrajectoryEntries {
+                    session_key: session,
                     entries: list.entries,
                     index_state: list.index_state,
                     epoch: list.epoch,
@@ -4416,16 +4418,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 Err(error) => return Err(error),
             },
-            Action::LoadTrajectoryDetail { entry_id, revision } => {
-                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
-                    return Ok(());
-                };
+            Action::LoadTrajectoryDetail {
+                session_key,
+                request,
+                entry_id,
+                revision,
+            } => {
                 match self
                     .rpc
                     .call::<TrajectoryDetail>(
                         "trajectory.detail",
                         json!({
-                            "session_key": session,
+                            "session_key": session_key,
                             "entry_id": entry_id,
                             "entry_revision": revision,
                         }),
@@ -4433,15 +4437,22 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await
                 {
                     Ok(detail) => {
-                        (self.notify)(Update::TrajectoryDetail(Box::new(detail)));
+                        (self.notify)(Update::TrajectoryDetail {
+                            request,
+                            detail: Box::new(detail),
+                        });
                     }
                     Err(error @ Failure::Rejected { .. }) => {
-                        (self.notify)(Update::TrajectoryDetailFailed(error.message()));
+                        (self.notify)(Update::TrajectoryDetailFailed {
+                            request,
+                            reason: error.message(),
+                        });
                     }
                     Err(error) => return Err(error),
                 }
             }
             Action::LoadTrajectoryBlock {
+                request,
                 session_key,
                 entry_id,
                 entry_revision,
@@ -4466,6 +4477,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await
                 {
                     Ok(reply) => (self.notify)(Update::TrajectoryBlock {
+                        request,
                         block_id,
                         renderer: reply.renderer,
                         availability: reply.availability,
@@ -4479,6 +4491,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }),
                     Err(error @ Failure::Rejected { .. }) => {
                         (self.notify)(Update::TrajectoryBlockFailed {
+                            request,
                             block_id,
                             reason: error.message(),
                         });

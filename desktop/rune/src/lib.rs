@@ -327,6 +327,7 @@ fn trajectory_fault_scene(state: &mut State) {
     state.trajectory_entries = None;
     state.trajectory_detail = None;
     state.trajectory_selected = None;
+    state.refresh_trajectory_waterfall_from_entries();
     state.trajectory_fault = Some("The index could not be read.".into());
 }
 
@@ -356,6 +357,7 @@ fn trajectory_long_scene(state: &mut State) {
         .collect();
     state.trajectory_entries = Some(rows);
     state.trajectory_entries_version += 1;
+    state.refresh_trajectory_waterfall_from_entries();
     state.trajectory_selected = Some("entry-1".into());
     let blocks: Vec<crate::protocol::TrajectoryBlockDescriptor> = (1..=60)
         .map(|n| crate::protocol::TrajectoryBlockDescriptor {
@@ -367,7 +369,7 @@ fn trajectory_long_scene(state: &mut State) {
         })
         .collect();
     if let Some(detail) = state.trajectory_detail.as_mut() {
-        detail.entry_id = "entry-1".into();
+        detail.entry_revision = 1;
         detail.blocks = blocks;
     }
     state.trajectory_blocks.clear();
@@ -418,6 +420,7 @@ fn trajectory_relations_scene(state: &mut State) {
         },
     ]);
     state.trajectory_entries_version += 1;
+    state.refresh_trajectory_waterfall_from_entries();
     if let Some(detail) = state.trajectory_detail.as_mut() {
         detail
             .blocks
@@ -440,6 +443,71 @@ fn trajectory_relations_scene(state: &mut State) {
         ]}),
     );
     state.trajectory_detail_version += 1;
+}
+
+/// The preview scene showing the agent-grouped waterfall.
+fn trajectory_waterfall_scene(state: &mut State) {
+    state.demo();
+    state.trajectory_view = crate::app::TrajectoryView::Waterfall;
+    for agent in &state.trajectory_waterfall.agents {
+        state.trajectory_agent_folds.insert(agent.key.clone(), true);
+    }
+    if let Some(agent) = state.trajectory_waterfall.agents.first()
+        && let Some(turn) = agent.turns.first()
+    {
+        state
+            .trajectory_open_turns
+            .insert(crate::app::trajectory::turn_key(agent, turn));
+    }
+    state.refresh_trajectory_waterfall_from_entries();
+    state.open_trajectory();
+}
+
+/// The preview scene with a long single-agent waterfall to window.
+fn trajectory_waterfall_long_scene(state: &mut State) {
+    state.demo();
+    let time = |seconds: u64| -> String {
+        let total = 6 * 3600 + seconds;
+        format!(
+            "2026-12-17T{:02}:{:02}:{:02}Z",
+            total / 3600,
+            (total % 3600) / 60,
+            total % 60
+        )
+    };
+    let rows: Vec<crate::protocol::TrajectoryEntry> = (1..=300)
+        .map(|n| {
+            let start = (n * 2) as u64;
+            crate::protocol::TrajectoryEntry {
+                entry_id: format!("entry-{n}"),
+                revision: n as u64,
+                sort_key: vec![serde_json::json!(time(start)), serde_json::json!(n)],
+                kind: "llm.output".into(),
+                span_name: "llm.call".into(),
+                slot: "llm.output".into(),
+                trace_id: "demo-trace".into(),
+                span_id: format!("span-{n}"),
+                turn_span_id: Some(format!("T{n}")),
+                turn_number: Some(n as u64),
+                origin: "main".into(),
+                event_time: time(start),
+                preview: Some(format!("Step {n}")),
+                operation_status: "ok".into(),
+                operation_start: Some(time(start)),
+                operation_end: Some(time(start + 1)),
+                ..Default::default()
+            }
+        })
+        .collect();
+    state.trajectory_entries = Some(rows);
+    state.trajectory_entries_version += 1;
+    state.trajectory_selected = Some("entry-1".into());
+    if let Some(detail) = state.trajectory_detail.as_mut() {
+        detail.entry_revision = 1;
+    }
+    state.trajectory_view = crate::app::TrajectoryView::Waterfall;
+    state.refresh_trajectory_waterfall_from_entries();
+    state.open_trajectory();
 }
 
 /// The preview scene with the onboarding wizard open on a provider and model
@@ -856,6 +924,8 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("trajectory-fault", trajectory_fault_scene),
             ("trajectory-long", trajectory_long_scene),
             ("trajectory-relations", trajectory_relations_scene),
+            ("trajectory-waterfall", trajectory_waterfall_scene),
+            ("trajectory-waterfall-long", trajectory_waterfall_long_scene),
             ("onboard", onboard_scene),
             ("browser", browser_scene),
             ("dag", dag_scene),

@@ -95,6 +95,46 @@ pub fn parse(value: &str) -> Option<Moment> {
     })
 }
 
+/// Read a trajectory timestamp on one timeline. Older, zone-less stamps use UTC.
+pub fn parse_ms(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let date = parse(value)?;
+    if !(1..=9999).contains(&date.year) {
+        return None;
+    }
+    let days = days_from_civil(date.year, date.month, date.day);
+    if civil_from_days(days) != (date.year, date.month, date.day) {
+        return None;
+    }
+    let (_, time) = value.split_once(['T', ' '])?;
+    let (clock, offset) = if let Some(at) = time.find(['+', '-']) {
+        let zone = &time[at + 1..];
+        let (h, m) = zone.split_once(':').or_else(|| zone.split_at_checked(2))?;
+        let hour: u8 = h.parse().ok()?;
+        let minute: u8 = if m.is_empty() { 0 } else { m.parse().ok()? };
+        if hour > 23 || minute > 59 {
+            return None;
+        }
+        let sign = if time.as_bytes()[at] == b'+' { 1 } else { -1 };
+        (&time[..at], sign * (hour as i64 * 60 + minute as i64))
+    } else {
+        (time.trim_end_matches(['Z', 'z']), 0)
+    };
+    let seconds = clock.splitn(3, ':').nth(2).unwrap_or("0");
+    let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
+    let seconds: u8 = whole.parse().ok()?;
+    if seconds > 59 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let millis = fraction
+        .bytes()
+        .chain(std::iter::repeat(b'0'))
+        .take(3)
+        .fold(0i64, |n, digit| 10 * n + i64::from(digit - b'0'));
+    let minutes = days * 1440 + date.hour as i64 * 60 + date.minute as i64 - offset;
+    Some(minutes * 60_000 + seconds as i64 * 1000 + millis)
+}
+
 /// When a moment reads: today needs only a clock, older needs the date.
 pub fn stamp(when: &Moment, now: &Moment) -> String {
     let clock = format!("{:02}:{:02}", when.hour, when.minute);
@@ -364,6 +404,23 @@ mod tests {
             parse("2026-10-30 09:28").expect("the stamp is there"),
             moment(2026, 10, 30, 9, 28)
         );
+    }
+
+    #[test]
+    fn reads_a_timestamp_in_milliseconds() {
+        assert_eq!(parse_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_ms("2026-10-28T10:00:01.250Z"),
+            Some(1_793_181_601_250)
+        );
+        assert_eq!(
+            parse_ms("2026-10-28T12:00:00+02:00"),
+            parse_ms("2026-10-28T10:00:00Z")
+        );
+        assert_eq!(parse_ms("1970-01-01T00:00:00.123456-0130"), Some(5_400_123));
+        assert!(parse_ms("1970-02-30T00:00:00Z").is_none());
+        assert!(parse_ms("1970-01-01T00:00:00+99:99").is_none());
+        assert!(parse_ms("not a time").is_none());
     }
 
     #[test]

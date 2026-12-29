@@ -3,6 +3,54 @@
 use super::*;
 
 impl State {
+    pub(super) fn demo_trajectory_detail(&mut self, id: &str, request: u64, tx: &mut Tx) {
+        let Some(entry) = self
+            .trajectory_entries
+            .iter()
+            .flatten()
+            .find(|e| e.entry_id == id)
+        else {
+            return;
+        };
+        let data =
+            json!({"value": {"entry": id, "span": entry.span_name, "preview": entry.preview}});
+        let detail = TrajectoryDetail {
+            entry_id: id.into(),
+            entry_revision: entry.revision,
+            epoch: "demo-epoch".into(),
+            kind: entry.kind.clone(),
+            span_name: entry.span_name.clone(),
+            slot: entry.slot.clone(),
+            operation_status: entry.operation_status.clone(),
+            failure_entry: entry.failure_entry,
+            blocks: vec![
+                TrajectoryBlockDescriptor {
+                    id: "block-1".into(),
+                    renderer: "json".into(),
+                    availability: "available".into(),
+                    ..Default::default()
+                },
+                TrajectoryBlockDescriptor {
+                    id: "block-4".into(),
+                    renderer: "text".into(),
+                    availability: "available".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        self.trajectory_blocks.insert("block-1".into(), data);
+        self.trajectory_blocks
+            .insert("block-4".into(), json!({"text": entry.preview}));
+        self.apply(
+            Update::TrajectoryDetail {
+                request,
+                detail: Box::new(detail),
+            },
+            tx,
+        );
+    }
+
     pub fn demo(&mut self) {
         self.connection = Connection::Demo;
         self.tasks_view = TasksView::default();
@@ -846,6 +894,7 @@ impl State {
         // A recorded turn, so the trajectory page has an entry and its
         // blocks to show.
         self.trajectory_session = Some("demo:checks".into());
+        self.trajectory_epoch = "demo-epoch".into();
         self.trajectory_state = Some(TrajectoryState {
             enabled: true,
             recording_enabled: true,
@@ -856,23 +905,122 @@ impl State {
             ..Default::default()
         });
         self.trajectory_complete = true;
-        self.trajectory_entries = Some(vec![TrajectoryEntry {
-            entry_id: "entry-1".into(),
-            revision: 3,
-            sort_key: vec![json!("2026-12-17T06:00:00Z"), json!(1)],
-            kind: "model_call".into(),
-            span_name: "model.turn".into(),
-            slot: "main".into(),
-            trace_id: "demo-trace".into(),
-            span_id: "span-1".into(),
-            turn_number: Some(1),
-            origin: "assistant".into(),
-            event_time: "2026-12-17T06:00:00Z".into(),
-            operation_status: "ok".into(),
-            failure_entry: false,
-            ..Default::default()
-        }]);
+        let stamp = |second| format!("2026-12-17T06:00:{second:02}Z");
+        let span = |n, kind: &str, name: &str, turn: &str, start, end, preview: &str| {
+            let worker = turn != "T1";
+            TrajectoryEntry {
+                entry_id: format!("entry-{n}"),
+                revision: if n == 1 { 3 } else { 1 },
+                sort_key: vec![json!(stamp(start)), json!(n)],
+                kind: kind.into(),
+                span_name: name.into(),
+                slot: kind.into(),
+                trace_id: format!("demo-{turn}"),
+                span_id: format!("span-{n}"),
+                turn_span_id: Some(turn.into()),
+                turn_number: Some(if worker { 2 } else { 1 }),
+                origin: if worker { "subagent" } else { "main" }.into(),
+                event_time: stamp(start),
+                operation_status: "ok".into(),
+                operation_start: Some(stamp(start)),
+                operation_end: Some(stamp(end)),
+                preview: Some(preview.into()),
+                ..Default::default()
+            }
+        };
+        let mut coder = span(
+            2,
+            "tool.output",
+            "subagent.run",
+            "T1",
+            2,
+            4,
+            "Fix the flaky retry",
+        );
+        coder.opens_subagent_scope = Some("runA".into());
+        coder.meta.insert("agent".into(), json!("coder"));
+        coder.meta.insert("instance".into(), json!("coder-1"));
+        coder.meta.insert("tool".into(), json!("spawn"));
+        let mut writer = span(
+            3,
+            "tool.output",
+            "subagent.run",
+            "T1",
+            3,
+            5,
+            "Update the retry docs",
+        );
+        writer.opens_subagent_scope = Some("runB".into());
+        writer.meta.insert("agent".into(), json!("writer"));
+        writer.meta.insert("tool".into(), json!("spawn"));
+        self.trajectory_entries = Some(vec![
+            TrajectoryEntry {
+                turn_start: true,
+                slot: "main".into(),
+                ..span(
+                    1,
+                    "model_call",
+                    "model.turn",
+                    "T1",
+                    0,
+                    12,
+                    "Review the release notes",
+                )
+            },
+            coder,
+            writer,
+            TrajectoryEntry {
+                subagent_scope: Some("runA".into()),
+                ..span(
+                    4,
+                    "llm.output",
+                    "llm.call",
+                    "A1",
+                    4,
+                    10,
+                    "Add jitter to the retry delay",
+                )
+            },
+            TrajectoryEntry {
+                subagent_scope: Some("runB".into()),
+                ..span(
+                    6,
+                    "llm.output",
+                    "llm.call",
+                    "B1",
+                    5,
+                    11,
+                    "Draft the docs change",
+                )
+            },
+            TrajectoryEntry {
+                subagent_scope: Some("runA".into()),
+                ..span(
+                    5,
+                    "tool.output",
+                    "tool.call",
+                    "A1",
+                    6,
+                    9,
+                    "Edit raven/sync.py",
+                )
+            },
+            TrajectoryEntry {
+                operation_status: "error".into(),
+                failure_entry: true,
+                ..span(
+                    7,
+                    "tool.output",
+                    "tool.call",
+                    "T1",
+                    7,
+                    8,
+                    "List issues timed out",
+                )
+            },
+        ]);
         self.trajectory_entries_version = 1;
+        self.refresh_trajectory_waterfall_from_entries();
         self.trajectory_selected = Some("entry-1".into());
         self.trajectory_detail = Some(TrajectoryDetail {
             entry_id: "entry-1".into(),

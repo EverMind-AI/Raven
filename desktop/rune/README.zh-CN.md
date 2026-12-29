@@ -116,21 +116,23 @@ RAVEN_RUNE_WEB_HOST=1 "$rune_app/Contents/MacOS/raven-rune"
 "$rune_app/Contents/MacOS/raven-rune"
 ```
 
-可以用内置数据生成原生界面的截图和元素树，无需启动 Gateway 或显示服务器。`--scene` 可选择以下 23 个场景。
+可以用内置数据生成原生界面的截图和元素树，无需启动 Gateway 或显示服务器。`--scene` 可选择以下场景。
 
 | 页面 | 场景 |
 | --- | --- |
 | 主界面和页面预览 | `demo`, `onboard`, `browser`, `dag`, `desk` |
 | 任务 | `tasks-sessions`, `tasks-no-questions` |
 | 记忆 | `memory-cloud`, `memory-everme`, `memory-note`, `memory-error`, `memory-store`, `memory-everme-ready`, `memory-everme-empty`, `memory-everme-session`, `memory-everme-session-page`, `memory-profile`, `memory-switching` |
-| 轨迹 | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations` |
+| 轨迹 | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations`, `trajectory-waterfall`, `trajectory-waterfall-long` |
+
+在轨迹页切换列表和瀑布图时，选中条目会同步定位。展开智能体和回合，可以在同一时间轴上比较各次调用。点按详情标签栏旁的图钉后，在同一会话中切换条目时会优先打开该标签。条目没有对应标签时仍会保留锁定设置，直到关闭应用或重新加载浏览器页面。两个瀑布图场景分别演示并行任务和 300 个回合的滚动。
 
 ```sh
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 open /tmp/raven-rune.png
 ```
 
-`cargo test --locked --lib` 只运行共享状态机、协议和视图辅助函数的单元测试。133 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。
+`cargo test --locked --lib` 只运行共享状态机、协议和视图辅助函数的单元测试。交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
