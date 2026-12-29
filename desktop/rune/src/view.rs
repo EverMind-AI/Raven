@@ -16,14 +16,15 @@ use serde_json::{Map, Value};
 use crate::app::knowledge::{BaseMark, BaseTab, PAGE_SIZE};
 use crate::app::trajectory;
 use crate::app::{
-    ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
-    Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
+    ASK_CLIP_LINES, Action, AgentFilter, AgentGridEntry, ChannelEdit, ChannelQrPhase, ChannelShown,
+    ChannelTab, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
     ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn, PERMISSION_TIERS, Role,
     RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb,
     SubagentsTab, TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH, TaskBoardView, TasksView,
-    Theme, TrajectoryView, UpgradeCard, ask_is_clipped, channel_console_url, channel_edit_groups,
-    channel_foot, channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort,
-    chat_iter_cap, is_image_path, looks_binary, role_clearable, role_everos_missing,
+    Theme, TrajectoryView, UpgradeCard, agent_last_test_title, agent_test_press_label,
+    ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot, channel_line,
+    channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap, is_image_path,
+    looks_binary, remedy_command, remedy_lead, remedy_why, role_clearable, role_everos_missing,
     role_everos_section, role_follows_chat, role_kind, role_locked, role_media_kind, role_name,
     role_offered_models, role_optional, role_provider_name, role_providers, role_use, role_value,
     role_visible, split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file,
@@ -38,8 +39,9 @@ use crate::protocol::{
     DagRunSnapshot, DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill,
     ExtTool, Grant, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit,
     MachineRow, McpServer, MemoryItem, MemoryStats, ModelCandidate, PresetChoice, ProviderModels,
-    SearchHit, Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TaskNode,
-    TaskRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    Remedy, SearchHit, Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard,
+    TaskNode, TaskRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel,
+    UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -25553,6 +25555,276 @@ fn agent_filter_row(state: &State) -> El {
         ))
 }
 
+fn agent_copy_button(key: &str, text: String, copied: bool) -> El {
+    let title = if copied { "Copied" } else { "Copy" };
+    let ink = if copied { GREEN } else { MUTED };
+    row()
+        .key(key)
+        .role("button")
+        .label(crate::i18n::localize(title.into()))
+        .focusable(true)
+        .h(24.0)
+        .px(8.0)
+        .gap(5.0)
+        .radius(6.0)
+        .hover_fill(color(WASH))
+        .child(glyph(
+            if copied { &icons::TICK } else { &icons::COPY },
+            12.0,
+            ink,
+        ))
+        .child(label(title, 11.0, 550.0, ink))
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+            let shown = text.clone();
+            tx.copy_then(
+                text.clone(),
+                move |s: &mut State, res: Result<(), rune::CopyError>, tx: &mut rune::Tx| {
+                    if res.is_ok() {
+                        s.agent_copied = Some(shown.clone());
+                        s.agent_copied_at = Some(s.clock_s);
+                        tx.wake_after_key(
+                            rune::WakeKey::new(1),
+                            std::time::Duration::from_millis(2100),
+                        );
+                    }
+                },
+            );
+        })
+}
+
+/// The fix the server named for a failure: what is wrong, the steps that
+/// repair it, and the server's own sentence folded under them.
+fn agent_remedy_box(
+    state: &State,
+    remedy: &Remedy,
+    agent_name: &str,
+    button: &'static str,
+    raw: &str,
+    prefix: &str,
+) -> Option<El> {
+    let kind = remedy.known_kind()?;
+    let why = crate::i18n::tr(remedy_why(kind));
+    let lead = remedy_lead(kind, remedy, agent_name, button);
+    let mut panel = col()
+        .key(format!("{prefix}-remedy"))
+        .w_full()
+        .gap(4.0)
+        .child(label(why, 12.0, 600.0, ERROR).key(format!("{prefix}-remedy-why")))
+        .child(
+            label(lead, 12.0, 450.0, TEXT)
+                .wrap_anywhere()
+                .key(format!("{prefix}-remedy-lead")),
+        );
+    let command = remedy_command(kind, remedy);
+    if !command.is_empty() {
+        let caption = if kind == "plan" {
+            "Open in a browser:"
+        } else {
+            "Run in a terminal:"
+        };
+        let copied = state.agent_copied.as_deref() == Some(command);
+        panel = panel.child(
+            row()
+                .key(format!("{prefix}-remedy-command"))
+                .w_full()
+                .gap(6.0)
+                .child(label(caption, 11.0, 500.0, MUTED))
+                .child(label(command, 11.5, 550.0, GOLD).wrap_anywhere())
+                .child(agent_copy_button(
+                    &format!("{prefix}-remedy-copy"),
+                    command.to_owned(),
+                    copied,
+                )),
+        );
+        if !remedy.then.is_empty() {
+            let copied = state.agent_copied.as_deref() == Some(remedy.then.as_str());
+            panel = panel.child(
+                row()
+                    .key(format!("{prefix}-remedy-then"))
+                    .w_full()
+                    .gap(6.0)
+                    .child(label("Then type:", 11.0, 500.0, MUTED))
+                    .child(label(remedy.then.as_str(), 11.5, 550.0, GOLD))
+                    .child(agent_copy_button(
+                        &format!("{prefix}-remedy-then-copy"),
+                        remedy.then.clone(),
+                        copied,
+                    )),
+            );
+        }
+    }
+    if !raw.is_empty() {
+        panel = panel.child(
+            label(raw, 11.0, 450.0, MUTED)
+                .wrap_anywhere()
+                .key(format!("{prefix}-remedy-raw")),
+        );
+    }
+    Some(panel)
+}
+
+/// One family of unconfigured presets folded into a single list row.
+fn agent_family_row(
+    state: &State,
+    family: &'static str,
+    section: &'static str,
+    members: &[ExtAgentRow],
+) -> El {
+    let selected = state.agent_family_selected.as_deref() == Some(family);
+    let title = crate::i18n::localize("Mira".into());
+    let count = crate::i18n::fill("{n} agents", &[("n", &members.len().to_string())]);
+    let about =
+        crate::i18n::localize("Choose a coding agent and a model to connect through Mira.".into());
+    let pick = crate::i18n::localize("Pick an agent".into());
+    let label_text = format!("{title} \u{00b7} {count}");
+    col()
+        .key(format!("agent-family-{family}-{section}"))
+        .role("button")
+        .label(label_text)
+        .focusable(true)
+        .w_full()
+        .padding(12.0)
+        .gap(4.0)
+        .radius(8.0)
+        .fill(if selected { color(WASH) } else { color(PANEL) })
+        .hover_fill(color(WASH))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(title.as_str(), 14.0, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(count.as_str(), 10.5, 600.0, GOLD)),
+        )
+        .child(label(about.as_str(), 12.0, 450.0, MUTED).wrap_anywhere())
+        .child(label(pick.as_str(), 11.0, 500.0, GOLD))
+        .on_press(move |s: &mut State| s.open_agent_family(family))
+}
+
+/// The family's picker: every unconfigured member once, with the press that
+/// connects it. A connected member is not repeated here; it has its own row.
+fn agent_family_view(state: &State) -> El {
+    let Some(family) = state.agent_family_selected.clone() else {
+        return agent_detail_view(state);
+    };
+    let members = state.agent_family_members(&family);
+    let title = crate::i18n::localize("Mira".into());
+    let lead = crate::i18n::localize("Choose an agent to run through Mira".into());
+    let count = crate::i18n::fill("{n} agents", &[("n", &members.len().to_string())]);
+    let any_busy = state.agent_busy.is_some();
+    let mut panel = col()
+        .key("agent-family-detail")
+        .min_h(0.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(10.0)
+        .child(label(title.as_str(), 16.0, 650.0, TEXT))
+        .child(label(lead.as_str(), 12.0, 450.0, MUTED).wrap_anywhere())
+        .child(label(count.as_str(), 11.0, 500.0, MUTED));
+    for member in &members {
+        let name = member.name.clone();
+        let stage = crate::app::agent_stage(member);
+        let section = crate::app::agent_section(member);
+        let busy_here = state.agent_busy.as_deref() == Some(member.name.as_str());
+        let mut card = col()
+            .key(format!("agent-family-member-{}", member.name))
+            .w_full()
+            .padding(10.0)
+            .gap(4.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(
+                        label(member.name.as_str(), 13.0, 600.0, TEXT)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(label(member.kind.as_str(), 10.5, 500.0, MUTED)),
+            );
+        if !member.description.is_empty() {
+            card =
+                card.child(label(member.description.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+        }
+        if !member.probe_detail.is_empty() {
+            card =
+                card.child(label(member.probe_detail.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+        }
+        if let Some(failed) = state.agent_failed.get(member.name.as_str()) {
+            let text = if let Some(remedy) = failed.remedy.as_ref()
+                && let Some(kind) = remedy.known_kind()
+            {
+                format!(
+                    "{} \u{00b7} {}",
+                    crate::i18n::tr(failed.kind.label()),
+                    crate::i18n::tr(remedy_why(kind))
+                )
+            } else {
+                crate::i18n::tr(failed.kind.label())
+            };
+            card = card.child(label(text, 11.0, 550.0, ERROR).wrap_anywhere());
+        }
+        let mut actions = row()
+            .key(format!("agent-family-actions-{}", member.name))
+            .w_full()
+            .gap(8.0)
+            .child(caption_button(
+                &format!("agent-family-open-{}", member.name),
+                "Details",
+                true,
+                {
+                    let name = name.clone();
+                    move |s: &mut State| s.open_agent(&name)
+                },
+            ));
+        let main_key = if section == "missing" {
+            format!("agent-family-install-{}", member.name)
+        } else {
+            format!("agent-family-connect-{}", member.name)
+        };
+        if section == "missing" || stage == "install" {
+            actions = actions.child(button(&main_key, "Install", true, true, {
+                let name = name.clone();
+                move |s: &mut State| s.open_agent(&name)
+            }));
+        } else if stage == "unauthorized" {
+            actions = actions.child(button(&main_key, "Sign-in needed", true, false, |_| {}));
+        } else if stage == "building" {
+            actions = actions.child(button(&main_key, "Building...", true, false, |_| {}));
+        } else if busy_here {
+            actions = actions.child(button(&main_key, "Connecting...", true, false, |_| {}));
+        } else if matches!(stage, "add" | "off") {
+            actions = actions.child(button(&main_key, "Connect", true, !any_busy, {
+                let name = name.clone();
+                move |s: &mut State| s.connect_agent_member(&name)
+            }));
+        } else if stage == "stale" {
+            actions = actions.child(button(&main_key, "Upgrade connection", true, true, {
+                let name = name.clone();
+                move |s: &mut State| s.open_agent(&name)
+            }));
+        }
+        card = card.child(actions);
+        panel = panel.child(card);
+    }
+    if members.is_empty() {
+        panel = panel.child(label("No agent answers this question.", 12.0, 450.0, MUTED));
+    }
+    panel
+}
+
 /// One agent in the list: who it is, how it is doing, and the one thing to
 /// do about it now. Clicking it opens the sheet beside the list.
 fn agent_row(state: &State, agent: &ExtAgentRow) -> El {
@@ -25634,6 +25906,34 @@ fn agent_row(state: &State, agent: &ExtAgentRow) -> El {
     if !agent.probe_detail.is_empty() {
         panel = panel.child(label(agent.probe_detail.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
     }
+    let active = state.agent_busy.as_deref() == Some(agent.name.as_str());
+    if let Some(failed) = state.agent_failed.get(agent.name.as_str()) {
+        let text = if let Some(remedy) = failed.remedy.as_ref()
+            && let Some(kind) = remedy.known_kind()
+        {
+            format!(
+                "{} \u{00b7} {}",
+                crate::i18n::tr(failed.kind.label()),
+                crate::i18n::tr(remedy_why(kind))
+            )
+        } else {
+            crate::i18n::tr(failed.kind.label())
+        };
+        panel = panel.child(label(text, 11.0, 550.0, ERROR).wrap_anywhere());
+    } else if let Some(ok) = agent.last_test_ok
+        && !agent.test_running
+        && !active
+    {
+        let mut text = agent_last_test_title(ok, agent.last_test_at_ms, crate::clock::now_ms());
+        if !ok
+            && let Some(remedy) = agent.last_test_remedy.as_ref()
+            && let Some(kind) = remedy.known_kind()
+        {
+            text = format!("{text} \u{00b7} {}", crate::i18n::tr(remedy_why(kind)));
+        }
+        panel =
+            panel.child(label(text, 11.0, 500.0, if ok { MUTED } else { ERROR }).wrap_anywhere());
+    }
     if crate::app::agent_install_running(agent) {
         panel = panel.child(label("installing", 10.5, 500.0, GOLD));
     } else if let Some(operation) = agent
@@ -25710,7 +26010,7 @@ fn agent_detail_view(state: &State) -> El {
             state
                 .agent_failed
                 .get(&name)
-                .map(String::as_str)
+                .map(|failed| failed.detail.as_str())
                 .unwrap_or("This agent is not on the roster any more."),
             13.0,
             500.0,
@@ -26237,17 +26537,48 @@ fn agent_detail_view(state: &State) -> El {
         && !active
         && !state.agent_failed.contains_key(&name)
     {
-        let title = if ok {
-            "Last test passed"
+        let title = agent_last_test_title(ok, agent.last_test_at_ms, crate::clock::now_ms());
+        panel = panel.child(
+            label(title, 11.5, 600.0, if ok { GREEN } else { ERROR }).key("agent-last-test"),
+        );
+        if ok {
+            if let Some(detail) = &agent.last_test_detail
+                && !detail.is_empty()
+            {
+                panel = panel.child(label(detail, 11.5, 450.0, MUTED).wrap_anywhere());
+            }
         } else {
-            "Last test failed"
-        };
-        panel = panel.child(label(title, 11.5, 600.0, if ok { GREEN } else { ERROR }));
-        if let Some(detail) = &agent.last_test_detail
-            && !detail.is_empty()
-        {
-            panel = panel.child(label(detail, 11.5, 450.0, MUTED).wrap_anywhere());
+            let press = agent_test_press_label(agent);
+            let button_word = if press.is_empty() { "Retry" } else { press };
+            let detail = agent.last_test_detail.as_deref().unwrap_or("");
+            if let Some(remedy) = agent.last_test_remedy.as_ref()
+                && let Some(boxed) =
+                    agent_remedy_box(state, remedy, &name, button_word, detail, "agent")
+            {
+                panel = panel.child(boxed);
+            } else if !detail.is_empty() {
+                panel = panel.child(label(detail, 11.5, 450.0, MUTED).wrap_anywhere());
+            }
+            if matches!(press, "Test again" | "Test") && !agent.builtin {
+                let source = crate::app::agent_source(agent);
+                let owner = name.clone();
+                panel = panel.child(button(
+                    "agent-test-again",
+                    press,
+                    true,
+                    !busy,
+                    move |s: &mut State| s.test_agent(&owner, source),
+                ));
+            }
         }
+    } else if agent.last_test_ok.is_none()
+        && !agent.test_running
+        && !active
+        && !agent.builtin
+        && agent.enabled
+        && !state.agent_failed.contains_key(&name)
+    {
+        panel = panel.child(label("Never tested", 11.5, 500.0, MUTED).key("agent-test-never"));
     }
     if !agent.builtin && state.agent_upgrade_ask.is_none() {
         if state.agent_remove_ask.as_deref() == Some(name.as_str()) {
@@ -26306,23 +26637,37 @@ fn agent_detail_view(state: &State) -> El {
         );
     }
     if let Some(failed) = state.agent_failed.get(name.as_str()) {
-        panel = panel.child(
-            col()
-                .key("agent-refusal")
-                .gap(3.0)
-                .child(label("That did not work:", 12.0, 600.0, ERROR))
-                .child(label(failed.as_str(), 12.0, 450.0, ERROR).wrap_anywhere())
-                .child(caption_button(
-                    "agent-hand-raven",
-                    "Hand it to Raven",
-                    true,
-                    {
-                        let name = name.clone();
-                        let failed = failed.clone();
-                        move |s: &mut State| s.hand_to_raven(&name, &failed)
-                    },
-                )),
-        );
+        let mut block = col().key("agent-refusal").w_full().gap(4.0).child(label(
+            "That did not work:",
+            12.0,
+            600.0,
+            ERROR,
+        ));
+        if let Some(remedy) = failed.remedy.as_ref()
+            && let Some(boxed) = agent_remedy_box(
+                state,
+                remedy,
+                &name,
+                failed.kind.action(),
+                failed.detail.as_str(),
+                "agent-refusal",
+            )
+        {
+            block = block.child(boxed);
+        } else {
+            block = block.child(label(failed.detail.as_str(), 12.0, 450.0, ERROR).wrap_anywhere());
+        }
+        block = block.child(caption_button(
+            "agent-hand-raven",
+            "Hand it to Raven",
+            true,
+            {
+                let name = name.clone();
+                let detail = failed.detail.clone();
+                move |s: &mut State| s.hand_to_raven(&name, &detail)
+            },
+        ));
+        panel = panel.child(block);
     }
     panel
 }
@@ -27283,16 +27628,15 @@ fn extagents_page(state: &State) -> El {
             MUTED,
         ));
     }
-    let mut ordered = state.agent_filtered_rows();
-    ordered.sort_by(|a, b| a.group.cmp(&b.group).then(a.name.cmp(&b.name)));
+    let entries = state.agent_entries();
     panel = panel.child(agent_filter_row(state));
     panel = panel.child(label(
-        crate::i18n::fill("{count} agents", &[("count", &ordered.len().to_string())]),
+        crate::i18n::fill("{count} agents", &[("count", &entries.len().to_string())]),
         12.0,
         500.0,
         MUTED,
     ));
-    if ordered.is_empty() {
+    if entries.is_empty() {
         panel = panel.child(label("No agent answers this question.", 12.5, 450.0, MUTED));
     }
     let mut list = col()
@@ -27302,16 +27646,17 @@ fn extagents_page(state: &State) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .gap(6.0);
-    let mut current = "";
-    for row in &ordered {
-        if row.group != current {
-            current = row.group.as_str();
+    let mut current = String::new();
+    for entry in &entries {
+        let group = entry.group();
+        if group != current.as_str() {
+            current = group.to_owned();
             list = list.child(
                 label(
                     if current.is_empty() {
                         "Agents"
                     } else {
-                        current
+                        current.as_str()
                     },
                     12.5,
                     600.0,
@@ -27321,7 +27666,14 @@ fn extagents_page(state: &State) -> El {
                 .pt(8.0),
             );
         }
-        list = list.child(agent_row(state, row));
+        list = list.child(match entry {
+            AgentGridEntry::Row(row) => agent_row(state, row),
+            AgentGridEntry::Family {
+                family,
+                section,
+                members,
+            } => agent_family_row(state, family, section, members),
+        });
     }
     panel.child(
         row()
@@ -27331,7 +27683,11 @@ fn extagents_page(state: &State) -> El {
             .gap(18.0)
             .child(list)
             .child(el().w(1.0).h_full().fill(color(RULE)))
-            .child(agent_detail_view(state)),
+            .child(if state.agent_family_selected.is_some() {
+                agent_family_view(state)
+            } else {
+                agent_detail_view(state)
+            }),
     )
 }
 

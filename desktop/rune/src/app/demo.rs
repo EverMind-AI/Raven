@@ -357,6 +357,8 @@ impl State {
                 needs_auth: false,
                 last_test_ok: None,
                 last_test_detail: None,
+                last_test_at_ms: None,
+                last_test_remedy: None,
                 upgrade_to: None,
                 installation: None,
                 model: None,
@@ -386,6 +388,8 @@ impl State {
                 needs_auth: false,
                 last_test_ok: None,
                 last_test_detail: None,
+                last_test_at_ms: None,
+                last_test_remedy: None,
                 upgrade_to: None,
                 installation: None,
                 model: None,
@@ -415,6 +419,8 @@ impl State {
                 needs_auth: false,
                 last_test_ok: None,
                 last_test_detail: None,
+                last_test_at_ms: None,
+                last_test_remedy: None,
                 upgrade_to: None,
                 installation: Some(AgentInstallation {
                     availability: "auto".into(),
@@ -450,6 +456,8 @@ impl State {
                 needs_auth: false,
                 last_test_ok: None,
                 last_test_detail: None,
+                last_test_at_ms: None,
+                last_test_remedy: None,
                 upgrade_to: None,
                 installation: None,
                 model: Some("gpt-5".into()),
@@ -490,6 +498,8 @@ impl State {
                 needs_auth: false,
                 last_test_ok: None,
                 last_test_detail: None,
+                last_test_at_ms: None,
+                last_test_remedy: None,
                 upgrade_to: None,
                 installation: None,
                 model: None,
@@ -499,7 +509,11 @@ impl State {
         ]);
         self.agent_failed.insert(
             "claude_code".into(),
-            "the key this agent uses was refused.".into(),
+            AgentFailure {
+                kind: AgentFailureKind::Connect,
+                detail: "the key this agent uses was refused.".into(),
+                remedy: None,
+            },
         );
         self.machines = Some(vec![
             MachineRow {

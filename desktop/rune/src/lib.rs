@@ -899,11 +899,112 @@ fn draft_scene(state: &mut State) {
     }
 }
 
+/// The Agent Hub scene: a Mira preset family with a connected member and
+/// unconfigured members split across sections, and a failed test with a
+/// named fix and a timestamp.
+fn agent_hub_scene(state: &mut State) {
+    state.demo();
+    let now = crate::clock::now_ms();
+    let template = state
+        .extagents_rows
+        .as_ref()
+        .and_then(|rows| rows.iter().find(|row| row.name == "mira_agent"))
+        .cloned();
+    let Some(template) = template else {
+        return;
+    };
+    let mut connected = template.clone();
+    connected.name = "mirasim_claude".into();
+    connected.preset = Some("mirasim_claude".into());
+    connected.kind = "acp".into();
+    connected.description = "Claude Code through Mira.".into();
+    connected.enabled = true;
+    connected.configured = true;
+    connected.group = "installed".into();
+    connected.probe_status = "ready".into();
+    connected.probe_detail = String::new();
+    connected.machine = None;
+    connected.last_test_ok = Some(true);
+    connected.last_test_detail = Some(String::new());
+    connected.last_test_at_ms = Some(now.saturating_sub(5 * 60_000));
+    connected.last_test_remedy = None;
+    let mut failed = template.clone();
+    failed.name = "qwen_code".into();
+    failed.preset = Some("qwen_code".into());
+    failed.kind = "acp".into();
+    failed.description = "Qwen Code with a model fix waiting.".into();
+    failed.enabled = true;
+    failed.configured = true;
+    failed.group = "installed".into();
+    failed.probe_status = "ready".into();
+    failed.probe_detail = String::new();
+    failed.machine = None;
+    failed.last_test_ok = Some(false);
+    failed.last_test_detail = Some(
+        "its model provider does not serve the model it is set to use; pick another model: run `qwen` in a terminal and type `/auth` there, then connect again.".into(),
+    );
+    failed.last_test_at_ms = Some(now.saturating_sub(2 * 3_600_000));
+    failed.last_test_remedy = Some(crate::protocol::Remedy {
+        kind: "model".into(),
+        command: "qwen".into(),
+        then: "/auth".into(),
+        needs: String::new(),
+        found: String::new(),
+    });
+    let member = |name: &str, probe: &str| {
+        let mut row = template.clone();
+        row.name = name.into();
+        row.preset = Some(name.into());
+        row.kind = "acp".into();
+        row.description = format!("{name} through Mira.");
+        row.enabled = false;
+        row.configured = false;
+        row.group = if probe == "missing" {
+            "uninstalled".into()
+        } else {
+            "available".into()
+        };
+        row.probe_status = probe.into();
+        row.probe_detail = if probe == "missing" {
+            "the mirasim command was not found on this computer".into()
+        } else {
+            String::new()
+        };
+        row.machine = None;
+        row.installation = None;
+        row.last_test_ok = None;
+        row.last_test_detail = None;
+        row.last_test_at_ms = None;
+        row.last_test_remedy = None;
+        row.model = None;
+        row.model_choices.clear();
+        row.effort = None;
+        row.effort_choices.clear();
+        row.model_source = "fixed".into();
+        row
+    };
+    let rows = vec![
+        connected,
+        failed,
+        member("mirasim_codex", "ready"),
+        member("mirasim_kimi", "ready"),
+        member("mirasim_grok", "missing"),
+    ];
+    state.subagent_roster = Some(rows.clone());
+    state.extagents_rows = Some(rows);
+    state.agent_failed.clear();
+    state.agent_selected = Some("qwen_code".into());
+    state.agent_family_selected = None;
+    state.extagents_tab = crate::app::ExtAgentsTab::Agents;
+    state.extagents_open = true;
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
         scenes: &[
             ("demo", State::demo),
+            ("agent-hub", agent_hub_scene),
             ("memory-cloud", memory_cloud_scene),
             ("memory-everme", memory_everme_scene),
             ("memory-note", memory_note_scene),

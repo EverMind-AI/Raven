@@ -1378,6 +1378,51 @@ pub struct TrajectoryDetail {
     pub truncated: bool,
 }
 
+/// What fixes a refusal, as the server classified it: which kind of fix, and
+/// the command that makes it on this machine when one is known.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Remedy {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub then: String,
+    #[serde(default)]
+    pub needs: String,
+    #[serde(default)]
+    pub found: String,
+}
+
+impl Remedy {
+    /// The known fix kind, with a runtime verdict missing its versions read as
+    /// a launch that quit, or `None` for a kind this client does not know.
+    pub fn known_kind(&self) -> Option<&'static str> {
+        let kind = if self.kind == "runtime" && (self.needs.is_empty() || self.found.is_empty()) {
+            "exited"
+        } else {
+            self.kind.as_str()
+        };
+        Some(match kind {
+            "sign_in" => "sign_in",
+            "setup" => "setup",
+            "api_key" => "api_key",
+            "download" => "download",
+            "model" => "model",
+            "billing" => "billing",
+            "quota" => "quota",
+            "network" => "network",
+            "silent" => "silent",
+            "upgrade" => "upgrade",
+            "exited" => "exited",
+            "runtime" => "runtime",
+            "plan" => "plan",
+            "config" => "config",
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Deserialize)]
 pub struct ExtAgentRow {
     pub name: String,
@@ -1434,6 +1479,12 @@ pub struct ExtAgentRow {
     pub last_test_ok: Option<bool>,
     #[serde(default)]
     pub last_test_detail: Option<String>,
+    /// When the last remembered test ran, in milliseconds since the epoch.
+    #[serde(default)]
+    pub last_test_at_ms: Option<u64>,
+    /// The fix the server named for the last failed test, when it knew one.
+    #[serde(default)]
+    pub last_test_remedy: Option<Remedy>,
     #[serde(default)]
     pub upgrade_to: Option<String>,
     /// What a write of a model may set on this row: the agent's own menu, the

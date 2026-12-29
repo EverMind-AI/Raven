@@ -10,6 +10,12 @@ mod sessions;
 pub mod trajectory;
 pub use trajectory::{TrajectoryView, trajectory_visible_tabs};
 
+pub use agents::{
+    AGENT_FAMILY_MIN, AGENT_FAMILY_MIRASIM, AgentFailure, AgentFailureKind, AgentGridEntry,
+    agent_family_of, agent_grid_entries, agent_last_test_title, agent_test_age,
+    agent_test_press_label, remedy_command, remedy_lead, remedy_why,
+};
+
 pub(crate) use sessions::Unread;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +41,7 @@ use crate::protocol::{
     KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgePageRow, KnowledgeStatus,
     MachineAdded, MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer,
     MemoryItem, MemoryStats, ModelCandidate, ModelChoice, ModelOptions, PictureSearch,
-    PlughubDetailReply, PresetChoice, PresetOffEntry, ProjectSkillsReply, ProviderModels,
+    PlughubDetailReply, PresetChoice, PresetOffEntry, ProjectSkillsReply, ProviderModels, Remedy,
     SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail,
     StoredMessage, SubagentCall, SubagentContext, SubagentInstanceModeReply,
     SubagentInstanceModelReply, SubagentMessage, SubagentModeOption, TaskBoardCard, TaskBoardData,
@@ -4122,12 +4128,14 @@ pub enum Update {
         description: Option<String>,
         ok: bool,
         detail: String,
+        remedy: Option<Remedy>,
     },
     /// A preset was put on the roster, or the server refused it.
     AgentConnected {
         name: String,
         ok: bool,
         detail: String,
+        remedy: Option<Remedy>,
     },
     /// An agent was switched on or off.
     AgentToggled {
@@ -4135,12 +4143,14 @@ pub enum Update {
         ok: bool,
         enabled: bool,
         detail: String,
+        remedy: Option<Remedy>,
     },
     /// An agent was taken off the roster, or was not there to take off.
     AgentRemoved {
         name: String,
         ok: bool,
         detail: String,
+        remedy: Option<Remedy>,
     },
     /// The verdict of a test: did the agent answer.
     AgentTested {
@@ -6758,6 +6768,8 @@ pub struct State {
     pub extagents_tab: ExtAgentsTab,
     /// The agent whose sheet is open, by name.
     pub agent_selected: Option<String>,
+    /// The preset family whose picker is open, by family name.
+    pub agent_family_selected: Option<String>,
     /// What the reader has typed into that sheet: the line that says what the
     /// agent is good at, and the key the agent needs.
     pub agent_form: Option<AgentForm>,
@@ -6768,8 +6780,12 @@ pub struct State {
     pub agent_test: Option<AgentTestControl>,
     pub agent_menu_pending: BTreeSet<String>,
     pub agent_menu_error: BTreeMap<String, String>,
-    /// The last refusal per agent, one sentence each.
-    pub agent_failed: BTreeMap<String, String>,
+    /// The last refusal per agent, with the fix the server named.
+    pub agent_failed: BTreeMap<String, AgentFailure>,
+    /// The remedy command last copied from the agent sheet.
+    pub agent_copied: Option<String>,
+    /// When that copy flashed.
+    pub agent_copied_at: Option<f64>,
     /// The agent whose removal is being asked about.
     pub agent_remove_ask: Option<String>,
     pub agent_upgrade_ask: Option<AgentUpgrade>,
@@ -7431,6 +7447,7 @@ impl Default for State {
             extagents_busy: false,
             extagents_tab: ExtAgentsTab::Agents,
             agent_selected: None,
+            agent_family_selected: None,
             agent_form: None,
             agent_busy: None,
             agent_busy_note: None,
@@ -7438,6 +7455,8 @@ impl Default for State {
             agent_menu_pending: BTreeSet::new(),
             agent_menu_error: BTreeMap::new(),
             agent_failed: BTreeMap::new(),
+            agent_copied: None,
+            agent_copied_at: None,
             agent_remove_ask: None,
             agent_upgrade_ask: None,
             agent_filter: AgentFilter::All,
@@ -8591,6 +8610,14 @@ impl State {
         {
             self.trajectory_copied = None;
             self.trajectory_copied_at = None;
+            active = true;
+        }
+        if self
+            .agent_copied_at
+            .is_some_and(|at| seconds - at > COPIED_FLASH_SECONDS)
+        {
+            self.agent_copied = None;
+            self.agent_copied_at = None;
             active = true;
         }
         let before = self.notices.len();
@@ -13389,6 +13416,7 @@ impl State {
 
     pub fn close_extagents(&mut self) {
         self.agent_upgrade_ask = None;
+        self.agent_family_selected = None;
         self.extagents_open = false;
         self.extagents_busy = false;
     }
@@ -13429,6 +13457,7 @@ impl State {
     pub fn open_agent(&mut self, name: &str) {
         self.agent_upgrade_ask = None;
         self.agent_model_open = false;
+        self.agent_family_selected = None;
         self.agent_selected = Some(name.to_owned());
         self.agent_remove_ask = None;
         let Some(row) = self
@@ -13682,22 +13711,29 @@ impl State {
         self.agent_filter = filter;
     }
 
-    /// How many rows each question holds, in the order the chips are drawn.
+    /// How many cards each question holds, in the order the chips are drawn.
     pub fn agent_filter_counts(&self) -> (usize, usize, usize, usize) {
-        let mut counts = (0usize, 0usize, 0usize, 0usize);
         let Some(rows) = &self.extagents_rows else {
-            return counts;
+            return (0, 0, 0, 0);
         };
-        for agent in rows {
-            match agent_section(agent) {
+        let entries = agent_grid_entries(rows);
+        let mut counts = (entries.len(), 0usize, 0usize, 0usize);
+        for entry in &entries {
+            match entry.section() {
                 "on" => counts.1 += 1,
                 "avail" => counts.2 += 1,
                 "missing" => counts.3 += 1,
                 _ => {}
             }
-            counts.0 += 1;
         }
         counts
+    }
+
+    /// The entries the chosen question draws, in the list's own order.
+    pub fn agent_entries(&self) -> Vec<AgentGridEntry> {
+        let mut rows = self.agent_filtered_rows();
+        rows.sort_by(|a, b| a.group.cmp(&b.group).then(a.name.cmp(&b.name)));
+        agent_grid_entries(&rows)
     }
 
     /// The rows the chosen question holds.
@@ -17973,6 +18009,11 @@ impl State {
                 self.subagent_roster = Some(rows.clone());
                 self.extagents_rows = Some(rows);
                 self.extagents_busy = false;
+                if let Some(family) = self.agent_family_selected.clone()
+                    && !self.agent_family_folded(&family)
+                {
+                    self.agent_family_selected = None;
+                }
             }
 
             Update::AgentSaved {
@@ -17980,6 +18021,7 @@ impl State {
                 ok,
                 detail,
                 description,
+                remedy,
             } => {
                 self.agent_busy = None;
                 self.agent_busy_note = None;
@@ -17993,17 +18035,36 @@ impl State {
                     }
                     self.notify("Saved.");
                 } else {
-                    self.agent_failed.insert(name, detail);
+                    self.agent_failed.insert(
+                        name,
+                        AgentFailure {
+                            kind: AgentFailureKind::Save,
+                            detail,
+                            remedy,
+                        },
+                    );
                 }
             }
-            Update::AgentConnected { name, ok, detail } => {
+            Update::AgentConnected {
+                name,
+                ok,
+                detail,
+                remedy,
+            } => {
                 self.agent_busy = None;
                 self.agent_busy_note = None;
                 if ok {
                     self.agent_failed.remove(&name);
                     self.notify("Connected.");
                 } else {
-                    self.agent_failed.insert(name, detail);
+                    self.agent_failed.insert(
+                        name,
+                        AgentFailure {
+                            kind: AgentFailureKind::Connect,
+                            detail,
+                            remedy,
+                        },
+                    );
                 }
             }
             Update::SubagentPresets(presets) => {
@@ -18030,6 +18091,7 @@ impl State {
                 ok,
                 enabled,
                 detail,
+                remedy,
             } => {
                 self.agent_busy = None;
                 self.agent_busy_note = None;
@@ -18041,10 +18103,26 @@ impl State {
                         "Disconnected."
                     });
                 } else {
-                    self.agent_failed.insert(name, detail);
+                    self.agent_failed.insert(
+                        name,
+                        AgentFailure {
+                            kind: if enabled {
+                                AgentFailureKind::Connect
+                            } else {
+                                AgentFailureKind::Disconnect
+                            },
+                            detail,
+                            remedy,
+                        },
+                    );
                 }
             }
-            Update::AgentRemoved { name, ok, detail } => {
+            Update::AgentRemoved {
+                name,
+                ok,
+                detail,
+                remedy,
+            } => {
                 self.agent_busy = None;
                 self.agent_busy_note = None;
                 if ok {
@@ -18055,7 +18133,14 @@ impl State {
                     }
                     self.notify("Removed.");
                 } else {
-                    self.agent_failed.insert(name, detail);
+                    self.agent_failed.insert(
+                        name,
+                        AgentFailure {
+                            kind: AgentFailureKind::Other,
+                            detail,
+                            remedy,
+                        },
+                    );
                 }
             }
             Update::AgentModels {
@@ -18107,7 +18192,14 @@ impl State {
                         }
                     }
                     Err(detail) => {
-                        self.agent_failed.insert(name, detail);
+                        self.agent_failed.insert(
+                            name,
+                            AgentFailure {
+                                kind: AgentFailureKind::Other,
+                                detail,
+                                remedy: None,
+                            },
+                        );
                     }
                 }
             }
@@ -18119,14 +18211,21 @@ impl State {
                     Ok(true) => self.notify("Test stopped."),
                     Ok(false) => self.notify("That work was already done."),
                     Err(detail) => {
-                        self.agent_failed.insert(name, detail);
+                        self.agent_failed.insert(
+                            name,
+                            AgentFailure {
+                                kind: AgentFailureKind::Other,
+                                detail,
+                                remedy: None,
+                            },
+                        );
                     }
                 }
             }
             Update::AgentTested {
                 name,
                 ok,
-                detail,
+                detail: _,
                 cancelled,
             } => {
                 self.agent_busy = None;
@@ -18138,7 +18237,7 @@ impl State {
                     self.agent_failed.remove(&name);
                     self.notify("Test passed.");
                 } else {
-                    self.agent_failed.insert(name, detail);
+                    self.agent_failed.remove(&name);
                 }
             }
             Update::AgentInstall {
@@ -18157,7 +18256,14 @@ impl State {
                     } else {
                         detail
                     };
-                    self.agent_failed.insert(name, said);
+                    self.agent_failed.insert(
+                        name,
+                        AgentFailure {
+                            kind: AgentFailureKind::Other,
+                            detail: said,
+                            remedy: None,
+                        },
+                    );
                 }
             }
             Update::Machines(rows) => {
@@ -20472,6 +20578,8 @@ mod agent_sheet_tests {
             needs_auth: false,
             last_test_ok: None,
             last_test_detail: None,
+            last_test_at_ms: None,
+            last_test_remedy: None,
             upgrade_to: None,
             installation: None,
             model: None,
@@ -20569,6 +20677,7 @@ mod agent_sheet_tests {
                 description: Some("Writes tests.".into()),
                 ok: true,
                 detail: String::new(),
+                remedy: None,
             },
             &mut Tx::default(),
         );
@@ -20892,11 +21001,15 @@ mod agent_sheet_tests {
                 description: None,
                 ok: false,
                 detail: "the key was rejected.".into(),
+                remedy: None,
             },
             &mut Tx::default(),
         );
         assert_eq!(
-            state.agent_failed.get("codex").map(String::as_str),
+            state
+                .agent_failed
+                .get("codex")
+                .map(|failed| failed.detail.as_str()),
             Some("the key was rejected.")
         );
         assert!(state.agent_busy.is_none());
@@ -21025,6 +21138,8 @@ mod subagent_instance_tests {
             needs_auth: false,
             last_test_ok: None,
             last_test_detail: None,
+            last_test_at_ms: None,
+            last_test_remedy: None,
             upgrade_to: None,
             installation: None,
             model: None,
@@ -21937,6 +22052,8 @@ mod orb_tests {
             needs_auth: false,
             last_test_ok: None,
             last_test_detail: None,
+            last_test_at_ms: None,
+            last_test_remedy: None,
             upgrade_to: None,
             installation: None,
             model: None,

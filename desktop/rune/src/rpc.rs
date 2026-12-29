@@ -28,16 +28,16 @@ use crate::protocol::{
     MachinesLocalKeysReply, MemoryApplyRuntime, MemoryCloudProbe, MemoryList, MemoryLocalStart,
     MemoryStats, MemorySwitchStatus, ModelCheckKey, ModelDisconnect, ModelFetchModelsReply,
     ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
-    ProviderKeyReply, Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed,
-    SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge, SessionList,
-    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
-    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
-    SubagentInstanceCreateReply, SubagentInstanceForgetReply, SubagentInstanceModeReply,
-    SubagentInstanceModelReply, SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList,
-    SubagentPresetsReply, SubagentStopReply, Subscription, SystemUpgrade, SystemVersion,
-    TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply, TrajectoryChangesReply,
-    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
-    TrajectoryTurns, parse_board_reply,
+    ProviderKeyReply, Push, Remedy, Sent, Session, SessionBranch, SessionCleared,
+    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
+    SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
+    SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
+    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
+    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
+    SubagentInstancesReply, SubagentList, SubagentPresetsReply, SubagentStopReply, Subscription,
+    SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
+    TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
+    TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
 
 /// What the host said about itself at the handshake.
@@ -72,11 +72,20 @@ pub enum Failure {
         /// The command the reader can run by hand, when the refusal named
         /// one.
         command: Command,
+        /// The fix the server classified for this refusal, when it named one.
+        remedy: Option<Remedy>,
     },
     Download(String),
 }
 
 impl Failure {
+    pub fn remedy(&self) -> Option<&Remedy> {
+        match self {
+            Self::Rejected { remedy, .. } => remedy.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn message(&self) -> String {
         match self {
             Self::Connection(message) | Self::Protocol(message) => (*message).into(),
@@ -164,6 +173,12 @@ fn refusal_command(data: &Value) -> Command {
         Some(Value::Null) => Command::None,
         _ => Command::Default,
     }
+}
+
+fn refusal_remedy(data: &Value) -> Option<Remedy> {
+    serde_json::from_value::<Remedy>(data.get("remedy")?.clone())
+        .ok()
+        .filter(|remedy| remedy.known_kind().is_some())
 }
 
 const UPLOAD_MAX_BYTES: usize = 100 * 1024 * 1024;
@@ -588,11 +603,13 @@ impl<W: Wire> Rpc<'_, W> {
                             // A refusal may name the command that recovers
                             // from it, and may say there is none.
                             let command = refusal_command(&reply["error"]["data"]);
+                            let remedy = refusal_remedy(&reply["error"]["data"]);
                             return Err(Failure::Rejected {
                                 method,
                                 code,
                                 detail,
                                 command,
+                                remedy,
                             });
                         }
                         return serde_json::from_value(reply["result"].take()).map_err(|_| {
@@ -999,6 +1016,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 ok: true,
                 enabled: reply.enabled.unwrap_or(enabled),
                 detail: String::new(),
+                remedy: None,
             }),
             Err(error @ Failure::Rejected { .. }) => {
                 (self.notify)(Update::AgentToggled {
@@ -1006,6 +1024,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     ok: false,
                     enabled,
                     detail: error.message(),
+                    remedy: error.remedy().cloned(),
                 });
             }
             Err(error) => return Err(error),
@@ -1024,12 +1043,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             .get("description")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let result = agent_result(
-            self.rpc
-                .call_within::<AgentWrite>("subagents.update", params, 180)
-                .await,
-        )?;
-        let ok = result.is_ok();
+        let (ok, detail, remedy) = match self
+            .rpc
+            .call_within::<AgentWrite>("subagents.update", params, 180)
+            .await
+        {
+            Ok(_) => (true, String::new(), None),
+            Err(error @ Failure::Rejected { .. }) => {
+                (false, error.message(), error.remedy().cloned())
+            }
+            Err(error) => return Err(error),
+        };
         if ok && connect {
             self.toggle_agent(name, true).await?;
             return Ok(());
@@ -1038,7 +1062,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             name,
             description,
             ok,
-            detail: result.err().unwrap_or_default(),
+            detail,
+            remedy,
         });
         self.load_ext_agents(probe && ok).await
     }
@@ -1060,6 +1085,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 name,
                 ok: false,
                 detail: "The agent changed. Review the current entry before upgrading.".into(),
+                remedy: None,
             });
             (self.notify)(Update::ExtAgents {
                 rows: rows.rows,
@@ -1067,6 +1093,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             });
             return Ok(());
         }
+        // Removal is its own RPC and leaves no snapshot; list rows omit secrets
+        // and custom fields, so a failed add cannot be rolled back from here.
         let removed = agent_result(
             self.rpc
                 .call_within::<AgentWrite>("subagents.remove", json!({"name":name}), 60)
@@ -1106,6 +1134,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             name,
             ok: result.is_ok(),
             detail: result.err().unwrap_or_default(),
+            remedy: None,
         });
         self.load_ext_agents(true).await
     }
@@ -4158,12 +4187,14 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         name,
                         ok: true,
                         detail: String::new(),
+                        remedy: None,
                     }),
                     Err(error @ Failure::Rejected { .. }) => {
                         (self.notify)(Update::AgentConnected {
                             name,
                             ok: false,
                             detail: error.message(),
+                            remedy: error.remedy().cloned(),
                         });
                     }
                     Err(error) => return Err(error),
@@ -4181,12 +4212,14 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         name,
                         ok: reply.removed.unwrap_or(false),
                         detail: String::new(),
+                        remedy: None,
                     }),
                     Err(error @ Failure::Rejected { .. }) => {
                         (self.notify)(Update::AgentRemoved {
                             name,
                             ok: false,
                             detail: error.message(),
+                            remedy: error.remedy().cloned(),
                         });
                     }
                     Err(error) => return Err(error),

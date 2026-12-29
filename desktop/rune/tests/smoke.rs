@@ -9111,3 +9111,140 @@ fn a_shortcut_view_and_a_preview_window_are_pages_of_their_own() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-agent-hub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the agent hub directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("agent-hub.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.45, "type": "tap", "key": "agent-family-mirasim-avail"}, {"t": 0.95, "type": "tap", "key": "agent-mirasim_claude"}]}"#,
+    )
+    .expect("write the agent hub script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "agent-hub".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.35,0.80,1.35".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the agent hub scene run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .expect("read the agent hub tree");
+        serde_json::from_str(&raw).expect("the agent hub tree is valid JSON")
+    };
+    let list = read(0);
+    let keys = tree_keys(&list);
+    for key in [
+        "extagents-page",
+        "extagents-list",
+        "agent-family-mirasim-avail",
+        "agent-mirasim_claude",
+        "agent-mirasim_grok",
+        "agent-qwen_code",
+        "agent-last-test",
+        "agent-remedy",
+        "agent-remedy-command",
+        "agent-remedy-then",
+        "agent-test-again",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the agent hub scene has no {key}: {keys:?}"
+        );
+    }
+    for key in [
+        "agent-mirasim_codex",
+        "agent-mirasim_kimi",
+        "agent-family-mirasim-missing",
+    ] {
+        assert!(
+            !keys.iter().any(|found| found == key),
+            "the agent hub scene should fold away {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        keys.iter()
+            .filter(|found| found.as_str() == "agent-mirasim_claude")
+            .count(),
+        1,
+        "a connected family member appears once: {keys:?}"
+    );
+    for said in [
+        "Last test failed",
+        "2h ago",
+        "Model unavailable",
+        "qwen",
+        "/auth",
+        "Test again",
+    ] {
+        assert!(
+            tree_has_name(&list, said),
+            "the failed test remedy does not show {said:?}: {:?}",
+            tree_names(&list)
+        );
+    }
+
+    let family = read(1);
+    let keys = tree_keys(&family);
+    for key in [
+        "agent-family-detail",
+        "agent-family-member-mirasim_codex",
+        "agent-family-member-mirasim_kimi",
+        "agent-family-member-mirasim_grok",
+        "agent-family-connect-mirasim_codex",
+        "agent-family-connect-mirasim_kimi",
+        "agent-family-install-mirasim_grok",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the family picker has no {key}: {keys:?}"
+        );
+    }
+    for key in [
+        "agent-family-member-mirasim_claude",
+        "agent-mirasim_codex",
+        "agent-mirasim_kimi",
+    ] {
+        assert!(
+            !keys.iter().any(|found| found == key),
+            "the family picker repeats or unfolds {key}: {keys:?}"
+        );
+    }
+    for said in ["Choose an agent to run through Mira", "3 agents"] {
+        assert!(
+            tree_has_name(&family, said),
+            "the family picker does not show {said:?}: {:?}",
+            tree_names(&family)
+        );
+    }
+
+    let passed = read(2);
+    let keys = tree_keys(&passed);
+    for key in ["agent-detail", "agent-last-test"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the connected member sheet has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "agent-family-detail"),
+        "the family picker closes on a member: {keys:?}"
+    );
+    for said in ["Last test passed", "5m ago"] {
+        assert!(
+            tree_has_name(&passed, said),
+            "the connected member does not show {said:?}: {:?}",
+            tree_names(&passed)
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
