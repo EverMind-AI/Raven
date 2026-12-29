@@ -8794,3 +8794,63 @@ fn the_theme_cards_show_the_choice_that_was_made() {
     assert!(checked(2, "theme-system"), "the system card is selected");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_shortcut_view_and_a_preview_window_are_pages_of_their_own() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-web-route-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the web route directory");
+    let read = |scene: &str| -> serde_json::Value {
+        let tree = dir.join(format!("{scene}.json"));
+        App::new(raven_rune::headless_spec())
+            .args([
+                "--scene".to_owned(),
+                scene.to_owned(),
+                "--at".to_owned(),
+                "0.50".to_owned(),
+                "--tree".to_owned(),
+                tree.to_string_lossy().into_owned(),
+            ])
+            .try_run()
+            .unwrap_or_else(|err| panic!("the {scene} scene must finish: {err}"));
+        let raw =
+            std::fs::read_to_string(&tree).unwrap_or_else(|err| panic!("read {scene}: {err}"));
+        serde_json::from_str(&raw).expect("the scene tree is valid JSON")
+    };
+    let connections = read("web-connections");
+    let keys = tree_keys(&connections);
+    for key in ["extagents-page", "extagents-tabs", "extagents-list"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the connections shortcut has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "conversation"),
+        "the shortcut view is not the conversation: {keys:?}"
+    );
+    let preview = read("preview-window");
+    let keys = tree_keys(&preview);
+    for key in [
+        "preview-window",
+        "workspace-preview",
+        "file-markdown-doc",
+        "workspace-copy",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the preview window has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys
+            .iter()
+            .any(|found| found == "session-rail" || found == "conversation"),
+        "the preview window draws no conversation chrome: {keys:?}"
+    );
+    assert!(
+        tree_has_name(&preview, "Release notes"),
+        "the preview window draws its file: {:?}",
+        tree_names(&preview)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

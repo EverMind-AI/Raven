@@ -101,6 +101,20 @@ impl Wire for WebWire {
     }
 }
 
+/// The page a browser address asks for, read before the first frame.
+pub fn requested_route() -> Option<crate::app::WebRoute> {
+    let window = web_sys::window()?;
+    let search = window.location().search().ok()?;
+    crate::app::parse_web_route(&search)
+}
+
+/// Open one preview page in a browser tab of its own.
+pub fn open_tab(url: &str) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.open_with_url_and_target_and_features(url, "_blank", "noopener");
+    }
+}
+
 async fn connect() -> Result<(Rpc<'static, WebWire>, String, crate::rpc::HostHello)> {
     let window =
         web_sys::window().ok_or(Failure::Connection("The browser window is unavailable."))?;

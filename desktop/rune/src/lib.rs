@@ -710,6 +710,23 @@ fn session_restore_scene(state: &mut State) {
     });
 }
 
+/// The preview scene whose browser address opened the connections hub.
+fn web_connections_scene(state: &mut State) {
+    state.demo();
+    state.show_web_route(crate::app::WebRoute::View(crate::app::WebView::Connections));
+}
+
+/// The preview scene whose browser address opened a file preview window.
+fn preview_window_scene(state: &mut State) {
+    state.demo();
+    let route = crate::app::WebRoute::Preview {
+        path: "/work/raven/notes.md".into(),
+        session: None,
+    };
+    state.show_web_route(route.clone());
+    state.enter_web_route(route);
+}
+
 /// The preview scene with the trajectory page open on a loaded page of a
 /// list block and blocks drawn by the message and reference renderers.
 fn trajectory_scene(state: &mut State) {
@@ -844,6 +861,8 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("dag", dag_scene),
             ("desk", desk_scene),
             ("session-restore", session_restore_scene),
+            ("web-connections", web_connections_scene),
+            ("preview-window", preview_window_scene),
             ("trajectory", trajectory_scene),
             ("draft", draft_scene),
         ],
@@ -872,7 +891,16 @@ pub fn headless_spec() -> AppSpec<State> {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
-    let app = rune::App::new(app_spec(init_state)).app_id(crate::app::PREFS_APP_ID);
+    let route = gateway_web::requested_route();
+    let app = rune::App::new(app_spec(init_state))
+        .init(move || {
+            let mut state = init_state();
+            if let Some(route) = route {
+                state.show_web_route(route);
+            }
+            state
+        })
+        .app_id(crate::app::PREFS_APP_ID);
     let handle = app.handle();
     app.on_ready(move |_| {
         let worker = handle.clone();

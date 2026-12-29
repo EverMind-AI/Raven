@@ -1377,3 +1377,48 @@ async def test_the_service_worker_is_served_at_the_root_scope(tmp_path: Path) ->
         assert resp.headers["Service-Worker-Allowed"] == "/"
         assert "no-cache" in resp.headers["Cache-Control"]
         assert "fetch" in await resp.text()
+
+
+async def test_the_rune_bundle_serves_its_pwa_files_without_stale_caching(tmp_path: Path) -> None:
+    """The Rune bundle keeps its page, manifest, worker and assets at root paths.
+
+    Every one of them is answered with ``no-cache`` so a rebuilt bundle is
+    revalidated instead of guessed fresh, and the worker keeps its root scope
+    even though the static bundle is mounted at ``/``.
+    """
+    static = tmp_path / "web"
+    (static / "pwa").mkdir(parents=True)
+    (static / "index.html").write_text("<!doctype html><title>Raven</title>", encoding="utf-8")
+    (static / "app.js").write_text("export default async () => {};", encoding="utf-8")
+    (static / "app_bg.wasm").write_bytes(b"\0asm")
+    (static / "sw.js").write_text("self.addEventListener('fetch', () => {})", encoding="utf-8")
+    (static / "manifest.webmanifest").write_text('{"name": "Raven"}', encoding="utf-8")
+    (static / "pwa" / "icon-192.png").write_bytes(b"\x89PNG\r\n")
+
+    async with TestClient(TestServer(build_app(WsGateway(), static))) as client:
+        page = await client.get("/")
+        assert page.status == 200
+        assert page.headers["Cache-Control"] == "no-cache"
+
+        for path, content_type in [
+            ("/app.js", "javascript"),
+            ("/app_bg.wasm", "application/wasm"),
+            ("/manifest.webmanifest", "application/manifest+json"),
+            ("/pwa/icon-192.png", "image/png"),
+        ]:
+            resp = await client.get(path)
+            assert resp.status == 200, path
+            assert content_type in resp.headers["Content-Type"], path
+            assert resp.headers["Cache-Control"] == "no-cache", path
+
+        worker = await client.get("/sw.js")
+        assert worker.status == 200
+        assert worker.headers["Content-Type"].startswith("text/javascript")
+        assert worker.headers["Service-Worker-Allowed"] == "/"
+        assert "no-cache" in worker.headers["Cache-Control"]
+
+        (static / "app.js").write_text("export default async () => { const v = 2 };", encoding="utf-8")
+        rebuilt = await client.get("/app.js")
+        assert rebuilt.status == 200
+        assert b"const v = 2" in await rebuilt.read()
+        assert rebuilt.headers["Cache-Control"] == "no-cache"

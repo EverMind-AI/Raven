@@ -16123,6 +16123,7 @@
     "Could not copy the path.": "没能复制这个路径。",
     "Show source": "显示源码",
     "Show rendered": "显示渲染结果",
+    "Open in a new tab": "在新标签页打开",
     "Open with...": "用其他应用打开...",
     "This file is not text.": "这个文件不是文本。",
     "Hand it to an application on the host to read it.": "把它交给主机上的应用来读。",

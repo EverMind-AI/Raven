@@ -203,7 +203,7 @@ fn any_page_open(state: &State) -> bool {
 }
 
 fn full_page_open(state: &State) -> bool {
-    any_page_open(state) || state.lightbox.is_some()
+    any_page_open(state) || state.lightbox.is_some() || state.preview_page.is_some()
 }
 
 /// The tab the open page lights, or None on a page the strip does not carry.
@@ -241,7 +241,8 @@ fn phone_active_tab(state: &State) -> Option<PhoneTab> {
 }
 
 fn phone_tabs_visible(state: &State) -> bool {
-    !(state.settings_open
+    !(state.preview_page.is_some()
+        || state.settings_open
         || state.onboard_open
         || state.export_open
         || state.lightbox.is_some()
@@ -9556,20 +9557,15 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(bar) = failure_bar(state) {
         layer.push(bar);
     }
-    if layout.narrow() {
-        let modal = state.settings_open
-            || state.onboard_open
-            || state.export_open
-            || state.lightbox.is_some()
-            || state.upgrade_card.is_some();
-        if !modal {
-            if layout.shows_tab_bar(state) {
-                layer.push(phone_tabs(state, layout));
-            }
-            layer.extend(phone_nav_drawer(state, layout));
+    if layout.narrow() && phone_tabs_visible(state) {
+        if layout.shows_tab_bar(state) {
+            layer.push(phone_tabs(state, layout));
         }
+        layer.extend(phone_nav_drawer(state, layout));
     }
-    let mut page = if let Some(lightbox) = &state.lightbox {
+    let mut page = if state.preview_page.is_some() {
+        preview_window_page(state)
+    } else if let Some(lightbox) = &state.lightbox {
         // The picture is over everything else, the way the web client's is.
         lightbox_preview(state, lightbox, cx)
     } else if state.export_open {
@@ -18997,6 +18993,19 @@ fn preview_header(state: &State, path: &str) -> El {
                 } else {
                     col()
                 })
+                .child(
+                    if state.preview_page.is_none() && cfg!(target_arch = "wasm32") {
+                        let target = path.to_owned();
+                        caption_button(
+                            "workspace-new-tab",
+                            "Open in a new tab",
+                            true,
+                            move |s: &mut State| s.open_preview_tab(&target),
+                        )
+                    } else {
+                        col()
+                    },
+                )
                 .child(button_tx(
                     "workspace-copy",
                     "Copy path",
@@ -19200,6 +19209,30 @@ fn workspace_page_preview(state: &State, path: &str) -> El {
         .child(body)
 }
 
+/// The standalone preview window: one file and nothing else on the page.
+fn preview_window_page(state: &State) -> El {
+    let mut panel = col()
+        .key("preview-window")
+        .w_full()
+        .h_full()
+        .padding(24.0)
+        .gap(12.0)
+        .fill(color(BASE));
+    if let Some(error) = &state.error {
+        panel = panel.child(
+            label(error.as_str(), 13.0, 500.0, ERROR)
+                .key("preview-window-error")
+                .wrap_anywhere(),
+        );
+    }
+    panel = panel.child(workspace_preview(state));
+    if let Some(status) = &state.workspace_status {
+        panel =
+            panel.child(label(status.as_str(), 12.0, 500.0, MUTED).key("preview-window-status"));
+    }
+    panel
+}
+
 /// The preview of the file the reader picked: a picture drawn, a file read
 /// in the way its kind is read, and nothing yet when no file is picked.
 fn workspace_preview(state: &State) -> El {
@@ -19272,7 +19305,11 @@ fn workspace_preview(state: &State) -> El {
             pane
         }
         None => col().w_full().grow(1.0).center().child(label(
-            "Select a file to preview",
+            if state.workspace_busy {
+                "Reading..."
+            } else {
+                "Select a file to preview"
+            },
             13.0,
             500.0,
             MUTED,

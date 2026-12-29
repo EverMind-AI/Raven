@@ -3054,10 +3054,12 @@ pub enum Action {
     },
     ReadFile {
         path: String,
+        session: Option<String>,
     },
     ReadFilePage {
         path: String,
         page: u32,
+        session: Option<String>,
     },
     LoadBoards {
         include_completed: bool,
@@ -3719,6 +3721,7 @@ pub enum Action {
     /// Read one file of the workspace as a picture: its own bytes, drawn.
     ReadImage {
         path: String,
+        session: Option<String>,
     },
     /// Read one picture: its own bytes, drawn.
     ReadPicture {
@@ -4785,6 +4788,125 @@ pub(crate) fn percent_encode(value: &str) -> String {
         }
     }
     out
+}
+
+/// A view a home-screen shortcut can open through the page address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebView {
+    New,
+    Connections,
+    Skills,
+    Memory,
+    Tasks,
+}
+
+/// What a browser page address asked to show before the gateway connects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebRoute {
+    Preview {
+        path: String,
+        session: Option<String>,
+    },
+    View(WebView),
+}
+
+/// The page a browser address names: a standalone file preview or a shortcut view.
+pub fn parse_web_route(search: &str) -> Option<WebRoute> {
+    let query = search.split_once('?').map_or(search, |(_, after)| after);
+    let mut preview: Option<String> = None;
+    let mut path: Option<String> = None;
+    let mut session: Option<String> = None;
+    let mut view: Option<String> = None;
+    for field in query.split('&').filter(|field| !field.is_empty()) {
+        let (key, value) = field.split_once('=').unwrap_or((field, ""));
+        let key = decode_query_value(key);
+        let value = decode_query_value(value);
+        match key.as_str() {
+            "preview" => {
+                if preview.is_none() {
+                    preview = Some(value);
+                }
+            }
+            "path" => {
+                if path.is_none() {
+                    path = Some(value);
+                }
+            }
+            "session" => {
+                if session.is_none() && !value.is_empty() {
+                    session = Some(value);
+                }
+            }
+            "view" => {
+                if view.is_none() {
+                    view = Some(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    if preview.as_deref() == Some("1")
+        && let Some(path) = path.filter(|path| !path.is_empty())
+    {
+        return Some(WebRoute::Preview { path, session });
+    }
+    let view = match view.as_deref()? {
+        "new" => WebView::New,
+        "connections" => WebView::Connections,
+        "skills" => WebView::Skills,
+        "memory" => WebView::Memory,
+        "tasks" => WebView::Tasks,
+        _ => return None,
+    };
+    Some(WebRoute::View(view))
+}
+
+/// The page address that opens one file as a read-only preview window.
+pub fn preview_url(path: &str, session: Option<&str>) -> String {
+    let mut url = format!("/?preview=1&path={}", percent_encode(path));
+    if let Some(session) = session.filter(|session| !session.is_empty()) {
+        url.push_str(&format!("&session={}", percent_encode(session)));
+    }
+    url
+}
+
+fn decode_query_value(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                if let (Some(high), Some(low)) =
+                    (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
+                {
+                    out.push(high * 16 + low);
+                    index += 3;
+                } else {
+                    out.push(b'%');
+                    index += 1;
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Escapes line breaks so a one-line separator field can show them.
@@ -6407,6 +6529,13 @@ pub struct State {
     /// web client remembers it: by extension, not by file.
     pub open_with_choice: BTreeMap<String, String>,
     pub workspace_status: Option<String>,
+    /// The file a standalone browser preview is showing, when the page
+    /// address asked for one.
+    pub preview_page: Option<String>,
+    /// The session the preview address named, so relative paths read from it.
+    pub preview_session: Option<String>,
+    /// The browser page route, held until the gateway is online.
+    pub web_route: Option<WebRoute>,
     pub tasks_open: bool,
     pub boards: Option<TaskBoards>,
     pub boards_busy: bool,
@@ -7109,6 +7238,9 @@ impl Default for State {
             open_with_menu: false,
             open_with_choice: BTreeMap::new(),
             workspace_status: None,
+            preview_page: None,
+            preview_session: None,
+            web_route: None,
             tasks_open: false,
             boards: None,
             boards_busy: false,
@@ -11029,6 +11161,80 @@ impl State {
         ));
     }
 
+    /// Show the page a browser address asked for before any gateway call.
+    pub fn show_web_route(&mut self, route: WebRoute) {
+        self.web_route = Some(route.clone());
+        match route {
+            WebRoute::Preview { path, session } => {
+                self.preview_page = Some(path);
+                self.preview_session = session;
+                self.clear_workspace_file();
+                self.workspace_busy = false;
+                self.workspace_status = None;
+            }
+            WebRoute::View(view) => {
+                self.preview_page = None;
+                self.preview_session = None;
+                self.browser_open = false;
+                self.settings_open = false;
+                self.skills_open = false;
+                self.workspace_open = false;
+                self.tasks_open = false;
+                self.dag_open = false;
+                self.memory_open = false;
+                self.knowledge_open = false;
+                self.subagents_open = false;
+                self.extagents_open = false;
+                self.trajectory_open = false;
+                match view {
+                    WebView::New => {}
+                    WebView::Connections => self.extagents_open = true,
+                    WebView::Skills => self.skills_open = true,
+                    WebView::Memory => self.memory_open = true,
+                    WebView::Tasks => self.tasks_open = true,
+                }
+            }
+        }
+    }
+
+    /// Perform the gateway work the page route needs once the gateway is online.
+    pub fn enter_web_route(&mut self, route: WebRoute) {
+        match route {
+            WebRoute::Preview { path, session } => {
+                self.preview_page = Some(path);
+                self.preview_session = session;
+                self.load_preview_file();
+            }
+            WebRoute::View(WebView::New) => self.new_session_in(None),
+            WebRoute::View(WebView::Connections) => self.open_extagents(),
+            WebRoute::View(WebView::Skills) => self.open_skills(),
+            WebRoute::View(WebView::Memory) => self.open_memory(),
+            WebRoute::View(WebView::Tasks) => self.open_tasks(),
+        }
+    }
+
+    fn load_preview_file(&mut self) {
+        let Some(path) = self.preview_page.clone() else {
+            return;
+        };
+        let session = self.preview_session.clone();
+        self.read_file_in(path, session);
+    }
+
+    /// Open the file this preview window draws in a browser tab of its own.
+    pub fn open_preview_tab(&mut self, path: &str) {
+        let session = self
+            .selected
+            .as_ref()
+            .map(|entry| entry.id.clone())
+            .or_else(|| self.preview_session.clone());
+        let url = preview_url(path, session.as_deref());
+        #[cfg(target_arch = "wasm32")]
+        crate::gateway_web::open_tab(&url);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = url;
+    }
+
     pub fn open_workspace(&mut self) {
         self.nav_drawer_open = false;
         self.workspace_open = true;
@@ -11135,6 +11341,10 @@ impl State {
     }
 
     pub fn read_file(&mut self, path: String) {
+        self.read_file_in(path, None);
+    }
+
+    fn read_file_in(&mut self, path: String, session: Option<String>) {
         if self.workspace_busy {
             return;
         }
@@ -11145,20 +11355,24 @@ impl State {
         }
         if is_image_path(&path) {
             self.workspace_image = Some(path.clone());
-            self.workspace_busy = self.dispatch(Action::ReadImage { path });
+            self.workspace_busy = self.dispatch(Action::ReadImage { path, session });
             return;
         }
         if is_paged_document(&path) {
             self.workspace_page_path = Some(path.clone());
             self.workspace_page_number = 1;
             self.workspace_page_busy = true;
-            self.workspace_busy = self.dispatch(Action::ReadFilePage { path, page: 1 });
+            self.workspace_busy = self.dispatch(Action::ReadFilePage {
+                path,
+                page: 1,
+                session,
+            });
             if !self.workspace_busy {
                 self.workspace_page_busy = false;
             }
             return;
         }
-        self.workspace_busy = self.dispatch(Action::ReadFile { path });
+        self.workspace_busy = self.dispatch(Action::ReadFile { path, session });
     }
 
     pub fn show_workspace_page(&mut self, page: u32) {
@@ -11182,7 +11396,12 @@ impl State {
         }
         self.workspace_page_number = page;
         self.workspace_page_busy = true;
-        self.workspace_busy = self.dispatch(Action::ReadFilePage { path, page });
+        let session = self.preview_page.as_ref().and(self.preview_session.clone());
+        self.workspace_busy = self.dispatch(Action::ReadFilePage {
+            path,
+            page,
+            session,
+        });
         if !self.workspace_busy {
             self.workspace_page_busy = false;
         }
@@ -16321,6 +16540,19 @@ impl State {
                 self.upgrade_card = None;
                 // And the failure that stood over the window is gone with it.
                 self.failure_bar = None;
+                if let Some(route) = self.web_route.take() {
+                    self.enter_web_route(route);
+                }
+                if self.preview_page.is_some() {
+                    if self.workspace_preview.is_none()
+                        && self.workspace_image.is_none()
+                        && self.workspace_page_path.is_none()
+                        && !self.workspace_busy
+                    {
+                        self.load_preview_file();
+                    }
+                    return;
+                }
                 self.check_setup();
                 if !self.history_requested {
                     self.history_requested = true;
@@ -27351,7 +27583,7 @@ mod workspace_source_tests {
         );
         assert!(state.workspace_page_busy);
         match actions.try_recv() {
-            Ok(Action::ReadFilePage { path, page }) => {
+            Ok(Action::ReadFilePage { path, page, .. }) => {
                 assert_eq!(path, "/work/raven/guide.pdf");
                 assert_eq!(page, 1);
             }
@@ -28733,5 +28965,142 @@ mod draft_tests {
         assert_eq!(state.tier_mode.as_deref(), Some("high"));
         assert_eq!(state.effort.as_deref(), Some("low"));
         assert_eq!(state.permission, "full");
+    }
+}
+
+#[cfg(test)]
+mod web_route_tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_address_names_its_file_and_session() {
+        assert_eq!(
+            parse_web_route("?preview=1&path=README.md"),
+            Some(WebRoute::Preview {
+                path: "README.md".into(),
+                session: None,
+            })
+        );
+        assert_eq!(
+            parse_web_route("?preview=1&path=%2Frepo%2Fnotes.md&session=s1"),
+            Some(WebRoute::Preview {
+                path: "/repo/notes.md".into(),
+                session: Some("s1".into()),
+            })
+        );
+        assert_eq!(
+            parse_web_route("?preview=1&path=two+words.md"),
+            Some(WebRoute::Preview {
+                path: "two words.md".into(),
+                session: None,
+            })
+        );
+        assert_eq!(
+            parse_web_route("?preview=1&path=bad%ZZname.md"),
+            Some(WebRoute::Preview {
+                path: "bad%ZZname.md".into(),
+                session: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_preview_address_without_a_file_is_the_ordinary_page() {
+        assert_eq!(parse_web_route("?preview=1"), None);
+        assert_eq!(parse_web_route("?preview=1&path="), None);
+        assert_eq!(parse_web_route("?preview=0&path=README.md"), None);
+        assert_eq!(parse_web_route(""), None);
+    }
+
+    #[test]
+    fn a_preview_address_wins_over_a_shortcut_view() {
+        assert_eq!(
+            parse_web_route("?view=memory&preview=1&path=README.md"),
+            Some(WebRoute::Preview {
+                path: "README.md".into(),
+                session: None,
+            })
+        );
+    }
+
+    #[test]
+    fn every_shortcut_view_is_named_by_the_address() {
+        for (query, view) in [
+            ("?view=new", WebView::New),
+            ("?view=connections", WebView::Connections),
+            ("?view=skills", WebView::Skills),
+            ("?view=memory", WebView::Memory),
+            ("?view=tasks", WebView::Tasks),
+        ] {
+            assert_eq!(parse_web_route(query), Some(WebRoute::View(view)));
+        }
+        assert_eq!(parse_web_route("?view=unknown"), None);
+        assert_eq!(parse_web_route("?view="), None);
+    }
+
+    #[test]
+    fn a_shortcut_view_shows_its_page_before_the_gateway_connects() {
+        let mut state = State::default();
+        state.show_web_route(WebRoute::View(WebView::Memory));
+        assert!(state.memory_open);
+        assert!(!state.settings_open);
+        assert_eq!(state.web_route, Some(WebRoute::View(WebView::Memory)));
+
+        state.show_web_route(WebRoute::View(WebView::Connections));
+        assert!(state.extagents_open);
+        assert!(!state.memory_open);
+    }
+
+    #[test]
+    fn the_preview_address_is_read_when_the_gateway_connects() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.show_web_route(WebRoute::Preview {
+            path: "/work/raven/notes.md".into(),
+            session: Some("demo:notes".into()),
+        });
+        state.apply(Update::Connected, &mut Tx::default());
+        match actions.try_recv() {
+            Ok(Action::ReadFile { path, session }) => {
+                assert_eq!(path, "/work/raven/notes.md");
+                assert_eq!(session.as_deref(), Some("demo:notes"));
+            }
+            _ => panic!("expected the preview window to read its file"),
+        }
+        assert!(
+            actions.try_recv().is_err(),
+            "the preview window must not boot the conversation list"
+        );
+    }
+
+    #[test]
+    fn the_preview_window_draws_its_file_alone() {
+        let mut state = State::default();
+        state.demo();
+        state.show_web_route(WebRoute::Preview {
+            path: "/work/raven/main.rs".into(),
+            session: None,
+        });
+        state.enter_web_route(WebRoute::Preview {
+            path: "/work/raven/main.rs".into(),
+            session: None,
+        });
+        let (path, content) = state
+            .workspace_preview
+            .as_ref()
+            .expect("the preview window reads its file");
+        assert_eq!(path, "/work/raven/main.rs");
+        assert!(content.contains("fn main()"));
+        assert!(state.preview_page.is_some());
+    }
+
+    #[test]
+    fn a_preview_tab_address_encodes_the_file_and_session() {
+        assert_eq!(
+            preview_url("/work/raven/notes.md", Some("s1")),
+            "/?preview=1&path=%2Fwork%2Fraven%2Fnotes.md&session=s1"
+        );
+        assert_eq!(preview_url("README.md", None), "/?preview=1&path=README.md");
     }
 }

@@ -648,15 +648,20 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     /// Where the gateway serves one file: the picture a reader is looking at
     /// comes from there.
     fn file_url(&self, path: &str) -> String {
+        self.file_url_for(path, None)
+    }
+
+    fn file_url_for(&self, path: &str, session: Option<&str>) -> String {
         let mut url = format!("{}/file?path={}", self.origin, encode_query(path));
-        if let Some(session) = self.current.as_ref().map(|entry| entry.id.as_str()) {
+        let session = session.or_else(|| self.current.as_ref().map(|entry| entry.id.as_str()));
+        if let Some(session) = session {
             url.push_str(&format!("&session={}", encode_query(session)));
         }
         url
     }
 
-    fn rendered_page_url(&self, path: &str, page: u32) -> String {
-        let mut url = self.file_url(path);
+    fn rendered_page_url_for(&self, path: &str, page: u32, session: Option<&str>) -> String {
+        let mut url = self.file_url_for(path, session);
         url.push_str(&format!("&render=page&p={page}"));
         url
     }
@@ -3079,13 +3084,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let _reply: FsOkReply = self.rpc.call("fs.open", params).await?;
                 (self.notify)(Update::WorkspaceNotice("Opened on the host.".into()));
             }
-            Action::ReadImage { path } => {
-                let url = self.file_url(&path);
+            Action::ReadImage { path, session } => {
+                let url = self.file_url_for(&path, session.as_deref());
                 let image = self.rpc.fetch_image(&url).await?;
                 (self.notify)(Update::WorkspaceImage { path, image });
             }
-            Action::ReadFilePage { path, page } => {
-                let url = self.rendered_page_url(&path, page);
+            Action::ReadFilePage {
+                path,
+                page,
+                session,
+            } => {
+                let url = self.rendered_page_url_for(&path, page, session.as_deref());
                 match self.rpc.fetch_page(&url).await {
                     Ok(reply) => {
                         (self.notify)(Update::WorkspacePage {
@@ -3115,8 +3124,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let image = self.rpc.fetch_image(&url).await?;
                 (self.notify)(Update::Picture { path, image });
             }
-            Action::ReadFile { path } => {
-                let session = self.current.as_ref().map(|entry| entry.id.clone());
+            Action::ReadFile { path, session } => {
+                let session =
+                    session.or_else(|| self.current.as_ref().map(|entry| entry.id.clone()));
                 let mut params =
                     json!({"path": path.clone(), "max_bytes": crate::app::MAX_VIEW_BYTES});
                 if let Some(id) = session {
