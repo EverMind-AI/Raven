@@ -552,6 +552,8 @@ const PREFS_TASKS_COMPLETED: &str = "raven.tasks.board.completed";
 /// The saved desk layout and DAG selection of one conversation, kept under
 /// this prefix and the conversation's id.
 const PREFS_SESSION_VIEW_PREFIX: &str = "raven.session.view.";
+/// The appearance the reader picked: `system`, `light` or `dark`.
+const PREFS_THEME: &str = "raven.gui.theme";
 /// How often the open task board reads its cards again, in seconds.
 const TASKS_POLL_SECONDS: f64 = 10.0;
 
@@ -2892,12 +2894,22 @@ pub enum Action {
     Refresh,
     Open(Session),
     ResumeCached(Session),
-    /// Start a conversation, in the folder the reader picked: the engine
-    /// takes a working directory when the conversation is created, and never
-    /// again.
+    /// Send the first message of a draft: the conversation is created once,
+    /// with everything the draft staged, and its first turn is sent after.
     New {
         workdir: Option<String>,
+        knowledge_bases: Vec<String>,
+        model: Option<(String, String)>,
+        tier: Option<String>,
+        effort: Option<String>,
+        permission: Option<String>,
+        text: String,
+        media: Vec<String>,
+        move_on: Option<String>,
     },
+    /// Leave the conversation on screen for the new-session screen, without
+    /// creating anything yet.
+    EnterDraft,
     Rename {
         session: String,
         title: String,
@@ -3535,7 +3547,9 @@ pub enum Action {
         fields: Vec<(String, String)>,
     },
     LoadModels,
-    LoadSessionOptions,
+    LoadSessionOptions {
+        model: Option<String>,
+    },
     SetTier {
         mode: String,
     },
@@ -4968,11 +4982,37 @@ pub struct ChannelEdit {
     pub value: TextEdit,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Theme {
     System,
     Dark,
     Light,
+}
+
+impl Theme {
+    pub fn as_pref(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub fn from_pref(value: &str) -> Self {
+        match value {
+            "dark" => Self::Dark,
+            "light" => Self::Light,
+            _ => Self::System,
+        }
+    }
+}
+
+pub fn theme_is_light(theme: Theme, system_dark: bool) -> bool {
+    match theme {
+        Theme::Light => true,
+        Theme::Dark => false,
+        Theme::System => !system_dark,
+    }
 }
 
 #[derive(PartialEq)]
@@ -5977,6 +6017,18 @@ pub struct SavedRule {
     pub pattern: String,
 }
 
+/// The new-session screen before its first message creates a conversation.
+/// Everything picked here waits until the first send promotes the draft.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub workdir: Option<String>,
+    pub knowledge: Vec<String>,
+    pub model: Option<(String, String)>,
+    pub tier: Option<String>,
+    pub effort: Option<String>,
+    pub permission: Option<String>,
+}
+
 pub struct State {
     realtime: events::Realtime,
     background: sessions::Background,
@@ -5992,6 +6044,8 @@ pub struct State {
     pub trajectory_export_downloaded_job: Option<String>,
     pub sessions: Vec<Session>,
     pub selected: Option<Session>,
+    /// The new-session screen while it has not been sent yet.
+    pub draft: Option<Draft>,
     /// Whether the host has a folder dialog to open: the reader is offered
     /// it only where one can come up.
     pub folder_dialog: bool,
@@ -6784,6 +6838,7 @@ impl Default for State {
             trajectory_export_downloaded_job: None,
             sessions: Vec::new(),
             selected: None,
+            draft: None,
             folder_dialog: false,
             host_platform: String::new(),
             entries: Vec::new(),
@@ -7407,7 +7462,7 @@ impl State {
 
     pub fn can_send(&self) -> bool {
         self.can_switch()
-            && self.selected.is_some()
+            && (self.selected.is_some() || self.draft.is_some())
             && !self.reads_imported()
             && !self.running
             && !self.sending
@@ -7597,6 +7652,13 @@ impl State {
 
     /// Ask a failed turn again, the way the React transcript retries a note.
     pub fn retry_turn(&mut self) {
+        if self.draft.is_some() {
+            if !self.can_switch() {
+                return;
+            }
+            self.send();
+            return;
+        }
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
@@ -7623,7 +7685,11 @@ impl State {
                 self.model_busy = self.dispatch(Action::LoadModels);
             }
             if !self.session_options_busy {
-                self.session_options_busy = self.dispatch(Action::LoadSessionOptions);
+                let model = self
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.model.as_ref().map(|(model, _)| model.clone()));
+                self.session_options_busy = self.dispatch(Action::LoadSessionOptions { model });
             }
         }
     }
@@ -7633,6 +7699,14 @@ impl State {
     }
 
     pub fn set_tier(&mut self, mode: &str) {
+        if let Some(draft) = self.draft.as_mut() {
+            if self.sending {
+                return;
+            }
+            draft.tier = Some(mode.to_owned());
+            self.tier_mode = Some(mode.to_owned());
+            return;
+        }
         if self.session_options_busy {
             return;
         }
@@ -7642,6 +7716,14 @@ impl State {
     }
 
     pub fn set_effort(&mut self, effort: Option<String>) {
+        if let Some(draft) = self.draft.as_mut() {
+            if self.sending {
+                return;
+            }
+            draft.effort = effort.clone();
+            self.effort = effort;
+            return;
+        }
         if self.session_options_busy {
             return;
         }
@@ -7688,7 +7770,110 @@ impl State {
     pub fn new_session_in(&mut self, workdir: Option<String>) {
         self.new_session_menu_open = false;
         self.nav_drawer_open = false;
-        self.open(Action::New { workdir });
+        self.start_draft(workdir);
+    }
+
+    /// Open the new-session screen: nothing is created until the first
+    /// message is sent, and every pick is held on the draft until then.
+    pub fn start_draft(&mut self, workdir: Option<String>) {
+        if !self.can_open() {
+            return;
+        }
+        if let Some(session) = self.selected.as_ref() {
+            let id = session.id.clone();
+            self.remember_session_view_for(&id, true);
+            self.park_session();
+            let composer = std::mem::replace(&mut self.composer, TextEdit::new(""));
+            self.drafts.insert(id, composer);
+            self.selected = None;
+        } else {
+            self.composer = TextEdit::new("");
+        }
+        self.reset_requests();
+        self.session_pages.clear();
+        self.workspace_root = None;
+        self.workspace_path.clear();
+        self.workspace_entries = None;
+        self.workspace_change = None;
+        self.workspace_status = None;
+        self.clear_workspace_file();
+        self.desk_seen_deliverables.clear();
+        self.desk_unseen_deliverables.clear();
+        self.desk_changes.clear();
+        self.desk_seen_changes.clear();
+        self.desk_unseen_changes.clear();
+        self.desk_panes.clear();
+        self.desk_solo = None;
+        self.desk_deliverables = None;
+        self.desk_busy = false;
+        self.desk_status = None;
+        self.last_ask = None;
+        self.turn_index = 0;
+        self.context_used = 0;
+        self.context_max = 0;
+        self.context_parts = None;
+        self.context_menu_open = false;
+        self.reset_transcript();
+        self.trajectory_export_job = None;
+        self.trajectory_export_status = None;
+        self.trajectory_export_notice = None;
+        self.trajectory_export_busy = false;
+        self.approvals.clear();
+        self.clarify = None;
+        self.credential = None;
+        self.confirm = None;
+        self.saved_rule = None;
+        self.rule_notice = None;
+        self.answering = None;
+        self.ask_busy = false;
+        self.ask_error = None;
+        self.realtime = events::Realtime::default();
+        self.background.subscription_lost = false;
+        self.entries.clear();
+        self.finish_turn();
+        self.turn_start = None;
+        self.composer_status = None;
+        self.composer_confirm_clear = false;
+        self.slash_busy = false;
+        self.attachments.clear();
+        self.seen_deliverables.clear();
+        self.queue_edit_index = None;
+        self.queue_edit_text = TextEdit::new("");
+        self.model_picker_open = false;
+        self.model_search = TextEdit::new("");
+        self.knowledge_menu_open = false;
+        self.permission_menu_open = false;
+        self.permission = DEFAULT_PERMISSION.to_owned();
+        self.permission_busy = false;
+        self.knowledge_pick.clear();
+        self.tier_mode = None;
+        self.tier_options.clear();
+        self.effort = None;
+        self.effort_default = None;
+        self.effort_options.clear();
+        self.session_options_busy = false;
+        self.attach_open = false;
+        self.attach_input = TextEdit::new("");
+        self.attach_status = None;
+        self.history_index = None;
+        self.history_draft.clear();
+        self.templates_open = false;
+        self.template_selected = None;
+        self.template_pages = None;
+        self.templates_status = None;
+        self.task_rows.clear();
+        self.reset_dag();
+        self.task_epoch += 1;
+        self.error = None;
+        self.draft = Some(Draft {
+            workdir,
+            ..Draft::default()
+        });
+        self.revision += 1;
+        let _ = self.dispatch(Action::EnterDraft);
+        self.model_busy = self.dispatch(Action::LoadModels);
+        self.session_options_busy = self.dispatch(Action::LoadSessionOptions { model: None });
+        self.permission_busy = self.dispatch(Action::LoadPermission);
     }
 
     /// Open the host's own folder dialog, for a folder the reader has not
@@ -7836,6 +8021,12 @@ impl State {
             return;
         }
         if self.can_switch() {
+            if matches!(action, Action::Open(_) | Action::ResumeCached(_)) {
+                self.draft = None;
+                self.model_picker_open = false;
+                self.knowledge_menu_open = false;
+                self.permission_menu_open = false;
+            }
             let switching = !matches!(action, Action::Refresh);
             self.opening = self.dispatch(action) && switching;
         }
@@ -7849,12 +8040,21 @@ impl State {
             return;
         };
         let id = session.id.clone();
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|current| current.id == id)
+        if self.draft.is_none()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|current| current.id == id)
         {
             return;
+        }
+        let was_draft = self.draft.take().is_some();
+        if was_draft {
+            self.composer = self.drafts.remove(&id).unwrap_or_default();
+            self.model_picker_open = false;
+            self.knowledge_menu_open = false;
+            self.permission_menu_open = false;
+            self.knowledge_pick.clear();
         }
         let current = std::mem::take(&mut self.entries);
         if let Some(previous) = self.selected.take() {
@@ -7884,11 +8084,11 @@ impl State {
         if (typed.is_empty() && self.attachments.is_empty())
             || self.sending
             || !self.can_switch()
-            || self.selected.is_none()
+            || (self.selected.is_none() && self.draft.is_none())
         {
             return;
         }
-        if typed.starts_with('/') {
+        if typed.starts_with('/') && self.draft.is_none() {
             self.run_slash(&typed);
             return;
         }
@@ -7899,10 +8099,6 @@ impl State {
         self.record_history(&typed);
         self.last_ask = Some(typed.clone());
         self.reset_history_nav();
-        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
-            return;
-        };
-        self.composer_status = None;
         let media: Vec<String> = self
             .attachments
             .iter()
@@ -7922,6 +8118,25 @@ impl State {
         // the answer says which task it is about even when the board is not
         // on screen.
         let (text, move_on) = self.take_move_on(&text);
+        if let Some(draft) = self.draft.clone() {
+            self.composer_status = None;
+            self.sending = self.dispatch(Action::New {
+                workdir: draft.workdir,
+                knowledge_bases: draft.knowledge,
+                model: draft.model,
+                tier: draft.tier,
+                effort: draft.effort,
+                permission: draft.permission,
+                text,
+                media,
+                move_on,
+            });
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        self.composer_status = None;
         if self.running {
             self.sending = self.dispatch(Action::Send {
                 session,
@@ -11052,6 +11267,11 @@ impl State {
             _ => TaskBoardView::Board,
         };
         self.tasks_show_completed = prefs.get::<bool>(PREFS_TASKS_COMPLETED).unwrap_or(false);
+        self.theme = prefs
+            .get::<String>(PREFS_THEME)
+            .as_deref()
+            .map(Theme::from_pref)
+            .unwrap_or(Theme::System);
         self.prefs = Some(prefs);
     }
 
@@ -11842,6 +12062,15 @@ impl State {
             return;
         }
         self.permission_menu_open = false;
+        if let Some(draft) = self.draft.as_mut() {
+            if self.sending {
+                return;
+            }
+            draft.permission = Some(mode.to_owned());
+            self.permission = mode.to_owned();
+            self.permission_busy = false;
+            return;
+        }
         self.permission_busy = self.dispatch(Action::ChoosePermission {
             mode: mode.to_owned(),
         });
@@ -11849,17 +12078,29 @@ impl State {
 
     /// The engine's answer about the tier: the chip moves to what it holds.
     pub fn apply_permission(&mut self, mode: &str) {
-        self.permission = mode.to_owned();
         self.permission_busy = false;
         self.permission_menu_open = false;
+        if let Some(staged) = self
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.permission.as_ref())
+        {
+            self.permission = staged.clone();
+            return;
+        }
+        self.permission = mode.to_owned();
     }
 
     /// Tick a base, or untick it, and tell the gateway at once: there is no
     /// confirm here, and a menu shut by a click elsewhere would lose the pick.
     pub fn toggle_knowledge_base(&mut self, id: &str) {
-        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+        if self.draft.is_some() && self.sending {
             return;
-        };
+        }
+        let session = self.selected.as_ref().map(|entry| entry.id.clone());
+        if self.draft.is_none() && session.is_none() {
+            return;
+        }
         let mut bases = self.knowledge_pick.clone();
         if let Some(index) = bases.iter().position(|base| base == id) {
             bases.remove(index);
@@ -11867,6 +12108,13 @@ impl State {
             bases.push(id.to_owned());
         }
         self.knowledge_pick = bases.clone();
+        if let Some(draft) = self.draft.as_mut() {
+            draft.knowledge = bases;
+            return;
+        }
+        let Some(session) = session else {
+            return;
+        };
         let _ = self.dispatch(Action::SetKnowledge {
             session_id: session,
             bases,
@@ -13714,14 +13962,17 @@ impl State {
 
     pub fn use_system(&mut self) {
         self.theme = Theme::System;
+        self.save_pref(PREFS_THEME, self.theme.as_pref());
     }
 
     pub fn use_dark(&mut self) {
         self.theme = Theme::Dark;
+        self.save_pref(PREFS_THEME, self.theme.as_pref());
     }
 
     pub fn use_light(&mut self) {
         self.theme = Theme::Light;
+        self.save_pref(PREFS_THEME, self.theme.as_pref());
     }
 
     pub fn set_language(&mut self, language: &str) {
@@ -13734,7 +13985,9 @@ impl State {
     }
 
     pub fn paste_attachments(&mut self, content: &rune::ClipboardContent) -> bool {
-        if self.connection != Connection::Online || self.selected.is_none() {
+        if self.connection != Connection::Online
+            || (self.selected.is_none() && self.draft.is_none())
+        {
             return false;
         }
         let Some(sender) = self.commands.clone() else {
@@ -13894,6 +14147,26 @@ impl State {
 
     pub fn choose_model(&mut self, model: &str, provider: &str) {
         if self.model_busy {
+            return;
+        }
+        if let Some(draft) = self.draft.as_mut() {
+            if self.sending {
+                return;
+            }
+            draft.model = Some((model.to_owned(), provider.to_owned()));
+            if let Some(options) = self.models.as_mut() {
+                options.model = model.to_owned();
+                options.provider = provider.to_owned();
+                for entry in &mut options.providers {
+                    entry.is_current = entry.slug == provider;
+                }
+            }
+            self.model_picker_open = false;
+            if !self.session_options_busy {
+                self.session_options_busy = self.dispatch(Action::LoadSessionOptions {
+                    model: Some(model.to_owned()),
+                });
+            }
             return;
         }
         self.model_busy = self.dispatch(Action::ChooseModel {
@@ -18077,7 +18350,7 @@ impl State {
                 self.trajectory_status = Some(message);
                 self.trajectory_busy = false;
             }
-            Update::Models(options) => {
+            Update::Models(mut options) => {
                 if let Some(oauth) = self.provider_oauth.clone() {
                     let provider = options
                         .providers
@@ -18110,6 +18383,15 @@ impl State {
                 {
                     self.provider_base =
                         TextEdit::new(provider.api_base.clone().unwrap_or_default());
+                }
+                if let Some((model, provider)) =
+                    self.draft.as_ref().and_then(|draft| draft.model.clone())
+                {
+                    options.model = model;
+                    options.provider = provider.clone();
+                    for entry in &mut options.providers {
+                        entry.is_current = entry.slug == provider;
+                    }
                 }
                 self.models = Some(options);
                 self.model_busy = false;
@@ -18201,11 +18483,16 @@ impl State {
                 }
                 self.model_busy = false;
                 self.model_picker_open = false;
-                self.session_options_busy = self.dispatch(Action::LoadSessionOptions);
+                self.session_options_busy =
+                    self.dispatch(Action::LoadSessionOptions { model: None });
             }
             Update::Tier { mode, options } => {
-                self.tier_mode = mode;
                 self.tier_options = options;
+                self.tier_mode = self
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.tier.clone())
+                    .or(mode);
                 self.session_options_busy = false;
             }
             Update::Effort {
@@ -18213,9 +18500,13 @@ impl State {
                 default_effort,
                 options,
             } => {
-                self.effort = effort;
                 self.effort_default = default_effort;
                 self.effort_options = options;
+                self.effort = self
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.effort.clone())
+                    .or(effort);
                 self.session_options_busy = false;
             }
             Update::Opened {
@@ -25127,6 +25418,49 @@ mod task_board_tests {
     }
 
     #[test]
+    fn the_theme_choice_is_kept_between_runs() {
+        let (dir, prefs) = temp_prefs("theme");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        assert_eq!(state.theme, Theme::System);
+        state.use_dark();
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        assert_eq!(saved.get::<String>(PREFS_THEME).as_deref(), Some("dark"));
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        assert_eq!(reopened.theme, Theme::Dark);
+        reopened.use_light();
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        assert_eq!(reopened.theme, Theme::Light);
+        reopened.use_system();
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        assert_eq!(reopened.theme, Theme::System);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_bad_theme_pref_falls_back_to_system() {
+        let (dir, mut prefs) = temp_prefs("theme-bad");
+        prefs.set(PREFS_THEME, "sepia").expect("write pref");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        assert_eq!(state.theme, Theme::System);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_system_theme_follows_the_operating_system_appearance() {
+        assert!(theme_is_light(Theme::Light, true));
+        assert!(theme_is_light(Theme::Light, false));
+        assert!(!theme_is_light(Theme::Dark, true));
+        assert!(!theme_is_light(Theme::Dark, false));
+        assert!(!theme_is_light(Theme::System, true));
+        assert!(theme_is_light(Theme::System, false));
+    }
+
+    #[test]
     fn an_answer_draft_lists_the_questions_with_a_slot_under_each() {
         crate::i18n::set_language("en");
         let group = board_with_question().board.groups.remove(0);
@@ -26613,7 +26947,7 @@ mod folder_dialog_tests {
     }
 
     #[test]
-    fn the_folder_the_dialog_chose_is_where_the_conversation_runs() {
+    fn the_folder_the_dialog_chose_is_staged_on_the_draft() {
         let mut state = State::default();
         state.connection = Connection::Online;
         let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
@@ -26625,12 +26959,27 @@ mod folder_dialog_tests {
             },
             &mut Tx::default(),
         );
-        match actions.try_recv() {
-            Ok(Action::New { workdir }) => {
-                assert_eq!(workdir.as_deref(), Some("/work/notes"));
-            }
-            _ => panic!("the conversation must start in the folder that was chosen"),
-        }
+        assert_eq!(
+            state
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.workdir.as_deref()),
+            Some("/work/notes")
+        );
+        assert!(state.selected.is_none());
+        let actions: Vec<_> = std::iter::from_fn(|| actions.try_recv().ok()).collect();
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::EnterDraft)),
+            "the worker leaves the current session for the draft"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::New { .. })),
+            "no conversation is created before the first message"
+        );
     }
 }
 
@@ -28122,5 +28471,267 @@ mod clarify_tests {
             .find(|request| request.conversation_id == "demo:notes")
             .expect("the preview waits with a question");
         assert_eq!(waiting.recommended, "The release notes");
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+
+    fn online() -> (State, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        let (sender, actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        (state, actions)
+    }
+
+    fn drain(actions: &mut tokio::sync::mpsc::UnboundedReceiver<Action>) -> Vec<Action> {
+        std::iter::from_fn(|| actions.try_recv().ok()).collect()
+    }
+
+    fn staged_draft() -> (State, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+        let (mut state, mut actions) = online();
+        state.start_draft(Some("/work/notes".into()));
+        drain(&mut actions);
+        state.model_busy = false;
+        state.knowledge_bases = Some(Vec::new());
+        state.toggle_knowledge_base("kb-a");
+        state.choose_model("acme-chat-1", "acme");
+        state.set_tier("high");
+        state.set_effort(Some("low".into()));
+        state.choose_permission("full");
+        state.composer = TextEdit::new("hello");
+        (state, actions)
+    }
+
+    #[test]
+    fn the_draft_holds_every_pick_until_the_first_message() {
+        let (mut state, mut actions) = staged_draft();
+        assert!(state.selected.is_none());
+        let draft = state.draft.as_ref().expect("a draft is open");
+        assert_eq!(draft.workdir.as_deref(), Some("/work/notes"));
+        assert_eq!(draft.knowledge, ["kb-a"]);
+        assert_eq!(
+            draft
+                .model
+                .as_ref()
+                .map(|(model, provider)| (model.as_str(), provider.as_str())),
+            Some(("acme-chat-1", "acme"))
+        );
+        assert_eq!(draft.tier.as_deref(), Some("high"));
+        assert_eq!(draft.effort.as_deref(), Some("low"));
+        assert_eq!(draft.permission.as_deref(), Some("full"));
+        assert_eq!(state.knowledge_pick, ["kb-a"]);
+        assert_eq!(state.tier_mode.as_deref(), Some("high"));
+        assert_eq!(state.effort.as_deref(), Some("low"));
+        assert_eq!(state.permission, "full");
+        let queued = drain(&mut actions);
+        for action in &queued {
+            assert!(
+                !matches!(
+                    action,
+                    Action::New { .. }
+                        | Action::SetKnowledge { .. }
+                        | Action::ChoosePermission { .. }
+                        | Action::SetTier { .. }
+                        | Action::SetEffort { .. }
+                        | Action::ChooseModel { .. }
+                ),
+                "a draft pick must not reach the gateway"
+            );
+        }
+        state.send();
+        assert!(state.sending);
+        let sent: Vec<_> = drain(&mut actions)
+            .into_iter()
+            .filter(|action| matches!(action, Action::New { .. }))
+            .collect();
+        assert_eq!(sent.len(), 1, "one send asks for one conversation");
+        match &sent[0] {
+            Action::New {
+                workdir,
+                knowledge_bases,
+                model,
+                tier,
+                effort,
+                permission,
+                text,
+                media,
+                move_on,
+            } => {
+                assert_eq!(workdir.as_deref(), Some("/work/notes"));
+                assert_eq!(knowledge_bases, &vec!["kb-a".to_owned()]);
+                assert_eq!(model, &Some(("acme-chat-1".to_owned(), "acme".to_owned())));
+                assert_eq!(tier.as_deref(), Some("high"));
+                assert_eq!(effort.as_deref(), Some("low"));
+                assert_eq!(permission.as_deref(), Some("full"));
+                assert_eq!(text, "hello");
+                assert!(media.is_empty());
+                assert!(move_on.is_none());
+            }
+            _ => panic!("the first send creates the staged conversation"),
+        }
+        assert_eq!(state.composer.text, "hello");
+    }
+
+    #[test]
+    fn a_failed_draft_send_keeps_the_draft_and_the_retry_dispatches_once() {
+        let (mut state, mut actions) = staged_draft();
+        state.send();
+        drain(&mut actions);
+        state.apply(
+            Update::Failed("The gateway refused session.create (-32602).".into()),
+            &mut Tx::default(),
+        );
+        assert!(state.draft.is_some());
+        assert!(state.selected.is_none());
+        assert!(!state.sending);
+        assert_eq!(state.composer.text, "hello");
+        let draft = state.draft.as_ref().expect("the draft survives");
+        assert_eq!(draft.workdir.as_deref(), Some("/work/notes"));
+        assert_eq!(draft.knowledge, ["kb-a"]);
+        assert_eq!(draft.tier.as_deref(), Some("high"));
+        assert_eq!(draft.effort.as_deref(), Some("low"));
+        assert_eq!(draft.permission.as_deref(), Some("full"));
+        state.retry_turn();
+        assert!(state.sending);
+        let sent: Vec<_> = drain(&mut actions)
+            .into_iter()
+            .filter(|action| matches!(action, Action::New { .. }))
+            .collect();
+        assert_eq!(sent.len(), 1, "a retry sends once");
+        assert!(matches!(sent[0], Action::New { .. }));
+        state.send();
+        assert!(
+            drain(&mut actions).is_empty(),
+            "a second press during the retry does not send again"
+        );
+    }
+
+    #[test]
+    fn the_promoted_draft_keeps_its_text_until_the_turn_is_accepted() {
+        let (mut state, mut actions) = staged_draft();
+        state.send();
+        drain(&mut actions);
+        state.apply(
+            Update::Opened {
+                session: Session::new("tui:new1".into(), ""),
+                messages: Vec::new(),
+                knowledge: vec!["kb-a".into()],
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.draft.is_none());
+        assert_eq!(
+            state.selected.as_ref().map(|session| session.id.as_str()),
+            Some("tui:new1")
+        );
+        assert_eq!(state.composer.text, "hello");
+        assert_eq!(state.last_ask.as_deref(), Some("hello"));
+        assert_eq!(state.knowledge_pick, ["kb-a"]);
+        assert!(
+            state.sending,
+            "the first send is still in flight until its answer lands"
+        );
+        drain(&mut actions);
+        state.apply(
+            Update::Failed("The gateway refused turn.send.".into()),
+            &mut Tx::default(),
+        );
+        assert!(!state.sending);
+        assert!(state.draft.is_none());
+        assert_eq!(state.composer.text, "hello");
+        assert_eq!(state.last_ask.as_deref(), Some("hello"));
+        drain(&mut actions);
+        state.retry_turn();
+        assert!(state.sending);
+        let sent: Vec<_> = drain(&mut actions)
+            .into_iter()
+            .filter(|action| matches!(action, Action::Send { .. }))
+            .collect();
+        assert_eq!(sent.len(), 1, "a failed first turn is retried once");
+        match &sent[0] {
+            Action::Send { session, text, .. } => {
+                assert_eq!(session, "tui:new1");
+                assert_eq!(text, "hello");
+            }
+            _ => panic!("a retry after creation sends to the created session"),
+        }
+        state.retry_turn();
+        assert!(
+            drain(&mut actions).is_empty(),
+            "a second retry while sending is ignored"
+        );
+    }
+
+    #[test]
+    fn an_accepted_first_turn_clears_the_composer_and_starts_the_turn() {
+        let (mut state, mut actions) = staged_draft();
+        state.send();
+        drain(&mut actions);
+        state.apply(
+            Update::Opened {
+                session: Session::new("tui:new1".into(), ""),
+                messages: Vec::new(),
+                knowledge: vec!["kb-a".into()],
+            },
+            &mut Tx::default(),
+        );
+        drain(&mut actions);
+        state.apply(
+            Update::Sent {
+                text: "hello".into(),
+                turn: "turn-1".into(),
+                injected: false,
+                media: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.composer.text, "");
+        assert!(!state.sending);
+        assert!(state.running);
+        assert_eq!(state.turn.as_deref(), Some("turn-1"));
+    }
+
+    #[test]
+    fn staged_picks_hold_when_late_reads_arrive() {
+        let (mut state, _actions) = staged_draft();
+        state.apply(
+            Update::Models(ModelOptions {
+                model: "default-model".into(),
+                provider: "other".into(),
+                providers: Vec::new(),
+                oauth_completed_attempts: BTreeMap::new(),
+            }),
+            &mut Tx::default(),
+        );
+        state.apply(
+            Update::Tier {
+                mode: Some("medium".into()),
+                options: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        state.apply(
+            Update::Effort {
+                effort: None,
+                default_effort: Some("medium".into()),
+                options: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        state.apply(
+            Update::Permission {
+                mode: "smart".into(),
+            },
+            &mut Tx::default(),
+        );
+        let models = state.models.as_ref().expect("models are loaded");
+        assert_eq!(models.model, "acme-chat-1");
+        assert_eq!(models.provider, "acme");
+        assert_eq!(state.tier_mode.as_deref(), Some("high"));
+        assert_eq!(state.effort.as_deref(), Some("low"));
+        assert_eq!(state.permission, "full");
     }
 }

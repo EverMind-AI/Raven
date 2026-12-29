@@ -8578,3 +8578,219 @@ fn the_desktop_keeps_its_rail_and_has_no_phone_tab_bar() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_new_conversation_opens_as_a_draft_before_anything_is_created() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-draft-start-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the draft start directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("draft-start.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "new-session"}, {"t": 0.35, "type": "tap", "key": "new-session-default"}]}"#,
+    )
+    .expect("write the draft start script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted draft start run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the draft tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the draft tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "composer",
+        "model-chip",
+        "permission-chip",
+        "workdir-tag",
+        "session-title",
+        "session-demo:checks",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the draft screen has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&tree, "session-title").as_deref(),
+        Some("New session"),
+        "the draft is titled as a new conversation"
+    );
+    assert_eq!(
+        tree_name(&tree, "workdir-tag").as_deref(),
+        Some("Workspace: Default folder"),
+        "the draft shows the folder it will run in"
+    );
+    assert!(
+        !keys.iter().any(|found| found == "new-session-menu"),
+        "picking a folder puts the menu away: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_draft_scene_stages_picks_before_the_first_send() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-draft-scene-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the draft scene directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("draft-scene.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "model-chip"},
+            {"t": 0.35, "type": "tap", "key": "model-acme-acme-chat-2"},
+            {"t": 0.55, "type": "tap", "key": "permission-chip"},
+            {"t": 0.80, "type": "tap", "key": "permission-tier-full"},
+            {"t": 1.00, "type": "tap", "key": "knowledge-toggle"},
+            {"t": 1.25, "type": "tap", "key": "knowledge-base-demo"},
+            {"t": 1.45, "type": "tap", "key": "knowledge-toggle"},
+            {"t": 1.60, "type": "tap", "key": "model-chip"},
+            {"t": 1.85, "type": "tap", "key": "tier-high"},
+            {"t": 2.05, "type": "tap", "key": "effort-low"}
+        ]}"#,
+    )
+    .expect("write the draft scene script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "draft".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.05,0.50,0.95,1.40,2.35".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted draft scene run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .expect("read a draft scene tree");
+        serde_json::from_str(&raw).expect("the draft scene tree is valid JSON")
+    };
+    let initial = read(0);
+    let initial_keys = tree_keys(&initial);
+    for key in [
+        "composer",
+        "model-chip",
+        "permission-chip",
+        "workdir-tag",
+        "session-title",
+    ] {
+        assert!(
+            initial_keys.iter().any(|found| found == key),
+            "the draft scene has no {key}: {initial_keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&initial, "workdir-tag").as_deref(),
+        Some("Workspace: raven"),
+        "the staged folder is shown on the draft"
+    );
+    let matched = read(1);
+    assert_eq!(
+        tree_name(&matched, "model-chip").as_deref(),
+        Some("acme-chat-2"),
+        "the staged model moves the chip"
+    );
+    assert!(
+        !tree_keys(&matched)
+            .iter()
+            .any(|found| found == "model-picker"),
+        "picking a model closes the picker"
+    );
+    let permitted = read(2);
+    assert!(
+        tree_name(&permitted, "permission-chip")
+            .as_deref()
+            .is_some_and(|name| name.contains("Full access")),
+        "the staged permission moves the chip: {:?}",
+        tree_name(&permitted, "permission-chip")
+    );
+    let knowledge = read(3);
+    let accessibility = knowledge
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let base = a11y_node(accessibility, "knowledge-base-demo")
+        .expect("the knowledge menu shows the staged base");
+    let states: Vec<_> = base
+        .get("states")
+        .and_then(serde_json::Value::as_array)
+        .map(|states| {
+            states
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        states.iter().any(|state| *state == "checked"),
+        "the staged base is ticked: {states:?}"
+    );
+    let staged = read(4);
+    let staged_keys = tree_keys(&staged);
+    for key in ["model-picker", "tier-high", "effort-low"] {
+        assert!(
+            staged_keys.iter().any(|found| found == key),
+            "the staged model menu has no {key}: {staged_keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_theme_cards_show_the_choice_that_was_made() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-theme-cards-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the theme cards directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("theme-cards.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "settings"},
+            {"t": 0.45, "type": "tap", "key": "theme-dark"},
+            {"t": 0.85, "type": "tap", "key": "theme-light"},
+            {"t": 1.25, "type": "tap", "key": "theme-system"}
+        ]}"#,
+    )
+    .expect("write the theme cards script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.10,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted theme cards run must finish");
+    let checked = |index: usize, key: &str| -> bool {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .expect("read a theme cards tree");
+        let tree: serde_json::Value =
+            serde_json::from_str(&raw).expect("the theme cards tree is valid JSON");
+        let accessibility = tree
+            .get("accessibility")
+            .expect("the tree carries accessibility nodes");
+        a11y_node(accessibility, key)
+            .and_then(|node| node.get("states"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|states| states.iter().any(|state| state.as_str() == Some("checked")))
+    };
+    assert!(checked(0, "theme-dark"), "the dark card is selected");
+    assert!(!checked(0, "theme-light"), "the light card is not selected");
+    assert!(checked(1, "theme-light"), "the light card is selected");
+    assert!(checked(2, "theme-system"), "the system card is selected");
+    std::fs::remove_dir_all(&dir).ok();
+}

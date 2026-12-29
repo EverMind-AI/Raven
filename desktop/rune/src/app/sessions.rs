@@ -10,6 +10,7 @@ impl State {
         knowledge: Vec<String>,
         tx: &mut Tx,
     ) {
+        let from_draft = self.draft.take().is_some();
         let parked = self.background.parked.remove(&session.id);
         if messages.is_none() && parked.is_none() {
             // The backlog overflowed between the click and the worker's reply.
@@ -41,7 +42,9 @@ impl State {
             self.clear_workspace_file();
             self.desk_seen_deliverables.clear();
             self.desk_unseen_deliverables.clear();
-            self.last_ask = None;
+            if !from_draft {
+                self.last_ask = None;
+            }
             self.turn_index = 0;
             self.context_used = 0;
             self.context_max = 0;
@@ -63,11 +66,15 @@ impl State {
             self.composer_status = None;
             self.composer_confirm_clear = false;
             self.slash_busy = false;
-            self.attachments.clear();
+            if !from_draft {
+                self.attachments.clear();
+            }
             self.seen_deliverables.clear();
             self.queue_edit_index = None;
             self.model_picker_open = false;
             self.model_search = TextEdit::new("");
+            self.knowledge_menu_open = false;
+            self.permission_menu_open = false;
             self.tier_mode = None;
             self.tier_options.clear();
             self.effort = None;
@@ -86,19 +93,25 @@ impl State {
             self.confirm = None;
             self.ask_busy = false;
             self.ask_error = None;
-            let draft = self
-                .drafts
-                .remove(&session.id)
-                .unwrap_or_else(|| TextEdit::new(""));
-            if let Some(key) = previous {
-                self.drafts
-                    .insert(key, std::mem::replace(&mut self.composer, draft));
-            } else {
-                self.composer = draft;
+            if !from_draft {
+                let draft = self
+                    .drafts
+                    .remove(&session.id)
+                    .unwrap_or_else(|| TextEdit::new(""));
+                if let Some(key) = previous {
+                    self.drafts
+                        .insert(key, std::mem::replace(&mut self.composer, draft));
+                } else {
+                    self.composer = draft;
+                }
             }
         }
         self.knowledge_pick = knowledge;
+        let was_sending = self.sending;
         self.reset_requests();
+        if from_draft && was_sending {
+            self.sending = true;
+        }
         self.entries.clear();
         self.selected = None;
         self.finish_turn();
@@ -127,7 +140,7 @@ impl State {
         let epoch = self.task_epoch;
         let _ = self.dispatch(Action::LoadTasks { epoch });
         self.model_busy = self.dispatch(Action::LoadModels);
-        self.session_options_busy = self.dispatch(Action::LoadSessionOptions);
+        self.session_options_busy = self.dispatch(Action::LoadSessionOptions { model: None });
         self.permission_busy = self.dispatch(Action::LoadPermission);
         let _ = self.dispatch(Action::LoadArtifacts { seed: true });
         if let Some(saved) = cached {
@@ -515,7 +528,7 @@ pub(super) struct Background {
     badges: BTreeMap<String, Unread>,
     pub(super) confirms: BTreeMap<String, ConfirmRequest>,
     pub(super) replaying: bool,
-    subscription_lost: bool,
+    pub(super) subscription_lost: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -561,7 +574,7 @@ impl State {
         self.background.badges.get(key).copied()
     }
 
-    fn park_session(&mut self) {
+    pub(super) fn park_session(&mut self) {
         use std::mem::take;
         let Some(session) = &self.selected else {
             return;

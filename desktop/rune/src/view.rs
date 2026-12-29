@@ -1271,8 +1271,13 @@ fn import_row_close(key: &str, title: &str, action: impl Fn(&mut State) + 'stati
 /// without one says so, rather than leaving the reader to guess whether the
 /// tag failed to draw.
 fn workdir_tag(state: &State) -> Option<El> {
-    let session = state.selected.as_ref()?;
-    let dir = session.workdir.as_deref().unwrap_or("").trim();
+    let dir = if let Some(session) = state.selected.as_ref() {
+        session.workdir.as_deref().unwrap_or("").trim()
+    } else if let Some(draft) = state.draft.as_ref() {
+        draft.workdir.as_deref().unwrap_or("").trim()
+    } else {
+        return None;
+    };
     let (name, title) = if dir.is_empty() {
         (
             crate::i18n::tr("Default folder"),
@@ -5144,6 +5149,9 @@ fn runtime_chip(turn: &crate::app::RuntimeTurn) -> El {
 }
 
 fn model_chip_label(state: &State) -> String {
+    if let Some((model, _)) = state.draft.as_ref().and_then(|draft| draft.model.as_ref()) {
+        return model.rsplit('/').next().unwrap_or(model).to_owned();
+    }
     if let Some(options) = &state.models
         && !options.model.is_empty()
     {
@@ -6762,7 +6770,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
                 ),
         );
     }
-    if state.selected.is_none() {
+    if state.selected.is_none() && state.draft.is_none() {
         return footer;
     }
     if state.composer_confirm_clear {
@@ -9537,11 +9545,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let safe_area = cx.safe_area();
     let layout = Layout::new(width, height, safe_area, cx.keyboard_inset());
-    let light = match state.theme {
-        Theme::Light => true,
-        Theme::Dark => false,
-        Theme::System => !cx.system_dark(),
-    };
+    let light = crate::app::theme_is_light(state.theme, cx.system_dark());
     LIGHT.store(light, Ordering::Relaxed);
     let mut layer = notice_layer(state, light);
     // The upgrade stands over the page: the shade is the window's own.
@@ -9779,7 +9783,11 @@ fn desk_button(state: &State, compact: bool) -> El {
 fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     let narrow = layout.narrow();
     let composer_limit = (layout.visible_height() * 0.5).max(crate::app::COMPOSER_HEIGHT);
-    let title = state.selected.as_ref().map_or("Sessions", Session::label);
+    let title = match (&state.selected, &state.draft) {
+        (Some(session), _) => session.label().to_owned(),
+        (None, Some(_)) => crate::i18n::localize("New session".into()),
+        (None, None) => "Sessions".to_owned(),
+    };
     let mut heading = row()
         .gap(if narrow { 6.0 } else { 10.0 })
         .center_y()
@@ -9824,7 +9832,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
             });
         heading = heading.child(rename);
     } else {
-        heading = heading.child(session_title(state, title));
+        heading = heading.child(session_title(state, title.as_str()));
     }
     if !narrow && let Some(tag) = workdir_tag(state) {
         heading = heading.child(tag);
@@ -10087,10 +10095,13 @@ fn model_meta(label: &crate::protocol::ModelLabel) -> String {
 }
 
 fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
-    let chosen = state
-        .models
-        .as_ref()
-        .is_some_and(|options| options.model == model && options.provider == provider.slug);
+    let chosen = match state.draft.as_ref().and_then(|draft| draft.model.as_ref()) {
+        Some((staged, slug)) => staged == model && slug == &provider.slug,
+        None => state
+            .models
+            .as_ref()
+            .is_some_and(|options| options.model == model && options.provider == provider.slug),
+    };
     let enabled = !state.model_busy;
     let slug = provider.slug.clone();
     let name = model.to_owned();
@@ -12043,6 +12054,7 @@ fn theme_card(
         .key(key)
         .role("button")
         .label(crate::i18n::localize(name.to_owned()))
+        .checked(selected)
         .focusable(true)
         .w(190.0)
         .padding(10.0)

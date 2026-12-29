@@ -767,3 +767,280 @@ async fn changing_an_empty_bases_model_indexes_only_pending_documents() {
         ]
     ));
 }
+
+async fn run_draft_action(
+    action: Action,
+    script: impl AsyncFnOnce(Gateway),
+) -> (Vec<Update>, Option<Session>, Option<String>) {
+    let (sent, requests) = mpsc::unbounded_channel();
+    let (replies, incoming) = mpsc::unbounded_channel();
+    let updates = RefCell::new(Vec::new());
+    let mut current = None;
+    let mut client = Client {
+        rpc: Rpc::new(TestWire {
+            sent,
+            replies: incoming,
+        }),
+        current: &mut current,
+        subscription: None,
+        notify: &|update| updates.borrow_mut().push(update),
+        ready: true,
+        last_import: None,
+        origin: String::new(),
+        include_completed: false,
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(client.act(action), script(Gateway { requests, replies }))
+            .0
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let subscription = client.subscription.clone();
+    drop(client);
+    (updates.into_inner(), current, subscription)
+}
+
+fn first_message(text: &str) -> Action {
+    Action::New {
+        workdir: None,
+        knowledge_bases: Vec::new(),
+        model: None,
+        tier: None,
+        effort: None,
+        permission: None,
+        text: text.into(),
+        media: Vec::new(),
+        move_on: None,
+    }
+}
+
+#[tokio::test]
+async fn the_first_message_creates_the_draft_once_and_applies_its_staged_picks() {
+    let action = Action::New {
+        workdir: Some("/work/notes".into()),
+        knowledge_bases: vec!["kb-a".into()],
+        model: Some(("m1".into(), "acme".into())),
+        tier: Some("high".into()),
+        effort: Some("low".into()),
+        permission: Some("full".into()),
+        text: "hello".into(),
+        media: vec!["/tmp/a.txt".into()],
+        move_on: Some("g1".into()),
+    };
+    let (updates, current, subscription) = run_draft_action(action, async |mut gateway| {
+        let id = gateway
+            .request(
+                "session.create",
+                json!({"workdir":"/work/notes","knowledge_bases":["kb-a"]}),
+            )
+            .await;
+        gateway.answer(
+            id,
+            json!({"session_id":"tui:new1","info":{"knowledge_bases":["kb-a"]}}),
+        );
+        let id = gateway
+            .request(
+                "config.set",
+                json!({"key":"model","value":"m1","provider":"acme","session_id":"tui:new1"}),
+            )
+            .await;
+        gateway.answer(id, json!({"applied":true}));
+        let id = gateway
+            .request(
+                "session.set_mode",
+                json!({"session_key":"tui:new1","mode":"high"}),
+            )
+            .await;
+        gateway.answer(id, json!({"mode":"high","availableModes":[]}));
+        let id = gateway
+            .request(
+                "session.set_effort",
+                json!({"session_key":"tui:new1","effort":"low"}),
+            )
+            .await;
+        gateway.answer(id, json!({"effort":"low","default":null,"options":[]}));
+        let id = gateway
+            .request(
+                "config.set",
+                json!({"key":"permissions.mode","value":"full","scope":"session","session_id":"tui:new1"}),
+            )
+            .await;
+        gateway.answer(id, json!({"applied":true}));
+        let id = gateway
+            .request("turn.subscribe", json!({"session_key":"tui:new1"}))
+            .await;
+        gateway.answer(id, json!({"subscription_id":"sub-1","running":false}));
+        let id = gateway
+            .request("approval.pending", json!({"session_id":"tui:new1"}))
+            .await;
+        gateway.answer(id, json!({"requests":[]}));
+        let id = gateway
+            .request("credential.pending", json!({"session_id":"tui:new1"}))
+            .await;
+        gateway.answer(id, json!({"requests":[]}));
+        let id = gateway
+            .request(
+                "turn.send",
+                json!({"session_key":"tui:new1","content":"hello","media":["/tmp/a.txt"],"move_on":"g1"}),
+            )
+            .await;
+        gateway.answer(id, json!({"turn_id":"turn-1","accepted":true}));
+    })
+    .await;
+    assert_eq!(current.as_ref().map(|s| s.id.as_str()), Some("tui:new1"));
+    assert_eq!(subscription.as_deref(), Some("sub-1"));
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::Opened { session, knowledge, .. }, Update::Sent { text, turn, .. }]
+            if session.id == "tui:new1"
+                && knowledge == &vec!["kb-a".to_owned()]
+                && text == "hello"
+                && turn == "turn-1"
+    ));
+}
+
+#[tokio::test]
+async fn a_refused_create_leaves_no_session_and_no_subscription() {
+    let (updates, current, subscription) =
+        run_draft_action(first_message("hello"), async |mut gateway| {
+            let id = gateway.request("session.create", json!({})).await;
+            gateway
+                .replies
+                .send(json!({
+                    "jsonrpc":"2.0","id":id,
+                    "error":{"code":-32602,"data":{"detail":"bad folder"}}
+                }))
+                .unwrap();
+        })
+        .await;
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::Failed(message)] if message == "bad folder"
+    ));
+    assert!(current.is_none());
+    assert!(subscription.is_none());
+}
+
+#[tokio::test]
+async fn a_refused_first_turn_is_retried_on_the_created_session_once() {
+    let (sent, requests) = mpsc::unbounded_channel();
+    let (replies, incoming) = mpsc::unbounded_channel();
+    let updates = RefCell::new(Vec::new());
+    let mut current = None;
+    let mut client = Client {
+        rpc: Rpc::new(TestWire {
+            sent,
+            replies: incoming,
+        }),
+        current: &mut current,
+        subscription: None,
+        notify: &|update| updates.borrow_mut().push(update),
+        ready: true,
+        last_import: None,
+        origin: String::new(),
+        include_completed: false,
+    };
+    let mut gateway = Gateway { requests, replies };
+    let script = async {
+        let id = gateway.request("session.create", json!({})).await;
+        gateway.answer(id, json!({"session_id":"tui:new1"}));
+        let id = gateway
+            .request("turn.subscribe", json!({"session_key":"tui:new1"}))
+            .await;
+        gateway.answer(id, json!({"subscription_id":"sub-1","running":false}));
+        let id = gateway
+            .request("approval.pending", json!({"session_id":"tui:new1"}))
+            .await;
+        gateway.answer(id, json!({"requests":[]}));
+        let id = gateway
+            .request("credential.pending", json!({"session_id":"tui:new1"}))
+            .await;
+        gateway.answer(id, json!({"requests":[]}));
+        let id = gateway
+            .request(
+                "turn.send",
+                json!({"session_key":"tui:new1","content":"hello"}),
+            )
+            .await;
+        gateway
+            .replies
+            .send(json!({
+                "jsonrpc":"2.0","id":id,
+                "error":{"code":-32602,"data":{"detail":"busy"}}
+            }))
+            .unwrap();
+        let id = gateway
+            .request(
+                "turn.send",
+                json!({"session_key":"tui:new1","content":"hello"}),
+            )
+            .await;
+        gateway.answer(id, json!({"turn_id":"turn-1","accepted":true}));
+    };
+    let drive = async {
+        client.act(first_message("hello")).await.unwrap();
+        assert_eq!(
+            client.current.as_ref().map(|s| s.id.as_str()),
+            Some("tui:new1")
+        );
+        client
+            .act(Action::Send {
+                session: "tui:new1".into(),
+                text: "hello".into(),
+                media: Vec::new(),
+                inject: false,
+                move_on: None,
+            })
+            .await
+            .unwrap();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(drive, script);
+    })
+    .await
+    .unwrap();
+    let updates = updates.into_inner();
+    assert!(matches!(
+        updates.as_slice(),
+        [
+            Update::Opened { .. },
+            Update::Failed(message),
+            Update::Sent { .. }
+        ] if message == "busy"
+    ));
+}
+
+#[tokio::test]
+async fn a_draft_reads_default_mode_and_effort_for_its_model() {
+    let (updates, _, _) = run_draft_action(
+        Action::LoadSessionOptions {
+            model: Some("m1".into()),
+        },
+        async |mut gateway| {
+            let id = gateway.request("session.set_mode", json!({})).await;
+            gateway.answer(
+                id,
+                json!({"mode":"high","availableModes":[{"id":"high","name":"Standard"}]}),
+            );
+            let id = gateway
+                .request("session.set_effort", json!({"session_key":"","model":"m1"}))
+                .await;
+            gateway.answer(
+                id,
+                json!({"effort":null,"default":"high","options":["low","high"]}),
+            );
+        },
+    )
+    .await;
+    assert!(matches!(
+        updates.as_slice(),
+        [
+            Update::Tier { mode: Some(mode), options },
+            Update::Effort { default_effort: Some(default_effort), options: effort_options, .. }
+        ] if mode == "high"
+            && options.len() == 1
+            && default_effort == "high"
+            && effort_options == &vec!["low".to_owned(), "high".to_owned()]
+    ));
+}

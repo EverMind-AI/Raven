@@ -779,6 +779,41 @@ fn trajectory_scene(state: &mut State) {
     state.open_trajectory();
 }
 
+/// The new-session screen with a folder staged and options to pick, so the
+/// staged chips and menus can be walked before anything is created.
+fn draft_scene(state: &mut State) {
+    state.demo();
+    state.start_draft(Some("/work/raven".into()));
+    state.tier_options = vec![
+        crate::protocol::SessionModeOption {
+            id: "medium".into(),
+            name: None,
+            description: None,
+        },
+        crate::protocol::SessionModeOption {
+            id: "high".into(),
+            name: None,
+            description: None,
+        },
+        crate::protocol::SessionModeOption {
+            id: "max".into(),
+            name: None,
+            description: None,
+        },
+    ];
+    state.effort_options = vec!["low".into(), "high".into()];
+    if let Some(options) = state.models.as_mut() {
+        options.model = "acme-chat-1".into();
+        options.provider = "acme".into();
+        for provider in &mut options.providers {
+            provider.is_current = provider.slug == "acme";
+            if provider.slug == "acme" && !provider.models.iter().any(|m| m == "acme-chat-2") {
+                provider.models.push("acme-chat-2".into());
+            }
+        }
+    }
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -810,6 +845,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("desk", desk_scene),
             ("session-restore", session_restore_scene),
             ("trajectory", trajectory_scene),
+            ("draft", draft_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),

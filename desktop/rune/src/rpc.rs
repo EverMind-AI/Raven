@@ -1611,22 +1611,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
-    async fn load_session_options(&mut self) -> Result<()> {
-        let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
-            (self.notify)(Update::Tier {
-                mode: None,
-                options: Vec::new(),
-            });
-            (self.notify)(Update::Effort {
-                effort: None,
-                default_effort: None,
-                options: Vec::new(),
-            });
-            return Ok(());
+    async fn load_session_options(&mut self, model: Option<String>) -> Result<()> {
+        let session = self.current.as_ref().map(|entry| entry.id.clone());
+        let mode_params = match &session {
+            Some(id) => json!({"session_key": id}),
+            None => json!({}),
         };
         match self
             .rpc
-            .call::<SessionModeReply>("session.set_mode", json!({"session_key": session.clone()}))
+            .call::<SessionModeReply>("session.set_mode", mode_params)
             .await
         {
             Ok(reply) => (self.notify)(Update::Tier {
@@ -1639,9 +1632,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }),
             Err(error) => return Err(error),
         }
+        let mut effort_params = match &session {
+            Some(id) => json!({"session_key": id}),
+            None => json!({"session_key": ""}),
+        };
+        if session.is_none()
+            && let Some(model) = model.filter(|model| !model.trim().is_empty())
+        {
+            effort_params["model"] = json!(model);
+        }
         match self
             .rpc
-            .call::<SessionEffortReply>("session.set_effort", json!({"session_key": session}))
+            .call::<SessionEffortReply>("session.set_effort", effort_params)
             .await
         {
             Ok(reply) => (self.notify)(Update::Effort {
@@ -1657,6 +1659,32 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Err(error) => return Err(error),
         }
         Ok(())
+    }
+
+    async fn park_current(&mut self) -> Result<()> {
+        if let Some(session) = self.current.take()
+            && let Some(subscription) = self.subscription.take()
+        {
+            self.rpc.background.push_back((session.id, subscription));
+        }
+        while self.rpc.background.len() > BACKGROUND_LIMIT {
+            if let Some((key, subscription)) = self.rpc.background.pop_front() {
+                (self.notify)(Update::Evicted(key));
+                self.unsubscribe(subscription).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn ignore_refusal<T: DeserializeOwned>(
+        &mut self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<()> {
+        match self.rpc.call::<T>(method, params).await {
+            Ok(_) | Err(Failure::Rejected { .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     fn push_binary_frame(&self, frame: BrowserFramePacket) {
@@ -1698,6 +1726,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 | Action::ResumeCached(_)
                 | Action::ArchiveSession { .. }
                 | Action::New { .. }
+                | Action::EnterDraft
                 | Action::Delete { .. }
                 | Action::Send { .. }
                 | Action::SlashClear { .. }
@@ -1759,13 +1788,104 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let view = self.resume(&session.id).await?;
                 self.open(session, view, false).await?;
             }
-            Action::New { workdir } => {
-                let view: SessionOpen = self
-                    .rpc
-                    .call("session.create", json!({"workdir": workdir}))
+            Action::EnterDraft => {
+                self.park_current().await?;
+            }
+            Action::New {
+                workdir,
+                knowledge_bases,
+                model,
+                tier,
+                effort,
+                permission,
+                text,
+                media,
+                move_on,
+            } => {
+                self.park_current().await?;
+                let mut params = json!({});
+                if let Some(workdir) = workdir
+                    .as_ref()
+                    .filter(|workdir| !workdir.trim().is_empty())
+                {
+                    params["workdir"] = json!(workdir);
+                }
+                if !knowledge_bases.is_empty() {
+                    params["knowledge_bases"] = json!(knowledge_bases);
+                }
+                let view: SessionOpen = match self.rpc.call("session.create", params).await {
+                    Ok(view) => view,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::Failed(error.message()));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                let mut session = Session::new(view.session_id.clone(), "");
+                session.workdir = workdir;
+                *self.current = Some(session.clone());
+                if let Some((model, provider)) = model {
+                    self.ignore_refusal::<ConfigSet>(
+                        "config.set",
+                        json!({
+                            "key": "model",
+                            "value": model,
+                            "provider": provider,
+                            "session_id": session.id,
+                        }),
+                    )
                     .await?;
-                let session = Session::new(view.session_id.clone(), "");
+                }
+                if let Some(mode) = tier {
+                    self.ignore_refusal::<SessionModeReply>(
+                        "session.set_mode",
+                        json!({"session_key": session.id, "mode": mode}),
+                    )
+                    .await?;
+                }
+                if let Some(effort) = effort {
+                    self.ignore_refusal::<SessionEffortReply>(
+                        "session.set_effort",
+                        json!({"session_key": session.id, "effort": effort}),
+                    )
+                    .await?;
+                }
+                if let Some(mode) = permission {
+                    self.ignore_refusal::<ConfigSet>(
+                        "config.set",
+                        json!({
+                            "key": "permissions.mode",
+                            "value": mode,
+                            "scope": "session",
+                            "session_id": session.id,
+                        }),
+                    )
+                    .await?;
+                }
+                let session_id = session.id.clone();
                 self.open(session, view, false).await?;
+                let mut send_params = json!({"session_key": session_id, "content": text.clone()});
+                if !media.is_empty() {
+                    send_params["media"] = json!(media);
+                }
+                if let Some(group) = move_on {
+                    send_params["move_on"] = json!(group);
+                }
+                match self.rpc.call::<Sent>("turn.send", send_params).await {
+                    Ok(sent) if sent.accepted => (self.notify)(Update::Sent {
+                        text,
+                        turn: sent.turn_id,
+                        injected: false,
+                        media,
+                    }),
+                    Ok(_) => (self.notify)(Update::Failed(
+                        "The gateway did not accept the message.".into(),
+                    )),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::Failed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::Rename { session, title } => {
                 let reply: SessionTitle = self
@@ -4354,7 +4474,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
             Action::LoadModels => self.load_models().await?,
-            Action::LoadSessionOptions => self.load_session_options().await?,
+            Action::LoadSessionOptions { model } => self.load_session_options(model).await?,
             Action::SetTier { mode } => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
