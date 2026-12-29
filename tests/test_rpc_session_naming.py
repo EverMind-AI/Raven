@@ -96,6 +96,7 @@ async def test_names_a_fresh_session_and_says_so_on_its_own_conversation(tmp_pat
         ("Fix the Orchard checkout timeout", "Orchard API \u8d85\u65f6", "checkout"),
         ("Fix the orchard checkout timeout", "Title: Orchard.", "checkout"),
         ("Check Skylark-Web latency", "Skylark-Web", "latency"),
+        ("Fix Skylark API timeout errors in checkout", "\u4fee\u590d Skylark API \u8d85\u65f6", "timeout"),
     ],
 )
 @pytest.mark.asyncio
@@ -113,6 +114,7 @@ async def test_bad_title_keeps_the_saved_request(tmp_path: Path, opening: str, a
     stored = SessionManager(tmp_path).get_or_create("tui:name01").metadata
     assert stored["title"] == fallback
     assert keyword in fallback.lower()
+    assert fallback.split() == opening.split()[: len(fallback.split())]
     assert stored["title_auto"] is True
     assert provider.calls == 1
     assert [(e["type"], e["payload"]["reason"]) for _, e in emitter.events] == [("session.naming_ended", "no_title")]

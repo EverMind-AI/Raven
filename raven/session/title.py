@@ -104,7 +104,16 @@ def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
     if len(text) > budget * TITLE_DISCARD_FACTOR:
         logger.debug("session title: model answered {} chars, past the discard line; keeping fallback", len(text))
         return None
-    return text[:budget]
+    return clip_auto_title(text, budget) or None
+
+
+def clip_auto_title(text: str, budget: int) -> str:
+    if len(text) <= budget:
+        return text
+    boundary = text.rfind(" ", 0, budget + 1)
+    if boundary < 1:
+        return text[:budget]
+    return re.sub(r"(?: [/-])+\Z", "", text[:boundary])
 
 
 def title_tool_schema(budget: int = TITLE_BUDGET) -> list[dict[str, Any]]:

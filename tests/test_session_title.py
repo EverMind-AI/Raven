@@ -53,6 +53,20 @@ def test_answer_over_budget_is_clamped() -> None:
     assert clean_model_title("y" * (TITLE_BUDGET + 4)) == "y" * TITLE_BUDGET
 
 
+@pytest.mark.parametrize(
+    ("raw", "budget", "expected"),
+    [
+        ("Check Skylark / Pine status", TITLE_BUDGET, "Check Skylark / Pine"),
+        ("Ship Skylark Build Today", TITLE_BUDGET, "Ship Skylark Build Today"),
+        ("Ship Skylark Build Today safely", TITLE_BUDGET, "Ship Skylark Build Today"),
+        ("Check Skylark / Pine status", 17, "Check Skylark"),
+        ("Fix checkout timeout", 13, "Fix checkout"),
+    ],
+)
+def test_clamp_keeps_complete_words(raw: str, budget: int, expected: str) -> None:
+    assert clean_model_title(raw, budget=budget) == expected
+
+
 def test_answer_past_the_discard_line_is_refused_rather_than_clamped() -> None:
     """Past the discard line the model plainly ignored the instruction.
 

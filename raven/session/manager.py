@@ -23,7 +23,7 @@ from loguru import logger
 from raven.contracts.context import SessionRevision
 from raven.session import history_window
 from raven.session.search import forget_cached_transcript
-from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
+from raven.session.title import TITLE_STORAGE_MAX, clip_auto_title, collapse_to_line
 from raven.session.transcript import parse_transcript_record, transcript_records
 from raven.session.turn_shape import TakeBack, TakeBackStep
 from raven.utils.atomic_io import atomic_replace, locked_append, write_transaction
@@ -165,7 +165,7 @@ def derive_title(content: Any) -> str | None:
     if not stripped:
         return None
     collapsed = " ".join(stripped.splitlines()[0].split())
-    return collapsed[:_AUTO_TITLE_MAX_CHARS] or None
+    return clip_auto_title(collapsed, _AUTO_TITLE_MAX_CHARS) or None
 
 
 def _first_user_auto_title(messages: list[dict[str, Any]]) -> str | None:
