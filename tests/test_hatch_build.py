@@ -11,6 +11,7 @@ it. These tests pin that distinction in both directions.
 from __future__ import annotations
 
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -195,6 +196,16 @@ def test_an_editable_install_gets_no_copy_of_the_tree(repo: Path) -> None:
 
     editable, _ = _run_hook(repo, version="editable")
     assert not any(target.startswith("raven/agents") for target in editable.values())
+
+
+def test_bridge_package_includes_sources_without_local_build_outputs() -> None:
+    root = Path(__file__).resolve().parents[1]
+    config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    forced = config["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    for name in ("src", "package.json", "package-lock.json", "tsconfig.json"):
+        assert forced[f"bridge/{name}"] == f"raven/bridge/{name}"
+    for output in ("bridge/node_modules", "bridge/dist"):
+        assert not any(Path(output).is_relative_to(path) or Path(path).is_relative_to(output) for path in forced)
 
 
 def test_an_editable_install_gets_no_copy_of_the_web_assets(repo: Path) -> None:

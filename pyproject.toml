@@ -240,7 +240,12 @@ allow-direct-references = true
 packages = ["raven"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"bridge" = "raven/bridge"
+# Force-including the whole tree would ship local node_modules and dist.
+"bridge/src" = "raven/bridge/src"
+"bridge/package.json" = "raven/bridge/package.json"
+"bridge/package-lock.json" = "raven/bridge/package-lock.json"
+"bridge/tsconfig.json" = "raven/bridge/tsconfig.json"
+"bridge/eslint.config.js" = "raven/bridge/eslint.config.js"
 
 # The Rune browser bundle is packaged as raven/ui/dist by the same hook.
 # The prebuilt, self-contained TUI bundle (ui-tui/dist/entry.js) is packaged
