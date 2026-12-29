@@ -1331,7 +1331,7 @@ fn a_cron_row_carries_its_own_switch_and_failure_line() {
         states("cron-switch-standup")
     );
     assert!(
-        tree_has_name(&tree, "Failed ·"),
+        tree_has_name(&tree, "Failed \u{b7}"),
         "the failing schedule says it failed and when: {:?}",
         tree_names(&tree)
     );
@@ -2324,9 +2324,9 @@ fn the_task_board_counts_its_cards_and_folds_completed() {
         "Idle 0",
         "Nothing here",
         "Show completed 1",
-        "Needs you · 2m ago",
-        "Running · 1m ",
-        "events 2 · subagents 1",
+        "Needs you \u{b7} 2m ago",
+        "Running \u{b7} 1m ",
+        "events 2 \u{b7} subagents 1",
     ] {
         assert!(
             tree_has_name(&board, said),
@@ -4538,14 +4538,14 @@ fn a_pdf_is_drawn_one_page_at_a_time() {
 }
 
 #[test]
-fn an_html_file_offers_the_browser_and_its_source() {
+fn an_html_file_switches_between_static_preview_and_source() {
     let dir = std::env::temp_dir().join(format!("raven-rune-html-page-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the html page directory");
     let tree = dir.join("tree.json");
     let script = dir.join("html-page.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/report.html"}, {"t": 0.70, "type": "tap", "key": "workspace-source"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/report.html"}, {"t": 0.70, "type": "tap", "key": "workspace-source"}, {"t": 1.20, "type": "tap", "key": "workspace-source"}, {"t": 1.60, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
     )
     .expect("write the html page script");
     App::new(raven_rune::headless_spec())
@@ -4555,7 +4555,7 @@ fn an_html_file_offers_the_browser_and_its_source() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.60,1.10".to_owned(),
+            "0.60,1.10,1.50,1.95".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -4567,6 +4567,7 @@ fn an_html_file_offers_the_browser_and_its_source() {
     .expect("the rendered html tree is valid JSON");
     let keys = tree_keys(&rendered);
     for key in [
+        "workspace-html-page",
         "workspace-html-note",
         "workspace-html-open",
         "workspace-source",
@@ -4576,6 +4577,9 @@ fn an_html_file_offers_the_browser_and_its_source() {
             "the html tree has no {key}: {keys:?}"
         );
     }
+    let body = tree_value(&rendered, "workspace-html-page").expect("readable HTML body");
+    assert!(body.contains("Release report") && body.contains("The checks pass."));
+    assert!(!body.contains("<h1>"));
     let source: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the html source tree"),
     )
@@ -4586,6 +4590,75 @@ fn an_html_file_offers_the_browser_and_its_source() {
             .iter()
             .any(|found| found == "workspace-html-note")
     );
+    let restored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("tree.2.json")).unwrap()).unwrap();
+    assert_eq!(tree_value(&restored, "workspace-html-page"), Some(body));
+    let next: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("tree.3.json")).unwrap()).unwrap();
+    let keys = tree_keys(&next);
+    assert!(keys.iter().any(|key| key == "file-markdown"));
+    assert!(!keys.iter().any(|key| key.starts_with("workspace-html-")));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_html_preview_scrolls_and_a_script_only_page_offers_source() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-html-scroll-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("scroll.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.30, "type": "wheel", "key": "workspace-html-scroll", "dy": -4000},
+            {"t": 0.90, "type": "tap", "key": "fs-/work/raven/report.html"},
+            {"t": 1.40, "type": "tap", "key": "workspace-source"}
+        ]}"#,
+    )
+    .unwrap();
+    let spec = raven_rune::headless_spec();
+    let mut state = (spec.init)();
+    state.demo();
+    state.open_workspace();
+    let path = "/work/raven/report.html";
+    state
+        .demo_files
+        .insert(path.into(), "<p>One paragraph.</p>".repeat(80));
+    state.read_file(path.into());
+    state
+        .demo_files
+        .insert(path.into(), "<script>only()</script>".into());
+    spec.with_state(state)
+        .args([
+            "--size".to_owned(),
+            "700x510".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.20,0.80,1.30,1.80".to_owned(),
+            "--tree".to_owned(),
+            dir.join("tree.json").to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the HTML preview must scroll");
+    let read = |i: usize| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join(format!("tree.{i}.json"))).unwrap()).unwrap()
+    };
+    let start = read(0);
+    let scrolled = read(1);
+    let viewport = element_rect(&start, "workspace-html-scroll").unwrap();
+    let before = element_rect(&start, "workspace-html-page").unwrap();
+    let after = element_rect(&scrolled, "workspace-html-page").unwrap();
+    assert!(viewport[3] >= 64.0 && before[3] > viewport[3]);
+    assert!(after[1] < before[1], "before {before:?}, after {after:?}");
+    assert!(after[1] + after[3] <= viewport[1] + viewport[3] + 1.0);
+    assert_eq!(
+        element_rect(&scrolled, "workspace-html-scroll"),
+        Some(viewport)
+    );
+    let empty = tree_keys(&read(2));
+    assert!(empty.iter().any(|key| key == "workspace-html-unavailable"));
+    assert!(!empty.iter().any(|key| key == "workspace-html-page"));
+    assert!(tree_keys(&read(3)).iter().any(|key| key == "code-lines"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -6352,7 +6425,7 @@ fn a_memory_detail_shows_its_scores_and_sections() {
         "60%",
         "Medium",
         "Detail",
-        "Session · demo:checks",
+        "Session \u{b7} demo:checks",
         "Dec 27 09:30",
         "What happened in your sessions",
     ] {
@@ -8255,7 +8328,7 @@ fn the_trajectory_scene_draws_every_renderer_and_a_loaded_page() {
         "release checks",
         "session tests",
         "role: user",
-        "role: assistant · name: raven",
+        "role: assistant \u{b7} name: raven",
         "Read the release notes.",
         "The notes name version 1.4.",
         "/work/raven/notes.md",

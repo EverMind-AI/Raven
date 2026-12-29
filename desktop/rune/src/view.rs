@@ -20,11 +20,11 @@ use crate::app::{
     SubagentsTab, TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH, TaskBoardView, TasksView,
     Theme, UpgradeCard, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
     channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
-    is_image_path, role_clearable, role_everos_missing, role_everos_section, role_follows_chat,
-    role_kind, role_locked, role_media_kind, role_name, role_offered_models, role_optional,
-    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
-    tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
-    web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    is_image_path, looks_binary, role_clearable, role_everos_missing, role_everos_section,
+    role_follows_chat, role_kind, role_locked, role_media_kind, role_name, role_offered_models,
+    role_optional, role_provider_name, role_providers, role_use, role_value, role_visible,
+    split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor,
+    web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::{self, Moment};
 use crate::cron::Freq;
@@ -1176,7 +1176,7 @@ fn import_row(state: &State) -> Option<El> {
             }
         }
         _ => match entry.source.as_ref() {
-            Some(source) => format!("{}% · {}/{}", entry.pct, source.sent, source.total),
+            Some(source) => format!("{}% \u{b7} {}/{}", entry.pct, source.sent, source.total),
             None => format!("{}%", entry.pct),
         },
     };
@@ -2783,7 +2783,7 @@ fn turn_nav_tip_layer(state: &State, light: bool) -> Vec<El> {
     let label = crate::i18n::fill("Turn {n}", &[("n", &(index + 1).to_string())]);
     let now = crate::clock::now();
     let when = match entry.when {
-        Some(when) => format!("{label} · {}", turn_nav_ago(&when, &now)),
+        Some(when) => format!("{label} \u{b7} {}", turn_nav_ago(&when, &now)),
         None => label.clone(),
     };
     let tip = col()
@@ -4869,7 +4869,7 @@ fn graph_words(counts: &crate::app::GraphCounts) -> Option<String> {
     if words.is_empty() {
         return None;
     }
-    Some(words.join(" · "))
+    Some(words.join(" \u{b7} "))
 }
 
 /// The name of a result: the run it came from, which the reader can
@@ -9115,7 +9115,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
             .as_ref()
             .and_then(|row| row.run_title.clone())
             .filter(|run| !run.trim().is_empty())
-            .map(|run| format!("{run} · {}", pane.agent))
+            .map(|run| format!("{run} \u{b7} {}", pane.agent))
             .unwrap_or_else(|| pane.agent.clone());
         grip = grip.child(label(meta.as_str(), 11.0, 500.0, MUTED));
         if let Some(clock) = instance.as_ref().and_then(instance_turn_clock) {
@@ -10060,7 +10060,7 @@ fn notice_copy_text(entry: &Entry) -> String {
     if detail.trim().is_empty() {
         entry.text.clone()
     } else {
-        format!("{} · {}", entry.text, detail)
+        format!("{} \u{b7} {}", entry.text, detail)
     }
 }
 
@@ -10087,7 +10087,7 @@ fn model_meta(label: &crate::protocol::ModelLabel) -> String {
     if !label.capabilities.is_empty() {
         parts.push(label.capabilities.join(", "));
     }
-    parts.join(" · ")
+    parts.join(" \u{b7} ")
 }
 
 fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
@@ -10120,7 +10120,7 @@ fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
             meta_parts.push(fact_meta);
         }
     }
-    let meta = meta_parts.join(" · ");
+    let meta = meta_parts.join(" \u{b7} ");
     let has_meta = !meta.is_empty();
     let accessible = if has_meta {
         format!("{title} - {meta}")
@@ -10214,7 +10214,7 @@ fn chat_summary(state: &State) -> String {
             .unwrap_or_else(|| "Auto".into()),
     };
     crate::i18n::fill(
-        "Effort: {effort} · Tool calls: {iters} · Context: {context}",
+        "Effort: {effort} \u{b7} Tool calls: {iters} \u{b7} Context: {context}",
         &[
             ("effort", &effort_text),
             ("iters", &iters_text),
@@ -10227,7 +10227,7 @@ fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
     if let Some(lock) = role_locked(state, role) {
         let text = match value {
             Some(value) => format!(
-                "{} · {}",
+                "{} \u{b7} {}",
                 value.model,
                 role_provider_name(state, &value.provider)
             ),
@@ -10290,7 +10290,7 @@ fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
     }
     let text = match value {
         Some(value) => format!(
-            "{} · {}",
+            "{} \u{b7} {}",
             value.model,
             role_provider_name(state, &value.provider)
         ),
@@ -10303,7 +10303,7 @@ fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
         control = control.child(
             button(
                 &format!("role-clear-{role}"),
-                "×",
+                "\u{d7}",
                 false,
                 !state.roles_busy,
                 move |s: &mut State| s.clear_role(&role_for_clear),
@@ -10619,7 +10619,7 @@ fn role_model_row(
             meta_parts.push(fact_meta);
         }
     }
-    let meta = meta_parts.join(" · ");
+    let meta = meta_parts.join(" \u{b7} ");
     let has_meta = !meta.is_empty();
     let accessible = if has_meta {
         format!("{title} - {meta}")
@@ -11344,7 +11344,7 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 .border_sides([1.0; 4], color(RULE))
                 .child(label(overlay.model.as_str(), 11.5, 600.0, TEXT).truncate())
                 .child(
-                    label(summary.join(" · "), 11.0, 450.0, MUTED)
+                    label(summary.join(" \u{b7} "), 11.0, 450.0, MUTED)
                         .grow(1.0)
                         .min_w(0.0)
                         .truncate(),
@@ -12439,7 +12439,7 @@ fn usage_page(state: &State) -> El {
                         .h(height)
                         .radius(2.0)
                         .fill(color(ink))
-                        .help(format!("{} · {}", day.date, money(Some(value)))),
+                        .help(format!("{} \u{b7} {}", day.date, money(Some(value)))),
                 ),
             );
         }
@@ -12631,7 +12631,7 @@ fn cron_row(state: &State, job: &CronJob) -> El {
     let sub = if broke && let Some(at) = job.last_run_at_ms {
         let failed = crate::i18n::localize("Failed".into());
         format!(
-            "{failed} · {}",
+            "{failed} \u{b7} {}",
             crate::clock::instant_label(at, &crate::clock::now())
         )
     } else {
@@ -15098,7 +15098,7 @@ fn skill_summary_card(
 ) -> El {
     let project_value = project
         .map(|count| count.to_string())
-        .unwrap_or_else(|| "—".into());
+        .unwrap_or_else(|| "\u{2014}".into());
     col()
         .key("skill-summary-card")
         .w(300.0)
@@ -15788,7 +15788,7 @@ fn project_section(state: &State, dir: Option<&str>, rows: &[&ExtSkill], query: 
     let count = if dir.is_some() {
         skill_list_count(rows)
     } else {
-        "—".into()
+        "\u{2014}".into()
     };
     let mut children: Vec<El> = Vec::new();
     if let Some(dir) = dir {
@@ -15953,7 +15953,7 @@ fn skills_list(state: &State) -> El {
     let project_count_text = if dir.is_some() {
         skill_list_count(&project_all)
     } else {
-        "—".into()
+        "\u{2014}".into()
     };
     let filters = row()
         .key("skill-filters")
@@ -16270,7 +16270,7 @@ fn tool_summary(state: &State, tool: &ExtTool) -> (String, &'static str, bool) {
         let label = web_vendor_label(&vendor).to_owned();
         if tool_blocker(state, &tool.name) == "key" {
             return (
-                format!("{label} · {}", crate::i18n::tr("Needs API key")),
+                format!("{label} \u{b7} {}", crate::i18n::tr("Needs API key")),
                 ERROR,
                 true,
             );
@@ -16285,7 +16285,7 @@ fn tool_summary(state: &State, tool: &ExtTool) -> (String, &'static str, bool) {
         } else {
             "Ready"
         });
-        return (format!("{label} · {tail}"), GREEN, false);
+        return (format!("{label} \u{b7} {tail}"), GREEN, false);
     }
     if let Some(role) = tool_role_of(&tool.name) {
         if tool_blocker(state, &tool.name) == "model" {
@@ -18145,17 +18145,6 @@ fn open_with_menu(state: &State, path: &str, apps: &[&str]) -> El {
     menu
 }
 
-/// Whether a file's text is text at all: a byte that cannot be a character
-/// says the file is something else, the way the web client reads it.
-fn looks_binary(content: &str) -> bool {
-    if content.contains('\u{0}') {
-        return true;
-    }
-    let total = content.chars().count();
-    let bad = content.chars().filter(|ch| *ch == '\u{fffd}').count();
-    bad * 100 > total * 2
-}
-
 /// The rows of a spreadsheet: the first line names the columns, and the
 /// lines after it are the rows, the way the web client reads them.
 fn csv_rows(path: &str, content: &str) -> Vec<Vec<String>> {
@@ -18705,7 +18694,6 @@ fn reveal_label(platform: &str) -> &'static str {
 /// The card an HTML file wears where the client cannot draw a page: the
 /// source view still shows its markup, and this says where it can be seen.
 fn html_page_note(state: &State, path: &str) -> El {
-    let open = path.to_owned();
     col()
         .key("workspace-html-note")
         .w_full()
@@ -18723,15 +18711,78 @@ fn html_page_note(state: &State, path: &str) -> El {
             )
             .wrap_anywhere(),
         )
-        .child(button_tx(
-            "workspace-html-open",
-            "Open in browser",
-            true,
-            state.can_switch(),
-            move |s: &mut State, tx: &mut rune::Tx| {
-                s.open_workspace_file_in_browser(&open, tx);
-            },
-        ))
+        .child(html_open_button(state, path))
+}
+
+fn html_open_button(state: &State, path: &str) -> El {
+    let open = path.to_owned();
+    button_tx(
+        "workspace-html-open",
+        "Open in browser",
+        false,
+        state.can_switch(),
+        move |s: &mut State, tx: &mut rune::Tx| {
+            s.open_workspace_file_in_browser(&open, tx);
+        },
+    )
+}
+
+fn html_preview(state: &State, path: &str) -> El {
+    #[cfg(target_arch = "wasm32")]
+    let note = "Static preview. Scripts and external resources are disabled.";
+    #[cfg(not(target_arch = "wasm32"))]
+    let note = "Text and basic formatting only. Scripts and external resources are disabled.";
+    let controls = row()
+        .key("workspace-html-note")
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(
+            label(note, 12.0, 450.0, MUTED)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap_anywhere(),
+        )
+        .child(html_open_button(state, path));
+    let body = if let Some(problem) = state.workspace_html.problem {
+        label(problem, 13.0, 500.0, MUTED)
+            .key("workspace-html-unavailable")
+            .wrap_anywhere()
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        let page = text_input(
+            &state.workspace_html.document,
+            TextStyle::new(15.0, 450.0).lh(23.0),
+        )
+        .label(crate::i18n::localize("Static HTML preview".into()))
+        .read_only(true)
+        .indent_with_tab(false)
+        .on_edit(|s: &mut State| &mut s.workspace_html.document)
+        .key("workspace-html-page")
+        .w_full()
+        .padding(16.0)
+        .color(color(TEXT));
+        #[cfg(not(target_arch = "wasm32"))]
+        let page = col()
+            .key("workspace-html-scroll")
+            .scroll(ScrollSpec::default())
+            .fill(color(PANEL))
+            .child(page);
+        #[cfg(target_arch = "wasm32")]
+        let page = match &state.workspace_html.slot {
+            Some(slot) => el().key("workspace-html-page").native_view(slot),
+            None => label("This page cannot be drawn here.", 13.0, 500.0, MUTED),
+        };
+        page.w_full().grow(1.0).min_h(0.0)
+    };
+    col()
+        .key("workspace-preview")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .child(controls)
+        .child(body)
 }
 
 /// The card a file the client cannot draw wears: the mark of its kind,
@@ -19269,8 +19320,39 @@ fn workspace_preview(state: &State) -> El {
                 )),
         };
     }
+    if let Some(path) = &state.workspace_read_path {
+        let pane = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(8.0)
+            .child(label(path, 12.5, 600.0, TEXT).w_full().truncate());
+        if state.workspace_busy {
+            return pane.child(label("Reading...", 13.0, 500.0, MUTED).key("workspace-reading"));
+        }
+        let retry = path.clone();
+        return pane
+            .child(
+                label("Could not read this file.", 13.0, 500.0, MUTED).key("workspace-read-error"),
+            )
+            .child(caption_button(
+                "workspace-read-retry",
+                "Retry",
+                true,
+                move |s: &mut State| s.read_file(retry.clone()),
+            ));
+    }
     match &state.workspace_preview {
         Some((path, content)) => {
+            let mut pane = col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .gap(6.0)
+                .child(preview_header(state, path));
+            if !state.file_source && crate::app::is_html_path(path) {
+                return pane.child(html_preview(state, path));
+            }
             let headings = if !state.file_source && is_markdown(path) {
                 crate::app::markdown_headings(content)
             } else {
@@ -19283,12 +19365,6 @@ fn workspace_preview(state: &State) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(file_body(state, path, content, state.file_source, false));
-            let mut pane = col()
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(6.0)
-                .child(preview_header(state, path));
             if headings.is_empty() {
                 pane = pane.child(body);
             } else {
@@ -19426,7 +19502,9 @@ fn document_outline(headings: &[crate::app::MarkdownHeading]) -> El {
 fn workspace_file_list(state: &State) -> El {
     let mut files = col()
         .key("workspace-files")
-        .w(380.0)
+        .w_frac(0.375)
+        .max_w(380.0)
+        .min_w(0.0)
         .h_full()
         .scroll(ScrollSpec::default())
         .gap(2.0);
@@ -19449,10 +19527,11 @@ fn workspace_file_list(state: &State) -> El {
         let child_path = join_path(&state.workspace_path, &entry.name);
         let target = child_path.clone();
         let is_dir = entry.dir;
-        let selected = state
-            .workspace_image
-            .as_deref()
-            .is_some_and(|path| path == child_path)
+        let selected = state.workspace_read_path.as_ref() == Some(&child_path)
+            || state
+                .workspace_image
+                .as_deref()
+                .is_some_and(|path| path == child_path)
             || state
                 .workspace_page_path
                 .as_deref()
@@ -19971,7 +20050,7 @@ fn task_counters(card: &TaskBoardCard) -> String {
         "gui.tasks.page.sub_agents",
         &[("n", &card.sub_agents.to_string())],
     );
-    format!("{events} · {sub_agents}")
+    format!("{events} \u{b7} {sub_agents}")
 }
 
 fn task_move_on_button(state: &State, card: &TaskBoardCard) -> El {
@@ -20447,12 +20526,12 @@ fn task_row_card(row: &TaskRow) -> El {
         .unwrap_or_else(|| row.id.clone());
     let mut meta = row.kind.clone();
     if let Some(agent) = row.agent.as_ref().filter(|agent| !agent.is_empty()) {
-        meta.push_str(&format!(" · {agent}"));
+        meta.push_str(&format!(" \u{b7} {agent}"));
     }
-    meta.push_str(&format!(" · {}", row.status));
+    meta.push_str(&format!(" \u{b7} {}", row.status));
     let duration = task_duration(row);
     if !duration.is_empty() {
-        meta.push_str(&format!(" · {duration}"));
+        meta.push_str(&format!(" \u{b7} {duration}"));
     }
     let mut head = col()
         .w_full()
@@ -22010,11 +22089,11 @@ fn memory_detail(item: &MemoryItem) -> El {
     }
     detail = detail
         .child(label(name, 16.0, 620.0, TEXT).wrap_anywhere())
-        .child(label(meta.join(" · ").as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+        .child(label(meta.join(" \u{b7} ").as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
     if let Some(session) = item.session_id.as_deref().filter(|value| !value.is_empty()) {
         let caption = crate::i18n::localize("Session".into());
         detail = detail.child(label(
-            format!("{caption} · {session}").as_str(),
+            format!("{caption} \u{b7} {session}").as_str(),
             11.0,
             450.0,
             MUTED,
@@ -22163,7 +22242,7 @@ fn memory_profile_value(value: &Value) -> String {
             .iter()
             .map(|(key, item)| format!("{key}: {}", memory_profile_value(item)))
             .collect::<Vec<_>>()
-            .join(" · "),
+            .join(" \u{b7} "),
     }
 }
 
@@ -23170,10 +23249,10 @@ fn knowledge_base_row(state: &State, base: &KnowledgeBase) -> El {
                 )),
         );
     if base.pinned {
-        item = item.child(label("◆", 11.0, 600.0, GOLD));
+        item = item.child(label("\u{25c6}", 11.0, 600.0, GOLD));
     }
     if base.starred {
-        item = item.child(label("★", 12.0, 600.0, GOLD));
+        item = item.child(label("\u{2605}", 12.0, 600.0, GOLD));
     }
     item = item.on_press(move |s: &mut State| s.select_knowledge_base(&id));
     item
@@ -28067,7 +28146,8 @@ fn trajectory_message(state: &State, block_id: &str, index: usize, item: &Value)
         .w_full()
         .gap(2.0);
     if !meta.is_empty() {
-        entry = entry.child(label(meta.join(" · ").as_str(), 10.5, 600.0, MUTED).wrap_anywhere());
+        entry =
+            entry.child(label(meta.join(" \u{b7} ").as_str(), 10.5, 600.0, MUTED).wrap_anywhere());
     }
     match map.get("content") {
         Some(Value::String(text)) if !text.is_empty() => {
@@ -28918,7 +28998,7 @@ mod memory_detail_tests {
         assert_eq!(memory_count(true, 18), "18");
         assert_eq!(memory_count(true, 2329), "2,329");
         assert_eq!(memory_number(1_000_000), "1,000,000");
-        assert_eq!(memory_count(false, 0), "—");
+        assert_eq!(memory_count(false, 0), "\u{2014}");
     }
 
     #[test]
@@ -29116,19 +29196,19 @@ mod task_words_tests {
         let now = 100_000_000;
         assert_eq!(
             task_words(&card("needs_you", 0, now - 120_000, None), now).0,
-            "Needs you · 2m ago"
+            "Needs you \u{b7} 2m ago"
         );
         assert_eq!(
             task_words(&card("running", 0, now - 65_000, Some(now - 65_000)), now).0,
-            "Running · 1m 5s"
+            "Running \u{b7} 1m 5s"
         );
         assert_eq!(
             task_words(&card("completed", now - 300_000, now - 60_000, None), now).0,
-            "Completed · took 4m 0s"
+            "Completed \u{b7} took 4m 0s"
         );
         assert_eq!(
             task_words(&card("idle", 0, now - 3 * 3_600_000, None), now).0,
-            "Idle · 3h ago"
+            "Idle \u{b7} 3h ago"
         );
     }
 }

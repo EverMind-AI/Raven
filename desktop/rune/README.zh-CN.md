@@ -2,6 +2,17 @@
 
 Raven Rune 原生界面支持 macOS、Linux 和 Windows，并与浏览器构建共用同一份 Rune 视图。应用默认用 Rune 原生界面渲染完整功能；macOS 上仍可通过 `RAVEN_RUNE_WEB_HOST=1` 使用加载 React 页面的旧 WebKit 宿主。Gateway 与已安装的 Raven CLI 版本不变。
 
+## 工作区 HTML 预览
+
+在工作区打开 `.html` 或 `.htm` 文件即可在页内阅读。源码和渲染视图共用一次文件读取结果。HTML 连续滚动，PDF 和 Office 仍按页浏览。
+
+- 浏览器版保留常见文本、表格和内联 CSS。在不激活内容的模板中解析页面，按允许列表重建静态标记，再由 Rune `NativeView` 挂载 `srcdoc` 帧。帧使用空权限的 `sandbox`、不透明来源和 `no-referrer`。内容安全策略阻止加载网络资源，预览同时移除跳转目标和嵌套文档。
+- 原生版通过 Rune 导入只读富文本，支持标题、列表和强调等基本格式。当前未嵌入浏览器引擎，无法还原 CSS 布局和交互组件。
+
+两端都通过 `fs.read` 读取文件。页内预览禁用脚本、链接跳转和图片加载。超过 2 MiB、文件不完整或没有静态内容时会显示提示。**在浏览器打开**会离开页内预览，页面可能运行脚本或发起网络请求，请仅对可信文件使用。
+
+已安装 Playwright 和 Chromium 时，可在本目录运行 `uv run --extra browser python scripts/check_html_preview.py` 单独验证浏览器帧。命令末尾加 `chromium firefox` 可检查两个引擎。
+
 ## Linux 与 Windows
 
 两个平台的原生窗口都通过 Rust 内的启动器调用 `raven web --print-url`（Windows 上查找 `raven.exe`），不依赖 `/bin/sh`：先查 `PATH`，再查 `~/.local/bin` 和系统常规目录（Windows 还会查 `%USERPROFILE%\.local\bin`）；从根目录、主目录或实例目录启动时会自动切到实例的 `tmp` 临时目录。

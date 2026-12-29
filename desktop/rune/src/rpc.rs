@@ -3124,20 +3124,23 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let image = self.rpc.fetch_image(&url).await?;
                 (self.notify)(Update::Picture { path, image });
             }
-            Action::ReadFile { path, session } => {
+            Action::ReadFile {
+                path,
+                session,
+                request,
+            } => {
                 let session =
                     session.or_else(|| self.current.as_ref().map(|entry| entry.id.clone()));
-                let mut params =
-                    json!({"path": path.clone(), "max_bytes": crate::app::MAX_VIEW_BYTES});
+                let mut params = json!({"path": path, "max_bytes": crate::app::MAX_VIEW_BYTES});
                 if let Some(id) = session {
                     params["session"] = json!(id);
                 }
-                let reply: FsRead = self.rpc.call("fs.read", params).await?;
-                (self.notify)(Update::WorkspaceFile {
-                    path,
-                    content: reply.content,
-                    truncated: reply.truncated,
-                });
+                let reply = match self.rpc.call("fs.read", params).await {
+                    Ok(reply) => Some(reply),
+                    Err(Failure::Rejected { .. }) => None,
+                    Err(error) => return Err(error),
+                };
+                (self.notify)(Update::WorkspaceFile { request, reply });
             }
             Action::LoadBoards { include_completed } => {
                 self.include_completed = include_completed;

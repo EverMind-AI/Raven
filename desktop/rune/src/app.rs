@@ -3,6 +3,7 @@
 mod agents;
 mod demo;
 mod events;
+pub(crate) mod html;
 pub mod knowledge;
 use knowledge::{ChunkOp, ChunkPanel};
 mod sessions;
@@ -577,6 +578,17 @@ pub const FILE_LINES_STEP: usize = 2000;
 /// The largest file the client asks the gateway to read, matching what the
 /// file route itself will serve.
 pub const MAX_VIEW_BYTES: usize = 25 * 1024 * 1024;
+
+/// Whether a file's text is text at all: a byte that cannot be a character
+/// says the file is something else, the way the web client reads it.
+pub(crate) fn looks_binary(content: &str) -> bool {
+    if content.contains('\u{0}') {
+        return true;
+    }
+    let total = content.chars().count();
+    let bad = content.chars().filter(|ch| *ch == '\u{fffd}').count();
+    bad * 100 > total * 2
+}
 
 /// Whether a file is HTML: the kind the web client frames with scripts on.
 pub fn is_html_path(path: &str) -> bool {
@@ -3055,6 +3067,7 @@ pub enum Action {
     ReadFile {
         path: String,
         session: Option<String>,
+        request: u64,
     },
     ReadFilePage {
         path: String,
@@ -3871,9 +3884,8 @@ pub enum Update {
         entries: Vec<FsEntry>,
     },
     WorkspaceFile {
-        path: String,
-        content: String,
-        truncated: bool,
+        request: u64,
+        reply: Option<crate::protocol::FsRead>,
     },
     /// The picture the host drew for a file, or nothing when it could not
     /// draw it.
@@ -6480,6 +6492,9 @@ pub struct State {
     pub workspace_entries: Option<Vec<FsEntry>>,
     pub workspace_busy: bool,
     pub workspace_preview: Option<(String, String)>,
+    workspace_read_id: u64,
+    pub workspace_read_path: Option<String>,
+    pub(crate) workspace_html: html::Preview,
     /// Whether a file is shown as its own words rather than the prose
     /// they are drawn as.
     pub file_source: bool,
@@ -7214,6 +7229,9 @@ impl Default for State {
             workspace_entries: None,
             workspace_busy: false,
             workspace_preview: None,
+            workspace_read_id: 0,
+            workspace_read_path: None,
+            workspace_html: Default::default(),
             file_source: false,
             workspace_image: None,
             workspace_picture: None,
@@ -8063,9 +8081,7 @@ impl State {
         self.resolve_download_url(&raw)
     }
 
-    /// Open an HTML file in the browser, where a page can actually be drawn:
-    /// the web build opens a page of its own on the gateway's file route, and
-    /// the desktop build hands the file to the host's browser.
+    /// Only an explicit open leaves the static preview for the full page.
     pub fn open_workspace_file_in_browser(&mut self, path: &str, tx: &mut Tx) {
         #[cfg(target_arch = "wasm32")]
         {
@@ -11217,8 +11233,7 @@ impl State {
         let Some(path) = self.preview_page.clone() else {
             return;
         };
-        let session = self.preview_session.clone();
-        self.read_file_in(path, session);
+        self.read_file(path);
     }
 
     /// Open the file this preview window draws in a browser tab of its own.
@@ -11255,7 +11270,9 @@ impl State {
 
     pub fn close_workspace(&mut self) {
         self.workspace_open = false;
-        self.workspace_busy = false;
+        if self.workspace_read_path.is_none() {
+            self.workspace_busy = false;
+        }
     }
 
     fn load_workspace(&mut self, path: String) {
@@ -11325,7 +11342,13 @@ impl State {
     }
 
     fn clear_workspace_file(&mut self) {
+        self.workspace_read_id = self.workspace_read_id.wrapping_add(1);
+        if self.workspace_read_path.take().is_some() {
+            self.workspace_busy = false;
+        }
+        self.workspace_html = Default::default();
         self.workspace_preview = None;
+        self.workspace_status = None;
         self.workspace_image = None;
         self.workspace_picture = None;
         self.workspace_page_path = None;
@@ -11341,11 +11364,8 @@ impl State {
     }
 
     pub fn read_file(&mut self, path: String) {
-        self.read_file_in(path, None);
-    }
-
-    fn read_file_in(&mut self, path: String, session: Option<String>) {
-        if self.workspace_busy {
+        let session = self.preview_page.as_ref().and(self.preview_session.clone());
+        if self.workspace_busy && self.workspace_read_path.is_none() {
             return;
         }
         self.clear_workspace_file();
@@ -11372,7 +11392,12 @@ impl State {
             }
             return;
         }
-        self.workspace_busy = self.dispatch(Action::ReadFile { path, session });
+        self.workspace_read_path = Some(path.clone());
+        self.workspace_busy = self.dispatch(Action::ReadFile {
+            path,
+            session,
+            request: self.workspace_read_id,
+        });
     }
 
     pub fn show_workspace_page(&mut self, page: u32) {
@@ -11424,20 +11449,6 @@ impl State {
             self.workspace_status = Some("That file is not in the preview.".into());
             return;
         };
-        self.file_source = false;
-        self.workspace_status = None;
-        self.workspace_preview = None;
-        self.workspace_image = None;
-        self.workspace_picture = None;
-        self.workspace_page_path = None;
-        self.workspace_page_image = None;
-        self.workspace_page_count = None;
-        self.workspace_page_number = 1;
-        self.workspace_page_busy = false;
-        self.workspace_page_error = None;
-        self.workspace_page_gone = false;
-        self.workspace_json_flipped.clear();
-        self.file_lines_limit = FILE_LINES_STEP;
         if is_image_path(path) {
             self.workspace_image = Some(path.to_owned());
             self.workspace_picture = demo_picture();
@@ -11450,7 +11461,18 @@ impl State {
             self.workspace_page_image = demo_picture();
             return;
         }
-        self.workspace_preview = Some((path.to_owned(), content));
+        self.show_workspace_text(path.to_owned(), content, false);
+    }
+
+    fn show_workspace_text(&mut self, path: String, content: String, truncated: bool) {
+        if is_html_path(&path) {
+            self.workspace_html = html::Preview::new(&content, truncated);
+        }
+        self.workspace_preview = Some((path, content));
+        self.file_source = false;
+        self.workspace_json_flipped.clear();
+        self.file_lines_limit = FILE_LINES_STEP;
+        self.workspace_status = truncated.then(|| "This file is too large to read here.".into());
     }
 
     pub fn open_tasks(&mut self) {
@@ -15006,7 +15028,7 @@ impl State {
         let needing = self.desk_needing_you();
         if needing > 0 {
             let count = needing.to_string();
-            parts.push(crate::i18n::fill("Needs you · {n}", &[("n", &count)]));
+            parts.push(crate::i18n::fill("Needs you \u{b7} {n}", &[("n", &count)]));
         }
         let unseen = self.desk_unread_count();
         if unseen > 0 {
@@ -16610,7 +16632,9 @@ impl State {
                 self.skill_detail_busy = false;
                 self.skill_uninstall_busy = false;
                 self.mcp_detail_busy = false;
-                self.workspace_busy = false;
+                if self.workspace_read_path.is_none() {
+                    self.workspace_busy = false;
+                }
                 self.workspace_page_busy = false;
                 self.boards_busy = false;
                 self.task_board_busy = self.board_read_pending();
@@ -17405,21 +17429,16 @@ impl State {
                     Some("This picture could not be drawn here.".into())
                 };
             }
-            Update::WorkspaceFile {
-                path,
-                content,
-                truncated,
-            } => {
-                self.workspace_preview = Some((path, content));
-                self.file_source = false;
-                self.workspace_json_flipped.clear();
-                self.file_lines_limit = FILE_LINES_STEP;
-                self.workspace_status = if truncated {
-                    Some("This file is too large to read here.".into())
-                } else {
-                    None
-                };
+            Update::WorkspaceFile { request, reply } => {
+                if request != self.workspace_read_id {
+                    return;
+                }
                 self.workspace_busy = false;
+                if let Some(reply) = reply
+                    && let Some(path) = self.workspace_read_path.take()
+                {
+                    self.show_workspace_text(path, reply.content, reply.truncated);
+                }
             }
             Update::WorkspacePage {
                 path,
@@ -19093,6 +19112,10 @@ impl State {
     }
 
     fn reset_gateway_actions(&mut self) {
+        if self.workspace_read_path.is_some() {
+            self.workspace_busy = false;
+            self.workspace_read_id = self.workspace_read_id.wrapping_add(1);
+        }
         if self.knowledge_chunks_busy {
             self.close_knowledge_chunks();
         }
@@ -27501,14 +27524,7 @@ mod workspace_source_tests {
     fn another_file_starts_as_the_prose_it_is() {
         let mut state = State::default();
         state.toggle_file_source();
-        state.apply(
-            Update::WorkspaceFile {
-                path: "/work/raven/notes.md".into(),
-                content: "# Notes".into(),
-                truncated: false,
-            },
-            &mut Tx::default(),
-        );
+        state.show_workspace_text("/work/raven/notes.md".into(), "# Notes".into(), false);
         assert!(!state.file_source);
     }
 
@@ -27658,14 +27674,7 @@ mod workspace_source_tests {
         assert!(state.workspace_json_flipped.contains("file\u{1f}root.0"));
         state.show_more_file_lines();
         assert_eq!(state.file_lines_limit, FILE_LINES_STEP * 2);
-        state.apply(
-            Update::WorkspaceFile {
-                path: "/work/raven/release.json".into(),
-                content: "{}".into(),
-                truncated: false,
-            },
-            &mut Tx::default(),
-        );
+        state.show_workspace_text("/work/raven/release.json".into(), "{}".into(), false);
         assert!(state.workspace_json_flipped.is_empty());
         assert_eq!(state.file_lines_limit, FILE_LINES_STEP);
     }
@@ -27900,7 +27909,7 @@ mod desk_chip_tests {
         state.desk_unseen_deliverables.push("/tmp/out.md".into());
         let name = state.desk_button_name();
         assert!(name.contains("1 running"), "{name}");
-        assert!(name.contains("Needs you · 2"), "{name}");
+        assert!(name.contains("Needs you \u{b7} 2"), "{name}");
         assert!(name.contains("1 new"), "{name}");
         assert_eq!(state.desk_unread_count(), 1);
     }
@@ -29062,7 +29071,7 @@ mod web_route_tests {
         });
         state.apply(Update::Connected, &mut Tx::default());
         match actions.try_recv() {
-            Ok(Action::ReadFile { path, session }) => {
+            Ok(Action::ReadFile { path, session, .. }) => {
                 assert_eq!(path, "/work/raven/notes.md");
                 assert_eq!(session.as_deref(), Some("demo:notes"));
             }
@@ -29072,6 +29081,40 @@ mod web_route_tests {
             actions.try_recv().is_err(),
             "the preview window must not boot the conversation list"
         );
+    }
+
+    #[test]
+    fn retrying_an_html_preview_keeps_its_session_and_ignores_the_first_reply() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        let path = "report.html".to_owned();
+        state.enter_web_route(WebRoute::Preview {
+            path: path.clone(),
+            session: Some("demo:notes".into()),
+        });
+        let Action::ReadFile { request, .. } = actions.try_recv().unwrap() else {
+            panic!("expected the first read");
+        };
+        state.read_file(path);
+        let Action::ReadFile {
+            session,
+            request: retry,
+            ..
+        } = actions.try_recv().unwrap()
+        else {
+            panic!("expected a second read");
+        };
+        assert_eq!(session.as_deref(), Some("demo:notes"));
+        assert_ne!(request, retry);
+        state.apply(
+            Update::WorkspaceFile {
+                request,
+                reply: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.workspace_busy);
     }
 
     #[test]

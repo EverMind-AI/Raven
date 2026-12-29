@@ -12,6 +12,30 @@ macOS behind `RAVEN_RUNE_WEB_HOST=1`.
 See the [desktop build and verification guide (Chinese)](README.zh-CN.md) for
 checkout, packaging, and smoke-test steps.
 
+## Workspace HTML preview
+
+Open an `.html` or `.htm` file in Workspace to read it inline. Switch between
+**Show source** and **Show rendered** without reading the file again. HTML
+scrolls as one document. PDF and Office previews keep their page controls.
+
+- The browser build keeps common text, tables and inline CSS. It rebuilds
+  static markup from an inert template and mounts it in a Rune `NativeView`
+  as a sandboxed `srcdoc` frame with no permissions and no referrer. The
+  frame has an opaque origin. Its content security policy blocks network
+  resources, and the preview drops navigation targets and embedded documents.
+- Native Rune imports read-only rich text, including headings, lists and
+  emphasis. It has no embedded browser engine. Layout CSS and interactive
+  widgets are unavailable.
+
+Both clients use `fs.read`. Neither runs scripts, follows links or loads
+images in this preview. Files over 2 MiB, incomplete reads and pages without
+static content get a notice. **Open in browser** leaves the preview and can
+run page code or make requests. Use it only for files you trust.
+
+To check the browser frame in isolation with Playwright and an installed
+Chromium, run `uv run --extra browser python scripts/check_html_preview.py`
+from this directory. Append `chromium firefox` to check both engines.
+
 ## Run on a desktop
 
 Install Rust through rustup and a Raven CLI that supports `raven web --print-url`,

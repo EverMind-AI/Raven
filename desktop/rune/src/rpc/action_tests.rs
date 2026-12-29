@@ -1044,3 +1044,27 @@ async fn a_draft_reads_default_mode_and_effort_for_its_model() {
             && effort_options == &vec!["low".to_owned(), "high".to_owned()]
     ));
 }
+
+#[tokio::test]
+async fn html_preview_only_reads_the_selected_workspace_file() {
+    let path = "/work/report.html";
+    let content = r#"<img src="https://example.invalid/image"><script>ignored()</script>"#;
+    let updates =
+        run_action(
+            Action::ReadFile {
+                path: path.into(),
+                session: None,
+                request: 9,
+            },
+            async |mut gateway| {
+                let id = gateway.request(
+                "fs.read",
+                json!({"path": path, "session": "s1", "max_bytes": crate::app::MAX_VIEW_BYTES}),
+            ).await;
+                gateway.answer(id, json!({"content": content}));
+            },
+        )
+        .await;
+    assert!(matches!(updates.as_slice(),
+        [Update::WorkspaceFile { request: 9, reply: Some(reply) }] if reply.content == content));
+}
