@@ -1068,3 +1068,49 @@ async fn html_preview_only_reads_the_selected_workspace_file() {
     assert!(matches!(updates.as_slice(),
         [Update::WorkspaceFile { request: 9, reply: Some(reply) }] if reply.content == content));
 }
+
+#[tokio::test]
+async fn a_refused_permission_write_sends_no_first_turn() {
+    for rejected in [false, true] {
+        let action = Action::New {
+            workdir: None,
+            knowledge_bases: Vec::new(),
+            model: None,
+            tier: None,
+            effort: None,
+            permission: Some("full".into()),
+            text: "hello".into(),
+            media: Vec::new(),
+            move_on: None,
+        };
+        let (updates, current, subscription) = run_draft_action(action, async move |mut gateway| {
+            let id = gateway.request("session.create", json!({})).await;
+            gateway.answer(id, json!({"session_id":"tui:new1"}));
+            let id = gateway
+                .request(
+                    "config.set",
+                    json!({"key":"permissions.mode","value":"full","scope":"session","session_id":"tui:new1"}),
+                )
+                .await;
+            if rejected {
+                gateway
+                    .replies
+                    .send(json!({
+                        "jsonrpc":"2.0","id":id,
+                        "error":{"code":-32602,"data":{"detail":"bad mode"}}
+                    }))
+                    .unwrap();
+            } else {
+                gateway.answer(id, json!({"applied":false}));
+            }
+        })
+        .await;
+        assert!(matches!(
+            updates.as_slice(),
+            [Update::Failed(message)]
+                if message == "Could not save the permission mode; the message was not sent."
+        ));
+        assert!(current.is_none());
+        assert!(subscription.is_none());
+    }
+}

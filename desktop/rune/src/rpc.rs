@@ -1857,7 +1857,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 };
                 let mut session = Session::new(view.session_id.clone(), "");
                 session.workdir = workdir;
-                *self.current = Some(session.clone());
                 if let Some((model, provider)) = model {
                     self.ignore_refusal::<ConfigSet>(
                         "config.set",
@@ -1885,16 +1884,29 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 }
                 if let Some(mode) = permission {
-                    self.ignore_refusal::<ConfigSet>(
-                        "config.set",
-                        json!({
-                            "key": "permissions.mode",
-                            "value": mode,
-                            "scope": "session",
-                            "session_id": session.id,
-                        }),
-                    )
-                    .await?;
+                    let applied = match self
+                        .rpc
+                        .call::<ConfigSet>(
+                            "config.set",
+                            json!({
+                                "key": "permissions.mode",
+                                "value": mode,
+                                "scope": "session",
+                                "session_id": session.id,
+                            }),
+                        )
+                        .await
+                    {
+                        Ok(reply) => reply.applied,
+                        Err(Failure::Rejected { .. }) => false,
+                        Err(error) => return Err(error),
+                    };
+                    if !applied {
+                        (self.notify)(Update::Failed(
+                            "Could not save the permission mode; the message was not sent.".into(),
+                        ));
+                        return Ok(());
+                    }
                 }
                 let session_id = session.id.clone();
                 self.open(session, view, false).await?;
