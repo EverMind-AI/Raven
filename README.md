@@ -313,6 +313,8 @@ Learn more about Raven on the documentation site.
 
 ## ❯❯ Launch WebUI
 
+[Rune](desktop/rune/README.md) is Raven's only graphical frontend for browsers and native macOS, Linux and Windows apps. The React page and the old macOS WebKit host have been removed. Release wheels include the Rune page. From a checkout, install the [web build tools](desktop/rune/README.md#build-for-the-browser) and run `make build-page` before launching.
+
 Raven's WebUI brings sessions, multi-agent collaboration, and workspace management into your browser. Chat with agents, follow task progress, inspect files and outputs, and browse memory and skills in one place.
 
 ```bash

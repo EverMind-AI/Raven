@@ -220,7 +220,7 @@ async def test_history_list_limit_returns_the_newest_entries(history_home: Path)
     for text in ("one", "two", "three"):
         await input_history_append({"text": text})
     assert (await input_history_list({"limit": 2}))["entries"] == ["two", "three"]
-    # ui-web clients send JSON numbers; a numeric string is accepted too.
+    # Rune clients send JSON numbers; a numeric string is accepted too.
     assert (await input_history_list({"limit": "1"}))["entries"] == ["three"]
 
 

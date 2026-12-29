@@ -115,7 +115,6 @@ _PROBES_EXEMPT_FROM_THE_MIGRATION = {
     "cli/serve_commands.py": [
         "asyncio.run(_attach(",
         "asyncio.run(_health(",
-        "asyncio.run(_verify_web_dev(",
     ],
 }
 

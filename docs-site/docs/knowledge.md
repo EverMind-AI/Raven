@@ -182,6 +182,6 @@ replace the hosted RPC access checks.
 | Changed source not reflected | Stored copy versus live source; update/import and index again |
 | Answer lacks evidence | Select the intended bases in the composer, check indexed content, and ask the agent to cite retrieved passages |
 
-Implementation: `ui-web/src/features/knowledge/`, `raven/knowledge/`,
+Implementation: `desktop/rune/src/view/knowledge.rs`, `raven/knowledge/`,
 `raven/agent/tools/knowledge.py`, `raven/rpc/methods/knowledge.py`, and
 `raven/rpc/knowledge_preview.py`.

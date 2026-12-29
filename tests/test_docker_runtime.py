@@ -95,6 +95,18 @@ def test_compose_publishes_nginx_and_defaults_to_gateway() -> None:
     assert re.search(r"^RAVEN_AUTO_LOGIN=1$", env, re.MULTILINE)
 
 
+def test_container_serves_the_built_rune_bundle() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    nginx = (ROOT / "docker/nginx/raven.conf.template").read_text(encoding="utf-8")
+    assert "sh scripts/build_web_page.sh --out /build/page-dist" in dockerfile
+    assert "COPY --from=web /build/page-dist /app/web-dist" in dockerfile
+    assert "RAVEN_DIST_ROOT=/app/web-dist" in dockerfile
+    assert "root ${RAVEN_DIST_ROOT}" in nginx
+    assert "application/wasm wasm" in nginx
+    assert "application/manifest+json webmanifest" in nginx
+    assert 'add_header Cache-Control "no-cache"' in nginx
+
+
 def test_container_bootstraps_the_browser_after_the_engine_is_ready() -> None:
     entrypoint = (ROOT / "docker/entrypoint.sh").read_text(encoding="utf-8")
     nginx = (ROOT / "docker/nginx/raven.conf.template").read_text(encoding="utf-8")

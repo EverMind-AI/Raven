@@ -24,13 +24,9 @@ One container, two processes:
 
 They share a container because the engine binds loopback only
 (`web.TCPSite(runner, "127.0.0.1", port)`), so a proxy in a second container
-would have nothing to dial. The image builds the page in a Node stage (with the
-Rust wasm toolchain for Rune) and the Python environment with `uv sync --frozen`,
-so both halves come from the same commit. It builds the Rune page when that
-toolchain is available and falls back to the legacy React page otherwise. Set
-`RAVEN_UI=react` to force the legacy page or `RAVEN_UI=rune` to require Rune,
-either in the environment Compose reads or as a Docker build argument
-(`--build-arg RAVEN_UI=react`); `RAVEN_UI=auto` is the default.
+would have nothing to dial. The image builds the Rune page in a Rust stage and
+installs Python dependencies with `uv sync --frozen`. The image build fails
+if the web bundle cannot be built.
 
 ## Signing in
 

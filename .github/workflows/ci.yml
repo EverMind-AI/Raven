@@ -78,7 +78,7 @@ jobs:
         run: make lint-types
 
   # Shard before importing test modules. The coverage job combines all
-  # shards and renders reports once. The page job owns the served web build.
+  # shards and renders reports once. Desktop builds the Rune web bundle.
   unit:
     name: unit (py${{ matrix.python }} / ${{ matrix.os }} / ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
@@ -137,17 +137,6 @@ jobs:
 
       - name: Set up Python
         run: uv python install ${{ matrix.python }}
-
-      # tests/test_ui_css_token_gate.py shells out to the node gate, and it is
-      # the ONLY thing anywhere that checks what that gate rejects -- the page
-      # job below runs the gate against the current stylesheet, which proves it
-      # runs and that the file passes, and nothing about refusal. Installed
-      # here so this job really runs that suite: without it the runtime skip in
-      # that file quietly drops all 43 cases.
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
 
       # No bytecode precompilation, of site-packages here or of the checkout
       # before the run: measured over three runs of this workflow, neither paid
@@ -587,89 +576,6 @@ jobs:
           npm test
           npm run build
         working-directory: ui-tui
-
-  ui-rpc:
-    name: ui rpc contract
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: ui-web/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-        working-directory: ui-web
-
-      # generated.ts is committed; a schema edit without regeneration is the
-      # drift this catches. Then the transport layer compiles against it and
-      # the fixture transport's behaviour is pinned by vitest.
-      - name: Check contract, lint, types, and tests
-        run: |
-          npm run gen:check
-          npm run lint
-          npm run type-check
-          npm test
-        working-directory: ui-web
-
-  web-browser:
-    name: web layout in a real browser
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v8.2.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      # The browser extra carries playwright; the runner's own Chrome is the
-      # browser measured with, so no browser download runs here. The dev group
-      # carries pytest-xdist, which the project's addopts require.
-      - name: Install the test environment
-        run: uv sync --frozen --extra browser --extra dev --dev --python 3.12
-
-      # Real-environment tests, so they are wired to their own job: the unit
-      # shards leave tests/integration out, and happy-dom lays nothing out, so
-      # this is the only place these layout facts are measured.
-      - name: Measure the page's layout facts in Chromium
-        run: uv run --frozen --python 3.12 --no-sync pytest tests/integration/test_web_task_card_real_browser.py tests/integration/test_web_skills_page_real_browser.py tests/integration/test_web_memory_page_real_browser.py tests/integration/test_web_overlay_focus_real_browser.py tests/integration/test_web_prose_link_tip_real_browser.py -m integration -q -n 0 --tb=short
-
-  page:
-    name: page checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-
-      # The npm build makes the island bundle build.py inlines; the gate
-      # scripts themselves still run on bare node, straight off the checkout.
-      # build.py validates the part seams (IIFE opener first, closer last);
-      # check-page.mjs validates the assembled artifact (one style, two
-      # inline scripts, no leftover markers, scripts parse).
-      - name: Build and check the served page
-        run: |
-          npm ci --prefix ui-web
-          npm run --prefix ui-web build
-          python3 ui-web/build.py
-          node ui-web/scripts/check-page.mjs
-          node ui-web/scripts/check-css.mjs
-          node ui-web/scripts/check-class-namespace.mjs
 
   bridge:
     name: bridge checks

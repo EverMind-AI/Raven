@@ -1,4 +1,0 @@
-button#railShow.ghost-ic.tipdn
-  svg
-    path
-    path

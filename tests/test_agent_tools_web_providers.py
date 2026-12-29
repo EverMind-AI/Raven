@@ -1190,107 +1190,47 @@ async def test_an_anysearch_envelope_failure_is_read_as_one(monkeypatch: pytest.
 # The settings page's own copy of the vendor list
 
 
-# The table lives in source.ts rather than the Tools page itself, so the
-# onboarding wizard's web-search step (features/settings/SetupBodies.tsx) can
-# read the same copy through webStepDone rather than a second one.
-_SETTINGS_PAGE = Path(__file__).resolve().parents[1] / "ui-web/src/features/settings/source.ts"
+_RUNE = Path(__file__).resolve().parents[1] / "desktop/rune/src/app.rs"
 
 
-def _tsx_vendor_pick(tool: str) -> dict[str, Any]:
-    """One ``WEB_VENDOR`` entry as the settings page declares it.
-
-    Parsed from the source rather than exported through a generated artefact:
-    the list is eight short strings, and a build step to carry them would be
-    more machinery than the thing it carries. The asserts below fail loudly if
-    the shape it reads stops being there, which is the state a silent regex
-    would report as an empty list.
-    """
-    body = _SETTINGS_PAGE.read_text(encoding="utf-8")
-    entry = re.search(rf"\b{tool}:\s*\{{(.*?)\}},", body, re.S)
-    assert entry, f"{tool} has no WEB_VENDOR entry in {_SETTINGS_PAGE.name}"
-    block = entry.group(1)
-    vendors = re.search(r"vendors:\s*\[(.*?)\]", block, re.S)
-    path = re.search(r"path:\s*'([^']+)'", block)
-    fallback = re.search(r"fallback:\s*'([^']+)'", block)
-    assert vendors and path and fallback, f"{tool}'s WEB_VENDOR entry lost a field"
-    return {
-        "vendors": re.findall(r"'([^']+)'", vendors.group(1)),
-        "path": path.group(1),
-        "fallback": fallback.group(1),
-    }
-
-
-def _tsx_labels() -> dict[str, str]:
-    body = _SETTINGS_PAGE.read_text(encoding="utf-8")
-    block = re.search(r"WEB_VENDOR_LABEL:\s*Record<string, string>\s*=\s*\{(.*?)\n\}", body, re.S)
-    assert block, f"WEB_VENDOR_LABEL is gone from {_SETTINGS_PAGE.name}"
-    return dict(re.findall(r"(\w+):\s*'([^']+)'", block.group(1)))
+def _rune_function(name: str) -> str:
+    return _RUNE.read_text(encoding="utf-8").split(f"fn {name}(", 1)[1].split("\n}", 1)[0]
 
 
 def test_the_settings_page_offers_exactly_the_schemas_vendors() -> None:
-    """Same vendors, same order, same default. Order because the pick is a
-    ``select``: a list the browser shows in another order than the wizard is
-    two answers to one question."""
     from typing import get_args
 
-    search = _tsx_vendor_pick("web_search")
-    fetch = _tsx_vendor_pick("web_fetch")
-
-    assert search["vendors"] == list(get_args(WebSearchProvider))
-    assert fetch["vendors"] == list(get_args(WebFetchProvider))
-    # Not vacuous: the parse found real lists, so an empty one cannot pass.
-    assert len(search["vendors"]) == 11 and len(fetch["vendors"]) == 8
-    assert search["fallback"] == DEFAULT_SEARCH_PROVIDER
-    assert fetch["fallback"] == DEFAULT_FETCH_PROVIDER
-    assert search["path"] == "tools.web.search.provider"
-    assert fetch["path"] == "tools.web.fetch.provider"
-
-
-def _tsx_keyless(name: str) -> set[str]:
-    body = _SETTINGS_PAGE.read_text(encoding="utf-8")
-    found = re.search(rf"export const {name} = new Set\(\[(.*?)\]\)", body)
-    assert found, f"{name} is gone from {_SETTINGS_PAGE.name}"
-    return set(re.findall(r"'([^']+)'", found.group(1)))
+    source = _RUNE.read_text(encoding="utf-8")
+    for name, providers in (("SEARCH", WebSearchProvider), ("FETCH", WebFetchProvider)):
+        choices = source.split(f"const WEB_{name}_VENDORS:", 1)[1].split("\n];", 1)[0]
+        assert re.findall(r'"(\w+)"', choices) == list(get_args(providers))
+    assert re.findall(r'"([^"]+)"', _rune_function("web_vendor_fallback")) == [
+        "web_search",
+        DEFAULT_SEARCH_PROVIDER,
+        DEFAULT_FETCH_PROVIDER,
+    ]
+    assert re.findall(r'"(tools[^"]+)"', _rune_function("web_vendor")) == [
+        "tools.web.search.provider",
+        "tools.web.fetch.provider",
+    ]
 
 
 def test_the_settings_page_knows_which_vendors_need_no_key() -> None:
-    """The page decides whether a tool still lacks its key from these two sets;
-    one that disagrees with ``needs_key`` asks for a key the tool does not need,
-    or calls a tool ready that the loop withholds."""
-    assert _tsx_keyless("SEARCH_KEYLESS") == {v for v, s in SEARCH_PROVIDERS.items() if not s.needs_key}
-    assert _tsx_keyless("FETCH_KEYLESS") == {v for v, s in FETCH_PROVIDERS.items() if not s.needs_key}
-
-
-def test_the_offline_fixture_ppt_picture_set_matches_the_deck_tool() -> None:
-    """The stub page answers ``settings.get`` from its own config, and its
-    vendor list is its copy of the deck rule; a vendor added on one side and
-    not the other would make the offline page say a deck it cannot build is
-    possible."""
-    from raven.agent.tools.web import PPT_IMAGE_SEARCH_VENDORS
-
-    fixture = Path(__file__).resolve().parents[1] / "ui-web/src/rpc/fixtures/settings.ts"
-    body = fixture.read_text(encoding="utf-8")
-    found = re.search(r"const PPT_VENDORS = \[(.*?)\]", body, re.S)
-    assert found, f"PPT_VENDORS is gone from {fixture.name}"
-    assert set(re.findall(r"'([^']+)'", found.group(1))) == set(PPT_IMAGE_SEARCH_VENDORS)
+    search, fetch = _rune_function("web_key_ready").split("let keyless =", 1)[1].split("};", 1)[0].split("} else {")
+    for branch, providers in ((search, SEARCH_PROVIDERS), (fetch, FETCH_PROVIDERS)):
+        assert set(re.findall(r'vendor == "(\w+)"', branch)) == {v for v, s in providers.items() if not s.needs_key}
 
 
 def test_the_settings_page_ppt_picture_set_matches_the_deck_tool() -> None:
-    """The page words a missing picture tool from this set: a selected vendor in
-    it lacks a key, any other cannot fill a slide. A vendor on one side only
-    gets the wrong one of the two sentences."""
     from raven.agent.tools.web import PPT_IMAGE_SEARCH_VENDORS
 
-    body = _SETTINGS_PAGE.read_text(encoding="utf-8")
-    found = re.search(r"export const PPT_IMAGE_VENDORS = \[(.*?)\]", body, re.S)
-    assert found, f"PPT_IMAGE_VENDORS is gone from {_SETTINGS_PAGE.name}"
-    assert re.findall(r"'([^']+)'", found.group(1)) == list(PPT_IMAGE_SEARCH_VENDORS)
+    assert re.findall(r'"(\w+)"', _rune_function("web_vendor_serves_pictures")) == list(PPT_IMAGE_SEARCH_VENDORS)
 
 
 def test_the_settings_page_names_every_vendor_the_way_the_spec_table_does() -> None:
     """The label is what a person picks by. Two spellings of one vendor across
     two surfaces reads as two vendors."""
-    labels = _tsx_labels()
+    labels = dict(re.findall(r'"(\w+)" => "([^"]+)"', _rune_function("web_vendor_label")))
     spec_labels = {v: s.label for v, s in SEARCH_PROVIDERS.items()}
     for vendor, spec in FETCH_PROVIDERS.items():
         assert spec_labels.setdefault(vendor, spec.label) == spec.label, (
@@ -1301,37 +1241,14 @@ def test_the_settings_page_names_every_vendor_the_way_the_spec_table_does() -> N
     assert set(labels) == set(WEB_VENDOR_ENV_VARS), "every vendor a key can be held for needs a label"
 
 
-def _tsx_borrowed_vendors() -> set[str]:
-    body = _SETTINGS_PAGE.read_text(encoding="utf-8")
-    found = re.search(r"export const BORROWED_VENDOR = new Set\(\[(.*?)\]\)", body, re.S)
-    assert found, f"BORROWED_VENDOR is gone from {_SETTINGS_PAGE.name}"
-    return set(re.findall(r"'([^']+)'", found.group(1)))
-
-
-def test_the_settings_page_borrows_exactly_the_schemas_borrowing_vendors() -> None:
-    """The page decides the "needs setup" badge itself, so its borrow list is a
-    third copy of the rule. Held to the schema's copy here rather than trusted."""
-    from raven.config.schema import WEB_VENDOR_BORROWED_KEYS
-
-    assert _tsx_borrowed_vendors() == set(WEB_VENDOR_BORROWED_KEYS)
-
-
-def _tsx_own_web_hosts() -> dict[str, str]:
-    body = _SETTINGS_PAGE.read_text(encoding="utf-8")
-    found = re.search(r"const OWN_WEB_HOST[^=]*= \{([^}]*)\}", body, re.S)
-    assert found, f"OWN_WEB_HOST is gone from {_SETTINGS_PAGE.name}"
-    return dict(re.findall(r"(\w+):\s*['\"]([^'\"]+)['\"]", found.group(1)))
-
-
 def test_the_settings_page_checks_the_borrow_against_the_schemas_hosts() -> None:
-    """The page decides the "needs setup" badge from the host rule as well, so
-    its host table is the fourth copy of the borrow rule. Held to the schema's
-    copy here: a drifted host makes the page claim a key the server refuses --
-    the tool is withheld with nothing on the page saying why -- or hide one the
-    server grants."""
-    from raven.config.schema import WEB_VENDOR_WEB_HOSTS
+    from raven.config.schema import WEB_VENDOR_BORROWED_KEYS, WEB_VENDOR_WEB_HOSTS
 
-    assert _tsx_own_web_hosts() == dict(WEB_VENDOR_WEB_HOSTS)
+    body = _rune_function("web_borrowed_key")
+    vendors = re.findall(r'vendor != "(\w+)"', body)
+    hosts = re.findall(r'host_of\(&base\) != "([^"]+)"', body)
+    assert set(vendors) == set(WEB_VENDOR_BORROWED_KEYS)
+    assert dict(zip(vendors, hosts, strict=True)) == dict(WEB_VENDOR_WEB_HOSTS)
 
 
 # --------------------------------------------------------------------------- #

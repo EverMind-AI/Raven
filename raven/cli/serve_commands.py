@@ -26,14 +26,8 @@ gateway cannot start at all; the page then reaches those adapters over
 is still there, still looks live, and every send fails. `raven web --stop` is how
 you end it, and `--foreground` is the old behaviour for someone debugging.
 
-A page is served from ``RAVEN_UI_DIST``, the wheel's packaged copy when one is
-present, the checkout's Rune bundle when one is built, or the checkout's
-``ui-web/dist`` fallback; with none built, ``/`` answers with a short notice
-and the WebSocket endpoint stays live. `web` refuses instead, because the page
-is the whole point of it.
-
-``ui-web/`` is one front end, not two: the desktop window is a browser view of the
-same page a browser gets, so nothing here distinguishes them and nothing should.
+The browser loads Rune from an explicit RAVEN_UI_DIST, a release wheel or a
+source build. Without a page the gateway still serves RPC and a notice at /.
 """
 
 from __future__ import annotations
@@ -42,7 +36,6 @@ import asyncio
 import hmac
 import os
 import secrets
-import shutil
 import subprocess
 import webbrowser
 from collections.abc import Callable
@@ -57,15 +50,8 @@ from raven.rpc.serve_control import SERVE
 from raven.utils import asyncio_runner as bounded_asyncio
 from raven.utils.heap import start_trimmer
 
-# The repository's source tree, and the copy inside an installed wheel. The two
-# names differ on purpose: `ui-web/` is what this repository calls the legacy
-# React page's sources, `raven/ui/dist` is the installed layout the build hook
-# writes (the Rune web bundle when built, else the React page) and
-# `_install_guard` reads back out of the RECORD.
-_UI_DIR = Path(__file__).resolve().parent.parent.parent / "ui-web"
 _RUNE_WEB_DIST = Path(__file__).resolve().parent.parent.parent / "desktop" / "rune" / "target" / "web"
 _PACKAGED_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
-_WEB_DEV_ORIGIN = "http://127.0.0.1:5173"
 
 SERVED_PAGE_SURFACE = "page"
 """What this host calls itself in a trace. See ``raven.tracing.set_surface``.
@@ -102,77 +88,39 @@ def port_strict() -> bool:
 
 
 def resolve_ui_dist() -> Optional[Path]:
-    """Locate the built ui page: explicit override, wheel copy, then source tree.
-
-    The wheel's copy is the Rune wasm bundle when the wheel was built with one
-    (``hatch_build`` maps ``desktop/rune/target/web`` to ``raven/ui/dist``),
-    falling back to the legacy React build. In a source checkout the Rune
-    bundle built by ``make build`` is preferred and ``ui-web/dist`` is the
-    legacy fallback; a Rune directory missing its JS or wasm is ignored.
-    ``RAVEN_UI_DIST`` names a built page directly, so a source checkout can
-    point the Gateway at either build without repackaging the wheel. An
-    override that does not hold a page resolves to None rather than falling
-    through to another front end.
-
-    A source-tree page older than what it is built from is reported here on
-    every resolve, because every path that serves or opens the page resolves
-    it once -- `raven serve`, the gateway's page mount and `raven web` alike --
-    and the terminal is where the rebuild happens.
-    """
+    """Resolve an explicit development page or a complete packaged or local Rune bundle."""
     override = os.environ.get("RAVEN_UI_DIST", "").strip()
     if override:
         candidate = Path(override).expanduser()
-        return candidate if (candidate / "index.html").exists() else None
-    for candidate in (_PACKAGED_UI_DIST, _RUNE_WEB_DIST, _UI_DIR / "dist"):
-        if not (candidate / "index.html").exists():
-            continue
-        if candidate == _RUNE_WEB_DIST and not (
-            (candidate / "app.js").is_file() and (candidate / "app_bg.wasm").is_file()
-        ):
+        return candidate if (candidate / "index.html").is_file() else None
+    for candidate in (_PACKAGED_UI_DIST, _RUNE_WEB_DIST):
+        if not all((candidate / name).is_file() for name in ("index.html", "app.js", "app_bg.wasm")):
             continue
         if page_behind_sources(candidate):
             from loguru import logger
 
             logger.warning(
-                "the built page is older than ui-web/src, i18n/messages.json or ui-shared; "
-                "run `make build-ui` to rebuild it"
+                "the built page is older than Rune or i18n/messages.json; run `make build-page` to rebuild it"
             )
         return candidate
     return None
 
 
-_PAGE_SOURCE_SKIP = frozenset({"test", "__snapshots__", "__golden__"})
-_PAGE_BUILD_FILES = ("build.py", "vite.config.ts", "package.json", "package-lock.json", "icon/raven.svg")
+_PAGE_BUILD_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "web.sh", "web_bundle.py")
 
 
 def page_behind_sources(dist: Optional[Path]) -> bool:
-    """Whether the source-tree page was built before its inputs last changed.
-
-    Only the checkout's own ``ui-web/dist`` can fall behind: the wheel's copy
-    ships beside the code it was built with. Judged by mtime, the way make
-    would -- a pull that touches ``ui-web/src`` or one of the shared catalogues
-    leaves those files newer than ``dist/index.html`` until the next build. The
-    build's own files count too (the assembler, the bundler config, the
-    dependency lock, the icon it copies): a pull that moves only those changes
-    the page as surely as a source edit. Tests, the test harness layer and
-    snapshots are left out: they change without changing the page.
-    """
-    if dist is None or dist != _UI_DIR / "dist":
+    """Compare a local Rune build with its inputs, excluding tests and Cargo outputs."""
+    if dist is None or dist != _RUNE_WEB_DIST:
         return False
     try:
         built = (dist / "index.html").stat().st_mtime
     except OSError:
         return False
-    inputs = [
-        _UI_DIR.parent / "i18n" / "messages.json",
-        *(_UI_DIR.parent / "ui-shared").glob("*.json"),
-        *(_UI_DIR / name for name in _PAGE_BUILD_FILES),
-    ]
-    inputs.extend(
-        path
-        for path in (_UI_DIR / "src").rglob("*")
-        if path.is_file() and ".test." not in path.name and not _PAGE_SOURCE_SKIP.intersection(path.parts)
-    )
+    rune = dist.parents[1]
+    inputs = [rune.parents[1] / "i18n" / "messages.json", *(rune / name for name in _PAGE_BUILD_FILES)]
+    for folder in ("src", "assets", "web"):
+        inputs.extend(path for path in (rune / folder).rglob("*") if path.is_file())
     newest = 0.0
     for path in inputs:
         with suppress(OSError):
@@ -783,7 +731,6 @@ async def _attach(
     boot_id: str = "",
     *,
     _retry: bool = True,
-    dev_instance: str | None = None,
     persistent: bool = False,
 ) -> Optional[str]:
     """A sign-in URL against the gateway on ``port``, or None if it is gone.
@@ -821,14 +768,14 @@ async def _attach(
             # and a connection this process had to open again carries no such
             # proof. Raised as the refusal the caller already reports, so it is
             # not folded into the generic "did not answer".
-            command = "web --print-persistent-url" if persistent else "web-dev --print-url"
             raise _AttachRefusedError(
-                f"the gateway closed the verified connection before minting a sign-in link; run `raven {command}` again"
+                "the gateway closed the verified connection before minting a sign-in link; "
+                "run raven web --print-persistent-url again"
             )
 
     health_headers = {}
     expected = None
-    if dev_instance is not None or persistent:
+    if persistent:
         from raven.rpc.transports.ws import dev_proof_key
 
         challenge = secrets.token_hex(16)
@@ -850,8 +797,6 @@ async def _attach(
                     return None
                 verified = True
             headers = {"X-Raven-Token": token}
-            if dev_instance is not None:
-                headers["X-Raven-Dev-Instance"] = dev_instance
             if persistent:
                 headers["X-Raven-Persistent"] = "1"
             async with session.post(f"{base}/auth/nonce", headers=headers, allow_redirects=False) as minted:
@@ -867,7 +812,6 @@ async def _attach(
                                 fresh_token,
                                 fresh_boot,
                                 _retry=False,
-                                dev_instance=dev_instance,
                                 persistent=persistent,
                             )
                     # A live gateway of ours that will not mint: the recorded
@@ -1215,7 +1159,6 @@ def _spawn_supervisor(port: int) -> None:
     ``-P`` for the reason ``_gateway_launch`` gives: this is the process that
     keeps the working directory it was started from.
     """
-    import subprocess
     import sys
 
     log = _web_log_path()
@@ -1296,7 +1239,6 @@ def _supervise(port: int) -> None:
     """
     import os
     import signal
-    import subprocess
     import sys
     import time
 
@@ -1470,7 +1412,6 @@ def _stop_child(proc: object, group: Optional[int] = None) -> None:
     """
     import os
     import signal
-    import subprocess
     import time
 
     deadline = time.monotonic() + _CHILD_STOP_S
@@ -1817,110 +1758,6 @@ def _await_attach(
     return None
 
 
-async def _verify_web_dev(key: bytes) -> str | None:
-    """Check that the loopback origin is running Vite for this Raven session."""
-    import aiohttp
-
-    challenge = secrets.token_hex(16)
-    timeout = aiohttp.ClientTimeout(total=2)
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                f"{_WEB_DEV_ORIGIN}/__raven_dev_proof?{challenge}", allow_redirects=False
-            ) as response:
-                proof = response.headers.get("X-Raven-Dev-Proof", "")
-                instance = response.headers.get("X-Raven-Dev-Instance", "")
-                if response.status != 204 or len(instance) != 32 or not all(c in "0123456789abcdef" for c in instance):
-                    return None
-                expected = hmac.digest(key, f"v:{instance}:{challenge}".encode(), "sha256").hex()
-                return instance if proof.isascii() and hmac.compare_digest(proof, expected) else None
-    except (aiohttp.ClientError, asyncio.TimeoutError):
-        return None
-
-
-def _web_dev(*, print_url: bool = False) -> None:
-    """``raven web-dev`` -- the page from source, against the gateway already up.
-
-    Vite serves ``src/page.html`` with the stylesheet and the module entry
-    spliced into build.py's two markers, and proxies backend routes to the
-    gateway this command resolves. The browser redeems the
-    one-time nonce at the dev origin so the gateway sets that port's session
-    cookie.
-
-    Nothing here builds: the dist page is the artifact, and this is a developer
-    path over the same source. It holds the terminal, because a dev server is
-    something you watch and stop with Ctrl-C, not a resident service.
-    """
-    if not (_UI_DIR / "package.json").exists():
-        typer.echo(f"error: no ui-web source tree at {_UI_DIR}; web-dev needs the repository checkout", err=print_url)
-        raise typer.Exit(1)
-
-    target = _read_serve_state()
-    if target is None:
-        typer.echo(
-            "error: no gateway is running. `raven web-dev` proxies the page's "
-            "backend routes to a live `raven serve`, so start one first: `raven web`.",
-            err=print_url,
-        )
-        raise typer.Exit(1)
-
-    port, token, _pid, boot_id = target
-    if not boot_id:
-        typer.echo("error: restart the Raven gateway before running `raven web-dev`", err=True)
-        raise typer.Exit(1)
-    from raven.rpc.transports.ws import dev_proof_key
-
-    proof_key = dev_proof_key(token)
-    if print_url:
-        instance = asyncio.run(_verify_web_dev(proof_key))
-        if instance is None:
-            typer.echo("error: start `raven web-dev` for this gateway before requesting a sign-in link", err=True)
-            raise typer.Exit(1)
-        try:
-            attached = asyncio.run(_attach(port, token, boot_id, _retry=False, dev_instance=instance))
-        except (_AttachRefusedError, PermissionError) as exc:
-            typer.echo(f"error: {exc}", err=True)
-            raise typer.Exit(1) from None
-        if attached is None:
-            typer.echo(f"error: the Raven gateway on port {port} did not answer", err=True)
-            raise typer.Exit(1)
-        typer.echo(f"{_WEB_DEV_ORIGIN}/auth#{attached.partition('#')[2]}")
-        return
-
-    npm = shutil.which("npm")
-    if npm is None:
-        typer.echo("error: npm is not on PATH; web-dev runs ui-web's Vite dev server")
-        raise typer.Exit(1)
-
-    if not (_UI_DIR / "node_modules").exists():
-        typer.echo(f"installing ui-web's dependencies first (npm ci in {_UI_DIR})...")
-        try:
-            subprocess.run([npm, "ci"], cwd=_UI_DIR, check=True)  # noqa: S603 - npm from PATH
-        except subprocess.CalledProcessError as exc:
-            typer.echo(f"error: npm ci failed with exit code {exc.returncode}")
-            raise typer.Exit(1) from None
-
-    typer.echo(f"dev page on {_WEB_DEV_ORIGIN}/, proxying to the gateway on port {port}")
-    typer.echo("Once Vite is ready, run `raven web-dev --print-url` for a sign-in link.")
-    typer.echo("Ctrl-C stops it. Nothing is written to dist; rebuild for `raven web` as usual.")
-    try:
-        subprocess.run(  # noqa: S603 - npm from PATH
-            [npm, "run", "dev"],
-            cwd=_UI_DIR,
-            check=True,
-            env={
-                **os.environ,
-                "RAVEN_WEB_DEV_GATEWAY_PORT": str(port),
-                "RAVEN_WEB_DEV_BOOT_ID": boot_id,
-                "RAVEN_WEB_DEV_PROOF_KEY": proof_key.hex(),
-            },
-        )
-    except KeyboardInterrupt:
-        pass
-    except subprocess.CalledProcessError as exc:
-        raise typer.Exit(exc.returncode or 1) from None
-
-
 def _web(
     port: int,
     *,
@@ -2047,7 +1884,6 @@ def _run_foreground(port: int) -> None:
     browser, opened once the child has bound a port and written it down -- the
     same wait `raven web` does for a supervised one.
     """
-    import subprocess
 
     _refuse_incomplete_install()
     argv, surface = _gateway_launch(port)
@@ -2164,18 +2000,6 @@ def register(app: typer.Typer) -> None:
             _print_persistent_url()
             return
         _web(port, foreground=foreground, stop=stop, supervise=supervise, print_url=print_url)
-
-    @app.command("web-dev")
-    def web_dev(
-        print_url: bool = typer.Option(False, "--print-url", help="Print a fresh sign-in URL for the dev page."),
-    ) -> None:
-        """Serve the page from ui-web/src through Vite, against the gateway already running.
-
-        Its own command rather than an option on `web`: `--dev` is a name the
-        page commands gave up on purpose (#948), and `web`'s options are all
-        about the resident gateway this one does not start.
-        """
-        _web_dev(print_url=print_url)
 
 
 __all__ = ["SERVE", "register", "resolve_ui_dist"]

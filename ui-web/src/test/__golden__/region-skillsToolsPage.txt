@@ -1,5 +1,0 @@
-section#skillsToolsPage.page[data-open=false]
-  header
-    h2
-  div.work
-    div#skillsToolsBody.wrap

@@ -9,8 +9,7 @@ Key directories:
 raven/                 # Shared runtime, feature engines, and CLI/RPC/ACP surfaces
 agents/                # Specialized agents assembled from installed Raven and plugins
 plugins-dist/          # everos-memory, everos-cloud-memory, design-engine, and ppt-engine distributions
-ui-web/                # Browser UI, also used by the desktop window
-desktop/               # Native desktop windows around the web UI (macOS)
+desktop/rune/          # Rune browser (wasm) and native macOS, Linux and Windows UI
 ui-tui/                # React/Ink terminal UI
 rpc-schema/            # Shared OpenRPC contract for interactive clients
 schemas/               # Generated agent and plugin JSON Schemas

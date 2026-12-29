@@ -17,12 +17,11 @@ services:
   raven:
     image: ${RAVEN_IMAGE:-evermindshanda/raven:dev}
     build:
-      # The build needs the whole checkout (raven/, agents/, ui-web/, the
+      # The build needs the whole checkout (raven/, agents/, desktop/rune/, the
       # lockfile), so the context is the repository root, not this directory.
       context: ..
       dockerfile: Dockerfile
       args:
-        RAVEN_UI: ${RAVEN_UI:-auto}
         RAVEN_EXTRAS: ${RAVEN_EXTRAS:-channels,tools}
         RAVEN_PLUGINS: ${RAVEN_PLUGINS:-everos-memory,everos-cloud-memory}
         # LibreOffice, for previewing office files and rendering decks. Set 0

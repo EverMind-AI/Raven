@@ -1,6 +1,6 @@
 """The Skills & Tools page's tool groups cover the tools the agent loop registers.
 
-``ui-web/src/features/skillsTools/toolGroups.json`` is the page's table: nine
+Rune maintains nine
 groups by tool name, read by the Tools tab. A tool the loop registers and the
 table omits would have no switch anywhere, so the table is diffed here against
 a loop built with every switchable tool the bare wiring can register; the few
@@ -9,7 +9,7 @@ the page deliberately does not switch are named in ``UNSWITCHABLE``.
 
 from __future__ import annotations
 
-import json
+import re
 import tempfile
 from pathlib import Path
 
@@ -19,7 +19,7 @@ from raven.agent.tools.media_gen import ImageGenerateTool, SpeechGenerateTool, V
 from raven.config.schema import TaskBoardConfig, ToolSearchConfig
 from raven.providers.base import LLMProvider, LLMResponse
 
-GROUPS = Path(__file__).resolve().parents[1] / "ui-web" / "src" / "features" / "skillsTools" / "toolGroups.json"
+GROUPS = Path(__file__).resolve().parents[1] / "desktop" / "rune" / "src" / "view.rs"
 
 # Tools the loop registers only once something outside a bare loop is wired:
 # a cron service, the playbook engine, the multimodal memory section, a
@@ -55,7 +55,10 @@ class _StubProvider(LLMProvider):
 
 
 def _listed() -> dict[str, list[str]]:
-    return json.loads(GROUPS.read_text(encoding="utf-8"))
+    block = GROUPS.read_text(encoding="utf-8").split("const TOOL_GROUPS:", 1)[1].split("\n];", 1)[0]
+    rows = re.findall(r'\(\s*"(\w+)",\s*&\[([^]]*)\]', block)
+    assert len(rows) == 9
+    return {group: re.findall(r'"(\w+)"', names) for group, names in rows}
 
 
 def test_every_tool_is_in_exactly_one_group() -> None:

@@ -24,7 +24,7 @@ out="$here/build/raven-rune-linux-$arch"
 rm -rf "$out"
 mkdir -p "$out"
 install -m 755 "$here/build/cargo/$triple/release/raven-rune" "$out/raven-rune"
-install -m 644 "$here/../../ui-web/src/assets/raven.png" "$out/raven.png"
+install -m 644 "$here/assets/raven.png" "$out/raven.png"
 cat > "$out/raven-rune.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application

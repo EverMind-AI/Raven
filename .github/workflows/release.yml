@@ -57,13 +57,7 @@ jobs:
           cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
       - name: Build Rune web bundle
-        working-directory: desktop/rune
-        run: |
-          cargo fetch --locked
-          sh web.sh --out target/web
-          test -f target/web/index.html  # fail fast if the bundle didn't land
-          test -f target/web/app.js
-          test -f target/web/app_bg.wasm
+        run: sh scripts/build_web_page.sh
 
       # 3) Build the wheel directly from the checkout so the freshly generated
       #    ui-tui/dist/entry.js is visible to Hatch's conditional build hook.
@@ -111,11 +105,8 @@ jobs:
           names = archive.namelist()
           assert "raven/ui-tui/dist/entry.js" in names, "entry.js missing from wheel"
           assert "raven/ui/dist/index.html" in names, "index.html missing from wheel"
-          # The half that degrades quietly: `resolve_ui_dist` accepts a dist with
-          # no page assets, and the page loads with an empty shell rather than
-          # failing. The Rune bundle needs its JS glue, wasm and snippets beside
-          # the HTML, and its generated index proves the Rune page won over the
-          # legacy React build.
+          for asset in ("manifest.webmanifest", "sw.js", "pwa/icon-192.png", "pwa/icon-512.png"):
+              assert f"raven/ui/dist/{asset}" in names, f"Rune PWA file missing: {asset}"
           assert "raven/ui/dist/app.js" in names, "Rune app.js missing from wheel"
           assert "raven/ui/dist/app_bg.wasm" in names, "Rune wasm missing from wheel"
           assert any(n.startswith("raven/ui/dist/snippets/") for n in names), "Rune snippets missing from wheel"

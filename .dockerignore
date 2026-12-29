@@ -19,8 +19,6 @@
 
 # Assembled by the web stage. A host build copied in would shadow it, and the
 # two are not always the same commit.
-ui-web/dist
-ui-web/.modern
 desktop/rune/target
 desktop/rune/build
 desktop/rune/HANDOVER*.md

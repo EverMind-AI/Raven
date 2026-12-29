@@ -1,7 +1,5 @@
 #!/bin/sh
-# Build the served web page: the Rune wasm bundle when its toolchain is
-# available and the build succeeds, otherwise the legacy React page.
-# RAVEN_UI selects the policy: auto (default), rune (require Rune), or react.
+# Build the Rune browser bundle and optionally copy it into an empty directory.
 set -eu
 
 usage() {
@@ -36,8 +34,6 @@ if [ -n "$out" ]; then
 fi
 cd "$root"
 
-mode=${RAVEN_UI:-auto}
-
 have_rune() {
   command -v cargo >/dev/null 2>&1 || return 1
   command -v wasm-bindgen >/dev/null 2>&1 || return 1
@@ -47,66 +43,33 @@ have_rune() {
   return 0
 }
 
-build_rune() {
-  (
-    cd desktop/rune \
-      && cargo fetch --locked \
-      && sh web.sh --out target/web ${RUNE_WEB_FLAGS:-}
-  ) \
-    && [ -f desktop/rune/target/web/index.html ] \
-    && [ -f desktop/rune/target/web/app.js ] \
-    && [ -f desktop/rune/target/web/app_bg.wasm ]
-}
-
-run_page_python() {
-  if command -v uv >/dev/null 2>&1; then
-    uv run --no-project --python "${PYTHON_VERSION:-3.12}" python ui-web/build.py
-  else
-    python3 ui-web/build.py
-  fi
-}
-
-build_react() {
-  npm ci --prefix ui-web \
-    && npm run --prefix ui-web build \
-    && run_page_python
-}
-
-case "$mode" in
-  rune)
-    build_rune
-    selected=desktop/rune/target/web
-    ;;
-  react)
-    build_react
-    selected=ui-web/dist
-    ;;
-  auto)
-    if have_rune && build_rune; then
-      selected=desktop/rune/target/web
-    else
-      if have_rune; then
-        echo "Rune page build failed; falling back to the legacy React page." >&2
-      else
-        echo "Rune wasm toolchain not found; building the legacy React page (RAVEN_UI=rune requires it)." >&2
-      fi
-      build_react
-      selected=ui-web/dist
-    fi
-    ;;
-  *)
-    echo "build_web_page.sh: RAVEN_UI must be auto, rune or react (got '$mode')" >&2
-    exit 2
-    ;;
-esac
-
-# Both the wheel and source resolver prefer a previous Rune build over React.
-if [ "$selected" = ui-web/dist ] && [ -d desktop/rune/target/web ]; then
-  old=$(mktemp -d desktop/rune/target/previous-web.XXXXXX)
-  mv desktop/rune/target/web "$old/web"
-  echo "Previous Rune build moved to $old/web" >&2
+if ! have_rune; then
+  echo "Rune requires cargo, the wasm32-unknown-unknown target and wasm-bindgen-cli. See desktop/rune/README.md." >&2
+  exit 1
 fi
 
+cd desktop/rune
+mkdir -p target
+stage=$(mktemp -d target/web-build.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+if ! cargo fetch --locked || ! sh web.sh --out "$stage/web" ${RUNE_WEB_FLAGS:-}; then
+  echo "Rune page build failed." >&2
+  exit 1
+fi
+for file in index.html app.js app_bg.wasm; do
+  if [ ! -s "$stage/web/$file" ]; then
+    echo "Incomplete Rune page build: missing $file." >&2
+    exit 1
+  fi
+done
+if [ -e target/web ]; then
+  mv target/web "$stage/previous"
+fi
+if ! mv "$stage/web" target/web; then
+  trap - EXIT
+  echo "Could not install the Rune bundle. Build files remain in $stage." >&2
+  exit 1
+fi
 if [ -n "$out" ]; then
-  cp -a "$selected"/. "$out"/
+  cp -a target/web/. "$out"/
 fi

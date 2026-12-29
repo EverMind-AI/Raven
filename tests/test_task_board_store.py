@@ -290,7 +290,7 @@ def test_a_step_names_its_group_once_and_carries_a_title_and_a_summary():
 
 def test_word_count_counts_each_word_of_a_spaced_script_once():
     assert word_count("Fix the blank page after login") == 6
-    assert word_count("ui-web feat/composer-resizable-height") == 2
+    assert word_count("ui-tui feat/composer-resizable-height") == 2
     assert word_count("v2.1 -- don't panic!") == 3
     assert word_count("") == 0
     assert word_count(" -- ") == 0

@@ -91,7 +91,7 @@ REJECTED = (
     ("skills/git-story-film/scripts/other.py", 'LABEL = "{cjk}"\n'),
     ("i18n/zh.json", '{{"label": "{cjk}"}}\n'),
     ("ui-tui/src/new.ts", 'const label = "{cjk}";\n'),
-    ("ui-web/src/new.js", 'const label = "{cjk}";\n'),
+    ("desktop/rune/src/new.rs", 'let label = "{cjk}";\n'),
     ("benchmarks/new.py", 'CASE = "{cjk}"\n'),
     ("demos/new.py", 'DEMO = "{cjk}"\n'),
     ("subagents/x/new.ts", 'const label = "{cjk}";\n'),

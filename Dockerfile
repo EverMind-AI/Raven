@@ -14,73 +14,38 @@
 # Build:
 #   docker build -t raven:local .
 #   docker build -t raven:local --build-arg RAVEN_EXTRAS="channels,tools,sandbox" .
-#   docker build -t raven:local --build-arg RAVEN_UI=react .
 #
 # Run: see docker/docker-compose.yml.
 
 ARG PYTHON_VERSION=3.12
-ARG NODE_VERSION=22
 ARG RUST_VERSION=1.99.1
 
 # --- the page ---------------------------------------------------------------
-# Builds the served page through scripts/build_web_page.sh, the same policy as
-# `make build`: auto (default) builds the Rune wasm bundle when its Rust
-# toolchain is available and falls back to the legacy React page otherwise;
-# rune requires Rune; react builds the legacy React page only. The Rune bundle
-# is built here with the same Rust and wasm-bindgen versions as the release
-# workflow.
-FROM node:${NODE_VERSION}-bookworm-slim AS web
-
-ARG RUST_VERSION
-ARG RAVEN_UI=auto
+FROM rust:${RUST_VERSION}-slim-bookworm AS web
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential \
         ca-certificates \
-        curl \
         git \
         pkg-config \
         python3 \
     && rm -rf /var/lib/apt/lists/*
 
-ENV RUSTUP_HOME=/usr/local/rustup \
-    CARGO_HOME=/usr/local/cargo \
-    PATH="/usr/local/cargo/bin:${PATH}"
-
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    set -eu; \
-    if [ "${RAVEN_UI}" != "react" ]; then \
-        if curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh \
-            && sh /tmp/rustup.sh -y --profile minimal \
-                --default-toolchain "${RUST_VERSION}" --target wasm32-unknown-unknown \
-            && cargo install wasm-bindgen-cli --version 0.2.130 --locked; then \
-            rm -f /tmp/rustup.sh; \
-        elif [ "${RAVEN_UI}" = "rune" ]; then \
-            echo "Rune toolchain installation failed and RAVEN_UI=rune requires it." >&2; \
-            exit 1; \
-        else \
-            rm -f /tmp/rustup.sh; \
-            echo "Rune toolchain unavailable; falling back to the legacy React page." >&2; \
-        fi; \
-    fi
+    rustup target add wasm32-unknown-unknown \
+    && rustup component add rustfmt \
+    && cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
 WORKDIR /build
 
-# desktop/rune/web.sh reads ui-web/src/assets/raven-mark.svg and the Rune build
-# embeds i18n/messages.json; ui-web also needs ui-shared for the React
-# fallback.
-COPY ui-web ./ui-web
-COPY ui-shared ./ui-shared
 COPY i18n ./i18n
 COPY desktop/rune ./desktop/rune
 COPY scripts/build_web_page.sh ./scripts/build_web_page.sh
 
-RUN --mount=type=cache,target=/root/.npm \
-    --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    RAVEN_UI="${RAVEN_UI}" sh scripts/build_web_page.sh --out /build/page-dist
+    sh scripts/build_web_page.sh --out /build/page-dist
 
 # --- the engine's dependencies ----------------------------------------------
 FROM python:${PYTHON_VERSION}-slim AS deps

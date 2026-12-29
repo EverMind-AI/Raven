@@ -12,13 +12,8 @@ absent — which would break the ordinary developer flow (`git clone && uv sync`
 with no prior `npm run build`). So instead we add the bundle to the wheel's
 force-include map *only when it exists*, and emit a warning otherwise.
 
-Release builds run ``npm ci && npm run build`` first (see
-.github/workflows/release.yml), so the published wheel always carries the
-bundle; dev builds without it simply fall back to the source tree at runtime
-(see resolve_dist_entry() in raven/cli/tui_commands.py). That fallback is also
-why an editable build carries neither artifact: the checkout it reads is the
-one it was built from, so a packaged copy there is dead weight. All three trees
-this hook maps are therefore skipped for ``version == "editable"``.
+Release builds compile the TUI and the Rune browser bundle before building the
+wheel. Editable installs resolve both from the checkout and skip these mappings.
 
 ``agents/`` is force-included file by file rather than as one directory,
 because a directory entry would ship the working copy rather than the source.
@@ -77,21 +72,8 @@ class CustomBuildHook(BuildHookInterface):
     def _include_prebuilt_assets(self, build_data: dict, version: str) -> None:
         """Map the prebuilt TUI bundle and served page into ``raven/``.
 
-        Skipped for an editable build, for the reason the sub-agent tree below
-        records: hatchling honours this map for editable builds too, and there
-        both resolvers read the checkout's own copy first
-        (``resolve_dist_entry`` and ``resolve_ui_dist`` try the packaged path,
-        which for an editable install points inside the checkout's ``raven/``
-        and does not exist). So every ``uv sync`` was copying 4.6 MB uncompressed
-        into a site-packages directory nothing ever opens -- measured by building
-        the editable wheel both ways: 4,647,584 B of force-included files before,
-        65,052 B after, the remainder being ``bridge`` from pyproject.toml.
-
-        The warnings go with it rather than firing mode-blind: they tell the
-        reader what to run *before building a release wheel*, which an editable
-        build is not, and a checkout missing an artifact is already told so by
-        the command that needs it -- ``raven tui`` names both candidate paths
-        and the npm command, ``raven web`` names ``ui-web/build.py``.
+        Editable installs resolve both from the checkout. Only release wheels
+        need to warn when a build artifact is missing.
         """
         if version == "editable":
             return
@@ -111,14 +93,6 @@ class CustomBuildHook(BuildHookInterface):
                 "building a release wheel."
             )
 
-        # The same conditional treatment for the served page. `raven serve` looks
-        # for the packaged copy first (resolve_ui_dist), so without this a wheel
-        # answers `/` with the placeholder even though the source tree has a page.
-        # The Rune bundle is the primary page; the legacy React build stays a
-        # fallback for checkouts that only ran `make build-ui`. Both map to the
-        # installed layout `raven/ui/dist`, which `_install_guard` reads out of
-        # the RECORD and which anything packaging or copying an installed raven
-        # may name.
         rune_dist = Path(self.root) / RUNE_WEB_DIST
         if (
             (rune_dist / "index.html").is_file()
@@ -128,23 +102,11 @@ class CustomBuildHook(BuildHookInterface):
             build_data.setdefault("force_include", {})[str(rune_dist)] = "raven/ui/dist"
             return
 
-        if (rune_dist / "index.html").is_file():
-            self.app.display_warning(
-                "desktop/rune/target/web has index.html but is missing app.js or "
-                "app_bg.wasm — ignoring the incomplete Rune bundle. Rebuild with "
-                "`cd desktop/rune && sh web.sh --out target/web`."
-            )
-
-        ui_dist = Path(self.root) / "ui-web" / "dist"
-        if ui_dist.is_dir() and (ui_dist / "index.html").is_file():
-            build_data.setdefault("force_include", {})[str(ui_dist)] = "raven/ui/dist"
-        else:
-            self.app.display_warning(
-                "desktop/rune/target/web or ui-web/dist/index.html not found — building "
-                "WITHOUT the bundled page. `raven serve` from this wheel will answer / "
-                "with the placeholder; run `cd desktop/rune && sh web.sh --out target/web` "
-                "or `python ui-web/build.py` before building a release wheel."
-            )
+        self.app.display_warning(
+            "Missing or incomplete Rune bundle at desktop/rune/target/web "
+            "(requires index.html, app.js and app_bg.wasm). Building WITHOUT the bundled page. "
+            "Run 'make build-page' before building a release wheel."
+        )
 
     def _include_agent_products(self, build_data: dict, version: str) -> None:
         """Map each committed file of ``agents/`` into ``raven/agents``.

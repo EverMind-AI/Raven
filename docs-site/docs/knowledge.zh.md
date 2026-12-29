@@ -162,6 +162,6 @@ Gateway 在知识库数据目录中保存 records、blobs 和 vectors。
 | 来源改了但结果未变 | 存储副本与实时来源不同；更新/导入并重建索引 |
 | 回答缺证据 | 在会话输入区选择目标库，检查索引内容，并要求 Agent 引用检索段落 |
 
-实现位于 `ui-web/src/features/knowledge/`、`raven/knowledge/`、
+实现位于 `desktop/rune/src/view/knowledge.rs`、`raven/knowledge/`、
 `raven/agent/tools/knowledge.py`、`raven/rpc/methods/knowledge.py` 和
 `raven/rpc/knowledge_preview.py`。

@@ -200,25 +200,16 @@ def test_an_editable_install_gets_no_copy_of_the_tree(repo: Path) -> None:
 def test_an_editable_install_gets_no_copy_of_the_web_assets(repo: Path) -> None:
     """The TUI bundle and the served page are skipped for the same reason.
 
-    An editable install resolves both from the checkout it was built from:
-    ``resolve_dist_entry`` and ``resolve_ui_dist`` try the packaged path first,
-    and for an editable install that path is inside the checkout's own
-    ``raven/``, where neither exists. So the site-packages copy was 4.6 MB
-    uncompressed (3.0 for the bundle, 1.6 for the page) that nothing ever opens.
+    Editable installs use the copies already present in the checkout.
     """
     _write(repo / "ui-tui" / "dist" / "entry.js")
-    _write(repo / "ui-web" / "dist" / "index.html")
+    rune = _rune_bundle(repo)
 
     # Mapped first, then withheld, in one case: "the copy is absent" is
     # satisfied just as well by a hook that maps nothing at all.
     standard, _ = _run_hook(repo, version="standard")
     assert standard[str(repo / "ui-tui" / "dist")] == "raven/ui-tui/dist"
-    # Source `ui-web/`, destination `raven/ui/dist`: the page's sources were
-    # renamed and the installed layout was not, because `_install_guard` reads
-    # that path back out of the RECORD and it is what leaves this repository.
-    # Asserted as two different strings so the day someone "fixes" the
-    # mismatch, this says it was deliberate.
-    assert standard[str(repo / "ui-web" / "dist")] == "raven/ui/dist"
+    assert standard[str(rune)] == "raven/ui/dist"
 
     editable, _ = _run_hook(repo, version="editable")
     assert not any(target.startswith("raven/ui") for target in editable.values())
@@ -228,7 +219,7 @@ def test_an_editable_build_does_not_advise_building_a_release_wheel(repo: Path) 
     """With neither artifact present, a wheel build says what to run before
     building a release wheel. An editable build is not one, and the command that
     needs the artifact already says so accurately -- ``raven tui`` names both
-    candidate paths and the npm command, ``raven web`` names ``ui-web/build.py``.
+    candidate paths and the npm command, ``raven web`` names ``make build-page``.
     """
     _, wheel_app = _run_hook(repo, version="standard")
     assert sum("before building a release wheel" in w for w in wheel_app.warnings) == 2
@@ -255,24 +246,13 @@ def test_packages_the_rune_web_bundle_as_the_served_page(repo: Path) -> None:
     assert not any("release wheel" in warning for warning in app.warnings)
 
 
-def test_the_rune_bundle_wins_over_the_legacy_react_page(repo: Path) -> None:
+@pytest.mark.parametrize("missing", ["index.html", "app.js", "app_bg.wasm"])
+def test_an_incomplete_rune_bundle_warns_and_is_omitted(repo: Path, missing: str) -> None:
     rune = _rune_bundle(repo)
-    _write(repo / "ui-web" / "dist" / "index.html")
-
-    force_include, _ = _run_hook(repo)
-
-    assert force_include[str(rune)] == "raven/ui/dist"
-    assert str(repo / "ui-web" / "dist") not in force_include
-
-
-def test_an_incomplete_rune_bundle_warns_and_falls_back_to_react(repo: Path) -> None:
-    _rune_bundle(repo, wasm=False)
-    _write(repo / "ui-web" / "dist" / "index.html")
-
+    (rune / missing).unlink()
     force_include, app = _run_hook(repo)
-
-    assert force_include[str(repo / "ui-web" / "dist")] == "raven/ui/dist"
-    assert any("incomplete Rune bundle" in warning for warning in app.warnings)
+    assert "raven/ui/dist" not in force_include.values()
+    assert any("incomplete Rune bundle" in warning and "make build-page" in warning for warning in app.warnings)
 
 
 def test_an_editable_install_gets_no_copy_of_the_rune_bundle(repo: Path) -> None:

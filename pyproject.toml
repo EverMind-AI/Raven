@@ -242,6 +242,7 @@ packages = ["raven"]
 [tool.hatch.build.targets.wheel.force-include]
 "bridge" = "raven/bridge"
 
+# The Rune browser bundle is packaged as raven/ui/dist by the same hook.
 # The prebuilt, self-contained TUI bundle (ui-tui/dist/entry.js) is packaged
 # into the wheel as raven/ui-tui/dist so `pip`/`uv tool install` yields a
 # working `raven tui` with no source checkout. It is added *conditionally* by

@@ -54,12 +54,11 @@ const TOP_LEVEL_TREES = [
   "scripts",
   "tests",
   "ui-tui",
-  "ui-web",
 ];
 
 // Two files at the repository root rather than a tree, so no directory scan
 // reaches them -- but a change confined to install.sh and install.ps1 is as
-// scoped as one confined to ui-web/, and `*` says less than the truth about it.
+// scoped as one confined to desktop/, and `*` says less than the truth about it.
 const ROOT_SURFACES = ["installer"];
 
 const PRODUCTS = ["raven-code", "raven-design", "raven-oncall", "raven-ppt", "raven-research"];

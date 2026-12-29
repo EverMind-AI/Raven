@@ -1498,7 +1498,7 @@ def test_a_long_target_stays_identifiable_instead_of_becoming_a_count():
     survive because both ends identify -- the root says where, the tail says
     which.
     """
-    path = "/Users/admin/workspace/projects/raven/ui-web/src/features/subagents/deeply/nested/report.md"
+    path = "/Users/admin/workspace/projects/raven/desktop/rune/src/features/subagents/deeply/nested/report.md"
     line = action_line("write_file", {"path": path, "content": "replacement"})
 
     assert "/Users/admin" in line, "the root says where this is"
@@ -1508,7 +1508,7 @@ def test_a_long_target_stays_identifiable_instead_of_becoming_a_count():
 
 def test_a_long_identifier_nested_in_a_container_is_identifiable_too():
     """The scalar rule has to hold wherever the scalar sits."""
-    path = "/Users/admin/workspace/projects/raven/ui-web/src/features/subagents/deeply/nested/report.md"
+    path = "/Users/admin/workspace/projects/raven/desktop/rune/src/features/subagents/deeply/nested/report.md"
     line = action_line("delete_files", {"paths": [path]})
 
     assert "/Users/admin" in line

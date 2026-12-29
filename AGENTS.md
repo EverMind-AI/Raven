@@ -405,7 +405,7 @@ Naming: `test_<scope>_<kind>.py`, where `<kind>` ∈:
 ## 7. Repository assets
 
 - Do not commit report assets or standalone web artifacts, regardless of size. This includes images, GIFs, SVGs, videos, audio files, PDFs, HTML files, web manifests, and WASM bundles.
-- The application source trees (`bridge/`, `ui-web/`, `ui-tui/`) are exempt from that extension list: a product frontend carries its own entry HTML and icon SVGs as source, not as report assets. Everything else in this section, including the 1 MiB limit, still applies to them.
+- The application source trees (`bridge/`, `desktop/rune/assets/`, `ui-tui/`) are exempt from that extension list: a product frontend carries its own entry HTML and icon SVGs as source, not as report assets. Everything else in this section, including the 1 MiB limit, still applies to them.
 - Packaged `.jpg` benchmark plates under `plugins-dist/design-engine/raven_design/skills/<skill>/references/` are functional Skill inputs, not report assets, and are allowed: `.jpg` only, only under a skill's `references/`, and the 1 MiB limit still applies.
 - Store public-report assets outside git and link to them when needed.
 - The git-story-film skill's bundled HTML inputs are allowed at exactly

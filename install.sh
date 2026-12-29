@@ -392,7 +392,7 @@ provision_private_node() {
 }
 
 # --- 2b. build the web assets a source checkout does not carry -------------
-# `ui-tui/dist/entry.js` (the TUI bundle) and `ui-web/dist/index.html` (the page
+# `ui-tui/dist/entry.js` (the TUI bundle) and `desktop/rune/target/web/index.html` (the page
 # `raven web` serves) are both gitignored build artifacts. A release wheel
 # carries them; an editable install of a checkout gets neither, so without this
 # a clone install has no TUI and no page. Both must exist, and both must be no
@@ -415,11 +415,11 @@ is_stale() {
   for dir in "$@"; do
     [ -d "$dir" ] || [ -f "$dir" ] || continue
     # node_modules is rewritten by this script's own `npm ci`, which would
-    # leave the artifact permanently stale; dist and .modern hold build output,
+    # leave the artifact permanently stale; dist, target and build hold output,
     # the artifact among it.
     newer="$(
       find "$dir" \
-        \( -name node_modules -o -name dist -o -name .modern \) -prune -o \
+        \( -name node_modules -o -name dist -o -name target -o -name build \) -prune -o \
         -type f -newer "$artifact" -print 2>/dev/null | head -n 1
     )"
     [ -z "$newer" ] || return 0
@@ -435,8 +435,7 @@ is_stale() {
 # explicitly rather than assume: Debian and Ubuntu package the two separately,
 # and a system node >= 22 satisfies ensure_node, so on those a build would find
 # node and no npm with no private runtime ever fetched. The official tarball
-# carries npm beside node, so fetch one at that point rather than skip both
-# builds on a machine one download away from running them.
+# carries npm beside node, so fetch one at that point to build the TUI.
 #
 # That fetch is subshelled because provisioning is fatal and this caller must
 # not be: the system node still runs `raven tui`, so a download that fails here
@@ -480,9 +479,7 @@ npm_registry_answers() {
 # all is swapped for its mirror, unless the user named a registry: in the
 # environment, or in npm's own configuration, which npm reads out of the
 # directory it runs in -- a project names its own registry in a .npmrc beside
-# it. The question is therefore asked in the directory the install runs in,
-# and each build's answer is its own: the two builds may name different
-# registries, and neither may reach the other.
+# it. Ask in the directory the install runs in.
 #
 # $1 the node bin directory, $2 the directory the install runs in. The
 # registry to install from is printed; nothing is printed when the one npm
@@ -504,8 +501,7 @@ use_npm_mirror() {
 }
 
 # Run a command in a build directory with the registry that build installs
-# from, and only for that command: the two builds may name different
-# registries, and neither may reach the other.
+# from, and only for that command.
 #
 # $1 the registry (empty when there is none to swap), $2 the node bin
 # directory, $3 the build directory, the rest the command.
@@ -524,19 +520,10 @@ npm_run() {
 build_web_assets() {
   src="$1"
   need_tui=0
-  need_page=0
   if is_stale "$src/ui-tui/dist/entry.js" "$src/ui-tui"; then need_tui=1; fi
-  # The page inlines the shared catalogues -- the bundle reads
-  # i18n/messages.json and ui-shared/*.json -- so a catalogue-only change is
-  # a page change.
-  if is_stale "$src/ui-web/dist/index.html" "$src/ui-web" "$src/i18n" "$src/ui-shared"; then need_page=1; fi
-  [ "$need_tui" = 1 ] || [ "$need_page" = 1 ] || return 0
-
-  # One probe for both builds.
-  resolve_node_dir
-  if [ -z "$blocker" ]; then npm_registry_answers; fi
-
   if [ "$need_tui" = 1 ]; then
+    resolve_node_dir
+    if [ -z "$blocker" ]; then npm_registry_answers; fi
     if [ -n "$blocker" ]; then
       warn "$blocker; skipping TUI build; raven tui may not work"
     else
@@ -547,33 +534,13 @@ build_web_assets() {
     fi
   fi
 
-  if [ "$need_page" = 1 ]; then
-    if [ -n "$blocker" ]; then
-      warn "$blocker; skipping the served-page build; raven web will not start"
-    else
-      info "Building the served page (ui-web/dist/index.html)..."
-      # Warned rather than propagated, unlike the bundle above: bare `raven`
-      # opens the TUI, so a machine that cannot build the page still gets the
-      # surface this script exists to deliver.
-      build_page "$src" "$node_dir" \
-        || warn "The served page did not build (see above); raven web will not start"
-    fi
+  rune="$src/desktop/rune"
+  if is_stale "$rune/target/web/index.html" "$rune" "$src/i18n/messages.json" ||
+     [ ! -s "$rune/target/web/app.js" ] || [ ! -s "$rune/target/web/app_bg.wasm" ]; then
+    info "Building the Rune page (desktop/rune/target/web/index.html)..."
+    uv run --no-project --python 3.12 sh "$src/scripts/build_web_page.sh" \
+      || warn "The Rune page did not build. Run make build-page before using raven web."
   fi
-}
-
-# Vite emits ui-web/.modern/modern.iife.js, then ui-web/build.py inlines it with the
-# page sources and the shared i18n catalogue into the single-file dist.
-#
-# Kept to one `&&` chain on purpose: `set -e` does not apply inside a function
-# whose caller guards it with `||`, so a second statement would run even after
-# npm ci had failed. Python comes from uv, which is already a hard requirement
-# here, rather than from a bare `python3` -- on a machine without the Command
-# Line Tools that name is a stub macOS answers with an install prompt.
-build_page() {
-  npm_registry="$(use_npm_mirror "$2" "$1/ui-web")"
-  npm_run "$npm_registry" "$2" "$1/ui-web" npm ci \
-    && npm_run "$npm_registry" "$2" "$1/ui-web" npm run build \
-    && uv run --no-project python "$1/ui-web/build.py"
 }
 
 # --- 3. install raven ------------------------------------------------------

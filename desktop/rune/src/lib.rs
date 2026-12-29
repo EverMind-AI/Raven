@@ -14,9 +14,6 @@ pub mod i18n;
 pub mod icons;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod launch;
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-pub mod macos;
 pub mod memory_figure;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;

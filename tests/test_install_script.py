@@ -255,12 +255,8 @@ def test_the_web_assets_rebuild_when_the_frontend_moved_on() -> None:
 
 
 def test_the_page_staleness_covers_the_shared_catalogue() -> None:
-    """The page bundle imports i18n/messages.json and ui-shared/*.json, so a
-    catalogue-only change is a page change -- watching ui-web alone would miss
-    it. The pin is the whole call: a substring pin keeps passing when a source
-    is appended, which is how the shared catalogues were missed."""
     text = INSTALL_SH.read_text(encoding="utf-8")
-    assert 'is_stale "$src/ui-web/dist/index.html" "$src/ui-web" "$src/i18n" "$src/ui-shared"' in text
+    assert 'is_stale "$rune/target/web/index.html" "$rune" "$src/i18n/messages.json"' in text
 
 
 def test_the_staleness_walk_prunes_what_the_build_itself_writes() -> None:
@@ -269,7 +265,7 @@ def test_the_staleness_walk_prunes_what_the_build_itself_writes() -> None:
     permanently stale and every re-run a full rebuild."""
     text = INSTALL_SH.read_text(encoding="utf-8")
     walk = text[text.index("is_stale() {") : text.index("build_web_assets() {")]
-    assert r"\( -name node_modules -o -name dist -o -name .modern \) -prune -o" in walk
+    assert r"\( -name node_modules -o -name dist -o -name target -o -name build \) -prune -o" in walk
 
 
 @POSIX_SH_ONLY
@@ -284,10 +280,10 @@ def test_is_stale_answers_each_case_it_exists_for(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    web, catalog, shared = tmp_path / "ui-web", tmp_path / "i18n", tmp_path / "ui-shared"
+    web, catalog, shared = tmp_path / "rune", tmp_path / "i18n", tmp_path / "assets"
     (web / "src").mkdir(parents=True)
     (web / "node_modules").mkdir()
-    (web / ".modern").mkdir()
+    (web / "target").mkdir()
     (web / "dist").mkdir()
     catalog.mkdir()
     shared.mkdir()
@@ -310,14 +306,14 @@ def test_is_stale_answers_each_case_it_exists_for(tmp_path: Path) -> None:
         )
         return r.stdout.strip()
 
-    stamp(web / "src" / "page.html", 1)
+    stamp(web / "src" / "lib.rs", 1)
     stamp(catalog / "messages.json", 1)
     assert verdict() == "STALE", "a missing artifact must build"
 
     stamp(artifact, 2)
     assert verdict() == "FRESH", "an artifact newer than every source must not rebuild"
 
-    stamp(web / "src" / "page.html", 3)
+    stamp(web / "src" / "lib.rs", 3)
     assert verdict() == "STALE", "a touched page source must rebuild"
 
     stamp(artifact, 4)
@@ -325,11 +321,11 @@ def test_is_stale_answers_each_case_it_exists_for(tmp_path: Path) -> None:
     assert verdict() == "STALE", "a touched catalogue must rebuild"
 
     stamp(artifact, 6)
-    stamp(shared / "verbs.json", 7)
-    assert verdict() == "STALE", "a touched shared catalogue must rebuild"
+    stamp(shared / "raven-mark.svg", 7)
+    assert verdict() == "STALE", "a touched icon must rebuild"
 
     stamp(artifact, 8)
-    for junk in (web / "node_modules" / "x", web / ".modern" / "modern.iife.js", web / "dist" / "extra.css"):
+    for junk in (web / "node_modules" / "x", web / "target" / "app.js", web / "dist" / "extra.css"):
         stamp(junk, 9)
     assert verdict() == "FRESH", "the build's own output must not count as a source change"
 
@@ -338,7 +334,7 @@ def test_a_node_without_npm_fetches_the_runtime_that_carries_one() -> None:
     """Debian and Ubuntu package node and npm separately, so a system node >= 22
     satisfies ensure_node and the build then finds no npm with no private
     runtime ever fetched. The official tarball carries both, so that case
-    provisions rather than skipping the TUI and page builds."""
+    provisions rather than skipping the TUI build."""
     text = INSTALL_SH.read_text(encoding="utf-8")
     assert "provision_private_node() {" in text
     probe = text[text.index("resolve_node_dir() {") : text.index("build_web_assets() {")]
@@ -1106,15 +1102,15 @@ def test_the_windows_web_assets_rebuild_when_the_frontend_moved_on() -> None:
     assert "function Test-AssetStale" in text
     assert "$needTui = Test-AssetStale" in text
     assert "$needPage = Test-AssetStale" in text
-    assert '(Join-Path $ScriptDir "i18n")' in text
-    assert '(Join-Path $ScriptDir "ui-shared")' in text
+    assert r'(Join-Path $ScriptDir "i18n\messages.json")' in text
+    assert r'(Join-Path $rune "target\web\index.html")' in text
     assert "$needTui = -not (Test-Path" not in text
 
 
 def test_the_windows_staleness_walk_prunes_what_the_build_itself_writes() -> None:
     text = INSTALL_PS1.read_text(encoding="utf-8")
     walk = text[text.index("function Test-AssetStale") : text.index("function Build-WebAssets")]
-    assert '$pruned = @("node_modules", "dist", ".modern")' in walk
+    assert '$pruned = @("node_modules", "dist", "target", "build")' in walk
     assert "$pruned -contains $_.Name" in walk
 
 
@@ -3432,7 +3428,7 @@ def test_the_opt_out_keeps_the_registry(tmp_path: Path) -> None:
 @POSIX_SH_ONLY
 def test_the_two_builds_do_not_override_each_other_s_choice(tmp_path: Path) -> None:
     """Each build asks npm in its own directory, and each keeps the registry
-    its own project names: the bundle and the page are two projects."""
+    its own project names: a different project may set a different registry."""
     node_dir = tmp_path / "node"
     node_dir.mkdir()
     (node_dir / "npm").write_text(
@@ -3447,7 +3443,7 @@ def test_the_two_builds_do_not_override_each_other_s_choice(tmp_path: Path) -> N
     (node_dir / "npm").chmod(0o755)
     _fake_curl(tmp_path / "bin", {}, down=("https://registry.npmjs.org/",))
     tui = tmp_path / "ui-tui"
-    web = tmp_path / "ui-web"
+    web = tmp_path / "other-project"
     tui.mkdir()
     web.mkdir()
     (web / ".npmrc").write_text("registry=https://registry.example.internal/\n", encoding="utf-8")
@@ -3515,12 +3511,11 @@ def test_both_installers_ask_npm_where_they_install() -> None:
     asked inside the directory the install runs in."""
     sh = INSTALL_SH.read_text(encoding="utf-8")
     assert 'use_npm_mirror "$node_dir" "$src/ui-tui"' in sh
-    assert 'use_npm_mirror "$2" "$1/ui-web"' in sh
     ps1 = INSTALL_PS1.read_text(encoding="utf-8")
     body = ps1[ps1.index("function Build-WebAssets") :]
-    for directory in ("ui-tui", "ui-web"):
-        block = body[body.index(f'Push-Location (Join-Path $ScriptDir "{directory}")') :]
-        assert block.index("Use-NpmMirror (Get-NpmRegistry $npm)") > block.index("Push-Location"), directory
+    assert body.index('Push-Location (Join-Path $ScriptDir "ui-tui")') < body.index(
+        "Use-NpmMirror (Get-NpmRegistry $npm)"
+    )
 
 
 _PS1_NPM_STEP = r"""
@@ -3677,11 +3672,11 @@ Pop-Location
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs PowerShell")
 def test_a_windows_source_build_keeps_the_two_builds_apart(tmp_path: Path) -> None:
     """Each build asks npm in its own directory, and each keeps the registry
-    its own project names: the bundle and the page are two projects."""
+    its own project names: a different project may set a different registry."""
     dist = tmp_path / "dist"
     dist.mkdir()
     first = tmp_path / "ui-tui"
-    second = tmp_path / "ui-web"
+    second = tmp_path / "other-project"
     first.mkdir()
     second.mkdir()
     (second / ".npmrc").write_text("registry=https://registry.example.internal/\n", encoding="utf-8")

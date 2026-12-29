@@ -81,22 +81,6 @@ updates:
         patterns:
           - "*"
   - package-ecosystem: npm
-    directory: /ui-web
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 0
-    commit-message:
-      prefix: "build"
-      include: "scope"
-    labels:
-      - dependencies
-      - security
-    groups:
-      web-security:
-        applies-to: security-updates
-        patterns:
-          - "*"
-  - package-ecosystem: npm
     directory: /bridge
     schedule:
       interval: weekly

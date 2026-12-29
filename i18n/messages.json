@@ -4954,8 +4954,8 @@
       "zh": "页面构建落后于源码"
     },
     "gui.update.behind_body": {
-      "en": "ui-web/src, i18n/messages.json or ui-shared changed after dist/index.html was built, so this page is older than the code it runs on. In the repository root run make build-ui, then reload this page.",
-      "zh": "ui-web/src、i18n/messages.json 或 ui-shared 在 dist/index.html 构建之后有改动，这个页面比它背后的代码旧。在仓库根目录运行 make build-ui，然后刷新本页。"
+      "en": "Rune or its shared messages changed after this page was built. Run make build-page in the repository root, then reload.",
+      "zh": "Rune 或共享消息在页面构建后有改动。请在仓库根目录运行 make build-page，然后刷新本页。"
     },
     "gui.update.behind_how": {
       "en": "How to rebuild",
@@ -17064,7 +17064,6 @@
     "Could not determine the current working directory.": "无法确定当前工作目录。",
     "Could not initialize the gateway worker.": "无法初始化网关工作进程。",
     "Could not start the gateway worker.": "无法启动网关工作进程。",
-    "Could not attach the Raven WebKit view. Relaunch Raven Rune.": "无法挂载 Raven WebKit 视图。请重新启动 Raven Rune。",
     "Download started.": "已开始下载。",
     "Downloading export...": "正在下载导出包...",
     "The memory plugin is not installed.": "记忆插件未安装。",

@@ -557,14 +557,14 @@ function Test-RavenSource([string]$Dir) {
 # rewrites with the time it wrote it, so a pull that touched the frontend sorts
 # after the artifact and one that did not leaves it alone.
 #
-# The prune is one level deep, where node_modules, dist and .modern actually
+# The prune is one level deep, where node_modules, dist, target and build actually
 # sit; install.sh prunes them at any depth. Deeper is reachable here only by
 # walking node_modules to decide to ignore it, which is the one directory worth
 # not walking.
 function Test-AssetStale([string]$Artifact, [string[]]$Sources) {
     if (-not (Test-Path $Artifact)) { return $true }
     $builtAt = (Get-Item $Artifact).LastWriteTimeUtc
-    $pruned = @("node_modules", "dist", ".modern")
+    $pruned = @("node_modules", "dist", "target", "build")
     foreach ($dir in $Sources) {
         if (-not (Test-Path $dir)) { continue }
         if (-not (Test-Path $dir -PathType Container)) {
@@ -587,32 +587,33 @@ function Test-AssetStale([string]$Artifact, [string[]]$Sources) {
     return $false
 }
 
-# ui-tui\dist\entry.js (the TUI bundle) and ui\dist\index.html (the page
+# ui-tui\dist\entry.js (the TUI bundle) and desktop\rune\target\web\index.html (the page
 # `raven web` serves) are both gitignored build artifacts. A release wheel
 # carries them; an editable install of a checkout gets neither, so without this
 # a clone install has no TUI and no page. Both must exist, and both must be no
 # older than the sources they were built from, before first run.
 function Build-WebAssets([string]$ScriptDir, [string]$NodePath, [string]$UvPath) {
     $needTui = Test-AssetStale (Join-Path $ScriptDir "ui-tui\dist\entry.js") @((Join-Path $ScriptDir "ui-tui"))
-    # The page inlines the shared catalogues -- the bundle reads
-    # i18n/messages.json and ui-shared/*.json -- so a catalogue-only change is
-    # a page change.
-    $needPage = Test-AssetStale (Join-Path $ScriptDir "ui-web\dist\index.html") @(
-        (Join-Path $ScriptDir "ui-web"),
-        (Join-Path $ScriptDir "i18n"),
-        (Join-Path $ScriptDir "ui-shared")
+    $rune = Join-Path $ScriptDir "desktop\rune"
+    $needPage = Test-AssetStale (Join-Path $rune "target\web\index.html") @(
+        $rune,
+        (Join-Path $ScriptDir "i18n\messages.json")
     )
-    if (-not ($needTui -or $needPage)) { return }
+    if ($needPage -or -not (Test-Path (Join-Path $rune "target\web\app.js") -PathType Leaf) -or
+        -not (Test-Path (Join-Path $rune "target\web\app_bg.wasm") -PathType Leaf)) {
+        Write-Info "Building the Rune page (desktop/rune/target/web/index.html)..."
+        Push-Location $ScriptDir
+        try {
+            & $UvPath run --no-project --python 3.12 bash scripts/build_web_page.sh
+            if ($LASTEXITCODE -ne 0) { throw "Rune build exited $LASTEXITCODE" }
+        } catch {
+            Write-Warn "The Rune page did not build ($_). Run bash scripts/build_web_page.sh before using raven web."
+        } finally {
+            Pop-Location
+        }
+    }
 
-    # One probe for both builds. npm ships alongside node, but verify it
-    # explicitly rather than assume -- a node packaged without npm satisfies
-    # Ensure-Node, so the build can arrive here with no npm and no private
-    # runtime ever fetched. The official archive carries npm beside node, so
-    # fetch one at that point rather than skip both builds on a machine one
-    # download away from running them. try/catch because that fetch raises on
-    # failure and this caller must not: the node already here still runs
-    # `raven tui`, so a failed download is a skipped build, not a failed
-    # install.
+    if (-not $needTui) { return }
     Add-ProcessPath (Split-Path $NodePath -Parent)
     $npm = Get-Command npm -ErrorAction SilentlyContinue
     if (-not $npm) {
@@ -627,68 +628,20 @@ function Build-WebAssets([string]$ScriptDir, [string]$NodePath, [string]$UvPath)
         }
     }
     if (-not $npm) {
-        if ($needTui) { Write-Warn "Found node but not npm; skipping TUI bundle build" }
-        if ($needPage) { Write-Warn "Found node but not npm; skipping served-page build; raven web will not start" }
+        Write-Warn "Found node but not npm; skipping TUI bundle build"
         return
     }
-    if ($needTui) {
-        Write-Info "Building TUI bundle (ui-tui/dist/entry.js)..."
-        Push-Location (Join-Path $ScriptDir "ui-tui")
-        # Fatal, and each exit code read back for the same reason the page below
-        # reads its own: $ErrorActionPreference does not cover native commands,
-        # so an unchecked npm failure returns here, runs the next npm anyway, and
-        # the install goes on to report success with no bundle -- leaving bare
-        # `raven`, which opens the TUI, unusable. install.sh aborts here under
-        # `set -e`; this is the same abort, and `Fail` raises a terminating error
-        # rather than exiting the process, so `irm | iex` does not close the
-        # caller's shell and Pop-Location still runs.
-        try {
-            # Asked here, in the directory the install runs in: npm reads the
-            # .npmrc of the project beside it, and the page below may name
-            # another registry.
-            Use-NpmMirror (Get-NpmRegistry $npm)
-            & $npm.Source ci
-            if ($LASTEXITCODE -ne 0) { Fail "TUI bundle build failed: npm ci exited $LASTEXITCODE" }
-            & $npm.Source run build
-            if ($LASTEXITCODE -ne 0) { Fail "TUI bundle build failed: npm run build exited $LASTEXITCODE" }
-        } finally {
-            Restore-NpmMirror
-            Pop-Location
-        }
-    }
-
-    if ($needPage) {
-        Write-Info "Building served page (ui-web/dist/index.html)..."
-        # Warned rather than propagated, unlike the bundle above: bare `raven`
-        # opens the TUI, so a machine that cannot build the page still gets the
-        # surface this script exists to deliver. Each exit code is read back
-        # because $ErrorActionPreference does not cover native commands, so a
-        # failed npm ci would otherwise run on into the page assembler.
-        try {
-            Push-Location (Join-Path $ScriptDir "ui-web")
-            try {
-                # Asked here, in the directory the install runs in: npm reads
-                # the .npmrc of the project beside it, and the bundle above may
-                # have named another registry.
-                Use-NpmMirror (Get-NpmRegistry $npm)
-                & $npm.Source ci
-                if ($LASTEXITCODE -ne 0) { throw "npm ci exited $LASTEXITCODE" }
-                & $npm.Source run build
-                if ($LASTEXITCODE -ne 0) { throw "npm run build exited $LASTEXITCODE" }
-            } finally {
-                Restore-NpmMirror
-                Pop-Location
-            }
-            # Vite emits ui-web/.modern/modern.iife.js, then ui-web/build.py inlines
-            # with the page sources and the shared i18n catalogue. Python comes
-            # from uv, already a hard requirement here, rather than from a bare
-            # `python` -- on Windows that name is usually the Microsoft Store
-            # stub, which opens the Store instead of running the script.
-            & $UvPath run --no-project python (Join-Path $ScriptDir "ui-web\build.py")
-            if ($LASTEXITCODE -ne 0) { throw "ui-web/build.py exited $LASTEXITCODE" }
-        } catch {
-            Write-Warn "The served page did not build ($_); raven web will not start"
-        }
+    Write-Info "Building TUI bundle (ui-tui/dist/entry.js)..."
+    Push-Location (Join-Path $ScriptDir "ui-tui")
+    try {
+        Use-NpmMirror (Get-NpmRegistry $npm)
+        & $npm.Source ci
+        if ($LASTEXITCODE -ne 0) { Fail "TUI bundle build failed: npm ci exited $LASTEXITCODE" }
+        & $npm.Source run build
+        if ($LASTEXITCODE -ne 0) { Fail "TUI bundle build failed: npm run build exited $LASTEXITCODE" }
+    } finally {
+        Restore-NpmMirror
+        Pop-Location
     }
 }
 
@@ -703,8 +656,6 @@ function Get-NpmRegistry($npm) {
     return $null
 }
 
-# Whether the npm registry answers at all: one probe for the install, since
-# both builds read the same registry.
 function Test-NpmRegistryReachable {
     if ($null -eq $script:NpmAnswers) { $script:NpmAnswers = Test-Reachable $NpmRegistry }
     return $script:NpmAnswers
@@ -714,8 +665,6 @@ function Test-NpmRegistryReachable {
 # all is swapped for its mirror, unless the user named a registry. $Registry is
 # the one npm says it reads, and $null when it could not say, which is no proof
 # that the choice is npm's default. Untyped, since [string] turns $null into "".
-# The fallback is set for the build that asked for it, and put back after it:
-# the two builds may name different registries, and neither may reach the other.
 function Use-NpmMirror($Registry) {
     if (-not (Test-MirrorsAllowed) -or $env:npm_config_registry) { return }
     if ($null -eq $Registry -or $Registry.TrimEnd("/") -ne $NpmRegistry.TrimEnd("/")) { return }

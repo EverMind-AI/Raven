@@ -235,7 +235,7 @@ const FENCE_OPEN = /\[BEGIN UNTRUSTED ([^ #\]]+) #([^ \]]+) [^\n]*\n/g
  * which session.resume joins with spaces. Live previews draw the raw result, so
  * a resumed one keeps every fenced part, joined by newlines, and drops what lies
  * between and after them. A fence ends only at the close marker carrying its
- * opening marker's source and nonce, as ui-web's `defence` reads one, and the
+ * opening marker's source and nonce, and the
  * next opening marker is looked for after that close, so a marker quoted inside
  * a result stays content. A result stored without a fence is kept whole.
  * Nothing is trimmed: `previewLines` reads the indentation.

@@ -54,7 +54,7 @@ Additional implementation checks:
 
 - Direct chat and steering: `raven/rpc/methods/instances.py`,
   `raven/agent/subagent/direct_chat.py`, `manager.py` in the same directory,
-  and `ui-web/src/features/subagents/source.ts`. The current WebUI instance
+  and `desktop/rune/src/rpc.rs`. The current WebUI instance
   composer sends ordinary turns; server steering is a separate RPC contract.
 - Dynamic workers: `raven/agent/loop/wiring.py`,
   `raven/agent/subagent/delegate.py`, `charter.py`, `charter_code.py`,
@@ -62,7 +62,7 @@ Additional implementation checks:
 - Oncall: `agents/raven-oncall/subagent.json`, its `oncall-flow` tools,
   `wakes.py`, and `raven/cli/ops_connection_commands.py`.
 - Browser: `docs/browser-and-desktop.md`, `raven/browser/driver.py`,
-  `policy.py`, and `ui-web/src/features/browser/`. URL checks are not a
+  `policy.py`, and `desktop/rune/src/view.rs`. URL checks are not a
   complete network-isolation boundary.
 - Knowledge: `raven/knowledge/_manager.py`, `_embedding.py`,
   `raven/rpc/methods/knowledge.py`, and `raven/rpc/models.py`. The default

@@ -345,8 +345,8 @@ async def build_rpc_stack(
 
     dispatcher = Dispatcher()
     # Carried across a rebuild rather than re-created: a subscription lives in
-    # the emitter, and the page re-subscribes only when the socket reconnects
-    # (ui-web state/session/registry.ts). A fresh emitter under a live socket
+    # the emitter, and the page re-subscribes only when the socket reconnects.
+    # A fresh emitter under a live socket
     # would leave every open stream silently unfed.
     emitter = emitter if emitter is not None else SubscriptionEmitter(send_frame=send_frame)
     emitter.legacy_task_board = None

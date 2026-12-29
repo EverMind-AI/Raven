@@ -353,17 +353,19 @@ async def test_the_mounted_page_says_when_it_is_behind_its_sources(
     from raven.cli import serve_commands
     from raven.cli._gateway_page import mount_page
 
-    ui = tmp_path / "repo" / "ui-web"
-    (ui / "dist").mkdir(parents=True)
+    ui = tmp_path / "repo" / "desktop" / "rune"
+    dist = ui / "target" / "web"
+    dist.mkdir(parents=True)
     (ui / "src").mkdir()
-    (ui / "dist" / "index.html").write_text("<html>", encoding="utf-8")
-    (ui / "src" / "main.tsx").write_text("x", encoding="utf-8")
-    os.utime(ui / "dist" / "index.html", (1_000, 1_000))
+    for name in ("index.html", "app.js", "app_bg.wasm"):
+        (dist / name).write_bytes(b"rune")
+    (ui / "src" / "lib.rs").write_text("x", encoding="utf-8")
+    os.utime(dist / "index.html", (1_000, 1_000))
     changed = 2_000 if behind else 500
-    os.utime(ui / "src" / "main.tsx", (changed, changed))
+    os.utime(ui / "src" / "lib.rs", (changed, changed))
+    monkeypatch.delenv("RAVEN_UI_DIST", raising=False)
     monkeypatch.setattr(serve_commands, "_PACKAGED_UI_DIST", tmp_path / "nowhere")
-    monkeypatch.setattr(serve_commands, "_RUNE_WEB_DIST", tmp_path / "nowhere")
-    monkeypatch.setattr(serve_commands, "_UI_DIR", ui)
+    monkeypatch.setattr(serve_commands, "_RUNE_WEB_DIST", dist)
 
     started = threading.Event()
     release = threading.Event()

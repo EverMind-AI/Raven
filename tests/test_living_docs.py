@@ -32,12 +32,12 @@ ROOTS = (
     "tests/",
     "docs/",
     "ui-tui/",
-    "ui-web/",
+    "desktop/",
     "evolver/",
     "benchmarks/",
     ".github/",
 )
-PATH_LIKE = re.compile(r"`([A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:py|md|json|toml|ts|tsx|mjs|yml|yaml|sh))`")
+PATH_LIKE = re.compile(r"`([A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:py|md|json|toml|rs|ts|tsx|mjs|yml|yaml|sh))`")
 
 
 #: Documents that name a path which is deliberately not there: a changelog
@@ -54,9 +54,7 @@ def _living_docs() -> list[Path]:
     docs += [p for p in (REPO / "docs" / "sandbox").glob("*.md")]
     docs += [p for p in REPO.glob("ui-tui/CONTEXT.md")]
     docs += [p for p in REPO.glob("ui-tui/README.md")]
-    docs += [p for p in REPO.glob("ui-web/CONTEXT.md")]
-    docs += [p for p in REPO.glob("ui-web/README.md")]
-    docs += [p for p in REPO.glob("ui-web/CONTRIBUTING.md")]
+    docs += list(REPO.glob("desktop/rune/README*.md"))
     return sorted(p for p in docs if "plans" not in p.parts and "node_modules" not in p.parts)
 
 

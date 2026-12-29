@@ -16,10 +16,10 @@ from raven.agent.task_board.matters import anchors, candidates, matters_problems
 
 
 def test_anchors_are_the_identifying_tokens_of_a_title():
-    assert anchors("Review PR #1268 `merge_mid_turn` in ui-web/src/app.ts v2.3.1 for 4096") == [
+    assert anchors("Review PR #1268 `merge_mid_turn` in ui-tui/src/app.ts v2.3.1 for 4096") == [
         "#1268",
         "merge_mid_turn",
-        "ui-web/src/app.ts",
+        "ui-tui/src/app.ts",
         "v2.3.1",
         "4096",
     ]

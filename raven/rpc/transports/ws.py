@@ -45,7 +45,7 @@ _DEV_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def dev_proof_key(token: str) -> bytes:
-    """Scope developer authentication proofs apart from the shared token."""
+    """Derive the Gateway challenge key for persistent sign-in links."""
     return hmac.digest(token.encode(), b"raven-web-dev-proof", "sha256")
 
 
@@ -147,7 +147,7 @@ class WsGateway:
         #
         # ``session_cookie`` is what the browser holds. Cookies ignore port
         # (RFC 6265 section 8.5), so anything the user's browser talks to on
-        # another 127.0.0.1 port receives this value -- a Vite dev server, an
+        # another 127.0.0.1 port receives this value -- a development server, an
         # Electron app, a package's postinstall listener. Handing that a
         # revocable per-process session id costs an attacker one open browser;
         # handing it the shared secret would cost the nonce-minting endpoint too.
@@ -172,14 +172,14 @@ class WsGateway:
         # own -- the token it is compared against stays in serve.json (0600) --
         # and nothing is minted from it.
         self.boot_id = secrets.token_hex(16)
-        self._nonces: dict[str, tuple[float, str | None]] = {}
+        self._nonces: dict[str, float] = {}
         self._sockets: set[web.WebSocketResponse] = set()
         self.dispatcher: Any = None
         self.agent_loop_factory: Any = None
         self.a2a_handler: Any = None
         self.port: int = DEFAULT_PORT
 
-    def mint_nonce(self, *, dev_instance: str | None = None) -> str:
+    def mint_nonce(self) -> str:
         """Issue a one-time sign-in nonce, valid for :data:`_NONCE_TTL_S`.
 
         The TTL limits the window in which an unredeemed nonce can be used. It
@@ -187,25 +187,14 @@ class WsGateway:
         remains the credential used by the page afterward.
         """
         now = time.monotonic()
-        self._nonces = {n: record for n, record in self._nonces.items() if record[0] > now}
+        self._nonces = {n: expiry for n, expiry in self._nonces.items() if expiry > now}
         nonce = secrets.token_urlsafe(24)
-        proof = (
-            hmac.digest(dev_proof_key(self.session_token), f"x:{dev_instance}".encode(), "sha256").hex()
-            if dev_instance
-            else None
-        )
-        self._nonces[nonce] = now + _NONCE_TTL_S, proof
+        self._nonces[nonce] = now + _NONCE_TTL_S
         return nonce
 
-    def burn_nonce(self, nonce: str, *, dev_proof: str = "") -> bool:
-        record = self._nonces.get(nonce)
-        if record is None:
-            return False
-        expiry, expected = record
-        if expected is not None and (not dev_proof.isascii() or not hmac.compare_digest(dev_proof, expected)):
-            return False
-        self._nonces.pop(nonce)
-        return expiry > time.monotonic()
+    def burn_nonce(self, nonce: str) -> bool:
+        expiry = self._nonces.pop(nonce, None)
+        return expiry is not None and expiry > time.monotonic()
 
     # ---- send_frame sink for the RPC stack ---------------------------------
 
@@ -355,9 +344,7 @@ class WsGateway:
             )
             refusal = _INVALID_LINK
         else:
-            link_ok = isinstance(nonce, str) and self.burn_nonce(
-                nonce, dev_proof=request.headers.get("X-Raven-Dev-Exchange", "")
-            )
+            link_ok = isinstance(nonce, str) and self.burn_nonce(nonce)
             refusal = _SPENT_LINK
         if not (link_ok or token_ok):
             raise web.HTTPForbidden(reason="invalid sign-in credential", text=refusal)
@@ -383,17 +370,14 @@ class WsGateway:
         header = request.headers.get("X-Raven-Token")
         if header is None or not secrets.compare_digest(header, self.session_token):
             raise web.HTTPUnauthorized(reason="missing or invalid token")
-        dev_instance = request.headers.get("X-Raven-Dev-Instance")
-        if dev_instance is not None and not _DEV_ID.fullmatch(dev_instance):
-            raise web.HTTPBadRequest(reason="invalid developer server identity")
+        if "X-Raven-Dev-Instance" in request.headers:
+            raise web.HTTPBadRequest(reason="developer proxy links are no longer supported")
         if request.headers.get("X-Raven-Persistent") == "1":
-            if dev_instance is not None:
-                raise web.HTTPBadRequest(reason="developer links must be single-use")
             if self._login_token is None:
                 raise web.HTTPConflict(reason="persistent links require RAVEN_SERVE_TOKEN")
             payload = {"login_token": self._login_token}
         else:
-            payload = {"nonce": self.mint_nonce(dev_instance=dev_instance)}
+            payload = {"nonce": self.mint_nonce()}
         return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
     async def handle_file(self, request: web.Request) -> web.StreamResponse:
@@ -975,10 +959,6 @@ def build_app(
             # to heuristic freshness, and a rebuilt page is served from cache
             # without revalidating -- which looks exactly like a server that did
             # not pick up the change, and is indistinguishable from one.
-            # A FileResponse also sends the `index.html.gz` ui-web/build.py
-            # leaves beside the page to a client that accepts gzip, with its own
-            # ETag and `Vary: Accept-Encoding`: the page is a few megabytes of
-            # inlined script, about a quarter of that packed.
             return web.FileResponse(static_dir / "index.html", headers={"Cache-Control": "no-cache"})
 
         app.router.add_get("/", index)
@@ -986,9 +966,6 @@ def build_app(
         if assets.is_dir():
             app.router.add_static("/assets", assets)
         rune_bundle = (static_dir / "app_bg.wasm").exists()
-        if rune_bundle:
-            app.router.add_static("/", static_dir)
-
         sw_file = static_dir / "sw.js"
         if sw_file.is_file():
 
@@ -1004,31 +981,15 @@ def build_app(
 
             app.router.add_get("/sw.js", service_worker)
 
+        if rune_bundle:
+            app.router.add_static("/", static_dir)
+
         async def revalidate(_request: web.Request, response: web.StreamResponse) -> None:
             """Make the browser ask before reusing a dist file it already has.
 
-            The page and its assets are served from one unversioned path each,
-            so a rebuilt file lands at the URL its predecessor is cached under.
-            Without a directive the browser is free to guess a lifetime from
-            the last-modified date and keep the old copy for hours -- a
-            provider logo replaced in the bundle went on rendering as the one
-            it replaced, and a rebuilt page went on opening as the build
-            before it: the sign-in page at ``/auth`` ends by navigating the
-            tab to ``/``, and a browser answers that navigation from a copy
-            it still guesses fresh.
-
-            ``no-cache`` is not "do not store": the copy is kept and offered
-            back with its etag, so an unchanged file costs a 304 and no
-            bytes. Only the guessing is switched off.
-
-            The page also says when it is older than the sources it was built
-            from, which only a source checkout can be (``page_behind`` is the
-            caller's judgement of that, asked per response so a rebuild takes
-            the header away without a restart). The page's own HEAD probe of
-            ``/`` reads it and shows the reader how to rebuild: the terminal
-            that resolved the page has already said so, but `raven web`
-            detaches that terminal, and the page is the one place both launch
-            paths can show it.
+            Rune publishes files at stable URLs. Revalidation lets browsers use ETags
+            without retaining an old build. Recompute the source freshness header
+            for the document so a rebuild takes effect without a Gateway restart.
             """
             if rune_bundle or _request.path == "/" or _request.path.startswith("/assets/"):
                 response.headers.setdefault("Cache-Control", "no-cache")

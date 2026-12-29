@@ -1,10 +1,8 @@
 //! Locate the installed Raven CLI and prepare its launch on every desktop platform.
 //!
 //! The native window asks `raven web --print-url` for the one-time sign-in link.
-//! The shell launcher macOS desktop apps use does the same job through POSIX
-//! shell features that Windows does not have, so the native client plans the
-//! launch in Rust and keeps the rules identical: the caller's PATH wins, the
-//! conventional install directories are fallbacks, an unusable launch directory
+//! On every platform, the caller's PATH wins. Conventional install directories
+//! are fallbacks, an unusable launch directory
 //! moves to the instance scratch root, and a relative or tilde RAVEN_HOME is
 //! resolved before that move.
 

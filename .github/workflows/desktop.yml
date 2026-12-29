@@ -5,21 +5,16 @@ on:
     paths:
       - 'desktop/**'
       - '.github/workflows/desktop.yml'
-      # The page's half of the shell bridge. The Python contract test holds the
-      # two sides together, but a change here should still build the window.
-      - 'ui-web/src/app/connection.ts'
-      - 'ui-web/src/state/look.ts'
-      - 'ui-web/src/state/shellWindow.ts'
+      - 'scripts/build_web_page.sh'
+      - 'tests/test_build_web_page.py'
+      - 'tests/test_rune_web_bundle.py'
+      - 'tests/test_desktop_macos_build.py'
       - 'tests/test_desktop_shell_contract.py'
       - 'tests/integration/test_rune_gateway_e2e.py'
       - 'raven/cli/serve_commands.py'
       - 'raven/cli/_gateway_page.py'
       - 'raven/rpc/transports/ws.py'
-      # Files the Rune hosts and the macOS bundle embed or inline from outside
-      # desktop/: the i18n catalogue, the window icon and the app mark.
       - 'i18n/messages.json'
-      - 'ui-web/src/assets/raven.png'
-      - 'ui-web/src/assets/raven-mark.svg'
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
@@ -29,42 +24,6 @@ permissions:
   contents: read
 
 jobs:
-  typecheck:
-    name: swift typecheck
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-
-      # The app is a single source file with an explicit `@main` entry, so
-      # typechecking it is also checking that the window, the shell bridge and
-      # the WebKit delegates still compile together. `-parse-as-library` is what
-      # `@main` needs, and it is also how the Rune host compiles this file as a
-      # dylib. It needs no simulator, signing identity or GUI.
-      - name: Typecheck the window
-        run: >-
-          /usr/bin/swiftc -typecheck -parse-as-library
-          -target "$(uname -m)-apple-macosx12.0"
-          -framework Cocoa -framework WebKit desktop/macos/RavenDesktop.swift
-
-      - name: Typecheck the icon renderer
-        run: >-
-          /usr/bin/swiftc -typecheck
-          -target "$(uname -m)-apple-macosx12.0"
-          -framework Cocoa -framework WebKit desktop/macos/render_svg.swift
-
-      # The navigation matrix decides whether a click becomes a page or a file.
-      # Getting it wrong replaces the window with the file, which is exactly the
-      # bug this step exists to keep out.
-      - name: Check the navigation policy
-        run: |
-          /usr/bin/swiftc -parse-as-library -O -framework Cocoa -framework WebKit \
-            -target "$(uname -m)-apple-macosx12.0" \
-            -o "$RUNNER_TEMP/raven-desktop" desktop/macos/RavenDesktop.swift
-          /usr/bin/vtool -show-build "$RUNNER_TEMP/raven-desktop" |
-            grep -F "minos 12.0"
-          RAVEN_DESKTOP_SELFTEST=1 "$RUNNER_TEMP/raven-desktop"
-
   rune:
     name: Rune web bundle
     runs-on: ubuntu-latest
@@ -87,13 +46,7 @@ jobs:
         run: cargo test --locked --lib
 
       - name: Build Rune web bundle
-        working-directory: desktop/rune
-        run: |
-          cargo fetch --locked
-          sh web.sh --dev --out target/web
-          test -f target/web/index.html
-          test -f target/web/app.js
-          test -f target/web/app_bg.wasm
+        run: RUNE_WEB_FLAGS=--dev sh scripts/build_web_page.sh
 
       - name: Install uv
         uses: astral-sh/setup-uv@v8.2.0
@@ -195,22 +148,17 @@ jobs:
         working-directory: desktop/rune
         run: cargo fmt --check
 
-      # The macOS build compiles the embedded WebKit host dylib through
-      # build.rs, so checking all targets covers the Swift bridge as well as
-      # the native client and its tests.
       - name: Check native host
         working-directory: desktop/rune
         run: cargo check --locked --all-targets
 
-      # The packaged bundle is what a reader launches: building it checks the
-      # release link, the Swift host dylib, ad-hoc signing and the legacy
-      # WebKit host policy self-test in one pass.
       - name: Build the app bundle
         working-directory: desktop/rune
         run: |
           sh build.sh
-          test -x 'build/Raven Rune.app/Contents/MacOS/raven-rune'
-          test -f 'build/Raven Rune.app/Contents/Frameworks/libRavenRuneWebHost.dylib'
+          binary='build/Raven Rune.app/Contents/MacOS/raven-rune'
+          test -x "$binary"
+          /usr/bin/vtool -show-build "$binary" | grep -F "minos 12.0"
 
       - name: Render the headless demo snapshot
         working-directory: desktop/rune

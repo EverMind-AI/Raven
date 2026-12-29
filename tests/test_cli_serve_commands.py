@@ -2,7 +2,7 @@
 
 Two independent pieces of the repo have to agree on one path for a released
 raven to answer with the real page: the wheel build hook copies the Rune web
-bundle (``desktop/rune/target/web``) or the legacy ``ui-web/dist`` fallback to
+bundle (``desktop/rune/target/web``) to
 ``raven/ui/dist``, and ``resolve_ui_dist`` looks for it there. Nothing failed
 loudly when they disagreed -- the gateway came up, the WebSocket worked, and
 ``/`` answered with the "No front end built here" placeholder, which is
@@ -16,7 +16,6 @@ import hmac
 import json
 import re
 import secrets
-import subprocess
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -47,17 +46,11 @@ def _sigterm_restored():
 def two_candidates(tmp_path: Path, monkeypatch):
     """A packaged copy and a source-tree copy, neither built yet."""
     packaged = tmp_path / "wheel" / "raven" / "ui" / "dist"
-    source = tmp_path / "repo" / "ui-web"
+    source = tmp_path / "repo" / "desktop" / "rune" / "target" / "web"
     monkeypatch.setattr(serve_commands, "_PACKAGED_UI_DIST", packaged)
-    monkeypatch.setattr(serve_commands, "_RUNE_WEB_DIST", tmp_path / "repo" / "desktop" / "rune" / "target" / "web")
-    monkeypatch.setattr(serve_commands, "_UI_DIR", source)
+    monkeypatch.setattr(serve_commands, "_RUNE_WEB_DIST", source)
     monkeypatch.delenv("RAVEN_UI_DIST", raising=False)
-    return packaged, source / "dist"
-
-
-@pytest.fixture
-def source_rune(tmp_path: Path) -> Path:
-    return tmp_path / "repo" / "desktop" / "rune" / "target" / "web"
+    return packaged, source
 
 
 def _build(dist: Path, marker: str) -> None:
@@ -105,7 +98,7 @@ def test_no_page_built_is_none_rather_than_a_broken_path(two_candidates) -> None
 
 def test_the_source_tree_serves_a_developer_who_built_it(two_candidates) -> None:
     _packaged, source = two_candidates
-    _build(source, "source")
+    _complete_rune_bundle(source, "source")
 
     assert serve_commands.resolve_ui_dist() == source
 
@@ -114,44 +107,26 @@ def test_the_packaged_copy_wins_over_a_stale_source_tree(two_candidates) -> None
     """An installed raven runs from the wheel. A source tree that happens to sit
     beside it is somebody's checkout, not what this install shipped."""
     packaged, source = two_candidates
-    _build(source, "source")
-    _build(packaged, "packaged")
+    _complete_rune_bundle(source, "source")
+    _complete_rune_bundle(packaged, "packaged")
 
     assert serve_commands.resolve_ui_dist() == packaged
 
 
-def test_the_source_rune_bundle_wins_over_the_react_fallback(two_candidates, source_rune: Path) -> None:
-    """A checkout that ran the default build serves Rune without an override."""
-    _packaged, source = two_candidates
-    _build(source, "react")
-    _complete_rune_bundle(source_rune, "rune")
+@pytest.mark.parametrize("missing", ["index.html", "app.js", "app_bg.wasm"])
+def test_incomplete_rune_bundles_are_never_served(two_candidates, missing) -> None:
+    for dist in two_candidates:
+        _complete_rune_bundle(dist, "partial")
+        (dist / missing).unlink()
 
-    assert serve_commands.resolve_ui_dist() == source_rune
-
-
-def test_an_incomplete_source_rune_bundle_falls_back_to_the_react_page(two_candidates, source_rune: Path) -> None:
-    """A failed Rune build leaves an index without the wasm; it must not hide
-    the legacy page the checkout already built."""
-    _packaged, source = two_candidates
-    _build(source, "react")
-    _build(source_rune, "rune")
-
-    assert serve_commands.resolve_ui_dist() == source
-
-
-def test_the_packaged_copy_wins_over_a_source_rune_bundle(two_candidates, source_rune: Path) -> None:
-    packaged, _source = two_candidates
-    _build(packaged, "packaged")
-    _complete_rune_bundle(source_rune, "rune")
-
-    assert serve_commands.resolve_ui_dist() == packaged
+    assert serve_commands.resolve_ui_dist() is None
 
 
 def test_an_explicit_ui_directory_wins_over_both_copies(two_candidates, tmp_path, monkeypatch) -> None:
     """RAVEN_UI_DIST names the front end to serve, for the Rune wasm bundle."""
     packaged, source = two_candidates
-    _build(source, "source")
-    _build(packaged, "packaged")
+    _complete_rune_bundle(source, "source")
+    _complete_rune_bundle(packaged, "packaged")
     rune = tmp_path / "rune"
     _build(rune, "rune")
     monkeypatch.setenv("RAVEN_UI_DIST", str(rune))
@@ -161,41 +136,17 @@ def test_an_explicit_ui_directory_wins_over_both_copies(two_candidates, tmp_path
 
 def test_an_explicit_ui_directory_without_a_page_resolves_to_none(two_candidates, tmp_path, monkeypatch) -> None:
     packaged, source = two_candidates
-    _build(source, "source")
-    _build(packaged, "packaged")
+    _complete_rune_bundle(source, "source")
+    _complete_rune_bundle(packaged, "packaged")
     monkeypatch.setenv("RAVEN_UI_DIST", str(tmp_path / "missing"))
 
     assert serve_commands.resolve_ui_dist() is None
 
 
-def test_the_packaged_rune_bundle_is_served_from_the_same_dist(two_candidates) -> None:
-    """The Rune wasm bundle is packaged at ``raven/ui/dist`` like the React page.
-
-    ``build_app`` recognizes the bundle by ``app_bg.wasm`` and serves the whole
-    directory at the root; ``resolve_ui_dist`` only needs the page's index.
-    """
-    packaged, source = two_candidates
-    _build(packaged, "rune")
-    (packaged / "app.js").write_text("export default async () => {};", encoding="utf-8")
-    (packaged / "app_bg.wasm").write_bytes(b"\0asm")
-    _build(source, "source")
-
-    assert serve_commands.resolve_ui_dist() == packaged
-
-
 def test_a_directory_without_an_index_does_not_count(two_candidates) -> None:
-    """A directory is not a built page.
-
-    Not a state `ui-web/build.py` leaves behind, as it happens -- it writes
-    index.html first and copies the assets second, and a failed marker check
-    exits before `dist/` exists at all. The reachable half-built state is the
-    opposite one (index.html present, assets missing or half-copied), and that
-    one is accepted here on purpose: the page loads and its images do not,
-    which is better than refusing to serve. The wheel gate in release.yml is
-    where the missing assets are caught."""
     packaged, source = two_candidates
     (packaged / "assets").mkdir(parents=True)
-    _build(source, "source")
+    _complete_rune_bundle(source, "source")
 
     assert serve_commands.resolve_ui_dist() == source
 
@@ -281,7 +232,7 @@ class TestTheStateFileFollowsTheAgentHome:
 @pytest.fixture
 def a_built_page(two_candidates) -> None:
     _packaged, source = two_candidates
-    _build(source, "page")
+    _complete_rune_bundle(source, "page")
 
 
 @pytest.fixture
@@ -439,35 +390,7 @@ class TestAttaching:
         finally:
             await server.close()
 
-    async def test_a_dev_link_is_minted_by_the_recorded_gateway(self, home: Path) -> None:
-        import aiohttp
-
-        from raven.rpc.transports.ws import dev_proof_key
-
-        server = await _live_gateway(home)
-        try:
-            target = serve_commands._read_serve_state()
-            assert target is not None
-            port, token, _, boot = target
-            instance = "a" * 32
-            assert await serve_commands._attach(port, token, "stale-boot", dev_instance=instance) is None
-            url = await serve_commands._attach(port, token, boot, dev_instance=instance)
-            assert url is not None
-            assert url.startswith(f"http://127.0.0.1:{port}/auth#")
-            proof = hmac.digest(dev_proof_key(token), f"x:{instance}".encode(), "sha256").hex()
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    server.make_url("/auth/exchange"),
-                    json={"nonce": url.split("#", 1)[1]},
-                    headers={"X-Raven-Dev-Exchange": proof},
-                ) as exchanged:
-                    assert exchanged.status == 200
-                    assert exchanged.cookies
-        finally:
-            await server.close()
-
-    @pytest.mark.parametrize("mode", [{"dev_instance": "a" * 32}, {"persistent": True}])
-    async def test_a_dropped_verified_connection_is_reported_as_actionable(self, home: Path, mode) -> None:
+    async def test_a_dropped_verified_connection_is_reported_as_actionable(self, home: Path) -> None:
         """The gateway answers health and then closes that connection before the
         nonce is minted. aiohttp rewrites an OSError raised there into a
         ClientOSError, so the refusal has to be a type of its own for the
@@ -498,7 +421,7 @@ class TestAttaching:
         await server.start_server()
         try:
             with pytest.raises(serve_commands._AttachRefusedError):
-                await serve_commands._attach(server.port, "t", "boot", **mode)
+                await serve_commands._attach(server.port, "t", "boot", persistent=True)
         finally:
             await server.close()
 
@@ -1073,248 +996,6 @@ class TestTheCommand:
         assert started == [] and supervised == [] and opened == []
 
 
-class TestTheWebDevCommand:
-    """`raven web-dev` serves the page from source against the gateway already up."""
-
-    @pytest.fixture
-    def ran(self, monkeypatch) -> list[list[str]]:
-        """Every command the dev mode ran in ui-web, instead of running one."""
-        commands: list[list[str]] = []
-        monkeypatch.setattr(serve_commands.shutil, "which", lambda _name: "/usr/bin/npm")
-
-        def _run(argv, **_kwargs):
-            commands.append(argv)
-            return subprocess.CompletedProcess(argv, 0)
-
-        monkeypatch.setattr(serve_commands.subprocess, "run", _run)
-        return commands
-
-    @pytest.fixture
-    def a_source_tree(self, monkeypatch, tmp_path: Path) -> Path:
-        """A ui-web with its dependencies already installed."""
-        ui = tmp_path / "ui-web"
-        (ui / "node_modules").mkdir(parents=True)
-        (ui / "package.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(serve_commands, "_UI_DIR", ui)
-
-        async def attach(port, _token, _boot_id, *, _retry, dev_instance):
-            assert not _retry
-            assert dev_instance == "a" * 32
-            return f"http://127.0.0.1:{port}/auth#dev-nonce"
-
-        async def verify(_key):
-            return "a" * 32
-
-        monkeypatch.setattr(serve_commands, "_attach", attach)
-        monkeypatch.setattr(serve_commands, "_verify_web_dev", verify)
-        return ui
-
-    def test_it_runs_vite_in_the_source_tree(
-        self, home: Path, a_source_tree: Path, ran: list[list[str]], capsys, monkeypatch
-    ) -> None:
-        """The dev page is the same source the build reads, so the server has to
-        start where vite.config.ts is."""
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
-
-        serve_commands._web_dev()
-
-        assert ran == [["/usr/bin/npm", "run", "dev"]]
-        output = capsys.readouterr().out
-        assert "raven web-dev --print-url" in output
-        assert "/auth#" not in output
-
-    def test_vite_uses_the_gateway_port_from_the_active_raven_home(
-        self, home: Path, a_source_tree: Path, ran: list[list[str]], monkeypatch
-    ) -> None:
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (23145, "t", 4321, "boot"))
-        run = serve_commands.subprocess.run
-
-        def verify(argv, **kwargs):
-            assert kwargs["env"]["RAVEN_WEB_DEV_GATEWAY_PORT"] == "23145"
-            assert kwargs["env"]["RAVEN_WEB_DEV_BOOT_ID"] == "boot"
-            assert len(kwargs["env"]["RAVEN_WEB_DEV_PROOF_KEY"]) == 64
-            assert kwargs["cwd"] == a_source_tree
-            return run(argv, **kwargs)
-
-        monkeypatch.setattr(serve_commands.subprocess, "run", verify)
-        serve_commands._web_dev()
-        assert ran == [["/usr/bin/npm", "run", "dev"]]
-
-    def test_print_url_mints_a_dev_link_without_starting_vite(
-        self, home: Path, a_source_tree: Path, ran: list[list[str]], monkeypatch
-    ) -> None:
-        from typer.testing import CliRunner
-
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
-        app = typer.Typer()
-        serve_commands.register(app)
-
-        result = CliRunner().invoke(app, ["web-dev", "--print-url"])
-
-        assert result.exit_code == 0
-        assert result.stdout == "http://127.0.0.1:5173/auth#dev-nonce\n"
-        assert ran == []
-
-    @pytest.mark.parametrize(
-        "status, valid_instance, valid_proof",
-        [(204, True, True), (200, True, True), (204, False, True), (204, True, False)],
-    )
-    async def test_the_dev_probe_requires_a_signed_instance(
-        self, status, valid_instance, valid_proof, monkeypatch
-    ) -> None:
-        from aiohttp import web
-        from aiohttp.test_utils import TestServer
-
-        key = secrets.token_bytes(32)
-        instance = "a" * (32 if valid_instance else 31)
-
-        async def proof(request: web.Request) -> web.Response:
-            challenge = request.query_string
-            assert re.fullmatch(r"[0-9a-f]{32}", challenge)
-            signature = hmac.digest(key, f"v:{instance}:{challenge}".encode(), "sha256").hex()
-            return web.Response(
-                status=status,
-                headers={"X-Raven-Dev-Instance": instance, "X-Raven-Dev-Proof": signature if valid_proof else ""},
-            )
-
-        app = web.Application()
-        app.router.add_get("/__raven_dev_proof", proof)
-        async with TestServer(app) as server:
-            monkeypatch.setattr(serve_commands, "_WEB_DEV_ORIGIN", str(server.make_url("/")).rstrip("/"))
-            verified = await serve_commands._verify_web_dev(key)
-            assert verified == (instance if status == 204 and valid_instance and valid_proof else None)
-
-    @pytest.mark.parametrize("refused", [False, True])
-    def test_print_url_reports_a_failed_nonce_request(
-        self, a_source_tree: Path, capsys, monkeypatch, refused: bool
-    ) -> None:
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
-
-        async def mint(*_args, **_kwargs):
-            if refused:
-                raise PermissionError("the gateway refused the recorded token")
-            return None
-
-        monkeypatch.setattr(serve_commands, "_attach", mint)
-        with pytest.raises(typer.Exit) as exit_info:
-            serve_commands._web_dev(print_url=True)
-
-        assert exit_info.value.exit_code == 1
-        output = capsys.readouterr()
-        assert output.out == ""
-        assert ("refused the recorded token" if refused else "did not answer") in output.err
-
-    def test_print_url_does_not_mint_a_link_for_an_unverified_listener(
-        self, home: Path, a_source_tree: Path, capsys, monkeypatch
-    ) -> None:
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
-
-        async def refuse(_key):
-            return None
-
-        async def mint(*_args, **_kwargs):
-            pytest.fail("minted a nonce before verifying the developer server")
-
-        monkeypatch.setattr(serve_commands, "_verify_web_dev", refuse)
-        monkeypatch.setattr(serve_commands, "_attach", mint)
-        with pytest.raises(typer.Exit) as exit_info:
-            serve_commands._web_dev(print_url=True)
-
-        assert exit_info.value.exit_code == 1
-        assert capsys.readouterr().out == ""
-
-    def test_it_needs_no_built_page(self, home: Path, a_source_tree: Path, ran: list[list[str]], monkeypatch) -> None:
-        """Every other mode refuses without a built page; this one builds nothing
-        and reads nothing from dist, so the refusal must not reach it."""
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
-        monkeypatch.setattr(serve_commands, "resolve_ui_dist", lambda: None)
-
-        serve_commands._web_dev()
-
-        assert ran == [["/usr/bin/npm", "run", "dev"]]
-
-    def test_no_gateway_is_an_error_rather_than_a_page_with_no_backend(
-        self, home: Path, a_source_tree: Path, ran: list[list[str]], capsys, monkeypatch
-    ) -> None:
-        """The dev server proxies the page's backend routes to a live gateway. A
-        tab opened with nothing behind it looks alive and every send fails."""
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: None)
-
-        with pytest.raises(typer.Exit) as exit_info:
-            serve_commands._web_dev()
-
-        assert exit_info.value.exit_code == 1
-        assert ran == []
-        assert "no gateway is running" in capsys.readouterr().out
-
-    def test_missing_dependencies_are_installed_before_the_server_starts(
-        self, home: Path, a_source_tree: Path, ran: list[list[str]], monkeypatch
-    ) -> None:
-        """A fresh worktree has no node_modules, and `vite` is not a global."""
-        (a_source_tree / "node_modules").rmdir()
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
-
-        serve_commands._web_dev()
-
-        assert ran == [["/usr/bin/npm", "ci"], ["/usr/bin/npm", "run", "dev"]]
-
-    def test_a_wheel_with_no_source_tree_says_so(self, home: Path, ran: list[list[str]], monkeypatch, tmp_path) -> None:
-        """An installed wheel carries the built page, not ui-web/src."""
-        monkeypatch.setattr(serve_commands, "_UI_DIR", tmp_path / "absent")
-
-        with pytest.raises(typer.Exit) as exit_info:
-            serve_commands._web_dev()
-
-        assert exit_info.value.exit_code == 1
-        assert ran == []
-
-    def test_it_starts_no_engine_and_opens_no_tab(
-        self,
-        home: Path,
-        a_source_tree: Path,
-        ran: list[list[str]],
-        opened: list[str],
-        started: list[int],
-        supervised: list[int],
-        monkeypatch,
-    ) -> None:
-        """The gateway is the one already running: a second engine would race it
-        for the same sessions, and the dev server's own port is the tab."""
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
-
-        serve_commands._web_dev()
-
-        assert started == [] and supervised == [] and opened == []
-
-    def test_a_failed_server_run_keeps_its_exit_code(self, home: Path, a_source_tree: Path, monkeypatch) -> None:
-        """A dev server that dies on a bad import should say so with the code it
-        died on, not look like a clean stop."""
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
-        monkeypatch.setattr(serve_commands.shutil, "which", lambda _name: "/usr/bin/npm")
-
-        def _fail(argv, **_kwargs):
-            raise subprocess.CalledProcessError(3, argv)
-
-        monkeypatch.setattr(serve_commands.subprocess, "run", _fail)
-
-        with pytest.raises(typer.Exit) as exit_info:
-            serve_commands._web_dev()
-
-        assert exit_info.value.exit_code == 3
-
-    def test_ctrl_c_is_a_clean_stop(self, home: Path, a_source_tree: Path, monkeypatch) -> None:
-        """Ctrl-C is how a dev server is meant to end; it is not a crash to report."""
-        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
-        monkeypatch.setattr(serve_commands.shutil, "which", lambda _name: "/usr/bin/npm")
-
-        def _interrupt(argv, **_kwargs):
-            raise KeyboardInterrupt
-
-        monkeypatch.setattr(serve_commands.subprocess, "run", _interrupt)
-
-        serve_commands._web_dev()
-
-
 class TestThePrintUrlMode:
     """`raven web --print-url` is how a native window gets its sign-in link.
 
@@ -1547,7 +1228,7 @@ class TestTheSignInLink:
 
         packaged, _source = two_candidates
         if built_page:
-            _build(packaged, "page")
+            _complete_rune_bundle(packaged, "page")
 
         printed: list[str] = []
         monkeypatch.setattr(sc.typer, "echo", printed.append)
@@ -2892,7 +2573,7 @@ def test_web_is_registered_as_its_own_command() -> None:
     app = typer.Typer()
     serve_commands.register(app)
 
-    assert {c.name for c in app.registered_commands} == {"serve", "web", "web-dev"}
+    assert {c.name for c in app.registered_commands} == {"serve", "web"}
 
 
 @pytest.mark.parametrize("unreadable", [{111, 222}, {111}, {222}])
@@ -3754,69 +3435,68 @@ class TestPageBehindSources:
 
     def test_a_page_built_after_its_last_source_edit_is_current(self, two_candidates) -> None:
         _packaged, source = two_candidates
-        ui = source.parent
-        self._stamp(ui / "src" / "main.tsx", 1_000.0)
-        self._stamp(ui.parent / "i18n" / "messages.json", 1_500.0)
+        ui = source.parents[1]
+        self._stamp(ui / "src" / "lib.rs", 1_000.0)
+        self._stamp(ui.parents[1] / "i18n" / "messages.json", 1_500.0)
         self._stamp(source / "index.html", 2_000.0)
 
         assert serve_commands.page_behind_sources(source) is False
 
     def test_a_newer_source_file_puts_the_page_behind(self, two_candidates) -> None:
         _packaged, source = two_candidates
-        ui = source.parent
+        ui = source.parents[1]
         self._stamp(source / "index.html", 2_000.0)
-        self._stamp(ui / "src" / "features" / "rail" / "RailPage.tsx", 3_000.0)
+        self._stamp(ui / "src" / "view" / "rail.rs", 3_000.0)
 
         assert serve_commands.page_behind_sources(source) is True
 
     def test_a_newer_catalogue_puts_the_page_behind(self, two_candidates) -> None:
         _packaged, source = two_candidates
-        ui = source.parent
+        ui = source.parents[1]
         self._stamp(source / "index.html", 2_000.0)
-        self._stamp(ui / "src" / "main.tsx", 1_000.0)
-        self._stamp(ui.parent / "i18n" / "messages.json", 3_000.0)
+        self._stamp(ui / "src" / "lib.rs", 1_000.0)
+        self._stamp(ui.parents[1] / "i18n" / "messages.json", 3_000.0)
 
         assert serve_commands.page_behind_sources(source) is True
 
-    def test_a_newer_shared_catalogue_puts_the_page_behind(self, two_candidates) -> None:
+    def test_a_newer_icon_puts_the_page_behind(self, two_candidates) -> None:
         _packaged, source = two_candidates
-        ui = source.parent
+        ui = source.parents[1]
         self._stamp(source / "index.html", 2_000.0)
-        self._stamp(ui / "src" / "main.tsx", 1_000.0)
-        self._stamp(ui.parent / "ui-shared" / "verbs.json", 3_000.0)
+        self._stamp(ui / "src" / "lib.rs", 1_000.0)
+        self._stamp(ui / "assets" / "raven-mark.svg", 3_000.0)
 
         assert serve_commands.page_behind_sources(source) is True
 
     def test_tests_harnesses_and_snapshots_do_not_count(self, two_candidates) -> None:
         _packaged, source = two_candidates
-        ui = source.parent
+        ui = source.parents[1]
         self._stamp(source / "index.html", 2_000.0)
-        self._stamp(ui / "src" / "app" / "updates.test.ts", 3_000.0)
-        self._stamp(ui / "src" / "test" / "settingsHarness.ts", 3_000.0)
-        self._stamp(ui / "src" / "features" / "rail" / "__snapshots__" / "RailPage.test.tsx.snap", 3_000.0)
-        self._stamp(ui / "scripts" / "__golden__" / "boot-stub.txt", 3_000.0)
+        self._stamp(ui / "tests" / "smoke.rs", 3_000.0)
+        self._stamp(ui / "target" / "debug" / "raven-rune", 3_000.0)
+        self._stamp(ui / "build" / "demo.png", 3_000.0)
 
         assert serve_commands.page_behind_sources(source) is False
 
     def test_a_dependency_bump_or_build_script_edit_puts_the_page_behind(self, two_candidates) -> None:
         _packaged, source = two_candidates
-        ui = source.parent
+        ui = source.parents[1]
         self._stamp(source / "index.html", 2_000.0)
-        self._stamp(ui / "src" / "main.tsx", 1_000.0)
-        self._stamp(ui / "package-lock.json", 3_000.0)
+        self._stamp(ui / "src" / "lib.rs", 1_000.0)
+        self._stamp(ui / "Cargo.lock", 3_000.0)
 
         assert serve_commands.page_behind_sources(source) is True
 
-        self._stamp(ui / "package-lock.json", 1_000.0)
-        self._stamp(ui / "build.py", 3_000.0)
+        self._stamp(ui / "Cargo.lock", 1_000.0)
+        self._stamp(ui / "web_bundle.py", 3_000.0)
 
         assert serve_commands.page_behind_sources(source) is True
 
     def test_the_packaged_copy_is_never_behind(self, two_candidates) -> None:
         packaged, source = two_candidates
-        ui = source.parent
+        ui = source.parents[1]
         self._stamp(packaged / "index.html", 1_000.0)
-        self._stamp(ui / "src" / "main.tsx", 3_000.0)
+        self._stamp(ui / "src" / "lib.rs", 3_000.0)
 
         assert serve_commands.page_behind_sources(packaged) is False
 
@@ -3830,9 +3510,10 @@ class TestPageBehindSources:
         """Every path that serves or opens the page resolves it here once, and
         the terminal that resolver prints to is where the rebuild happens."""
         _packaged, source = two_candidates
-        ui = source.parent
+        ui = source.parents[1]
+        self._stamp(ui / "src" / "lib.rs", 3_000.0)
+        _complete_rune_bundle(source, "rune")
         self._stamp(source / "index.html", 2_000.0)
-        self._stamp(ui / "src" / "main.tsx", 3_000.0)
         said: list[str] = []
         from loguru import logger
 
@@ -3842,7 +3523,7 @@ class TestPageBehindSources:
         finally:
             logger.remove(token)
 
-        assert [m for m in said if "make build-ui" in m], said
+        assert [m for m in said if "make build-page" in m], said
 
 
 _STUBBORN = """

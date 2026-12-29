@@ -73,14 +73,6 @@ server {
         proxy_pass http://127.0.0.1:${RAVEN_PAGE_PORT};
     }
 
-    # The page's icons and fonts. Content-hashed in the URL by ui-web/build.py
-    # (?v=<digest>), so a long max-age cannot serve a stale drawing.
-    location /assets/ {
-        expires 30d;
-        access_log off;
-        try_files $uri =404;
-    }
-
     location = /app_bg.wasm {
         types { application/wasm wasm; }
         add_header Cache-Control "no-cache";

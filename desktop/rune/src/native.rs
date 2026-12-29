@@ -49,21 +49,6 @@ fn macos_menus(app: App<crate::app::State>) -> App<crate::app::State> {
 }
 
 pub fn run() {
-    #[cfg(target_os = "macos")]
-    {
-        let mut args = std::env::args()
-            .skip(1)
-            .filter(|arg| !arg.starts_with("-psn_"));
-        match args.next().as_deref() {
-            Some("--web-host-self-test") => std::process::exit(crate::macos::selftest()),
-            _ if std::env::var("RAVEN_RUNE_WEB_HOST").as_deref() == Ok("1") => {
-                crate::macos::run();
-                return;
-            }
-            _ => {}
-        }
-    }
-
     #[cfg(any(
         target_os = "windows",
         all(
@@ -74,7 +59,7 @@ pub fn run() {
         )
     ))]
     {
-        let _ = rune::set_app_icon(include_bytes!("../../../ui-web/src/assets/raven.png").to_vec());
+        let _ = rune::set_app_icon(include_bytes!("../assets/raven.png").to_vec());
     }
 
     let app = App::new(crate::spec()).app_id(crate::app::PREFS_APP_ID);

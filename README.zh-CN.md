@@ -297,6 +297,8 @@ docker compose -f docker/docker-compose.yml up
 
 ## ❯❯ 启动 WebUI
 
+[Rune](desktop/rune/README.zh-CN.md) 是浏览器和 macOS、Linux、Windows 原生应用共用的唯一图形前端。旧 React 页面和 macOS WebKit 宿主已移除。发布的 wheel 已包含 Rune 页面。从源码运行时，请先按照构建说明安装工具链，在仓库根目录执行 `make build-page`。
+
 Raven 的 WebUI 把对话、多 Agent 协作与工作区管理集中到浏览器中。你可以在同一个界面里与 Agent 对话、跟踪任务进度、查看文件与产出，并浏览记忆和技能。
 
 ```bash

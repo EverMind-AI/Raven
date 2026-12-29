@@ -10,8 +10,7 @@ The install group is computed here rather than in the client because a client
 that computes it is how the rule drifts: a second copy in the TUI, or in the
 page, would be one more place for it to go stale. For `kind == "acp"` the rule
 is whether the executable -- and, for a shim-launched preset, the agent the shim
-drives -- is on the login shell's PATH, which is the same question `ui-web/`'s
-agent rows gate on (`probe_status === "missing"`).
+drives -- is on the login shell's PATH. Rune reads this through probe_status.
 """
 
 from __future__ import annotations

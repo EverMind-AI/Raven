@@ -222,7 +222,6 @@ REGISTERED_COMMAND_NAMES = {
     # The page, beside `serve`, which is the gateway. `web` attaches to a
     # gateway already running rather than starting a second one.
     "web",
-    "web-dev",
 }
 
 

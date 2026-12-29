@@ -946,8 +946,7 @@ _Avoid_: "task" for this in English -- a Task is one delegated unit, and hangs u
 of each Task Group it advances (a run may advance several);
 where a Task Group is 任务, a delegated unit is a 子智能体 or a DAG run.
 
-**Board category** (`raven/agent/task_board/overview.py` `category_of`, `tasks.boards`;
-`categoryOf` in `ui-web/src/features/tasks/boards.ts`):
+**Board category** (`raven/agent/task_board/overview.py` `category_of`, `tasks.boards`):
 the type a Task Group is shown as, everywhere one is shown -- the Task Board page's columns
 and list, the rail badge, the sidebar's tasks tab -- one of *Needs you*, *Running*, *Idle* and
 *Completed*, after the status of the same name. `needs_you` and `completed` stand as written.
@@ -1089,12 +1088,8 @@ at all. `settings.get` computes the state through
 the product folder's own credentials and the vendors' environment variables --
 credentials the raw config cannot show. The lane's rendered selection is the
 launcher's own inheritance over those inputs, not the raw config's declaration
-alone. The offline settings fixture (`ui-web/src/rpc/fixtures/settings.ts`,
-`PPT_VENDORS` / `pictureSearchOf`) is its explicit mirror, and the Tools page
-keeps the deck vendor set (`PPT_IMAGE_VENDORS` in
-`ui-web/src/features/settings/source.ts`) only to word a missing picture tool:
-a selected deck vendor lacks a key, any other cannot fill a slide. Both lists
-are pinned to `PPT_IMAGE_SEARCH_VENDORS` by
+alone. Rune checks `web_vendor_serves_pictures` in `desktop/rune/src/app.rs`
+against `PPT_IMAGE_SEARCH_VENDORS` in
 `tests/test_agent_tools_web_providers.py`.
 _Avoid_: reading `ready` as "the selected vendor has image search" -- Tavily
 answers the host's `image_search` but is not a deck vendor, so this state speaks
@@ -4687,7 +4682,7 @@ Agent home root.
 **Onboarding** (`raven onboard` → `run_wizard`):
 The first-run wizard (LLM provider → sandbox → channel → EverOS memory → web access → sub-agents → cold-start import) that also seeds
 Agent home via `sync_workspace_templates()`; gated at startup by `ensure_configured_or_onboard()`. The web page has its own
-four-step wizard (model → search → agents → data sync, `ui-web/src/features/onboard/`) that opens when `setup.status` reports no
+four-step wizard (model → search → agents → data sync, `desktop/rune/src/app.rs`) that opens when `setup.status` reports no
 provider; its data-sync step drives the same cold-start import over `import.*` (`raven/rpc/methods/import_sync.py`).
 
 **Bootstrap Files**:

@@ -163,12 +163,7 @@ def _build(root: Path, version: str) -> tuple[Path, Path, list[Path]]:
         raise PublishError("ui-tui/dist/entry.js did not land")
 
     print("Building the Rune web bundle...", flush=True)
-    _run(["cargo", "fetch", "--locked"], cwd=root / "desktop" / "rune")
-    _run(["sh", "web.sh", "--out", "target/web"], cwd=root / "desktop" / "rune")
-    rune_web = root / "desktop" / "rune" / "target" / "web"
-    for artifact in ("index.html", "app.js", "app_bg.wasm"):
-        if not (rune_web / artifact).is_file():
-            raise PublishError(f"desktop/rune/target/web/{artifact} did not land")
+    _run(["sh", "scripts/build_web_page.sh"], cwd=root)
 
     pyproject = root / "pyproject.toml"
     original = pyproject.read_text(encoding="utf-8")
@@ -230,6 +225,9 @@ def _verify_wheel(wheel: Path) -> None:
         raise PublishError("page assets missing from wheel")
     if "raven/ui/dist/app_bg.wasm" not in names:
         raise PublishError("Rune wasm missing from wheel")
+    for asset in ("manifest.webmanifest", "sw.js", "pwa/icon-192.png", "pwa/icon-512.png"):
+        if f"raven/ui/dist/{asset}" not in names:
+            raise PublishError(f"Rune PWA file missing from wheel: {asset}")
     if not any(name.startswith("raven/ui/dist/snippets/") for name in names):
         raise PublishError("page assets missing from wheel")
     if not any(name.startswith("raven/ui/dist/Inter-") for name in names):

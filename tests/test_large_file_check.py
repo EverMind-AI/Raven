@@ -77,7 +77,8 @@ def test_allows_blocked_extensions_inside_application_source(tmp_path: Path) -> 
     logo = tmp_path / "ui-tui" / "src" / "assets" / "logo.svg"
     tui_icon = tmp_path / "ui-tui" / "src" / "icon.svg"
     bridge_page = tmp_path / "bridge" / "src" / "panel.html"
-    for target in (entry, logo, tui_icon, bridge_page):
+    rune_icon = tmp_path / "desktop/rune/assets/raven.png"
+    for target in (entry, logo, tui_icon, bridge_page, rune_icon):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("x")
 
@@ -87,6 +88,7 @@ def test_allows_blocked_extensions_inside_application_source(tmp_path: Path) -> 
             "ui-tui/src/assets/logo.svg",
             "ui-tui/src/icon.svg",
             "bridge/src/panel.html",
+            "desktop/rune/assets/raven.png",
         ],
         root=tmp_path,
     )

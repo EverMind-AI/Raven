@@ -282,22 +282,13 @@ async def test_persistent_link_survives_restart_until_the_key_changes(monkeypatc
             previous = login
 
 
-async def test_developer_nonce_requires_the_launch_proof(gateway_client) -> None:
-    from hmac import digest
-
-    from raven.rpc.transports.ws import dev_proof_key
-
+async def test_retired_proxy_cannot_mint_an_unbound_nonce(gateway_client) -> None:
     gateway, client = gateway_client
-    instance = "a" * 32
     minted = await client.post(
-        "/auth/nonce", headers={"X-Raven-Token": gateway.session_token, "X-Raven-Dev-Instance": instance}
+        "/auth/nonce", headers={"X-Raven-Token": gateway.session_token, "X-Raven-Dev-Instance": "a" * 32}
     )
-    assert minted.status == 200
-    body = {"nonce": (await minted.json())["nonce"]}
-    assert (await client.post("/auth/exchange", json=body)).status == 403
-    proof = digest(dev_proof_key(gateway.session_token), f"x:{instance}".encode(), "sha256").hex()
-    assert (await client.post("/auth/exchange", json=body, headers={"X-Raven-Dev-Exchange": proof})).status == 200
-    assert (await client.post("/auth/exchange", json=body, headers={"X-Raven-Dev-Exchange": proof})).status == 403
+    assert minted.status == 400
+    assert not gateway._nonces
 
 
 async def test_an_expired_nonce_is_refused(gateway_client, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -999,7 +990,7 @@ async def test_a_rebuilt_page_is_not_served_from_a_stale_browser_cache(tmp_path:
 
 
 async def test_the_page_goes_out_gzipped_where_the_build_left_a_copy(tmp_path: Path) -> None:
-    """ui-web/build.py writes ``index.html.gz`` beside the page, and aiohttp's
+    """An explicit page may supply ``index.html.gz`` beside the page, and aiohttp's
     FileResponse sends it to a client that accepts gzip: the page is a few
     megabytes of inlined script and stylesheet, about a quarter of that packed.
     Nothing in the route names the copy, so this is what holds the route to a

@@ -141,7 +141,7 @@ def word_count(text: str) -> int:
     """A text's length the way a Chinese word count reads it: each CJK character is one, each other word is one.
 
     So one limit reads as characters to a Chinese writer and as words to an English
-    one. Punctuation inside a word (``ui-web``, ``don't``) keeps it one word and on its
+    one. Punctuation inside a word (``ui-tui``, ``don't``) keeps it one word and on its
     own counts nothing -- except full-width punctuation, which takes a character's place.
     """
     count = 0
