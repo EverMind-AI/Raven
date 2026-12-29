@@ -1651,6 +1651,15 @@ class Daemon:
         info["result_ack"] = True
         _write_json(record / "task.json", info)
 
+    def unconfirmed_results(self) -> bool:
+        """Treat unreadable records as unsafe to discard during a downgrade."""
+        for record in (self.root / TASKS_DIR).iterdir():
+            if record.is_dir():
+                info = _read_record(record)
+                if info is None or _pending_result(info):
+                    return True
+        return False
+
     def sweep(self) -> int:
         """Remove expired task records except for managed results awaiting Host confirmation."""
         gone = 0
@@ -1909,6 +1918,18 @@ class Node:
                 if receipt != GrantReceipt(grant.task, grant.grant_id, grant.key_version, "installed"):
                     raise ContractError()
                 return receipt.to_wire()
+            if method == protocol.MODEL_DRAIN_CHECK:
+                cursor = UsagePull.from_wire(params)
+                if cursor.device != device:
+                    raise ContractError(Refusal.DEVICE_MISMATCH)
+                if gateway.has_grants or self.daemon.running() or self.daemon._starting:
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                if await asyncio.to_thread(self.daemon.unconfirmed_results):
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                batch = await gateway.pull(cursor)
+                if batch.events or gateway.usage_degraded or gateway.has_grants:
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                return cursor.to_wire()
             if method == protocol.RESULT_ACK:
                 if params.keys() != {"grant", "after", "stderr_after"}:
                     raise ContractError()

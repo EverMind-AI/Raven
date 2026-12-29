@@ -211,8 +211,9 @@ class GatewayProcess:
             if self._process is not None and self._process.returncode is None and action == "probe" and self._identity:
                 return self._identity.copy()
             try:
-                async with asyncio.timeout(10):
-                    if self._process is None:
+                if self._process is None:
+                    # Cold imports on small machines can outlast the normal control request budget.
+                    async with asyncio.timeout(45):
                         self._process = await asyncio.create_subprocess_exec(
                             str(self._python),
                             "-I",
@@ -226,8 +227,9 @@ class GatewayProcess:
                             limit=_CONTROL_LIMIT + 4096,
                         )
                         self._identity = await self._exchange("probe")
-                        if action == "probe":
-                            return self._identity.copy()
+                    if action == "probe":
+                        return self._identity.copy()
+                async with asyncio.timeout(10):
                     return await self._exchange(action)
             except asyncio.CancelledError:
                 self._failed = True

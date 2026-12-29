@@ -391,9 +391,11 @@ async def test_installed_opencode_refuses_a_rejected_credential(installed):
     snapshot = default_snapshot_path().read_bytes()
     provider.refuse = True
     with (
+        patch("raven.providers.model_gateway.transport.secrets") as entropy,
         patch.object(AcpClient, "launch", side_effect=AssertionError("unexpected native launch")),
         pytest.raises(AcpRemoteError, match="upstream_auth_failed"),
     ):
+        entropy.token_hex.side_effect = lambda size: "429500502503" + secrets.token_hex(size - 6)
         await _turn(agent, provider, PROBE_PROMPT)
     assert snapshot == default_snapshot_path().read_bytes()
     assert all(key == "first" for key, _ in provider.calls)

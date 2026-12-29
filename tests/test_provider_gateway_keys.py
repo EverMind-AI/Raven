@@ -393,3 +393,30 @@ def test_revoke_validates_the_issued_identity_and_receipt_even_after_rotation(ke
     keys.confirm_revoke(old.target, GrantReceipt(old.task, old.grant_id, old.key_version, "released"))
     assert not keys.pending_revocations(DEVICE)
     assert keys.issued(DEVICE, new.dispatch_id) == new
+
+
+def test_device_pause_is_durable_and_does_not_rotate_or_disable_a_peer(keys, dispatch, reader, tmp_path):
+    peer = replace(DEVICE, installation_id="other", machine="canary")
+    keys.add(replace(POLICY, devices=(DEVICE, peer)))
+    old = keys.issue(**dispatch, workspace="/work")
+    keys.pause_device(DEVICE)
+    reopened = GatewayKeys(tmp_path / "keys.sqlite", authority_id=DEVICE.authority_id)
+    assert reopened.paused(DEVICE) and not reopened.paused(peer)
+    assert reopened.gateway_status(DEVICE)["issuance_stopped"]
+    assert not reopened.gateway_status(peer)["issuance_stopped"]
+    reader.reset_mock()
+    with pytest.raises(ContractError, match="operation_denied"):
+        reopened.issue(**{**dispatch, "dispatch_id": "next", "grant_id": "next"})
+    reader.assert_not_called()
+    other = reopened.issue(**{**dispatch, "device": peer, "plan": replace(PLAN, device=peer)})
+    assert old.grant.key_version == other.grant.key_version == 1
+    assert old.upstream_key() == other.upstream_key()
+    reopened.request_revoke(old.grant.target)
+    with pytest.raises(ContractError, match="operation_denied"):
+        reopened.resume_device(DEVICE)
+    from raven.node.model_gateway import GrantReceipt
+
+    reopened.confirm_revoke(old.grant.target, GrantReceipt(old.grant.task, old.grant.grant_id, 1, "released"))
+    reopened.resume_device(DEVICE)
+    assert not keys.paused(DEVICE)
+    assert keys.select(PLAN, subject=POLICY.subject, device=DEVICE).key_id == POLICY.key_id

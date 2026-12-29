@@ -2547,13 +2547,13 @@ class AcpAgentBackend:
         # than on the host, and the deny set so a tool the host switched off is
         # unreachable through the relay too. Without them the endpoint has the
         # mechanism and no policy.
-        if launched is not None and launched.managed is not None:
+        if (managed := getattr(launched, "managed", None)) is not None:
             if grant.granted or grant.withheld or grant.missing:
                 raise AcpConnectionError("A managed remote dispatch cannot depend on Host MCP servers.")
             try:
                 yield []
             except BaseException:
-                await launched.managed.failed()
+                await managed.failed()
                 raise
             return
         provider = getattr(self.mcp_source, "executor_provider", None)

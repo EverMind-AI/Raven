@@ -264,7 +264,10 @@ async def test_errors_before_first_frame_are_redacted_and_never_retried(lab, sta
         async with client.post(url, json=STREAM) as response:
             assert response.status == downstream
             assert response.headers.get("Retry-After") == ("15" if status == 429 else None)
-            assert (await response.json())["error"]["code"] == code
+            error = (await response.json())["error"]
+            assert error["code"] == code
+            assert error["request_id"] == response.headers["X-Request-ID"]
+            assert len(error["request_id"]) == 32 and error["request_id"].isalpha()
             reply = str(response.headers) + await response.text() + caplog.text
             assert key not in reply and token not in reply
     assert len(received) == observe.call_count == 1

@@ -873,6 +873,26 @@ class NodePool:
             except (OSError, sqlite3.Error, OverflowError):
                 raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value) from None
 
+    async def require_gateway_downgrade_ready(
+        self, machine_id: str, *, keys: GatewayKeys, device: Device, config: Config
+    ) -> None:
+        """Fail closed before replacing a Node or using a reader without managed transport support."""
+        if device.machine != machine_id or not await asyncio.to_thread(keys.paused, device):
+            raise NodeError("Pause new gateway grants on this installation first.")
+        async with self._grant_locks.setdefault(machine_id, asyncio.Lock()):
+            await self.sync_model_gateway(machine_id, keys=keys, device=device)
+            if await asyncio.to_thread(keys.pending_revocations, device) or await asyncio.to_thread(
+                keys.pending_results, device
+            ):
+                raise NodeError("Gateway revocations or results are still pending.")
+            node = await self._gateway_node(machine_id, device)
+            cursor = await asyncio.to_thread(keys.usage_pull, device)
+            answer = await self._call_node(machine_id, node, protocol.MODEL_DRAIN_CHECK, cursor.to_wire())
+            if answer != cursor.to_wire() or not await asyncio.to_thread(keys.paused, device):
+                raise NodeError("The Node has not confirmed the gateway drain.")
+            if any(getattr(row, "raven_model_transport", None) == "gateway" for row in config.subagents.agents):
+                raise NodeError("Explicitly migrate all gateway rows before using an older configuration reader.")
+
     async def _confirm_install(self, machine_id: str, grant: Grant) -> GrantReceipt:
         status = await self.dispatch_status(machine_id, grant.target, device=grant.plan.device)
         if status.grant_status == "released":

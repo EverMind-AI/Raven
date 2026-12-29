@@ -736,3 +736,56 @@ async def test_managed_reconnect_reconciles_without_replaying_prompt(grants, mon
     pool._parked["lab"] = [endpoint]
     await pool._reattach("lab")
     assert endpoint.ended() and called[-1] == protocol.DISPATCH_STATUS
+
+
+async def test_downgrade_requires_pause_drain_confirmations_and_explicit_migration(grants, daemon):
+    pool, keys = grants.pool, grants.keys
+    daemon.gateway.pull = AsyncMock(return_value=UsageBatch(()))
+    old = Config.model_validate(
+        {
+            "subagents": {
+                "agents": [
+                    {
+                        "kind": "acp",
+                        "name": "OpenCode",
+                        "preset": "opencode",
+                        "command": "opencode acp",
+                        "machine": "lab",
+                        "ravenModelTransport": "gateway",
+                        "ravenModel": {"provider": "custom", "model": PLAN.stored_model},
+                    }
+                ]
+            }
+        }
+    )
+
+    async def check(config):
+        await pool.require_gateway_downgrade_ready("lab", device=DEVICE, keys=keys, config=config)
+
+    with pytest.raises(NodeError, match="Pause"):
+        await check(Config())
+    keys.pause_device(DEVICE)
+    pool._acquire.side_effect = NodeError("offline")
+    with pytest.raises(NodeError, match="offline"):
+        await check(Config())
+    pool._acquire.side_effect = None
+    daemon._starting.add("starting")
+    with pytest.raises(NodeError, match="operation_denied"):
+        await check(Config())
+    daemon._starting.clear()
+    record = daemon.record_dir("unconfirmed")
+    record.mkdir()
+    state = {"state": "exited", "target": {"dispatch_id": "held"}, "result_ack": False}
+    (record / "task.json").write_text(json.dumps(state))
+    with pytest.raises(NodeError, match="operation_denied"):
+        await check(Config())
+    (record / "task.json").write_text(json.dumps({**state, "result_ack": True}))
+    daemon.gateway.usage_degraded = True
+    with pytest.raises(NodeError, match="operation_denied"):
+        await check(Config())
+    daemon.gateway.usage_degraded = False
+    with pytest.raises(NodeError, match="migrate"):
+        await check(old)
+    assert old.subagents.agents[0].raven_model_transport == "gateway"
+    await check(Config())
+    assert keys.paused(DEVICE)

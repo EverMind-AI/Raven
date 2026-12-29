@@ -50,6 +50,7 @@ MODEL_GATEWAY_PROTOCOL = 7
 MODEL_GATEWAY_REQUIREMENTS = ("aiohttp", "httpx")
 MODEL_GATEWAY_CAPABILITY = "modelGatewayV1"
 MODEL_CONFIG_APPLY = "model/config.apply"
+MODEL_DRAIN_CHECK = "model/drain.check"
 MODEL_GRANT_PREFLIGHT = "model/grant.preflight"
 MODEL_GRANT_REVOKE = "model/grant.revoke"
 DISPATCH_STATUS = "dispatch/status"
@@ -59,6 +60,7 @@ RESULT_ACK = "agent/result.ack"
 MODEL_CONTROL = frozenset(
     {
         MODEL_CONFIG_APPLY,
+        MODEL_DRAIN_CHECK,
         MODEL_GRANT_PREFLIGHT,
         MODEL_GRANT_INSTALL,
         MODEL_GRANT_REVOKE,
@@ -187,6 +189,7 @@ __all__ = [
     "MAX_AGENTS",
     "MODEL_CONFIG_APPLY",
     "MODEL_CONTROL",
+    "MODEL_DRAIN_CHECK",
     "MODEL_GATEWAY_CAPABILITY",
     "MODEL_GATEWAY_PROTOCOL",
     "MODEL_GATEWAY_REQUIREMENTS",

@@ -17,6 +17,9 @@ from raven.providers.model_gateway.outbound import approve_endpoint
 from raven.providers.model_gateway.usage import Terminal
 from raven.utils.model_gateway import ContractError, Grant, Refusal, TokenUsage
 
+# OpenCode scans error text for retryable HTTP numbers, including the request ID.
+_REQUEST_ALPHABET = str.maketrans("0123456789abcdef", "abcdefghijklmnop")
+
 
 class UpstreamError(Exception):
     def __init__(self, status: int, code: str, retry_after: str | None = None):
@@ -88,7 +91,7 @@ class ChatTransport:
         return self._client
 
     async def __call__(self, grant: Grant, body: Body) -> ChatAttempt:
-        request_id = secrets.token_hex(16)
+        request_id = secrets.token_hex(16).translate(_REQUEST_ALPHABET)
         return ChatAttempt(request_id, self._send(grant, body, request_id))
 
     async def _send(self, grant: Grant, body: Body, request_id: str) -> AsyncGenerator[bytes]:

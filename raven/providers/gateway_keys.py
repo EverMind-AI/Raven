@@ -143,6 +143,10 @@ class GatewayKeys:
         path.chmod(0o600)
         with closing(sqlite3.connect(path)) as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS paused_devices (
+                    authority_id TEXT NOT NULL, installation_id TEXT NOT NULL,
+                    PRIMARY KEY(authority_id, installation_id)
+                );
                 CREATE TABLE IF NOT EXISTS policies (
                     authority_id TEXT NOT NULL, key_id TEXT NOT NULL, policy TEXT NOT NULL, fingerprint BLOB,
                     PRIMARY KEY(authority_id, key_id)
@@ -279,11 +283,45 @@ class GatewayKeys:
             self._record(db, action, updated)
             return updated
 
+    def _paused(self, db: sqlite3.Connection, device: Device) -> bool:
+        if (
+            self._readonly
+            and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paused_devices'").fetchone()
+        ):
+            return False
+        return (
+            db.execute(
+                "SELECT 1 FROM paused_devices WHERE authority_id=? AND installation_id=?", self._scope(device)
+            ).fetchone()
+            is not None
+        )
+
+    def paused(self, device: Device) -> bool:
+        with closing(self._connect()) as db:
+            return self._paused(db, device)
+
+    def pause_device(self, device: Device) -> None:
+        """Stop new grants on this installation without disturbing running tasks or shared sources."""
+        with self._transaction() as db:
+            db.execute("INSERT OR IGNORE INTO paused_devices VALUES(?,?)", self._scope(device))
+
+    def resume_device(self, device: Device) -> None:
+        """Resume only after pending revocations are reconciled."""
+        scope = self._scope(device)
+        with self._transaction() as db:
+            if db.execute(
+                "SELECT 1 FROM delivery WHERE authority_id=? AND installation_id=? AND revoke='pending'", scope
+            ).fetchone():
+                raise ContractError(Refusal.OPERATION_DENIED)
+            db.execute("DELETE FROM paused_devices WHERE authority_id=? AND installation_id=?", scope)
+
     def _select(self, db: sqlite3.Connection, plan: RoutePlan, subject: str, device: Device) -> ProviderKeyPolicy:
         if type(plan) is not RoutePlan or type(device) is not Device or not _name(subject):
             raise ContractError()
         if plan.device != device or device.authority_id != self._authority:
             raise ContractError(Refusal.DEVICE_MISMATCH)
+        if self._paused(db, device):
+            raise ContractError(Refusal.OPERATION_DENIED)
         matches = [
             p
             for p in self._policies(db)
@@ -571,7 +609,7 @@ class GatewayKeys:
             )
             summary: dict[str, object] = {
                 "shared_key": shared,
-                "issuance_stopped": not any(p.enabled for p in selected),
+                "issuance_stopped": self._paused(db, device) or not any(p.enabled for p in selected),
                 "provider_disabled": False,
                 "last_sync_ms": None,
                 "revocation": "none",

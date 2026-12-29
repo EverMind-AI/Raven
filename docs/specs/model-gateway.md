@@ -160,6 +160,8 @@ instance load that session. A new private home starts with no inherited
 sessions. The native account and the existing direct adapter retain their
 own state. The gateway reports a provider authentication refusal as HTTP 403
 with `upstream_auth_failed` so OpenCode does not repeatedly retry a 502.
+Request IDs use a letter-only alphabet. Numeric runs such as 429 in an
+error response can trigger a retry in the supported OpenCode build.
 Returning to a native account requires an explicit selection.
 
 To exercise a locally installed build against a synthetic provider, set
@@ -350,3 +352,96 @@ keeps the cursor. Retry gaps or lost ACKs, retaining unacknowledged events
 until the Host commits and acknowledges the highest contiguous sequence.
 This cursor is independent of Agent output and stderr replay. Reporting is
 asynchronous and imposes no budgets, leases or renewal checks.
+
+## Release gates and rollback
+
+The initial release scope is one trusted Host and a registered Linux Node
+running the verified OpenCode 1.18.25 build with Chat and SSE. Start with one
+internal installation. Add the exact device to a Host key policy, publish
+the matching catalogue, and independently approve the executable digest
+and provider address on that Node. Enable only the required workspace
+read permission. A fresh installation needs its own approval. Test with
+a synthetic provider before expanding to another device. Leave native
+and direct connectors unchanged.
+
+### Acceptance drill
+
+Run the automated regression from the repository root.
+
+```sh
+uv run pytest -m integration -n 0 tests/integration/test_model_gateway_e2e.py
+uv run pytest -n 0 tests/test_node_gateway_config.py tests/test_provider_gateway_keys.py
+```
+
+The [release test](../../tests/integration/test_model_gateway_e2e.py) uses
+a synthetic ACP peer to assert exactly two provider requests.
+The real OpenCode run makes an additional title call. Run the
+[configured Host test](../../tests/integration/test_gateway_host_e2e.py)
+with `RAVEN_TEST_OPENCODE_BIN` set to the verified executable. A skipped
+vendor test gives no evidence for that build.
+
+Before rollout, repeat the drill with separate network stacks. Restrict
+the Host to a pinned SSH connection to the Node. Give the Node a second
+interface to a synthetic provider unreachable from the Host. The fixture
+worker maps only the test address to that isolated service. Keep this
+mapping out of production policy. Use a fresh disposable Node and a unique
+synthetic key. Never advance clocks on a shared machine.
+
+1. Dispatch through the normal Host backend. Wait for Node acceptance
+   and the first SSE fragment, then terminate the Host process and
+   verify that SSH has closed. Advance the disposable Node clock by
+   60 days before resuming the stream.
+2. Check from the provider network that both calls originated on the
+   Node interface. The second request must contain the result of the
+   approved read. Before reconnecting, verify one read, a terminal
+   result with `result_ack=false`, two pending observations and a
+   released credential. Scan process arguments, Agent environment,
+   private profiles, task records and logs for the synthetic key.
+3. Restart the Host with no provider key. Drop result and usage ACKs
+   after ingestion. Restart twice and confirm one displayed reply,
+   two distinct usage events, cursor 2 and no additional inference.
+4. Reject a mismatched device, executable or catalogue revision before
+   issuance. Exercise rotation during a turn and delivery of a queued
+   revocation. Distinguish link loss from provider network failure.
+
+### Stop, drain and downgrade
+
+On a wrong-account request, credential leak, unexpected replay or incorrect
+binding, immediately pause the affected installation. A pause is durable
+and is checked again in the issuance transaction. It does not change the
+provider source or terminate an active turn. For an emergency stop, use
+`revoke_model_grant` with the Host key registry for each affected live grant.
+Offline cancellations stay pending until the device reconnects. If the
+provider disables a shared key, record that separately and assess all
+aliases using the same source.
+
+```python
+keys.pause_device(device)
+await pool.sync_model_gateway(device.machine, keys=keys, device=device)
+```
+
+Keep the original Host and Node versions available until recovery is
+complete. Let accepted work finish and confirm delivery. Back up the Host
+configuration, the key policy database, the Node gateway directory and
+outstanding task records under owner-only permissions. Preserve the original
+model references in the backup. Explicitly remove or migrate managed rows
+in the configuration intended for the older reader. A disabled row still
+requires migration. Never silently convert a gateway row to direct.
+
+Before replacing the installation, use a strict Node pool and the actual
+configuration the older reader will load. Run this check for each installation
+while new dispatches remain paused.
+
+```python
+await pool.require_gateway_downgrade_ready(
+    device.machine, keys=keys, device=device, config=migrated_config,
+)
+```
+
+The check requires a live, matching peer. It flushes pending controls,
+checks for active processes and grants, rejects unreadable or unconfirmed
+task records, and checks the usage cursor and storage health. A refusal
+blocks this release procedure. Keep the current runtime for reconciliation.
+The check neither modifies the configuration nor runs a package manager.
+If abandoning rollback, restore the verified configuration and use
+`keys.resume_device(device)` after pending revocations are confirmed.
