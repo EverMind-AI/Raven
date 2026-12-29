@@ -101,7 +101,7 @@ impl Wire for WebWire {
     }
 }
 
-async fn connect() -> Result<(Rpc<WebWire>, String, crate::rpc::HostHello)> {
+async fn connect() -> Result<(Rpc<'static, WebWire>, String, crate::rpc::HostHello)> {
     let window =
         web_sys::window().ok_or(Failure::Connection("The browser window is unavailable."))?;
     let location = window.location();

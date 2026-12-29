@@ -69,6 +69,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active |= state.poll_trajectory(seconds);
     active |= state.poll_channel_qr(seconds);
     active |= state.poll_tasks(seconds);
+    active |= state.poll_realtime();
     if active {
         tx.wake_after_key(
             rune::WakeKey::new(1),

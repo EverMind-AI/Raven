@@ -277,3 +277,70 @@ async fn a_test_stopped_while_queued_never_spends_a_prompt() {
         }
     ));
 }
+
+#[tokio::test]
+async fn an_agent_probe_does_not_hold_back_the_active_subscription() {
+    let (sent, requests) = mpsc::unbounded_channel();
+    let (replies, incoming) = mpsc::unbounded_channel();
+    let (updates, mut observed) = mpsc::unbounded_channel();
+    let notify = |update| updates.send(update).unwrap();
+    let mut client = Client {
+        rpc: Rpc::new(TestWire {
+            sent,
+            replies: incoming,
+        }),
+        current: &mut Some(Session::new("s1".into(), "One")),
+        subscription: Some("current".into()),
+        notify: &notify,
+        ready: true,
+        last_import: None,
+        origin: String::new(),
+        include_completed: false,
+    };
+    let mut gateway = Gateway { requests, replies };
+    let script = async {
+        let id = gateway
+            .request("subagents.list", json!({"probe":true}))
+            .await;
+        for (sub, name) in [("old", "stale"), ("current", "live")] {
+            gateway
+                .replies
+                .send(json!({
+                    "jsonrpc":"2.0","method":"event","params":{"subscription_id":sub,
+                    "event":{"type":"cron.delivered","payload":{"name":name}}}
+                }))
+                .unwrap();
+        }
+        assert!(
+            matches!(observed.recv().await, Some(Update::Event(crate::protocol::TurnEvent::CronDelivered{name})) if name=="live")
+        );
+        gateway.answer(id, json!({"rows":[]}));
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(client.act(Action::LoadExtAgents), script)
+            .0
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(matches!(observed.try_recv(), Ok(Update::ExtAgents(_))));
+}
+
+#[tokio::test]
+async fn a_renamed_session_is_read_without_writing_a_fallback_title() {
+    let updates = run_action(
+        Action::ReadSessionTitle {
+            session: "s1".into(),
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request("session.title", json!({"session_id":"s1"}))
+                .await;
+            gateway.answer(id, json!({"title":"A better title","session_key":"s1"}));
+        },
+    )
+    .await;
+    assert!(
+        matches!(updates.as_slice(),[Update::Event(crate::protocol::TurnEvent::Named{session_id,title})] if session_id=="s1"&&title=="A better title")
+    );
+}

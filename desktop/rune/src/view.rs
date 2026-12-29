@@ -3716,7 +3716,10 @@ fn subagent_orbs(orbs: &[SubagentOrb]) -> Option<El> {
 
 fn live_meter(state: &State) -> El {
     let waiting = !state.running && state.waiting_for_subagents();
-    let (text, accessible) = if waiting {
+    let retry = state.transient_status();
+    let (text, accessible) = if let Some(status) = retry {
+        (status.to_owned(), status.to_owned())
+    } else if waiting {
         ("Waiting".to_owned(), "Waiting".to_owned())
     } else {
         let started = state.turn_started.unwrap_or(state.clock_s);
@@ -3737,7 +3740,11 @@ fn live_meter(state: &State) -> El {
                 .fill(color(GOLD))
                 .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0)),
         )
-        .child(label(text, 12.0, 500.0, MUTED).w(150.0).truncate());
+        .child(
+            label(text, 12.0, 500.0, MUTED)
+                .w(if retry.is_some() { 300.0 } else { 150.0 })
+                .truncate(),
+        );
     if let Some(orbs) = subagent_orbs(&state.subagent_orbs()) {
         line = line.child(orbs);
     }
@@ -4544,7 +4551,13 @@ fn graph_words(counts: &crate::app::GraphCounts) -> Option<String> {
 /// open from the card the way the web client opens it.
 fn delivery_title(entry: &crate::app::Entry, delivery: &crate::app::Delivery) -> El {
     let title = delivery.label.clone();
-    let Some(run_id) = delivery.run_id.clone() else {
+    let dag = delivery.kind == "dag";
+    let target = if dag {
+        &delivery.run_id
+    } else {
+        &delivery.node_id
+    };
+    let Some(id) = target.clone().filter(|id| !id.is_empty()) else {
         return label(title.as_str(), 13.0, 650.0, TEXT).wrap_anywhere();
     };
     row()
@@ -4553,7 +4566,15 @@ fn delivery_title(entry: &crate::app::Entry, delivery: &crate::app::Delivery) ->
         .label(title.as_str())
         .focusable(true)
         .w_full()
-        .on_press(move |s: &mut State| s.open_dag_run(&run_id))
+        .on_press(move |s: &mut State| {
+            if dag {
+                s.open_dag_run(&id);
+            } else {
+                s.open_subagents();
+                s.set_subagents_tab(SubagentsTab::Calls);
+                s.select_subagent(&id);
+            }
+        })
         .child(label(title.as_str(), 13.0, 650.0, TEXT).wrap_anywhere())
 }
 
@@ -8583,6 +8604,9 @@ fn desk_palette(state: &State) -> El {
         );
     }
     panel = panel.child(tabs);
+    if state.desk_tab == "tasks" && state.board_is_updating() {
+        panel = panel.child(board_updating_label());
+    }
     if let Some(status) = &state.desk_status {
         panel = panel.child(label(status.as_str(), 12.0, 500.0, MUTED).wrap_anywhere());
     }
@@ -20581,6 +20605,17 @@ fn task_completed_fold(state: &State, cards: &[&TaskBoardCard], count: usize) ->
     section
 }
 
+fn board_updating_label() -> El {
+    label(
+        crate::i18n::shared("gui.tasks.updating").unwrap_or_else(|| "Updating...".into()),
+        12.0,
+        500.0,
+        MUTED,
+    )
+    .role("status")
+    .key("board-updating")
+}
+
 fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
     let mut panel = col()
         .key("tasks-page")
@@ -20627,6 +20662,9 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
     );
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if state.board_is_updating() {
+        panel = panel.child(board_updating_label());
     }
     if state.tasks_view == TasksView::Tasks {
         let forked = state

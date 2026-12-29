@@ -1,6 +1,7 @@
 //! Conversation state shared by Rune's view and the Gateway event handler.
 
 mod demo;
+mod events;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -2840,6 +2841,9 @@ pub enum AgentTestControl {
 
 pub enum Action {
     Reconnect,
+    ReadSessionTitle {
+        session: String,
+    },
     DownloadFile {
         url: String,
         file_name: String,
@@ -3683,6 +3687,8 @@ pub enum Action {
 }
 
 pub enum Update {
+    McpStatus(McpServer),
+    TaskBoardReadFailed(String),
     Connecting,
     Connected,
     Origin(String),
@@ -5115,6 +5121,7 @@ pub struct Delivery {
     pub truncated: bool,
     /// The run the result came from, when it names one.
     pub run_id: Option<String>,
+    pub node_id: Option<String>,
 }
 
 /// What a delegated run's result says to a reader: the node's own words when
@@ -5808,6 +5815,7 @@ pub struct SavedRule {
 }
 
 pub struct State {
+    realtime: events::Realtime,
     pub connection: Connection,
     pub commands: Option<UnboundedSender<Action>>,
     pub origin: String,
@@ -6589,6 +6597,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            realtime: events::Realtime::default(),
             connection: Connection::Connecting,
             commands: None,
             origin: String::new(),
@@ -11055,13 +11064,8 @@ impl State {
             return;
         }
         self.board_cards_open.insert(key);
-        if !self.task_boards.contains_key(session) && self.commands.is_some() {
-            self.task_board_busy = true;
-            if !self.dispatch(Action::LoadTaskBoard {
-                session_key: session.to_owned(),
-            }) {
-                self.task_board_busy = false;
-            }
+        if !self.task_boards.contains_key(session) {
+            self.read_board(session);
         }
     }
 
@@ -15947,6 +15951,7 @@ impl State {
                 self.workspace_busy = false;
                 self.workspace_page_busy = false;
                 self.boards_busy = false;
+                self.task_board_busy = self.board_read_pending();
                 if self.dag_busy {
                     self.dag_status = None;
                 }
@@ -16555,6 +16560,7 @@ impl State {
                 card.failure = Some(UpgradeFailure { detail, command });
                 self.upgrade_card = Some(card);
             }
+            Update::McpStatus(server) => self.mcp_changed(server),
             Update::Ext {
                 tools,
                 mcp,
@@ -16751,8 +16757,12 @@ impl State {
                 self.boards_status = None;
             }
             Update::TaskBoard { session_key, board } => {
-                self.task_board_busy = false;
-                self.task_boards.insert(session_key, board);
+                self.finish_board_read(&session_key);
+                self.accept_board(session_key, board);
+            }
+            Update::TaskBoardReadFailed(session) => {
+                self.finish_board_read(&session);
+                self.boards_error = true;
             }
             Update::TaskStopped { found } => {
                 self.boards_status = Some(if found {
@@ -16762,19 +16772,8 @@ impl State {
                 });
             }
             Update::TaskBoardDelta(delta) => {
-                self.task_board_busy = false;
-                if let Some(board) = self.task_boards.get_mut(&delta.session_key) {
-                    for group in &delta.upserted_groups {
-                        match board.board.groups.iter_mut().find(|row| row.id == group.id) {
-                            Some(row) => *row = group.clone(),
-                            None => board.board.groups.push(group.clone()),
-                        }
-                    }
-                    board
-                        .board
-                        .groups
-                        .retain(|row| !delta.removed_groups.contains(&row.id));
-                }
+                self.task_board_busy = self.board_read_pending();
+                self.accept_board_delta(delta);
             }
             Update::Tasks { rows, epoch } => {
                 if epoch == self.task_epoch {
@@ -17912,6 +17911,7 @@ impl State {
                 self.reset_requests();
                 self.entries.clear();
                 self.finish_turn();
+                self.reset_session_events(&session.id);
                 self.running = session.running;
                 self.revision += 1;
                 self.selected = Some(session);
@@ -18289,6 +18289,7 @@ impl State {
     }
 
     fn reset_gateway_actions(&mut self) {
+        self.reset_realtime();
         self.agent_busy = None;
         self.agent_busy_note = None;
         self.agent_test = None;
@@ -18353,7 +18354,8 @@ impl State {
     /// Add a note the runtime wrote in place of the model's answer.
     fn add_notice(&mut self, notice: Notice) {
         self.revision += 1;
-        let text = notice_text(&notice.kind).to_owned();
+        let text = crate::i18n::shared(&format!("gui.notice.{}", notice.kind))
+            .unwrap_or_else(|| notice_text(&notice.kind).to_owned());
         self.entries.push(Entry {
             id: self.revision,
             role: Role::Notice,
@@ -18472,19 +18474,7 @@ impl State {
                             break 'message;
                         }
                         if let Some(run) = message.delegated {
-                            let body = delivered_body(
-                                message.text.as_deref().unwrap_or_default(),
-                                run.output.as_deref(),
-                            );
-                            self.add_delivery(Delivery {
-                                kind: run.kind,
-                                label: run.label,
-                                agent: run.agent,
-                                status: run.status,
-                                truncated: run.output_truncated.unwrap_or(false),
-                                run_id: run.run_id,
-                                body,
-                            });
+                            self.add_delivery(Delivery::from_run(run, message.text.as_deref()));
                             self.remember_message_row(index, before);
                             break 'message;
                         }
@@ -18496,10 +18486,11 @@ impl State {
                     }
                     "assistant" => {
                         if let Some(notice) = message.notice {
-                            self.add_notice(Notice {
-                                kind: notice.kind,
-                                detail: notice.detail.unwrap_or_default(),
-                            });
+                            self.receive_notice(
+                                notice.kind,
+                                notice.detail.unwrap_or_default(),
+                                false,
+                            );
                             break 'message;
                         }
                         if let Some(thought) = message.reasoning_content
@@ -18750,6 +18741,7 @@ impl State {
 
     fn begin_turn(&mut self, id: String) {
         if self.turn.as_deref() != Some(id.as_str()) {
+            self.reset_episode();
             self.turn_started = None;
             self.turn_verb_seed = verb_seed(&id);
             self.turn_index += 1;
@@ -18762,6 +18754,7 @@ impl State {
     }
 
     fn finish_turn(&mut self) {
+        self.reset_episode();
         self.running = false;
         self.stopping = false;
         self.turn = None;
@@ -18783,12 +18776,22 @@ impl State {
     }
 
     fn event(&mut self, event: TurnEvent) {
+        if matches!(
+            &event,
+            TurnEvent::Token { target: None, .. }
+                | TurnEvent::Thinking { .. }
+                | TurnEvent::Tool { .. }
+                | TurnEvent::ToolDone { .. }
+        ) {
+            self.realtime.transient = None;
+        }
         match event {
             TurnEvent::User {
                 turn_id,
                 content,
                 target: None,
             } => {
+                self.promote_injection(&turn_id);
                 self.begin_turn(turn_id);
                 if !content.is_empty() {
                     if let Some(session) = &mut self.selected
@@ -18812,13 +18815,48 @@ impl State {
                     }
                 }
             }
-            TurnEvent::Injected { content, .. } => {
-                if !content.is_empty() {
-                    self.live = None;
-                    self.add_mid_turn(content);
-                }
+            TurnEvent::Injected {
+                turn_id,
+                content,
+                target: None,
+            } => {
+                self.receive_injection(turn_id, content);
             }
-            TurnEvent::Started { turn_id } => self.begin_turn(turn_id),
+            TurnEvent::Started {
+                turn_id,
+                delegated,
+                target: None,
+            } => {
+                self.start_runtime_turn(turn_id, delegated);
+            }
+            TurnEvent::Episode { .. } => self.start_episode(),
+            TurnEvent::Notice {
+                kind,
+                detail,
+                transient,
+                target: None,
+            } => {
+                self.receive_notice(kind, detail, transient);
+            }
+            TurnEvent::NamingEnded { session_id, reason } => self.naming_ended(session_id, &reason),
+            TurnEvent::CronDelivered { name } => {
+                self.notify(&crate::i18n::shared_fill(
+                    "gui.cron.new_output",
+                    &[("name", &name)],
+                ));
+                self.dispatch(Action::Refresh);
+            }
+            TurnEvent::CronMissed { count } => {
+                self.notify(&crate::i18n::shared_fill(
+                    "gui.cron.missed_x",
+                    &[("count", &count.to_string())],
+                ));
+            }
+            TurnEvent::BoardUpdated(update) => self.board_updated(update),
+            TurnEvent::BoardUpdating {
+                session_key,
+                updating,
+            } => self.board_updating(&session_key, updating),
             TurnEvent::Token { text, target: None } => {
                 if let Some(i) = self.live {
                     self.entries[i].text.push_str(&text);
@@ -18828,10 +18866,11 @@ impl State {
                 }
             }
             TurnEvent::Thinking { text } => {
-                let thinking = self
-                    .entries
-                    .last()
-                    .is_some_and(|entry| entry.role == Role::Thinking);
+                let thinking = self.entries.len() > self.realtime.episode_start
+                    && self
+                        .entries
+                        .last()
+                        .is_some_and(|entry| entry.role == Role::Thinking);
                 if thinking {
                     if let Some(entry) = self.entries.last_mut() {
                         entry.text.push_str(&text);
@@ -19019,37 +19058,8 @@ impl State {
                 });
                 self.drain_queue();
             }
-            TurnEvent::Delivered {
-                kind,
-                label,
-                agent,
-                status,
-                run_id,
-                content,
-                output,
-                output_truncated,
-                ..
-            } => {
-                self.live = None;
-                let body = delivered_body(&content, output.as_deref());
-                self.add_delivery(Delivery {
-                    kind,
-                    label,
-                    agent,
-                    status,
-                    truncated: output_truncated.unwrap_or(false),
-                    run_id,
-                    body,
-                });
-            }
-            TurnEvent::Named { session_id, title } => {
-                if let Some(session) = &mut self.selected
-                    && session.id == session_id
-                {
-                    session.title = title;
-                    self.update_session_row();
-                }
-            }
+            TurnEvent::Delivered(run) => self.legacy_delivery(run),
+            TurnEvent::Named { session_id, title } => self.set_event_title(&session_id, title),
             TurnEvent::SubagentStatus {
                 task_id,
                 agent,
@@ -21968,6 +21978,7 @@ mod delegation_tests {
             notice: None,
             timestamp: None,
             delegated: Some(DelegatedRun {
+                content: None,
                 kind: "spawn".to_owned(),
                 label: "Review the diff".to_owned(),
                 agent: Some("hermes".to_owned()),
@@ -26222,6 +26233,8 @@ mod task_board_tests {
                 }],
             },
             updating: false,
+            change_seq: Some(1),
+            board_epoch: None,
         }
     }
 
@@ -26266,6 +26279,7 @@ mod task_board_tests {
             Update::TaskBoardDelta(TaskBoardDelta {
                 session_key: "s1".into(),
                 change_seq: 2,
+                board_epoch: None,
                 upserted_groups: vec![TaskGroupRow {
                     id: "g1".into(),
                     title: "Cut the release".into(),

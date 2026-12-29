@@ -2417,6 +2417,8 @@ pub struct TaskBoardData {
 pub struct TaskBoardReply {
     #[serde(default)]
     pub board: TaskBoardData,
+    pub change_seq: Option<i64>,
+    pub board_epoch: Option<String>,
     #[serde(default)]
     pub updating: bool,
 }
@@ -2424,14 +2426,23 @@ pub struct TaskBoardReply {
 /// What one board write changed.
 #[derive(Clone, Default, Deserialize)]
 pub struct TaskBoardDelta {
-    #[serde(default)]
     pub session_key: String,
-    #[serde(default)]
     pub change_seq: i64,
+    pub board_epoch: Option<String>,
     #[serde(default)]
     pub upserted_groups: Vec<TaskGroupRow>,
     #[serde(default)]
     pub removed_groups: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum BoardUpdate {
+    Snapshot {
+        session_key: String,
+        board: TaskBoardData,
+    },
+    Delta(TaskBoardDelta),
 }
 
 /// What a board write answers with: the whole board for a client that does
@@ -2993,11 +3004,10 @@ pub struct TranscriptNotice {
     pub detail: Option<String>,
 }
 
-/// Which delegated run re-entered the session at this entry: the same
-/// identity the live `subagent.delivered` event carries, so a replayed
-/// transcript and a live stream draw the same row from the same fields.
+/// The delivery attached to a stored user entry or a live turn boundary.
 #[derive(Clone, Deserialize)]
 pub struct DelegatedRun {
+    pub content: Option<String>,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -3152,6 +3162,8 @@ pub enum Push {
     Confirm(ConfirmRequest),
     #[serde(rename = "browser.frame")]
     BrowserFrame(BrowserFramePush),
+    #[serde(rename = "mcp.status")]
+    McpStatus(McpServer),
     /// The memory backend's own health: it stopped writing, or it writes
     /// again. A fact about the server rather than about a conversation.
     #[serde(rename = "memory.health")]
@@ -3163,8 +3175,8 @@ pub enum Push {
     /// A newer Raven is out. The gateway says so to every client it reaches.
     #[serde(rename = "system.update_available")]
     UpdateAvailable { latest_version: String },
-    #[serde(other)]
-    Other,
+    #[serde(untagged)]
+    Other(serde::de::IgnoredAny),
 }
 
 /// What a turn measured: the context window it filled and the window it had.
@@ -3215,7 +3227,32 @@ pub enum TurnEvent {
         target: Option<Value>,
     },
     #[serde(rename = "turn.started")]
-    Started { turn_id: String },
+    Started {
+        turn_id: String,
+        delegated: Option<DelegatedRun>,
+        target: Option<Value>,
+    },
+    #[serde(rename = "episode.start")]
+    Episode { index: u64 },
+    #[serde(rename = "notice")]
+    Notice {
+        kind: String,
+        #[serde(default)]
+        detail: String,
+        #[serde(default)]
+        transient: bool,
+        target: Option<Value>,
+    },
+    #[serde(rename = "session.naming_ended")]
+    NamingEnded { session_id: String, reason: String },
+    #[serde(rename = "cron.delivered")]
+    CronDelivered { name: String },
+    #[serde(rename = "cron.missed")]
+    CronMissed { count: u64 },
+    #[serde(rename = "tasks.board_updated")]
+    BoardUpdated(BoardUpdate),
+    #[serde(rename = "tasks.board_updating")]
+    BoardUpdating { session_key: String, updating: bool },
     #[serde(rename = "token.delta")]
     Token { text: String, target: Option<Value> },
     #[serde(rename = "thinking.delta")]
@@ -3269,28 +3306,11 @@ pub enum TurnEvent {
     #[serde(rename = "session.titled")]
     Named { session_id: String, title: String },
     #[serde(rename = "subagent.delivered")]
-    Delivered {
-        kind: String,
-        #[serde(default)]
-        label: String,
-        #[serde(default)]
-        agent: Option<String>,
-        #[serde(default)]
-        status: String,
-        #[serde(default)]
-        run_id: Option<String>,
-        #[serde(default)]
-        node_id: Option<String>,
-        #[serde(default)]
-        content: String,
-        #[serde(default)]
-        output: Option<String>,
-        #[serde(default)]
-        output_truncated: Option<bool>,
-    },
+    Delivered(DelegatedRun),
     #[serde(rename = "message.injected")]
     Injected {
         turn_id: String,
+        target: Option<Value>,
         #[serde(default)]
         content: String,
     },
@@ -3339,8 +3359,8 @@ pub enum TurnEvent {
     },
     #[serde(rename = "dag.run_replanned")]
     DagRunReplanned { run_id: String },
-    #[serde(other)]
-    Other,
+    #[serde(untagged)]
+    Other(serde::de::IgnoredAny),
 }
 
 #[cfg(test)]

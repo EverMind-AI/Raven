@@ -360,8 +360,56 @@ async fn with_timeout<F: std::future::Future>(seconds: u64, future: F) -> Result
     }
 }
 
-pub struct Rpc<W> {
+fn route_push(push: Push, session: Option<&str>, subscription: Option<&str>) -> Option<Update> {
+    Some(match push {
+        Push::McpStatus(server) => Update::McpStatus(server),
+        Push::BrowserFrame(frame) => Update::BrowserFrame {
+            url: frame.url,
+            title: frame.title,
+            loading: frame.loading,
+            frame: frame.jpeg.as_deref().and_then(decode_browser_jpeg),
+        },
+        Push::MemoryHealth { ok, error } => Update::MemoryHealth {
+            fault: ok == Some(false),
+            error,
+        },
+        Push::UpdateAvailable { latest_version } => Update::UpdateAvailable { latest_version },
+        _ if session.is_none() => return None,
+        Push::Event {
+            event: crate::protocol::TurnEvent::Other(_),
+            ..
+        } => return None,
+        Push::Event {
+            subscription_id,
+            event,
+        } if Some(subscription_id.as_str()) == subscription => Update::Event(event),
+        Push::Approval(approval) => Update::Approval(approval),
+        Push::ApprovalClosed { approval_id } => Update::ApprovalClosed(approval_id),
+        Push::Clarify(request) => Update::Clarify(Box::new(request)),
+        Push::ClarifyClosed { request_id, .. } => Update::ClarifyClosed(request_id),
+        Push::Credential(request) => Update::Credential(Box::new(request)),
+        Push::CredentialClosed { request_id, .. } => Update::CredentialClosed(request_id),
+        Push::Confirm(request)
+            if request
+                .conversation_id
+                .as_deref()
+                .is_none_or(|id| Some(id) == session) =>
+        {
+            Update::Confirm(Box::new(request))
+        }
+        _ => return None,
+    })
+}
+
+struct LiveRoute<'a> {
+    session: Option<String>,
+    subscription: Option<String>,
+    notify: &'a dyn Fn(Update),
+}
+
+pub struct Rpc<'a, W> {
     wire: W,
+    live: Option<LiveRoute<'a>>,
     request_id: u64,
     pub buffered: Vec<Push>,
     pub buffered_frames: Vec<BrowserFramePacket>,
@@ -372,10 +420,11 @@ pub enum Incoming {
     Frame(BrowserFramePacket),
 }
 
-impl<W: Wire> Rpc<W> {
+impl<W: Wire> Rpc<'_, W> {
     pub fn new(wire: W) -> Self {
         Self {
             wire,
+            live: None,
             request_id: 0,
             buffered: Vec::new(),
             buffered_frames: Vec::new(),
@@ -534,7 +583,17 @@ impl<W: Wire> Rpc<W> {
                         });
                     }
                     if let Ok(push) = serde_json::from_value(reply) {
-                        self.buffered.push(push);
+                        if let Some(route) = &self.live {
+                            if let Some(update) = route_push(
+                                push,
+                                route.session.as_deref(),
+                                route.subscription.as_deref(),
+                            ) {
+                                (route.notify)(update);
+                            }
+                        } else if !matches!(push, Push::Other(_)) {
+                            self.buffered.push(push);
+                        }
                     }
                 }
                 Incoming::Frame(frame) => self.buffered_frames.push(frame),
@@ -552,7 +611,7 @@ fn agent_result<T>(reply: Result<T>) -> Result<std::result::Result<T, String>> {
 }
 
 pub struct Client<'a, W, F> {
-    pub rpc: Rpc<W>,
+    pub rpc: Rpc<'a, W>,
     pub current: &'a mut Option<Session>,
     pub subscription: Option<String>,
     pub notify: &'a F,
@@ -983,6 +1042,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
+    fn board_reply(&self, session_key: String, reply: Value) {
+        match parse_board_reply(reply) {
+            Some(BoardReply::Snapshot(board)) => {
+                (self.notify)(Update::TaskBoard { session_key, board })
+            }
+            Some(BoardReply::Delta(delta)) if delta.session_key == session_key => {
+                (self.notify)(Update::TaskBoardDelta(delta))
+            }
+            _ => (self.notify)(Update::TaskBoardReadFailed(session_key)),
+        }
+    }
+
     async fn load_boards(&mut self) -> Result<()> {
         let reply: TaskBoards = self
             .rpc
@@ -1303,84 +1374,19 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
-    fn push_frame(
-        &self,
-        url: Option<String>,
-        title: Option<String>,
-        loading: Option<bool>,
-        frame: Option<(u32, u32, Vec<u8>)>,
-    ) {
+    fn push_binary_frame(&self, frame: BrowserFramePacket) {
         (self.notify)(Update::BrowserFrame {
-            url,
-            title,
-            loading,
-            frame,
+            url: frame.url,
+            title: frame.title,
+            loading: frame.loading,
+            frame: decode_image_bytes(&frame.jpeg),
         });
     }
 
-    fn push_binary_frame(&self, frame: BrowserFramePacket) {
-        let pixels = decode_image_bytes(&frame.jpeg);
-        self.push_frame(frame.url, frame.title, frame.loading, pixels);
-    }
-
     fn push(&self, push: Push) {
-        if let Push::BrowserFrame(frame) = push {
-            let pixels = frame.jpeg.as_deref().and_then(decode_browser_jpeg);
-            self.push_frame(frame.url, frame.title, frame.loading, pixels);
-            return;
-        }
-        // The memory backend is the server's own business, not this
-        // conversation's, so it is read before the conversation is.
-        if let Push::MemoryHealth { ok, error } = push {
-            (self.notify)(Update::MemoryHealth {
-                fault: ok == Some(false),
-                error,
-            });
-            return;
-        }
-        // So is a newer release: it is the server's news, not a turn's.
-        if let Push::UpdateAvailable { latest_version } = push {
-            (self.notify)(Update::UpdateAvailable { latest_version });
-            return;
-        }
-        let Some(active) = self.current.as_ref() else {
-            return;
-        };
-        match push {
-            Push::Event {
-                subscription_id,
-                event,
-            } if Some(&subscription_id) == self.subscription.as_ref() => {
-                (self.notify)(Update::Event(event));
-            }
-            Push::Approval(approval) => {
-                (self.notify)(Update::Approval(approval));
-            }
-            Push::ApprovalClosed { approval_id } => {
-                (self.notify)(Update::ApprovalClosed(approval_id))
-            }
-            Push::Clarify(request) => {
-                (self.notify)(Update::Clarify(Box::new(request)));
-            }
-            Push::ClarifyClosed { request_id, .. } => {
-                (self.notify)(Update::ClarifyClosed(request_id));
-            }
-            Push::Credential(request) => {
-                (self.notify)(Update::Credential(Box::new(request)));
-            }
-            Push::CredentialClosed { request_id, .. } => {
-                (self.notify)(Update::CredentialClosed(request_id));
-            }
-            Push::Confirm(request) => {
-                if request
-                    .conversation_id
-                    .as_deref()
-                    .is_none_or(|id| id == active.id)
-                {
-                    (self.notify)(Update::Confirm(Box::new(request)));
-                }
-            }
-            _ => {}
+        let session = self.current.as_ref().map(|s| s.id.as_str());
+        if let Some(update) = route_push(push, session, self.subscription.as_deref()) {
+            (self.notify)(update);
         }
     }
 
@@ -1394,6 +1400,30 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     }
 
     async fn act(&mut self, action: Action) -> Result<()> {
+        // Replay and write acknowledgements must reach the view before their
+        // buffered events. Long unrelated calls must not stall a live turn.
+        if !matches!(
+            action,
+            Action::Open(_)
+                | Action::New { .. }
+                | Action::Delete { .. }
+                | Action::Send { .. }
+                | Action::SlashClear { .. }
+                | Action::LoadTaskBoard { .. }
+                | Action::LoadExt
+        ) {
+            self.rpc.live = Some(LiveRoute {
+                session: self.current.as_ref().map(|s| s.id.clone()),
+                subscription: self.subscription.clone(),
+                notify: self.notify,
+            });
+        }
+        let result = self.execute(action).await;
+        self.rpc.live = None;
+        result
+    }
+
+    async fn execute(&mut self, action: Action) -> Result<()> {
         let active = self.current.as_ref().map(|entry| entry.id.as_str());
         match action {
             Action::Reconnect => {}
@@ -1404,6 +1434,25 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
             Action::Refresh => self.refresh().await?,
+            Action::ReadSessionTitle { session } => {
+                if active != Some(session.as_str()) {
+                    return Ok(());
+                }
+                match self
+                    .rpc
+                    .call::<SessionTitle>("session.title", json!({"session_id": session}))
+                    .await
+                {
+                    Ok(SessionTitle { title: Some(title) }) => {
+                        (self.notify)(Update::Event(crate::protocol::TurnEvent::Named {
+                            session_id: session,
+                            title,
+                        }));
+                    }
+                    Ok(_) | Err(Failure::Rejected { .. }) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             Action::Open(session) => {
                 let view = self.resume(&session.id).await?;
                 self.open(session, view, false).await?;
@@ -2667,13 +2716,14 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 completed,
             } => {
                 let status = if completed { "completed" } else { "idle" };
-                let _: Value = self
+                let reply: Value = self
                     .rpc
                     .call(
                         "tasks.set_group_status",
                         json!({"session_key": session, "group_id": group, "status": status}),
                     )
                     .await?;
+                self.board_reply(session, reply);
                 (self.notify)(Update::BoardsStatus(if completed {
                     "Task group completed.".into()
                 } else {
@@ -2682,14 +2732,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.load_boards().await?;
             }
             Action::LoadTaskBoard { session_key } => {
-                let reply: TaskBoardReply = self
+                match self
                     .rpc
-                    .call("tasks.board", json!({"session_key": session_key}))
-                    .await?;
-                (self.notify)(Update::TaskBoard {
-                    session_key,
-                    board: reply,
-                });
+                    .call::<TaskBoardReply>("tasks.board", json!({"session_key":session_key}))
+                    .await
+                {
+                    Ok(board) => (self.notify)(Update::TaskBoard { session_key, board }),
+                    Err(Failure::Rejected { .. }) => {
+                        (self.notify)(Update::TaskBoardReadFailed(session_key))
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::IgnoreTaskQuestion {
                 session_key,
@@ -2710,13 +2763,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 (self.notify)(Update::BoardsStatus("Task question set aside.".into()));
-                match parse_board_reply(reply) {
-                    Some(BoardReply::Snapshot(board)) => {
-                        (self.notify)(Update::TaskBoard { session_key, board })
-                    }
-                    Some(BoardReply::Delta(delta)) => (self.notify)(Update::TaskBoardDelta(delta)),
-                    None => {}
-                }
+                self.board_reply(session_key, reply);
                 self.load_boards().await?;
             }
             Action::LoadDagRuns => self.load_dag_runs().await?,

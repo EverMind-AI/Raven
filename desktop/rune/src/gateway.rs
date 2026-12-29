@@ -403,7 +403,7 @@ impl Endpoint {
     }
 }
 
-async fn connect() -> Result<(Rpc<NativeWire>, String, crate::rpc::HostHello)> {
+async fn connect() -> Result<(Rpc<'static, NativeWire>, String, crate::rpc::HostHello)> {
     let endpoint = Endpoint::launch().await?;
     let origin = endpoint.origin.clone();
     let (socket, cookie) = endpoint.authenticate().await?;

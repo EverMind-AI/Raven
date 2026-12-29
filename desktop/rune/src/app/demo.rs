@@ -73,6 +73,7 @@ impl State {
             body: "The release notes read well.".into(),
             truncated: false,
             run_id: None,
+            node_id: None,
         });
         self.add_artifact(Deliverable {
             path: "/tmp/demo/release-notes.md".into(),
@@ -1121,6 +1122,7 @@ impl State {
                     }],
                 },
                 updating: false,
+                ..Default::default()
             },
         );
         self.channels_gateway = true;
@@ -1664,6 +1666,7 @@ impl State {
             agent: None,
             status: "ok".into(),
             run_id: Some("run-1".into()),
+            node_id: None,
             body: concat!(
                 "1 completed, 2 failed, 0 cancelled, 0 skipped (of 3)\n",
                 "\n",
