@@ -172,7 +172,7 @@ async fn stop_reaches_the_gateway_before_the_test_finishes() {
         })
         .await;
         assert!(
-            matches!(updates.as_slice(), [Update::AgentTested { cancelled: true, detail, .. }, Update::ExtAgents(_)] if detail == "test cancelled")
+            matches!(updates.as_slice(), [Update::AgentTested { cancelled: true, detail, .. }, Update::ExtAgents { .. }] if detail == "test cancelled")
         );
     }
 }
@@ -202,7 +202,7 @@ async fn a_test_seen_on_the_roster_may_have_already_finished() {
                 result: Ok(false),
                 ..
             },
-            Update::ExtAgents(_)
+            Update::ExtAgents { .. }
         ]
     ));
 }
@@ -323,7 +323,7 @@ async fn an_agent_probe_does_not_hold_back_the_active_subscription() {
     })
     .await
     .unwrap();
-    assert!(matches!(observed.try_recv(), Ok(Update::ExtAgents(_))));
+    assert!(matches!(observed.try_recv(), Ok(Update::ExtAgents { .. })));
 }
 
 #[tokio::test]
@@ -476,4 +476,138 @@ async fn the_oldest_parked_subscription_is_released_at_capacity() {
         .unwrap();
     assert_eq!(client.rpc.background.len(), BACKGROUND_LIMIT);
     assert!(matches!(&updates.borrow()[0],Update::Evicted(id) if id=="s0"));
+}
+
+#[tokio::test]
+async fn only_manual_rescan_refreshes_the_login_environment() {
+    for (action, params) in [
+        (Action::LoadExtAgents, json!({"probe":true})),
+        (Action::PollExtAgents, json!({"probe":false})),
+        (
+            Action::RescanExtAgents,
+            json!({"probe":true,"refresh_login_env":true}),
+        ),
+    ] {
+        let updates = run_action(action, async move |mut gateway| {
+            let id = gateway.request("subagents.list", params).await;
+            gateway.answer(id, json!({"rows":[]}));
+        })
+        .await;
+        assert!(matches!(updates.as_slice(), [Update::ExtAgents { .. }]));
+    }
+}
+
+#[tokio::test]
+async fn effort_and_model_writes_are_exclusive_and_reload_the_agents_menu() {
+    for (action, params, probe) in [
+        (
+            Action::SetAgentEffort {
+                name: "worker".into(),
+                effort: Some("high".into()),
+            },
+            json!({"name":"worker","effort":"high"}),
+            false,
+        ),
+        (
+            Action::SetAgentEffort {
+                name: "worker".into(),
+                effort: None,
+            },
+            json!({"name":"worker","clear_effort":true}),
+            false,
+        ),
+        (
+            Action::SetAgentModel {
+                name: "worker".into(),
+                model: Some("m1".into()),
+                provider: Some("host".into()),
+            },
+            json!({"name":"worker","provider":"host","model":"m1"}),
+            true,
+        ),
+        (
+            Action::SetAgentModel {
+                name: "worker".into(),
+                model: None,
+                provider: None,
+            },
+            json!({"name":"worker","clear_model":true}),
+            true,
+        ),
+    ] {
+        let updates = run_action(action, async move |mut gateway| {
+            let id = gateway.request("subagents.update", params).await;
+            gateway.answer(id,json!({"updated":true}));
+            let id = gateway.request("subagents.list",json!({"probe":probe})).await;
+            gateway.answer(id, json!({"rows":[{"name":"worker","effort":null,"effort_choices":[{"value":"low"}]}]}));
+        }).await;
+        assert!(
+            matches!(updates.as_slice(),[Update::AgentSaved{ok:true,description:None,..},Update::ExtAgents{rows,..}] if rows[0].effort.is_none() && rows[0].effort_choices[0].value=="low")
+        );
+    }
+}
+
+#[tokio::test]
+async fn upgrade_rechecks_the_entry_and_only_adds_after_confirmed_removal() {
+    for (changed, removed, added) in [
+        (true, false, false),
+        (false, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let row = json!({"name":"old","kind":"cli","preset":"tool","configured":true,"description":"Run checks","upgrade_to":"acp","machine":"lab"});
+        let upgrade =
+            crate::app::AgentUpgrade::from_row(&serde_json::from_value(row.clone()).unwrap())
+                .unwrap();
+        let updates = run_action(Action::MigrateAgent(upgrade), async move |mut gateway| {
+            let id = gateway.request("subagents.list",json!({"probe":false})).await;
+            let mut entry = row;
+            entry["enabled"] = json!(changed);
+            gateway.answer(id,json!({"rows":[entry]}));
+            if changed { return; }
+            let id = gateway.request("subagents.remove",json!({"name":"old"})).await;
+            gateway.answer(id,json!({"removed":removed}));
+            if removed {
+                let id = gateway.request("subagents.add",json!({"name":"old","preset":"tool","machine":"lab","description":"Run checks"})).await;
+                if added {
+                    gateway.answer(id,json!({"added":true}));
+                } else {
+                    gateway.replies.send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"failed to connect"}})).unwrap();
+                }
+            }
+            let id = gateway.request("subagents.list",json!({"probe":true})).await;
+            gateway.answer(id,json!({"rows":[]}));
+        }).await;
+        assert!(
+            matches!(updates.as_slice(),[Update::AgentConnected{ok,detail,..},Update::ExtAgents{..}] if *ok==added && (added || !detail.is_empty()))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_key_never_enables_the_agent() {
+    for accepted in [true, false] {
+        let action = Action::SaveAgent {
+            name: "worker".into(),
+            description: None,
+            api_key: "test-key".into(),
+            connect: true,
+        };
+        let updates = run_action(action, async move |mut gateway| {
+            let id = gateway.request("subagents.update",json!({"name":"worker","api_key":"test-key"})).await;
+            if accepted {
+                gateway.answer(id,json!({"updated":true}));
+                let id = gateway.request("subagents.toggle",json!({"name":"worker","enabled":true})).await;
+                gateway.answer(id,json!({"enabled":true}));
+            } else {
+                gateway.replies.send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"key refused"}})).unwrap();
+            }
+            let id = gateway.request("subagents.list",json!({"probe":accepted})).await;
+            gateway.answer(id,json!({"rows":[]}));
+        }).await;
+        assert_eq!(
+            matches!(updates[0], Update::AgentToggled { ok: true, .. }),
+            accepted
+        );
+    }
 }

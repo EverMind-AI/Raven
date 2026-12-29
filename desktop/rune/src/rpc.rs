@@ -965,17 +965,144 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
-    /// The agents on the roster, with the state of each one's probe. The
-    /// probe is what says whether an agent is installed and answering, so it
-    /// runs when the page is opened; the list that follows a write asks
-    /// without it, because the write has just measured what it wrote.
     async fn load_ext_agents(&mut self, probe: bool) -> Result<()> {
-        let reply: ExtAgentRows = self
-            .rpc
-            .call_within("subagents.list", json!({"probe": probe}), 60)
-            .await?;
-        (self.notify)(Update::ExtAgents(reply.rows));
+        self.read_agents(probe, false).await
+    }
+
+    async fn read_agents(&mut self, probe: bool, rescan: bool) -> Result<()> {
+        let mut params = json!({"probe":probe});
+        if rescan {
+            params["refresh_login_env"] = json!(true);
+        }
+        let reply: ExtAgentRows = self.rpc.call_within("subagents.list", params, 60).await?;
+        (self.notify)(Update::ExtAgents {
+            rows: reply.rows,
+            probed: probe,
+        });
         Ok(())
+    }
+
+    async fn toggle_agent(&mut self, name: String, enabled: bool) -> Result<()> {
+        let params = json!({"name": name, "enabled": enabled});
+        match self
+            .rpc
+            .call_within::<AgentWrite>("subagents.toggle", params, 180)
+            .await
+        {
+            Ok(reply) => (self.notify)(Update::AgentToggled {
+                name,
+                ok: true,
+                enabled: reply.enabled.unwrap_or(enabled),
+                detail: String::new(),
+            }),
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::AgentToggled {
+                    name,
+                    ok: false,
+                    enabled,
+                    detail: error.message(),
+                });
+            }
+            Err(error) => return Err(error),
+        }
+        self.load_ext_agents(enabled).await
+    }
+
+    async fn update_agent(
+        &mut self,
+        name: String,
+        params: Value,
+        probe: bool,
+        connect: bool,
+    ) -> Result<()> {
+        let description = params
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let result = agent_result(
+            self.rpc
+                .call_within::<AgentWrite>("subagents.update", params, 180)
+                .await,
+        )?;
+        let ok = result.is_ok();
+        if ok && connect {
+            self.toggle_agent(name, true).await?;
+            return Ok(());
+        }
+        (self.notify)(Update::AgentSaved {
+            name,
+            description,
+            ok,
+            detail: result.err().unwrap_or_default(),
+        });
+        self.load_ext_agents(probe && ok).await
+    }
+
+    async fn migrate_agent(&mut self, upgrade: crate::app::AgentUpgrade) -> Result<()> {
+        let name = upgrade.name.clone();
+        // Recheck the disabled entry before the two separate writes. Another
+        // client may have replaced it while the confirmation was open.
+        let rows: ExtAgentRows = self
+            .rpc
+            .call("subagents.list", json!({"probe":false}))
+            .await?;
+        if !rows
+            .rows
+            .iter()
+            .any(|row| crate::app::AgentUpgrade::from_row(row).as_ref() == Some(&upgrade))
+        {
+            (self.notify)(Update::AgentConnected {
+                name,
+                ok: false,
+                detail: "The agent changed. Review the current entry before upgrading.".into(),
+            });
+            (self.notify)(Update::ExtAgents {
+                rows: rows.rows,
+                probed: false,
+            });
+            return Ok(());
+        }
+        let removed = agent_result(
+            self.rpc
+                .call_within::<AgentWrite>("subagents.remove", json!({"name":name}), 60)
+                .await,
+        )?;
+        let result = match removed {
+            Ok(reply) if reply.removed == Some(true) => {
+                let mut params = json!({"name":name,"preset":upgrade.preset});
+                if !upgrade.description.is_empty() {
+                    params["description"] = json!(upgrade.description);
+                }
+                if let Some(machine) = upgrade.machine {
+                    params["machine"] = json!(machine);
+                }
+                agent_result(
+                    self.rpc
+                        .call_within::<AgentWrite>("subagents.add", params, 180)
+                        .await,
+                )?
+                .and_then(|reply| {
+                    if reply.added {
+                        Ok(())
+                    } else {
+                        Err("The preset was not added.".to_string())
+                    }
+                })
+                .map_err(|detail| {
+                    format!(
+                        "The old connection was removed. Reconnect the preset to retry. {detail}"
+                    )
+                })
+            }
+            Ok(_) => Err("The old connection was not removed.".into()),
+            Err(detail) => Err(detail),
+        };
+        (self.notify)(Update::AgentConnected {
+            name,
+            ok: result.is_ok(),
+            detail: result.err().unwrap_or_default(),
+        });
+        self.load_ext_agents(true).await
     }
 
     /// The presets a machine's node can start, and where each of them
@@ -3655,32 +3782,30 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     self.load_subagent_presets().await?;
                 }
             }
-            Action::SetAgentModel { name, model } => {
-                let mut params = json!({"name": name});
-                match &model {
-                    Some(model) => params["model"] = json!(model),
-                    None => params["clear_model"] = json!(true),
-                }
-                match self
-                    .rpc
-                    .call_within::<AgentWrite>("subagents.update", params, 120)
-                    .await
-                {
-                    Ok(_) => (self.notify)(Update::AgentSaved {
-                        name,
-                        ok: true,
-                        detail: String::new(),
-                    }),
-                    Err(error @ Failure::Rejected { .. }) => {
-                        (self.notify)(Update::AgentSaved {
-                            name,
-                            ok: false,
-                            detail: error.message(),
-                        });
+            Action::RescanExtAgents => self.read_agents(true, true).await?,
+            Action::MigrateAgent(upgrade) => self.migrate_agent(upgrade).await?,
+            Action::SetAgentEffort { name, effort } => {
+                let params = match effort {
+                    Some(value) => json!({"name":name, "effort":value}),
+                    None => json!({"name":name, "clear_effort":true}),
+                };
+                self.update_agent(name, params, false, false).await?;
+            }
+            Action::SetAgentModel {
+                name,
+                model,
+                provider,
+            } => {
+                let mut params = json!({"name":name});
+                if let Some(value) = model {
+                    params["model"] = json!(value);
+                    if let Some(provider) = provider {
+                        params["provider"] = json!(provider);
                     }
-                    Err(error) => return Err(error),
+                } else {
+                    params["clear_model"] = json!(true);
                 }
-                self.load_ext_agents(false).await?;
+                self.update_agent(name, params, true, false).await?;
             }
             Action::InstallAgent { preset } => {
                 match self
@@ -3723,6 +3848,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::SaveAgent {
                 name,
+                connect,
                 description,
                 api_key,
             } => {
@@ -3733,36 +3859,22 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 if !api_key.is_empty() {
                     params["api_key"] = json!(api_key);
                 }
-                match self
-                    .rpc
-                    .call_within::<AgentWrite>("subagents.update", params, 120)
-                    .await
-                {
-                    Ok(_) => (self.notify)(Update::AgentSaved {
-                        name,
-                        ok: true,
-                        detail: String::new(),
-                    }),
-                    Err(error @ Failure::Rejected { .. }) => {
-                        (self.notify)(Update::AgentSaved {
-                            name,
-                            ok: false,
-                            detail: error.message(),
-                        });
-                    }
-                    Err(error) => return Err(error),
-                }
-                self.load_ext_agents(false).await?;
+                self.update_agent(name, params, !api_key.is_empty(), connect)
+                    .await?;
             }
             Action::ConnectAgent {
                 name,
                 preset,
+                model,
                 description,
                 api_key,
                 machine,
                 remote_cwd,
             } => {
                 let mut params = json!({"preset": preset});
+                if let Some(value) = model {
+                    params["model"] = json!(value);
+                }
                 if !description.is_empty() {
                     params["description"] = json!(description);
                 }
@@ -3777,7 +3889,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 match self
                     .rpc
-                    .call_within::<AgentWrite>("subagents.add", params, 120)
+                    .call_within::<AgentWrite>("subagents.add", params, 180)
                     .await
                 {
                     Ok(_) => (self.notify)(Update::AgentConnected {
@@ -3794,33 +3906,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }
                     Err(error) => return Err(error),
                 }
-                self.load_ext_agents(false).await?;
+                self.load_ext_agents(true).await?;
             }
-            Action::ToggleAgent { name, enabled } => {
-                let params = json!({"name": name, "enabled": enabled});
-                match self
-                    .rpc
-                    .call_within::<AgentWrite>("subagents.toggle", params, 180)
-                    .await
-                {
-                    Ok(reply) => (self.notify)(Update::AgentToggled {
-                        name,
-                        ok: true,
-                        enabled: reply.enabled.unwrap_or(enabled),
-                        detail: String::new(),
-                    }),
-                    Err(error @ Failure::Rejected { .. }) => {
-                        (self.notify)(Update::AgentToggled {
-                            name,
-                            ok: false,
-                            enabled,
-                            detail: error.message(),
-                        });
-                    }
-                    Err(error) => return Err(error),
-                }
-                self.load_ext_agents(false).await?;
-            }
+            Action::ToggleAgent { name, enabled } => self.toggle_agent(name, enabled).await?,
             Action::RemoveAgent { name } => {
                 match self
                     .rpc
@@ -3885,7 +3973,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 source,
                 cancel,
             } => {
-                match self.rpc.test_agent(&name, &source, cancel).await {
+                let verdict = self.rpc.test_agent(&name, &source, cancel).await;
+                let measured = verdict.as_ref().is_ok_and(|reply| !reply.cancelled);
+                match verdict {
                     Ok(reply) => (self.notify)(Update::AgentTested {
                         name,
                         ok: reply.ok,
@@ -3902,7 +3992,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }
                     Err(error) => return Err(error),
                 }
-                self.load_ext_agents(false).await?;
+                self.load_ext_agents(measured).await?;
             }
             Action::LoadMachines { refresh, id } => {
                 self.load_machines(refresh, id).await?;

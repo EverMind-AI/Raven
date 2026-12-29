@@ -24884,7 +24884,9 @@ fn agent_filter_row(state: &State) -> El {
 fn agent_row(state: &State, agent: &ExtAgentRow) -> El {
     let selected = state.agent_selected.as_deref() == Some(agent.name.as_str());
     let name = agent.name.clone();
-    let (state_label, state_ink) = if agent.enabled {
+    let (state_label, state_ink) = if crate::app::agent_stage(agent) == "stale" {
+        ("upgrade available", GOLD)
+    } else if agent.enabled {
         ("enabled", GREEN)
     } else {
         ("disabled", MUTED)
@@ -24971,6 +24973,51 @@ fn agent_row(state: &State, agent: &ExtAgentRow) -> El {
     panel.on_press(move |s: &mut State| s.open_agent(&name))
 }
 
+struct AgentModelOption {
+    value: String,
+    provider: Option<String>,
+    label: String,
+    selected: bool,
+}
+
+fn agent_models(state: &State, agent: &ExtAgentRow, current: &str) -> Vec<AgentModelOption> {
+    if agent.model_source != "raven" {
+        return agent
+            .model_choices
+            .iter()
+            .map(|choice| AgentModelOption {
+                value: choice.value.clone(),
+                provider: None,
+                label: if choice.name.is_empty() {
+                    choice.value.clone()
+                } else {
+                    choice.name.clone()
+                },
+                selected: choice.value == current,
+            })
+            .collect();
+    }
+    let mut options = Vec::new();
+    for provider in role_providers(state, "chat") {
+        let held = current
+            .split_once('/')
+            .filter(|(slug, _)| {
+                slug.replace('-', "_")
+                    .eq_ignore_ascii_case(&provider.slug.replace('-', "_"))
+            })
+            .map(|(_, model)| model);
+        for value in role_offered_models(provider, "text", held) {
+            options.push(AgentModelOption {
+                selected: held == Some(value.as_str()),
+                label: format!("{} / {value}", provider.name),
+                provider: Some(provider.slug.clone()),
+                value,
+            });
+        }
+    }
+    options
+}
+
 /// The sheet of one agent: what it is good at, the key it needs, and the
 /// one action its state calls for.
 fn agent_detail_view(state: &State) -> El {
@@ -24986,7 +25033,11 @@ fn agent_detail_view(state: &State) -> El {
         .and_then(|agents| agents.iter().find(|agent| agent.name == name))
     else {
         return col().grow(1.0).center().child(label(
-            "This agent is not on the roster any more.",
+            state
+                .agent_failed
+                .get(&name)
+                .map(String::as_str)
+                .unwrap_or("This agent is not on the roster any more."),
             13.0,
             500.0,
             MUTED,
@@ -25008,6 +25059,9 @@ fn agent_detail_view(state: &State) -> El {
     let form = state.agent_form.as_ref().filter(|form| form.name == name);
     let mut panel = col()
         .key("agent-detail")
+        .min_h(0.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
         .w_full()
         .grow(1.0)
         .min_w(0.0)
@@ -25035,7 +25089,7 @@ fn agent_detail_view(state: &State) -> El {
     if !agent.probe_detail.is_empty() {
         panel = panel.child(label(agent.probe_detail.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
     }
-    if agent.builtin {
+    if agent.builtin || stage == "stale" {
         panel = panel.child(
             col()
                 .key("agent-field-description")
@@ -25076,20 +25130,45 @@ fn agent_detail_view(state: &State) -> El {
                 ),
         );
     }
-    if agent.model_source != "fixed" {
-        let current = agent.model.clone().unwrap_or_default();
-        let shown = agent
-            .model_choices
+    if stage == "stale" {
+        let target = agent.upgrade_to.as_deref().unwrap_or_default();
+        panel = panel.child(
+            label(
+                format!(
+                    "This preset moved from {} to {target}. Upgrade to reconnect.",
+                    agent.kind
+                ),
+                12.0,
+                550.0,
+                GOLD,
+            )
+            .wrap_anywhere(),
+        );
+    } else if stage == "unauthorized" {
+        panel = panel.child(
+            label(
+                "Sign in to this agent, then use Test to check the connection.",
+                12.0,
+                550.0,
+                GOLD,
+            )
+            .wrap_anywhere(),
+        );
+    } else if agent.model_source != "fixed" {
+        let current = state.agent_model(agent).unwrap_or_default();
+        let choices = agent_models(state, agent, current);
+        let shown = choices
             .iter()
-            .find(|choice| choice.value == current)
-            .map(|choice| choice.name.clone())
-            .unwrap_or_else(|| current.clone());
+            .find(|c| c.selected)
+            .map(|c| c.label.as_str())
+            .unwrap_or(current);
+        let changing = busy || state.agent_menu_pending.contains(&name);
         let mut line = row().w_full().gap(8.0).child(
             label(
                 if shown.is_empty() {
                     "The agent's own default"
                 } else {
-                    shown.as_str()
+                    shown
                 },
                 12.0,
                 450.0,
@@ -25102,14 +25181,25 @@ fn agent_detail_view(state: &State) -> El {
             line = line.child(caption_button(
                 "agent-model-clear",
                 "Use the agent's own",
-                !busy,
+                !changing,
                 {
                     let name = name.clone();
                     move |s: &mut State| s.set_agent_model(&name, None)
                 },
             ));
         }
-        if !agent.model_choices.is_empty() {
+        if choices.is_empty() && agent.model_source == "raven" && !state.model_busy {
+            line = line.child(
+                label(
+                    "No connected providers offer a text model.",
+                    11.0,
+                    450.0,
+                    MUTED,
+                )
+                .wrap_anywhere(),
+            );
+        }
+        if !choices.is_empty() {
             line = line.child(caption_button(
                 "agent-model-toggle",
                 if state.agent_model_open {
@@ -25135,7 +25225,7 @@ fn agent_detail_view(state: &State) -> El {
                 } else {
                     "Refresh models"
                 },
-                !pending && !busy,
+                !changing,
                 |s: &mut State| s.refresh_agent_models(true),
             ));
         }
@@ -25166,10 +25256,15 @@ fn agent_detail_view(state: &State) -> El {
                 .max_h(200.0)
                 .scroll(ScrollSpec::default())
                 .gap(4.0);
-            for choice in &agent.model_choices {
-                let value = choice.value.clone();
-                let title = choice.name.clone();
-                let selected = choice.value == current;
+            for choice in choices {
+                let value = choice.value;
+                let title = choice.label;
+                let selected = choice.selected;
+                let provider = choice.provider;
+                let key = provider
+                    .as_ref()
+                    .map(|slug| format!("agent-model-{slug}-{value}"))
+                    .unwrap_or_else(|| format!("agent-model-{value}"));
                 list = list.child(
                     row()
                         .w_full()
@@ -25180,13 +25275,15 @@ fn agent_detail_view(state: &State) -> El {
                                 .truncate(),
                         )
                         .child(caption_button(
-                            &format!("agent-model-{value}"),
-                            "Use",
-                            !selected && !busy,
+                            &key,
+                            if selected { "Selected" } else { "Use" },
+                            !selected && !changing,
                             {
                                 let name = name.clone();
                                 let value = value.clone();
-                                move |s: &mut State| s.set_agent_model(&name, Some(value.clone()))
+                                move |s: &mut State| {
+                                    s.pick_agent_model(&name, Some(value.clone()), provider.clone())
+                                }
                             },
                         )),
                 );
@@ -25210,6 +25307,50 @@ fn agent_detail_view(state: &State) -> El {
                     .wrap_anywhere(),
                 ),
         );
+    }
+    if agent.kind == "acp"
+        && (agent.configured || agent.vendored || agent.builtin)
+        && !matches!(stage, "stale" | "unauthorized")
+        && (!agent.effort_choices.is_empty() || agent.effort.is_some())
+    {
+        let enabled = !busy && !state.agent_menu_pending.contains(&name);
+        let mut choices = row().w_full().wrap().gap(5.0);
+        for (i, choice) in std::iter::once(None)
+            .chain(
+                agent
+                    .effort_choices
+                    .iter()
+                    .filter(|c| !c.value.is_empty())
+                    .map(Some),
+            )
+            .enumerate()
+        {
+            let title = choice.map_or("Use the agent's own", |c| {
+                if c.name.is_empty() { &c.value } else { &c.name }
+            });
+            let value = choice.map(|c| c.value.clone());
+            let selected = value == agent.effort;
+            let owner = name.clone();
+            choices = choices.child(button(
+                &format!("agent-effort-{i}"),
+                title,
+                selected,
+                enabled,
+                move |s: &mut State| s.set_agent_effort(&owner, value.clone()),
+            ));
+        }
+        let mut effort = col().key("agent-field-effort").gap(5.0).child(label(
+            "Reasoning effort",
+            11.0,
+            500.0,
+            MUTED,
+        ));
+        if let Some(value) = &agent.effort
+            && !agent.effort_choices.iter().any(|c| &c.value == value)
+        {
+            effort = effort.child(label(value, 12.0, 500.0, TEXT).wrap_anywhere());
+        }
+        panel = panel.child(effort.child(choices));
     }
     if stage == "add"
         && let Some(form) = form
@@ -25255,6 +25396,7 @@ fn agent_detail_view(state: &State) -> El {
         panel = panel.child(where_box);
     }
     if agent.kind == "openai"
+        && stage != "stale"
         && let Some(form) = form
     {
         let key = text_input(&form.api_key, TextStyle::new(12.5, 450.0))
@@ -25329,8 +25471,18 @@ fn agent_detail_view(state: &State) -> El {
                 .child(label(operation.detail.as_str(), 11.5, 450.0, MUTED).wrap_anywhere()),
         );
     }
-    let mut actions = row().key("agent-actions").w_full().gap(8.0);
-    if crate::app::agent_can_install(agent) {
+    let mut actions = row().key("agent-actions").w_full().wrap().gap(8.0);
+    let typed_key = form.is_some_and(|f| !f.api_key.text.trim().is_empty());
+    let key_connect = agent.kind == "openai" && stage == "off" && (!agent.has_api_key || typed_key);
+    if key_connect {
+        actions = actions.child(button(
+            "agent-connect",
+            "Save key and connect",
+            true,
+            !busy && typed_key,
+            State::connect_with_key,
+        ));
+    } else if crate::app::agent_can_install(agent) {
         actions = actions.child(button("agent-install", "Install", true, !busy, {
             let name = name.clone();
             move |s: &mut State| s.install_agent(&name)
@@ -25340,7 +25492,7 @@ fn agent_detail_view(state: &State) -> El {
             "agent-connect",
             "Connect",
             true,
-            !busy,
+            !busy && (agent.kind != "openai" || typed_key),
             State::connect_agent,
         ));
     } else if stage == "live" {
@@ -25348,6 +25500,22 @@ fn agent_detail_view(state: &State) -> El {
             let name = name.clone();
             move |s: &mut State| s.toggle_agent(&name, false)
         }));
+    } else if stage == "stale" {
+        if state.agent_upgrade_ask.is_some() {
+            panel = panel.child(col().key("agent-upgrade-confirm").gap(6.0)
+                .child(label("This removes the old connection before adding the new preset. Existing sessions and custom settings may be lost. If setup fails, you will need to reconnect.", 12.0, 500.0, ERROR).wrap_anywhere())
+                .child(row().gap(8.0)
+                    .child(button("agent-upgrade-cancel", "Cancel", false, true, |s: &mut State| s.agent_upgrade_ask = None))
+                    .child(button("agent-upgrade-accept", "Replace connection", true, !busy, State::confirm_agent_upgrade))));
+        } else {
+            actions = actions.child(button(
+                "agent-upgrade",
+                "Upgrade connection",
+                true,
+                !busy && !crate::app::agent_install_running(agent),
+                State::ask_agent_upgrade,
+            ));
+        }
     } else if stage == "off" {
         actions = actions.child(button("agent-connect", "Connect", true, !busy, {
             let name = name.clone();
@@ -25357,7 +25525,7 @@ fn agent_detail_view(state: &State) -> El {
     if !agent.builtin {
         // A preset that is not on the roster yet has no row to write: the
         // Connect carries the description and the key with it.
-        if stage != "add" {
+        if (agent.configured || agent.vendored) && stage != "stale" && !key_connect {
             let changed = form.is_some_and(|form| {
                 form.description.text.trim() != form.saved_description
                     || !form.api_key.text.trim().is_empty()
@@ -25381,7 +25549,7 @@ fn agent_detail_view(state: &State) -> El {
                 let name = name.clone();
                 move |s: &mut State| s.cancel_agent_test(&name)
             }));
-        } else {
+        } else if stage != "stale" {
             let source = crate::app::agent_source(agent);
             actions = actions.child(button("agent-test", "Test", false, !busy, {
                 let name = name.clone();
@@ -25390,7 +25558,24 @@ fn agent_detail_view(state: &State) -> El {
         }
     }
     panel = panel.child(actions);
-    if !agent.builtin {
+    if let Some(ok) = agent.last_test_ok
+        && !agent.test_running
+        && !active
+        && !state.agent_failed.contains_key(&name)
+    {
+        let title = if ok {
+            "Last test passed"
+        } else {
+            "Last test failed"
+        };
+        panel = panel.child(label(title, 11.5, 600.0, if ok { GREEN } else { ERROR }));
+        if let Some(detail) = &agent.last_test_detail
+            && !detail.is_empty()
+        {
+            panel = panel.child(label(detail, 11.5, 450.0, MUTED).wrap_anywhere());
+        }
+    }
+    if !agent.builtin && state.agent_upgrade_ask.is_none() {
         if state.agent_remove_ask.as_deref() == Some(name.as_str()) {
             panel = panel.child(
                 row()
@@ -25419,7 +25604,7 @@ fn agent_detail_view(state: &State) -> El {
             panel = panel.child(row().key("agent-remove").w_full().child(caption_button(
                 "agent-remove-ask",
                 "Remove",
-                !busy,
+                !busy && agent.configured,
                 {
                     let name = name.clone();
                     move |s: &mut State| s.ask_remove_agent(&name)

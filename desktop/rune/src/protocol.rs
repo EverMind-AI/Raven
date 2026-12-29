@@ -1414,6 +1414,16 @@ pub struct ExtAgentRow {
     pub model_choices: Vec<ModelChoice>,
     #[serde(default)]
     pub effort_choices: Vec<ModelChoice>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub needs_auth: bool,
+    #[serde(default)]
+    pub last_test_ok: Option<bool>,
+    #[serde(default)]
+    pub last_test_detail: Option<String>,
+    #[serde(default)]
+    pub upgrade_to: Option<String>,
     /// What a write of a model may set on this row: the agent's own menu, the
     /// host's catalogue, or nothing at all.
     #[serde(default)]

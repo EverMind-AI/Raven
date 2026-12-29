@@ -1,5 +1,6 @@
 //! Conversation state shared by Rune's view and the Gateway event handler.
 
+mod agents;
 mod demo;
 mod events;
 mod sessions;
@@ -3252,10 +3253,17 @@ pub enum Action {
     /// Read the agent roster without measuring each agent.
     LoadExtRoster,
     LoadExtAgents,
+    RescanExtAgents,
+    MigrateAgent(AgentUpgrade),
+    SetAgentEffort {
+        name: String,
+        effort: Option<String>,
+    },
     /// Write an agent's description and the key it needs. The description
     /// travels only when the reader changed it.
     SaveAgent {
         name: String,
+        connect: bool,
         description: Option<String>,
         api_key: String,
     },
@@ -3264,6 +3272,7 @@ pub enum Action {
     ConnectAgent {
         name: String,
         preset: String,
+        model: Option<String>,
         description: String,
         api_key: String,
         machine: String,
@@ -3298,6 +3307,7 @@ pub enum Action {
     /// The model this agent runs on, or none for the agent's own default.
     SetAgentModel {
         name: String,
+        provider: Option<String>,
         model: Option<String>,
     },
     /// Ask the installer to put a preset on this computer. The work runs in
@@ -3997,10 +4007,14 @@ pub enum Update {
     SubagentInstanceFailed(String),
     /// A fresh instance was made, and it joins the list.
     SubagentInstanceCreated(Box<InstanceRow>),
-    ExtAgents(Vec<ExtAgentRow>),
+    ExtAgents {
+        rows: Vec<ExtAgentRow>,
+        probed: bool,
+    },
     /// A write on an agent landed, or the server refused it.
     AgentSaved {
         name: String,
+        description: Option<String>,
         ok: bool,
         detail: String,
     },
@@ -4357,7 +4371,10 @@ pub fn agent_section(agent: &ExtAgentRow) -> &'static str {
     if stage == "live" || stage == "builtin" {
         return "on";
     }
-    if agent.probe_status == "missing" && !agent.vendored {
+    if matches!(agent.kind.as_str(), "cli" | "acp")
+        && agent.probe_status == "missing"
+        && !agent.vendored
+    {
         return "missing";
     }
     "avail"
@@ -4402,7 +4419,12 @@ pub fn agent_can_install(agent: &ExtAgentRow) -> bool {
     let Some(installation) = &agent.installation else {
         return false;
     };
-    if agent.builtin || agent.vendored || agent.own || agent.machine.is_some() {
+    if agent.builtin
+        || agent.vendored
+        || agent.own
+        || agent.machine.is_some()
+        || matches!(agent_stage(agent), "unauthorized" | "stale")
+    {
         return false;
     }
     if agent.preset.is_none() {
@@ -4433,12 +4455,57 @@ pub fn agent_can_build(agent: &ExtAgentRow) -> bool {
 pub fn agent_stage(agent: &ExtAgentRow) -> &'static str {
     if agent.builtin {
         "builtin"
+    } else if agent.building {
+        "building"
+    } else if agent.vendored && agent.probe_status == "missing" {
+        "install"
+    } else if !agent.vendored
+        && !agent.enabled
+        && agent.needs_auth
+        && matches!(agent.kind.as_str(), "acp" | "cli")
+    {
+        "unauthorized"
+    } else if !agent.vendored
+        && !agent.enabled
+        && agent.configured
+        && agent
+            .upgrade_to
+            .as_deref()
+            .is_some_and(|kind| !kind.is_empty())
+    {
+        "stale"
     } else if agent.enabled {
         "live"
     } else if agent.configured || agent.vendored {
         "off"
     } else {
         "add"
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct AgentUpgrade {
+    pub name: String,
+    pub preset: String,
+    pub description: String,
+    pub machine: Option<String>,
+    pub from: String,
+    pub to: String,
+}
+
+impl AgentUpgrade {
+    pub fn from_row(row: &ExtAgentRow) -> Option<Self> {
+        if agent_stage(row) != "stale" || row.test_running || agent_install_running(row) {
+            return None;
+        }
+        Some(Self {
+            name: row.name.clone(),
+            preset: row.preset.clone().unwrap_or_else(|| row.name.clone()),
+            description: row.description.clone(),
+            machine: row.machine.clone(),
+            from: row.kind.clone(),
+            to: row.upgrade_to.clone()?,
+        })
     }
 }
 
@@ -4496,6 +4563,7 @@ pub struct MachineForm {
 #[derive(Clone)]
 pub struct AgentForm {
     pub name: String,
+    pub model: Option<String>,
     pub description: TextEdit,
     pub api_key: TextEdit,
     /// The machine the agent is to run on, by its id; empty means this
@@ -6399,6 +6467,7 @@ pub struct State {
     pub agent_failed: BTreeMap<String, String>,
     /// The agent whose removal is being asked about.
     pub agent_remove_ask: Option<String>,
+    pub agent_upgrade_ask: Option<AgentUpgrade>,
     /// Which of the reader's three questions the list answers.
     pub agent_filter: AgentFilter,
     /// Whether the model's own menu is open in the sheet.
@@ -7037,6 +7106,7 @@ impl Default for State {
             agent_menu_error: BTreeMap::new(),
             agent_failed: BTreeMap::new(),
             agent_remove_ask: None,
+            agent_upgrade_ask: None,
             agent_filter: AgentFilter::All,
             agent_model_open: false,
             agent_install_watching: false,
@@ -12796,6 +12866,9 @@ impl State {
         self.knowledge_open = false;
         self.subagents_open = false;
         self.trajectory_open = false;
+        if self.models.is_none() && !self.model_busy {
+            self.model_busy = self.dispatch(Action::LoadModels);
+        }
         if self.extagents_rows.is_none() && !self.extagents_busy {
             self.extagents_busy = self.dispatch(Action::LoadExtAgents);
         }
@@ -12805,6 +12878,7 @@ impl State {
     }
 
     pub fn close_extagents(&mut self) {
+        self.agent_upgrade_ask = None;
         self.extagents_open = false;
         self.extagents_busy = false;
     }
@@ -12813,7 +12887,7 @@ impl State {
         if self.extagents_busy {
             return;
         }
-        self.extagents_busy = self.dispatch(Action::LoadExtAgents);
+        self.extagents_busy = self.dispatch(Action::RescanExtAgents);
     }
 
     /// Which half of the Agent Hub the page shows.
@@ -12843,6 +12917,7 @@ impl State {
     /// Open an agent's sheet: the row's own words about itself, and the key
     /// it needs.
     pub fn open_agent(&mut self, name: &str) {
+        self.agent_upgrade_ask = None;
         self.agent_model_open = false;
         self.agent_selected = Some(name.to_owned());
         self.agent_remove_ask = None;
@@ -12854,6 +12929,7 @@ impl State {
             return;
         };
         self.agent_form = Some(AgentForm {
+            model: None,
             name: name.to_owned(),
             description: TextEdit::new(&row.description),
             api_key: TextEdit::new("").secure(),
@@ -12866,6 +12942,14 @@ impl State {
     /// Write what the reader typed: the line that says what the agent is
     /// good at, and the key, when one was typed.
     pub fn save_agent(&mut self) {
+        self.save_agent_form(false);
+    }
+
+    pub fn connect_with_key(&mut self) {
+        self.save_agent_form(true);
+    }
+
+    fn save_agent_form(&mut self, connect: bool) {
         let Some(form) = self.agent_form.clone() else {
             return;
         };
@@ -12875,6 +12959,14 @@ impl State {
         let description = form.description.text.trim().to_owned();
         let api_key = form.api_key.text.trim().to_owned();
         let description = (description != form.saved_description).then_some(description);
+        if connect
+            && (api_key.is_empty()
+                || !self
+                    .agent_row(&form.name)
+                    .is_some_and(|r| r.kind == "openai" && agent_stage(r) == "off"))
+        {
+            return;
+        }
         if description.is_none() && api_key.is_empty() {
             return;
         }
@@ -12887,6 +12979,7 @@ impl State {
             form.api_key = TextEdit::new("").secure();
         }
         if !self.dispatch(Action::SaveAgent {
+            connect,
             name: form.name.clone(),
             description,
             api_key,
@@ -12911,6 +13004,17 @@ impl State {
         else {
             return;
         };
+        if row.configured
+            || row.builtin
+            || row.vendored
+            || row.needs_auth
+            || (row.kind == "openai" && form.api_key.text.trim().is_empty())
+        {
+            return;
+        }
+        let model = form
+            .model
+            .filter(|value| row.model_choices.iter().any(|c| &c.value == value));
         let preset = row.preset.clone().unwrap_or_else(|| row.name.clone());
         let description = form.description.text.trim().to_owned();
         let api_key = form.api_key.text.trim().to_owned();
@@ -12931,6 +13035,7 @@ impl State {
         if !self.dispatch(Action::ConnectAgent {
             name: form.name.clone(),
             preset,
+            model,
             description,
             api_key,
             machine,
@@ -13005,27 +13110,17 @@ impl State {
         }
     }
 
-    /// The model this agent runs on, or none for the agent's own default.
-    pub fn set_agent_model(&mut self, name: &str, model: Option<String>) {
-        if self.agent_busy.is_some() {
-            return;
-        }
-        self.agent_busy = Some(name.to_owned());
-        self.agent_busy_note = Some("Saving.".into());
-        self.agent_failed.remove(name);
-        if !self.dispatch(Action::SetAgentModel {
-            name: name.to_owned(),
-            model,
-        }) {
-            self.agent_busy = None;
-            self.agent_busy_note = None;
-        }
-    }
-
     /// Switch an agent on or off. The switch that turns one on is the
     /// server's own gate: it asks the agent first and refuses when nothing
     /// answers.
     pub fn toggle_agent(&mut self, name: &str, enabled: bool) {
+        if enabled
+            && self
+                .agent_row(name)
+                .is_some_and(|row| matches!(agent_stage(row), "stale" | "unauthorized"))
+        {
+            return;
+        }
         if self.agent_busy.is_some() {
             return;
         }
@@ -13047,6 +13142,7 @@ impl State {
 
     /// Take an agent off the roster, after the reader says so.
     pub fn ask_remove_agent(&mut self, name: &str) {
+        self.agent_upgrade_ask = None;
         self.agent_remove_ask = Some(name.to_owned());
     }
 
@@ -17284,23 +17380,53 @@ impl State {
             Update::SubagentInstanceStatus(message) => {
                 self.subagent_instance_status = Some(message);
             }
-            Update::ExtAgents(rows) => {
+            Update::ExtAgents { mut rows, probed } => {
+                if !probed {
+                    for row in &mut rows {
+                        if row.probe_status == "unknown"
+                            && let Some(previous) = self.agent_row(&row.name)
+                            && previous.probe_status != "unknown"
+                            && previous.kind == row.kind
+                            && previous.preset == row.preset
+                            && previous.machine == row.machine
+                            && agent_source(previous) == agent_source(row)
+                        {
+                            row.probe_status.clone_from(&previous.probe_status);
+                            row.probe_detail.clone_from(&previous.probe_detail);
+                            row.group.clone_from(&previous.group);
+                        }
+                    }
+                }
                 self.agent_install_watching = rows
                     .iter()
                     .any(|row| agent_install_running(row) || row.building);
+                if let Some(asked) = &self.agent_upgrade_ask
+                    && !rows
+                        .iter()
+                        .any(|row| AgentUpgrade::from_row(row).as_ref() == Some(asked))
+                {
+                    self.agent_upgrade_ask = None;
+                }
+                self.subagent_roster = Some(rows.clone());
                 self.extagents_rows = Some(rows);
                 self.extagents_busy = false;
             }
 
-            Update::AgentSaved { name, ok, detail } => {
+            Update::AgentSaved {
+                name,
+                ok,
+                detail,
+                description,
+            } => {
                 self.agent_busy = None;
                 self.agent_busy_note = None;
                 if ok {
                     self.agent_failed.remove(&name);
-                    if let Some(form) = &mut self.agent_form
+                    if let Some(description) = description
+                        && let Some(form) = &mut self.agent_form
                         && form.name == name
                     {
-                        form.saved_description = form.description.text.trim().to_owned();
+                        form.saved_description = description;
                     }
                     self.notify("Saved.");
                 } else {
@@ -17393,6 +17519,8 @@ impl State {
                     Ok(menu) => {
                         if !menu.models.is_empty() {
                             row.model_choices = menu.models;
+                        }
+                        if !menu.effort_choices.is_empty() {
                             row.effort_choices = menu.effort_choices;
                         }
                         self.agent_menu_error.insert(name, menu.detail);
@@ -18240,6 +18368,8 @@ impl State {
         self.agent_busy_note = None;
         self.agent_test = None;
         self.agent_menu_pending.clear();
+        self.agent_upgrade_ask = None;
+        self.extagents_busy = false;
         self.dag_busy = false;
         self.dag_status = None;
     }
@@ -19730,7 +19860,7 @@ mod onboard_state_tests {
 mod agent_sheet_tests {
     use super::*;
 
-    fn agent_row_for(name: &str) -> ExtAgentRow {
+    pub(super) fn agent_row_for(name: &str) -> ExtAgentRow {
         ExtAgentRow {
             name: name.into(),
             preset: Some(name.into()),
@@ -19750,6 +19880,11 @@ mod agent_sheet_tests {
             test_running: false,
             building: false,
             effort_choices: Vec::new(),
+            effort: None,
+            needs_auth: false,
+            last_test_ok: None,
+            last_test_detail: None,
+            upgrade_to: None,
             installation: None,
             model: None,
             model_choices: Vec::new(),
@@ -19786,6 +19921,7 @@ mod agent_sheet_tests {
         state.save_agent();
         match actions.try_recv() {
             Ok(Action::SaveAgent {
+                connect: false,
                 name,
                 description,
                 api_key,
@@ -19814,6 +19950,7 @@ mod agent_sheet_tests {
         state.save_agent();
         match actions.try_recv() {
             Ok(Action::SaveAgent {
+                connect: false,
                 name: _,
                 description,
                 api_key,
@@ -19841,6 +19978,7 @@ mod agent_sheet_tests {
         state.apply(
             Update::AgentSaved {
                 name: "codex".into(),
+                description: Some("Writes tests.".into()),
                 ok: true,
                 detail: String::new(),
             },
@@ -19870,6 +20008,7 @@ mod agent_sheet_tests {
             Ok(Action::ConnectAgent {
                 name,
                 preset,
+                model: None,
                 description,
                 api_key,
                 machine,
@@ -19909,6 +20048,7 @@ mod agent_sheet_tests {
             Ok(Action::ConnectAgent {
                 name: _,
                 preset: _,
+                model: None,
                 description: _,
                 api_key: _,
                 machine,
@@ -19963,7 +20103,11 @@ mod agent_sheet_tests {
         state.commands = Some(sender);
         state.set_agent_model("mira_agent", Some("claude-sonnet".into()));
         match actions.try_recv() {
-            Ok(Action::SetAgentModel { name, model }) => {
+            Ok(Action::SetAgentModel {
+                name,
+                model,
+                provider: None,
+            }) => {
                 assert_eq!(name, "mira_agent");
                 assert_eq!(model.as_deref(), Some("claude-sonnet"));
             }
@@ -19978,7 +20122,11 @@ mod agent_sheet_tests {
         state.commands = Some(sender);
         state.set_agent_model("mira_agent", None);
         match actions.try_recv() {
-            Ok(Action::SetAgentModel { name, model }) => {
+            Ok(Action::SetAgentModel {
+                name,
+                model,
+                provider: None,
+            }) => {
                 assert_eq!(name, "mira_agent");
                 assert!(model.is_none());
             }
@@ -20153,6 +20301,7 @@ mod agent_sheet_tests {
         state.apply(
             Update::AgentSaved {
                 name: "codex".into(),
+                description: None,
                 ok: false,
                 detail: "the key was rejected.".into(),
             },
@@ -20284,6 +20433,11 @@ mod subagent_instance_tests {
             test_running: false,
             building: false,
             effort_choices: Vec::new(),
+            effort: None,
+            needs_auth: false,
+            last_test_ok: None,
+            last_test_detail: None,
+            upgrade_to: None,
             installation: None,
             model: None,
             model_choices: Vec::new(),
@@ -21189,6 +21343,11 @@ mod orb_tests {
             test_running: false,
             building: false,
             effort_choices: Vec::new(),
+            effort: None,
+            needs_auth: false,
+            last_test_ok: None,
+            last_test_detail: None,
+            upgrade_to: None,
             installation: None,
             model: None,
             model_choices: Vec::new(),
