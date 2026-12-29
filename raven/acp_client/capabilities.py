@@ -542,7 +542,7 @@ def _executable_identity(cfg: Any) -> list[Any] | None:
 
 
 def snapshot_fingerprint(cfg: Any) -> str:
-    """A digest of the fields that decide how this acp agent is launched.
+    """A digest of the launch fields and private model verification policy.
 
     ``name``, ``description``, ``preset`` and ``enabled`` are deliberately absent
     for the reason ``probe_state.fingerprint`` gives: renaming an agent or
@@ -560,6 +560,7 @@ def snapshot_fingerprint(cfg: Any) -> str:
     # Only when set, so every snapshot measured before the field existed holds.
     if getattr(cfg, "raven_model", None) is not None:
         payload["raven_model"] = cfg.raven_model.model_dump()
+        payload["raven_model_verification"] = 1
     if getattr(cfg, "lend_keys", None):
         payload["lend_keys"] = list(cfg.lend_keys)
     # Same rule: a row moved to another machine is another agent install.

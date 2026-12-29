@@ -76,12 +76,13 @@ def _serve() -> int:
             stdout=sys.stderr,
             stderr=sys.stderr,
         )
+        health = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         deadline = time.monotonic() + max(60.0, float(env.get("RAVEN_CONNECTOR_GATEWAY_TIMEOUT", "60")))
         while not stopping and time.monotonic() < deadline:
             if gateway.poll() is not None:
                 raise RuntimeError("The private OpenClaw Gateway failed to start.")
             try:
-                with urllib.request.urlopen(url + "/health", timeout=0.5) as response:
+                with health.open(url + "/health", timeout=0.5) as response:
                     if response.status == 200:
                         break
             except (urllib.error.URLError, TimeoutError):

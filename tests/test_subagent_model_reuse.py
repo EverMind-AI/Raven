@@ -1250,3 +1250,382 @@ def test_hermes_catalog_reuse_is_optional_on_unsupported_filesystems(failure, tm
     monkeypatch.setattr("os.link", refused)
     _seed_hermes_catalog(Path(target.env["HERMES_HOME"]))
     assert not (Path(target.env["HERMES_HOME"]) / source.name).exists()
+
+
+@pytest.fixture
+def bound_probe(tmp_path, monkeypatch):
+    agent, host, ref = configured()
+    agent.enabled = True
+    agent.raven_model = ref
+    host.subagents.agents = [agent]
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr("raven.config.loader.load_config", lambda *a, **kw: host)
+    return agent, host
+
+
+@pytest.mark.parametrize("previous_status", [None, "stale", "attention"])
+async def test_startup_verifies_the_bound_profile_and_filters_its_capabilities(
+    bound_probe, monkeypatch, previous_status
+):
+    from raven.acp_client import capabilities as caps
+    from raven.agent.subagent import probe
+
+    agent, _ = bound_probe
+    store = caps.SnapshotStore()
+    if previous_status:
+        store.record(
+            caps.CapabilitySnapshot(
+                agent=agent.name,
+                fingerprint="old" if previous_status == "stale" else caps.snapshot_fingerprint(agent),
+                status="attention" if previous_status == "attention" else "ready",
+                detail="previous",
+                measured_at_ms=1,
+                model_choices=(caps.AcpModelChoice("native"),),
+                effort_choices=(caps.AcpEffortChoice("ultra"),),
+                effort_option="thought_level",
+            )
+        )
+    seen = []
+
+    async def verify(cfg, **kwargs):
+        seen.append(kwargs)
+        return caps.CapabilitySnapshot(
+            agent=cfg.name,
+            fingerprint=caps.snapshot_fingerprint(cfg),
+            status="ready",
+            detail="private",
+            measured_at_ms=2,
+            model_choices=(caps.AcpModelChoice("private"),),
+            effort_choices=(caps.AcpEffortChoice("ultra"),),
+            effort_option="thought_level",
+            available_modes=(caps.AcpMode("ultra"),),
+        )
+
+    monkeypatch.setattr(caps, "verify_agent", verify)
+    refreshed = []
+    manager = SimpleNamespace(refresh_agents=lambda: refreshed.append(True))
+    await probe._verify_missing_snapshots(manager, [SimpleNamespace(name=agent.name, config=agent)])
+    private = json.loads(seen[0]["env"]["OPENCODE_CONFIG_CONTENT"])
+    assert private["model"].endswith("/gpt-4.1")
+    assert seen[0]["expected_models"] == (private["model"],)
+    assert seen[0]["expected_version"] == "1.18.25"
+    assert seen[0]["env"]["RAVEN_CONNECTOR_API_KEY"] == "synthetic-private-credential"
+    stored = store.load([agent])[agent.name]
+    assert stored.status == "ready"
+    assert not stored.effort_choices and not stored.available_modes and not stored.effort_option
+    assert [c.value for c in stored.model_choices] == (["native"] if previous_status else [])
+    assert refreshed == [True]
+    assert "synthetic-private-credential" not in repr(stored.to_row())
+
+
+async def test_bound_startup_does_not_replace_a_newer_manual_measurement(bound_probe, monkeypatch):
+    import asyncio
+
+    from raven.acp_client import capabilities as caps
+    from raven.agent.subagent import probe
+
+    agent, _ = bound_probe
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def verify(cfg, **kwargs):
+        first = not calls
+        calls.append(kwargs)
+        if first:
+            started.set()
+            await release.wait()
+        return caps.CapabilitySnapshot(
+            agent=cfg.name,
+            fingerprint=caps.snapshot_fingerprint(cfg),
+            status="ready",
+            detail="boot" if first else "manual",
+            measured_at_ms=30 if first else 20,
+        )
+
+    monkeypatch.setattr(caps, "verify_agent", verify)
+    task = asyncio.create_task(
+        probe._verify_missing_snapshots(SimpleNamespace(), [SimpleNamespace(name=agent.name, config=agent)])
+    )
+    await started.wait()
+    try:
+        await probe.record_capabilities(agent)
+    finally:
+        release.set()
+        await task
+    assert caps.SnapshotStore().load([agent])[agent.name].detail == "manual"
+    assert all(call.get("expected_models") for call in calls)
+
+
+@pytest.mark.parametrize("failure", ["key", "provider", "model"])
+async def test_unavailable_binding_returns_and_records_a_failed_test(bound_probe, monkeypatch, failure):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client import capabilities as caps
+    from raven.agent.subagent import probe
+    from raven.agent.subagent.probe_state import TestStateStore
+    from raven.rpc.methods import subagents
+
+    agent, host = bound_probe
+    if failure == "key":
+        host.providers.custom.api_key = ""
+    elif failure == "provider":
+        agent.raven_model = RavenModelRef(provider="removed", model="gpt-4.1")
+    else:
+        host.providers.custom.models = []
+        host.agents.defaults.model = "other"
+    monkeypatch.setattr(subagents, "_find", lambda *a: agent)
+    monkeypatch.setattr(subagents, "_read_the_shell_again", AsyncMock())
+    monkeypatch.setattr(subagents, "_hot_apply", lambda *a: None)
+    verify = AsyncMock(side_effect=AssertionError("An unavailable binding must not launch the native profile"))
+    ping = AsyncMock(side_effect=AssertionError("An unavailable binding must not prompt"))
+    monkeypatch.setattr(caps, "verify_agent", verify)
+    monkeypatch.setattr(probe, "ping_agent", ping)
+    result = await subagents.subagents_test({"name": agent.name, "source": "config"})
+    assert result["ok"] is False and result["detail"]
+    assert "synthetic-private-credential" not in result["detail"]
+    assert TestStateStore().load([(agent, "config")])[f"config:{agent.name}"].ok is False
+    verify.assert_not_called()
+    ping.assert_not_called()
+
+
+async def test_cancelling_bound_verification_records_no_test_verdict(bound_probe, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch
+    from raven.agent.subagent.probe_state import TestStateStore
+    from raven.rpc.methods import subagents
+
+    agent, _ = bound_probe
+    monkeypatch.setattr(subagents, "_find", lambda *a: agent)
+    monkeypatch.setattr(subagents, "_read_the_shell_again", AsyncMock())
+    monkeypatch.setattr(ModelLaunch, "warm_catalog", AsyncMock(side_effect=asyncio.CancelledError))
+    result = await subagents.subagents_test({"name": agent.name, "source": "config"})
+    assert result["cancelled"] is True
+    assert f"config:{agent.name}" not in TestStateStore().load([(agent, "config")])
+
+
+@pytest.mark.parametrize("modes", [False, True])
+@pytest.mark.parametrize("reasoning", [False, True])
+async def test_failed_binding_keeps_native_models_without_inheriting_efforts(
+    bound_probe, monkeypatch, modes, reasoning
+):
+    from raven.acp_client import capabilities as caps
+    from raven.agent.subagent import probe
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods.subagents import _apply_the_effort
+
+    agent, host = bound_probe
+    if reasoning:
+        host.providers.custom.models = ["gpt-5.5"]
+        host.agents.defaults.model = "gpt-5.5"
+        agent.raven_model = RavenModelRef(provider="custom", model="gpt-5.5")
+    native = caps.CapabilitySnapshot(
+        agent=agent.name,
+        fingerprint="native",
+        status="ready",
+        detail="native",
+        measured_at_ms=1,
+        model_choices=(caps.AcpModelChoice("native"),),
+        effort_choices=(caps.AcpEffortChoice("ultra"),) if not modes else (),
+        effort_option="thought_level" if not modes else "",
+        available_modes=(caps.AcpMode("ultra"),) if modes else (),
+    )
+    caps.SnapshotStore().record(native)
+
+    async def verify(cfg, **kwargs):
+        return caps.CapabilitySnapshot(
+            agent=cfg.name, fingerprint="private", status="attention", detail="handshake failed", measured_at_ms=2
+        )
+
+    monkeypatch.setattr(caps, "verify_agent", verify)
+    measured = await probe.record_capabilities(agent)
+    stored = caps.SnapshotStore().load([agent])[agent.name]
+    assert measured.to_row() == stored.to_row()
+    assert stored.model_choices == native.model_choices
+    assert not stored.effort_choices and not stored.available_modes and not stored.effort_option
+    assert not stored.effort_measured and probe.capabilities_wanted(agent)
+    with pytest.raises(ConfigValidationError):
+        await _apply_the_effort({"effort": "ultra"}, agent.model_dump(by_alias=True), agent.name, None)
+
+    async def recovered(cfg, **kwargs):
+        return caps.CapabilitySnapshot(
+            agent=cfg.name,
+            fingerprint="private",
+            status="ready",
+            detail="recovered",
+            measured_at_ms=3,
+            effort_choices=(caps.AcpEffortChoice("high"),),
+            effort_option="thought_level",
+            available_modes=(caps.AcpMode("high"),),
+        )
+
+    monkeypatch.setattr(caps, "verify_agent", recovered)
+    restored = await probe.record_capabilities(agent)
+    assert restored.effort_measured
+    assert [c.value for c in restored.effort_choices] == (["high"] if reasoning else [])
+    assert [m.id for m in restored.available_modes] == (["high"] if reasoning else [])
+
+
+@pytest.mark.parametrize("provider", ["my-relay", "my_relay"])
+def test_default_only_custom_provider_uses_the_same_identity_as_launch(provider, tmp_path, monkeypatch):
+    from raven.providers.wire import stored_model_id
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, _ = configured()
+    data = host.model_dump(by_alias=True)
+    data["providers"][provider] = data["providers"].pop("custom")
+    data["providers"][provider]["models"] = []
+    data["agents"]["defaults"]["provider"] = provider
+    host = Config.model_validate(data)
+    choices = model_choices(agent, host)
+    assert [(row["provider"], row["model"]) for row in choices] == [(provider, stored_model_id(provider, "gpt-4.1"))]
+    assert (
+        prepare_launch(agent, RavenModelRef(provider=provider, model=choices[0]["model"]), host).wire_model == "gpt-4.1"
+    )
+
+
+@pytest.mark.parametrize("session_model", [None, ""])
+async def test_empty_model_override_retains_the_private_binding(bound_probe, session_model):
+    from raven.acp_client.acp_agent import AcpAgentBackend
+
+    agent, _ = bound_probe
+    agent.model = ""
+    agent = ThirdPartyAcpSubagentConfig.model_validate(agent.model_dump(by_alias=True))
+    backend = AcpAgentBackend(
+        name=agent.name, command=agent.command, preset=agent.preset, raven_model=agent.raven_model
+    )
+    binding = {}
+    launch = await backend._model_launch(session_model, binding)
+    assert launch is not None
+    assert launch.env["RAVEN_CONNECTOR_API_KEY"] == "synthetic-private-credential"
+    assert binding["RAVEN_CONNECTOR_MODEL_BINDING"] == launch.identity
+
+
+@pytest.mark.parametrize("preset", sorted(_PROTOCOLS))
+async def test_all_bound_presets_use_private_launch_for_startup(preset, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client import capabilities as caps
+    from raven.agent.subagent import probe
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch
+
+    protocol = {"claude_code": "anthropic", "codex": "responses", "antigravity": "gemini"}.get(preset, "chat")
+    agent, host, ref = configured(preset, protocol, "claude-sonnet-4-5" if preset == "claude_code" else "gpt-4.1")
+    agent.enabled = True
+    agent.raven_model = ref
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr("raven.config.loader.load_config", lambda *a, **kw: host)
+    monkeypatch.setattr(ModelLaunch, "warm_catalog", AsyncMock())
+    verified = []
+
+    async def verify(cfg, **kwargs):
+        verified.append(kwargs)
+        return caps.CapabilitySnapshot(
+            agent=cfg.name, fingerprint="private", status="ready", detail="verified", measured_at_ms=2
+        )
+
+    monkeypatch.setattr(caps, "verify_agent", verify)
+    await probe._verify_missing_snapshots(SimpleNamespace(), [SimpleNamespace(name=agent.name, config=agent)])
+    assert len(verified) == 1
+    expected = prepare_launch(agent, ref, host)
+    assert verified[0]["expected_models"] == expected.models
+    assert verified[0]["expected_version"] == expected.agent_version
+    assert verified[0]["env"]["RAVEN_CONNECTOR_API_KEY"] == "synthetic-private-credential"
+    assert caps.SnapshotStore().load([agent])[agent.name].status == "ready"
+
+
+@pytest.mark.parametrize("modes", [False, True])
+async def test_startup_rechecks_legacy_bound_snapshots_without_invalidating_native_ones(
+    bound_probe, monkeypatch, modes
+):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client import capabilities as caps
+    from raven.agent.subagent import probe
+    from raven.agent.subagent.backends import agent_meta
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods.subagents import _apply_the_effort
+
+    agent, _ = bound_probe
+    native = agent.model_copy(update={"raven_model": None})
+    assert caps.snapshot_fingerprint(native) == "662e24417b04e344"
+    store = caps.SnapshotStore()
+    store.record(
+        caps.CapabilitySnapshot(
+            agent=agent.name,
+            fingerprint="38659c52dd38735c",
+            status="ready",
+            detail="legacy native verification",
+            measured_at_ms=1,
+            model_choices=(caps.AcpModelChoice("native"),),
+            effort_choices=(caps.AcpEffortChoice("ultra"),) if not modes else (),
+            effort_option="thought_level" if not modes else "",
+            available_modes=(caps.AcpMode("ultra"),) if modes else (),
+        )
+    )
+    legacy = store.load([agent], allow_stale=True)[agent.name]
+    assert legacy.stale
+    meta = agent_meta(agent, snapshot=legacy)
+    assert meta.model_choices == legacy.model_choices
+    assert not meta.effort_choices
+    if modes:
+        assert not meta.modes
+    assert agent_meta(native, snapshot=legacy).effort_choices
+    with pytest.raises(ConfigValidationError):
+        await _apply_the_effort({"effort": "ultra"}, agent.model_dump(by_alias=True), agent.name, None)
+    verify = AsyncMock(
+        return_value=caps.CapabilitySnapshot(
+            agent=agent.name,
+            fingerprint=caps.snapshot_fingerprint(agent),
+            status="ready",
+            detail="private verification",
+            measured_at_ms=2,
+        )
+    )
+    monkeypatch.setattr(caps, "verify_agent", verify)
+    await probe._verify_missing_snapshots(SimpleNamespace(), [SimpleNamespace(name=agent.name, config=agent)])
+    assert verify.await_args.kwargs["env"]["RAVEN_CONNECTOR_API_KEY"] == "synthetic-private-credential"
+    assert store.load([agent])[agent.name].detail == "private verification"
+
+
+@pytest.mark.parametrize("change_binding", [False, True])
+async def test_transient_binding_failure_preserves_only_the_same_launch_transport(
+    bound_probe, monkeypatch, change_binding
+):
+    from raven.acp_client import capabilities as caps
+    from raven.agent.subagent import probe
+    from raven.agent.subagent.backends import agent_meta
+
+    agent, host = bound_probe
+
+    async def ready(cfg, **kwargs):
+        return caps.CapabilitySnapshot(
+            agent=cfg.name,
+            fingerprint="private",
+            status="ready",
+            detail="ready",
+            measured_at_ms=1,
+            can_load=True,
+            mcp_http=True,
+            available_modes=(caps.AcpMode("plan"),),
+        )
+
+    monkeypatch.setattr(caps, "verify_agent", ready)
+    await probe.record_capabilities(agent)
+    if change_binding:
+        host.providers.custom.models.append("gpt-5.5")
+        agent = agent.model_copy(update={"raven_model": RavenModelRef(provider="custom", model="gpt-5.5")})
+
+    async def failed(cfg, **kwargs):
+        return caps.CapabilitySnapshot(
+            agent=cfg.name, fingerprint="private", status="attention", detail="temporary failure", measured_at_ms=2
+        )
+
+    monkeypatch.setattr(caps, "verify_agent", failed)
+    snapshot = await probe.record_capabilities(agent)
+    assert snapshot.can_load is not change_binding
+    assert snapshot.mcp_http is not change_binding
+    assert agent_meta(agent, snapshot=snapshot).stateful is not change_binding
+    assert [m.id for m in snapshot.available_modes] == ([] if change_binding else ["plan"])
+    assert not snapshot.effort_choices and not snapshot.effort_measured

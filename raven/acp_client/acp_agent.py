@@ -2645,7 +2645,7 @@ class AcpAgentBackend:
         self, session_model: str | None, binding: dict[str, str], *, workspace: Path | None = None
     ) -> Any:
         """Resolve a row's current connection without putting credentials in its pool identity."""
-        if self.raven_model is None or session_model is not None:
+        if self.raven_model is None or session_model:
             return None
         from types import SimpleNamespace
 

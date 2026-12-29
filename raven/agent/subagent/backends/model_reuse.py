@@ -534,7 +534,7 @@ def model_choices(cfg: Any, config: Config) -> list[dict[str, Any]]:
         if section is None:
             continue
         models = list(section.models)
-        if canonical_provider_name(config.agents.defaults.provider) == provider:
+        if canonical_provider_name(config.agents.defaults.provider) == canonical_provider_name(provider):
             models.append(config.agents.defaults.model)
         listed = {stored_model_id(provider, value) for value in models}
         seen: set[str] = set()

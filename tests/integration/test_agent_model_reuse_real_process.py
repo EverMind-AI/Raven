@@ -739,6 +739,7 @@ async def test_vendor_routes_tools_auxiliary_calls_resume_and_key_rotation(
         _claude_conflicts(workspace, environment, port, originals)
     monkeypatch.setattr(backend_env, "login_shell_env", lambda: dict(environment))
     cfg = ThirdPartyAcpSubagentConfig(**third_party_subagent_preset(preset))
+    cfg.model = "" if reasoning else None
     original_launch = client_module.AcpClient.launch
 
     async def launch(cls, **kwargs):
@@ -830,6 +831,7 @@ async def test_vendor_routes_tools_auxiliary_calls_resume_and_key_rotation(
                 workspace=workspace,
                 executor=None,
                 session_effort=effort,
+                session_model="" if turn == 1 else None,
             )
             assert _MARKER in answer
             if effort:

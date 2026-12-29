@@ -148,7 +148,11 @@ def test_gateway_startup_and_shutdown_keep_authentication_and_process_ownership(
             raise URLError("Synthetic startup delay")
         return nullcontext(SimpleNamespace(status=503 if outcome == "not_ready" else 200))
 
-    monkeypatch.setattr(gateway.urllib.request, "urlopen", health)
+    def opener(proxy):
+        assert proxy.proxies == {}
+        return SimpleNamespace(open=health)
+
+    monkeypatch.setattr(gateway.urllib.request, "build_opener", opener)
 
     def advance(_delay):
         if len(calls) == 2:
@@ -216,3 +220,78 @@ async def test_model_control_cancellation_reaps_its_own_client(failure, tmp_path
         await gateway.confirm_model("session", {"OPENCLAW_STATE_DIR": str(tmp_path)}, "raven-test/gpt-4.1", 1)
     process.kill.assert_called_once_with()
     process.wait.assert_awaited_once_with()
+
+
+def test_gateway_health_bypasses_proxy_without_changing_child_environment(tmp_path, monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.error import HTTPError
+
+    def serve(status, requests):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(status)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        return server, thread
+
+    healthy_requests, proxy_requests = [], []
+    healthy, healthy_thread = serve(200, healthy_requests)
+    proxy, proxy_thread = serve(503, proxy_requests)
+    try:
+        proxy_url = f"http://127.0.0.1:{proxy.server_port}"
+        for key in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("HTTP_PROXY", proxy_url)
+        monkeypatch.setenv("http_proxy", proxy_url)
+        monkeypatch.setattr(gateway.urllib.request, "_opener", None)
+        monkeypatch.setattr(
+            gateway,
+            "os",
+            SimpleNamespace(environ={"OPENCLAW_STATE_DIR": str(tmp_path), "HTTP_PROXY": proxy_url}),
+        )
+        reservation = MagicMock()
+        reservation.__enter__.return_value = reservation
+        reservation.getsockname.return_value = ("127.0.0.1", healthy.server_port)
+        monkeypatch.setattr(gateway, "socket", SimpleNamespace(socket=lambda: reservation))
+        monkeypatch.setattr(
+            gateway, "signal", SimpleNamespace(SIGTERM=signal.SIGTERM, SIGINT=signal.SIGINT, signal=lambda *a: None)
+        )
+        server = Mock(pid=123, returncode=None)
+        server.poll.return_value = None
+        client = Mock(pid=456, returncode=0)
+        client.poll.return_value = 0
+        spawned = []
+
+        def spawn(argv, **kwargs):
+            assert kwargs["env"]["HTTP_PROXY"] == proxy_url
+            spawned.append(argv)
+            return server if len(spawned) == 1 else client
+
+        monkeypatch.setattr(
+            gateway,
+            "subprocess",
+            SimpleNamespace(Popen=spawn, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired),
+        )
+        monkeypatch.setattr(gateway, "resolve_program", lambda argv, *a, **kw: argv)
+        clock = iter([0, 0, 61])
+        monkeypatch.setattr(gateway, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
+        assert gateway._serve() == 0
+        assert healthy_requests == ["/health"] and proxy_requests == []
+        assert len(spawned) == 2
+        with pytest.raises(HTTPError) as exc:
+            gateway.urllib.request.urlopen(f"http://127.0.0.1:{healthy.server_port}/health", timeout=0.5)
+        assert exc.value.code == 503 and len(proxy_requests) == 1
+        exc.value.close()
+    finally:
+        for server, thread in ((healthy, healthy_thread), (proxy, proxy_thread)):
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
