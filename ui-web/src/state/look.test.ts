@@ -77,12 +77,9 @@ describe('the appearance owner', () => {
   })
 
   it('restores avatar preferences without switching off other motion', () => {
-    set({ avatar: 'flat', pauseAvatars: true })
+    set({ avatar: 'flat' })
     load()
     expect(get().motion).toBe('on')
-    expect(avatars.get()).toEqual({ flat: true, paused: true })
-    set({ pauseAvatars: false })
-    load()
     expect(avatars.get()).toEqual({ flat: true, paused: false })
   })
 

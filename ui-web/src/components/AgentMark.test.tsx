@@ -256,11 +256,11 @@ describe('Raven avatars', () => {
   it('reserves animation for own agents and keeps transcript marks static', () => {
     act(() => root.render(<AgentMark activity="live" own agent="Raven-Code-2" />))
     expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.webp')
-    act(() => look.set({ pauseAvatars: true }))
+    act(() => look.set({ motion: 'off' }))
     expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code-still.webp')
     act(() => look.set({ avatar: 'flat' }))
     expect(img()?.getAttribute('src')).toBe('assets/agents/raven-code.svg')
-    act(() => look.set({ pauseAvatars: false }))
+    act(() => look.set({ motion: 'on' }))
     expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.svg')
     act(() => look.set({ motion: 'off' }))
     expect(img()?.getAttribute('src')).toBe('assets/agents/raven-code.svg')

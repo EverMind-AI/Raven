@@ -1493,22 +1493,6 @@
       "en": "Raven can ask {name} to monitor services and investigate alerts.",
       "zh": "Raven 可以让 {name} 巡检服务、追踪异常，安排定时任务。"
     },
-    "gui.brand.material": {
-      "en": "Material",
-      "zh": "材质"
-    },
-    "gui.brand.flat": {
-      "en": "Flat",
-      "zh": "扁平"
-    },
-    "gui.brand.pause": {
-      "en": "Pause avatar animations",
-      "zh": "暂停头像动画"
-    },
-    "gui.brand.play": {
-      "en": "Play avatar animations",
-      "zh": "播放头像动画"
-    },
     "gui.brand.compare": {
       "en": "Compare products",
       "zh": "调研竞品"
@@ -8940,6 +8924,22 @@
     "gui.settings.general.theme_dark": {
       "en": "Dark",
       "zh": "深色"
+    },
+    "gui.settings.general.avatar": {
+      "en": "Agent avatar style",
+      "zh": "助手头像风格"
+    },
+    "gui.settings.general.avatar_sub": {
+      "en": "Choose how Raven and its team appear in new conversations, running tasks and the Agent Hub.",
+      "zh": "选择新对话、运行中的任务和助手管理页里 Raven 团队的头像风格。"
+    },
+    "gui.settings.general.avatar_material": {
+      "en": "Material",
+      "zh": "材质"
+    },
+    "gui.settings.general.avatar_flat": {
+      "en": "Flat",
+      "zh": "扁平"
     },
     "gui.settings.general.notify": {
       "en": "Notifications",

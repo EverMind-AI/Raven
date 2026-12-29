@@ -4150,7 +4150,7 @@ textarea:focus, textarea:focus-visible,
    beside it read as one surface (see .main). */
 .chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; flex: 1; }
 /* New-task state: no header title, the composer holds the centre line. */
-.chat[data-fresh] #title, .chat[data-fresh] #wdTag, .chat[data-readonly] .chrome-avatar-tools { display: none; }
+.chat[data-fresh] #title, .chat[data-fresh] #wdTag { display: none; }
 /* An imported session (state/session/conversation.ts's readOnly): nothing
    to type into, no folder it runs in, a name changed only on its rail row, and
    no session menu -- taken out of the capsule, which closes up around the
@@ -4299,22 +4299,8 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
   gap: 18px; padding-bottom: 34px; pointer-events: none;
 }
 .chat[data-fresh]:not([data-readonly]) #brand { display: flex; }
-.chrome-avatar-tools, .chrome-flock { pointer-events: auto; }
-.chrome-avatar-tools {
-  flex: none;
-  display: flex; align-items: center; gap: 2px; padding: 3px;
-  background: var(--topbar-plate); box-shadow: 0 0 0 1px var(--ring-2); border-radius: 18px;
-}
-.chrome-avatar-tools button {
-  display: grid; place-items: center; height: 28px; min-width: 28px; padding: 0 12px;
-  font-size: 13px; border-radius: 16px; color: var(--muted);
-}
-.chrome-avatar-tools button:last-child:not([aria-pressed]) { padding: 0; }
-.chrome-avatar-tools button:hover { color: var(--text); }
-.chrome-avatar-tools button[aria-pressed="true"] {
-  color: var(--text); background: var(--hover); box-shadow: 0 1px 3px var(--ring-2);
-}
 .chrome-flock {
+  pointer-events: auto;
   display: grid; grid-template-columns: 1fr 1fr 1.17fr 1fr 1fr; align-items: end;
   position: relative; isolation: isolate; width: min(92%, var(--col), 250cqh);
 }
@@ -4388,9 +4374,6 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 }
 @container welcome (max-height: 160px) or (max-width: 280px) {
   .chrome-flock, .chrome-greeting { display: none; }
-}
-@media (max-width: 480px) {
-  .chrome-avatar-tools button { padding: 0 7px; font-size: 12px; }
 }
 
 /* The panel shares the chat's ground: what it shows -- a page, a file, a

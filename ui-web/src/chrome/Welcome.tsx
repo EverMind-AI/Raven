@@ -1,13 +1,12 @@
 /* The empty conversation previews Raven's team without changing the composer target. */
-import { Activity01Icon, Layout01Icon, PauseIcon, PlayIcon, Search01Icon, SourceCodeIcon } from '@hugeicons/core-free-icons'
+import { Activity01Icon, Layout01Icon, Search01Icon, SourceCodeIcon } from '@hugeicons/core-free-icons'
 import { useState, useSyncExternalStore } from 'react'
 
-import { AgentMark, useAvatarPreferences } from '../components/AgentMark'
+import { AgentMark } from '../components/AgentMark'
 import { Icon } from '../components/Icon'
 import { appendPrompt } from '../features/composer/store'
 import { t } from '../i18n/t'
 import * as lang from '../state/lang'
-import * as look from '../state/look'
 import { isFresh, onFresh } from '../state/session/conversation'
 
 import type { JSX } from 'react'
@@ -67,28 +66,6 @@ export function QuickTasks(): JSX.Element | null {
           {t(label)}
         </button>
       ))}
-    </div>
-  )
-}
-
-export function AvatarControls(): JSX.Element | null {
-  const fresh = useSyncExternalStore(onFresh, isFresh)
-  const { flat, paused, reduced } = useAvatarPreferences()
-  const label = t(paused ? 'gui.brand.play' : 'gui.brand.pause')
-  if (!fresh) return null
-  return (
-    <div className="chrome-avatar-tools">
-      <button type="button" aria-pressed={!flat} onClick={() => look.set({ avatar: 'material' })}>
-        {t('gui.brand.material')}
-      </button>
-      <button type="button" aria-pressed={flat} onClick={() => look.set({ avatar: 'flat' })}>
-        {t('gui.brand.flat')}
-      </button>
-      {!reduced && look.get().motion !== 'off' && (
-        <button type="button" title={label} aria-label={label} onClick={() => look.set({ pauseAvatars: !paused })}>
-          <Icon icon={paused ? PlayIcon : PauseIcon} />
-        </button>
-      )}
     </div>
   )
 }

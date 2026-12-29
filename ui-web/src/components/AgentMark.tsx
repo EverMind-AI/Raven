@@ -189,16 +189,11 @@ function watchMotion(listener: () => void): () => void {
   return () => calm.removeEventListener('change', listener)
 }
 
-export function useAvatarPreferences(): { flat: boolean; paused: boolean; reduced: boolean } {
-  const prefs = useSyncExternalStore(avatars.subscribe, avatars.get)
-  const reduced = useSyncExternalStore(watchMotion, () => !!calm && calm.matches)
-  return { ...prefs, reduced }
-}
-
 type Activity = 'live' | 'hover' | 'still'
 
 function Avatar({ file, activity }: { file: string; activity: Activity }): JSX.Element {
-  const { flat, paused, reduced } = useAvatarPreferences()
+  const { flat, paused } = useSyncExternalStore(avatars.subscribe, avatars.get)
+  const reduced = useSyncExternalStore(watchMotion, () => !!calm && calm.matches)
   const [hover, setHover] = useState(false)
   const animate = !paused && !reduced && (activity === 'live' || (activity === 'hover' && hover))
   const path = flat

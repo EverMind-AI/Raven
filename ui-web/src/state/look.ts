@@ -4,7 +4,6 @@ import { makeStore } from './store'
 
 export interface LookState {
   avatar?: 'material' | 'flat'
-  pauseAvatars?: boolean
   theme: string
   codeFont: string
   motion: string
@@ -18,7 +17,7 @@ let state: LookState = { ...DEFAULT }
 export const avatars = makeStore({ flat: false, paused: false })
 
 function updateAvatars(): void {
-  avatars.set({ flat: state.avatar === 'flat', paused: state.motion === 'off' || !!state.pauseAvatars })
+  avatars.set({ flat: state.avatar === 'flat', paused: state.motion === 'off' })
 }
 
 type NativeWindow = Window & {
@@ -65,7 +64,6 @@ export function load(): void {
       if (value.theme) state.theme = value.theme
       if (value.codeFont) state.codeFont = value.codeFont
       if (value.avatar === 'flat' || value.avatar === 'material') state.avatar = value.avatar
-      if (typeof value.pauseAvatars === 'boolean') state.pauseAvatars = value.pauseAvatars
       if (value.motion) state.motion = value.motion
     }
   } catch {
@@ -78,7 +76,6 @@ export const get = (): LookState => ({ ...state })
 
 export function set(patch: Partial<LookState>): void {
   if (patch.avatar) state.avatar = patch.avatar
-  if (patch.pauseAvatars !== undefined) state.pauseAvatars = patch.pauseAvatars
   if (patch.theme) state.theme = patch.theme
   if (patch.codeFont) state.codeFont = patch.codeFont
   if (patch.motion) state.motion = patch.motion

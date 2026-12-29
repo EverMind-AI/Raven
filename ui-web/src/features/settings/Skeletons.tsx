@@ -228,6 +228,7 @@ const SHAPE: Partial<Record<SectionId, () => JSX.Element>> = {
             </div>
           )}
         />
+        <WGen ctl={<Bar w="120px" h={30} />} />
       </div>
     </Wait>
   ),

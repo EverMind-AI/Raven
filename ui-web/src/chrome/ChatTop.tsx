@@ -53,7 +53,7 @@ import { servesBugReport } from '../rpc/capabilities'
 import * as lang from '../state/lang'
 import { toggleAnchored } from '../state/menu'
 import { Banner } from './Banner'
-import { AvatarControls, Welcome } from './Welcome'
+import { Welcome } from './Welcome'
 import { WorkdirTag } from './WorkdirTag'
 
 import type { JSX } from 'react'
@@ -80,7 +80,6 @@ function Header(): JSX.Element {
           (src/chrome/WorkdirTag.tsx). */}
       <WorkdirTag />
       <span className="spacer" />
-      <AvatarControls />
       {/* One capsule for the header's right side: which view is up, the desk's
           chip -- which also says how the session's work stands -- and the
           conversation menu. The desk hangs from the capsule's right edge

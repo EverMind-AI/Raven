@@ -82,7 +82,6 @@ describe('the chat column chrome', () => {
       'title',
       'wdTag',
       'spacer',
-      'chrome-avatar-tools',
       'chrome-capsule',
     ])
     expect(Array.from(top().querySelector('.chrome-capsule')!.children).map((child) => child.id || child.className)).toEqual([
@@ -126,7 +125,6 @@ describe('the chat column chrome', () => {
     act(() => unpitch())
     expect(document.getElementById('brand')).toBeNull()
     expect(document.querySelector('.chrome-quick-tasks')).toBeNull()
-    expect(top().querySelector('.chrome-avatar-tools')).toBeNull()
     act(() => pitch())
     expect(el('brand').querySelector('em')?.textContent).toBe('Raven')
   })

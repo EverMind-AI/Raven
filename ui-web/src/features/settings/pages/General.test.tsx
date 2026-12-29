@@ -49,10 +49,26 @@ describe('general page', () => {
     expect(calls).toEqual([])
   })
 
+  it('switches avatar style locally without changing playback or theme', async () => {
+    const { calls } = install()
+    look.set({ theme: 'dark', motion: 'off' })
+    await mount('general')
+    const material = screen.getByText('gui.settings.general.avatar_material')
+    const flat = screen.getByText('gui.settings.general.avatar_flat')
+    expect(material.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => { fireEvent.click(flat) })
+    expect(flat.getAttribute('aria-pressed')).toBe('true')
+    expect(material.getAttribute('aria-pressed')).toBe('false')
+    expect(look.avatars.get()).toEqual({ flat: true, paused: true })
+    await act(async () => { fireEvent.click(material) })
+    expect(look.get()).toMatchObject({ avatar: 'material', motion: 'off', theme: 'dark' })
+    expect(calls).toEqual([])
+  })
+
   it('says what each setting is for under its name', async () => {
     install()
     await mount('general')
-    for (const k of ['language', 'theme']) {
+    for (const k of ['language', 'theme', 'avatar']) {
       const title = screen.getByText('gui.settings.general.' + k, { selector: '.settings-gen-t' })
       expect(title.nextElementSibling!.textContent).toBe('gui.settings.general.' + k + '_sub')
     }

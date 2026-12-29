@@ -104,13 +104,6 @@ div.app
               path
             span
           span.spacer
-          div.chrome-avatar-tools
-            button
-            button
-            button
-              svg
-                path
-                path
           div.chrome-capsule
             button.ghost-ic.desk-follow-toggle
               svg
