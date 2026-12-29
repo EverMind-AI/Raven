@@ -1,7 +1,7 @@
 /* The composer island's vocabulary: the dock at the bottom of the chat --
  * the field, the send/stop button, the queued rows, the attachment tray, the
- * slash palette -- plus the one row it paints outside the dock, the live turn
- * row that rides the tail of the transcript.
+ * slash palette -- plus the live turn row it mounts in the dock directly above
+ * the composer card.
  */
 
 /* A staged file. For an upload, `path` and `size` are the server's answer once

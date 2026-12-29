@@ -1,4 +1,4 @@
-/* Which running subagents the tail row draws as orbs, in what order, wearing
+/* Which running subagents the live row draws as orbs, in what order, wearing
    which mark. */
 import { describe, expect, it } from 'vitest'
 

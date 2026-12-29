@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as composer from '../features/composer/mount'
 import * as store from '../features/composer/store'
+import * as turn from '../features/composer/turn'
 import { resetTranslator, setTranslator } from '../i18n/t'
 import * as session from '../lib/session'
 import * as confirmStore from '../state/confirm'
@@ -84,6 +85,7 @@ const key = (init: KeyboardEventInit): void => {
 beforeEach(() => {
   composer._resetForTests()
   store._resetForTests()
+  turn._resetForTests()
   ctx._resetForTests()
   perm._resetForTests()
   tier._resetForTests()
@@ -96,6 +98,7 @@ afterEach(() => {
   unmount = () => {}
   composer._resetForTests()
   store._resetForTests()
+  turn._resetForTests()
   ctx._resetForTests()
   perm._resetForTests()
   tier._resetForTests()
@@ -117,6 +120,37 @@ describe('the dock', () => {
       'sheetRack',
       'dock-in',
     ])
+  })
+
+  /* The live row stays pinned above the input while the transcript scrolls:
+     its host is inserted into the dock before the card, not into #stage. */
+  it('pins the live row in the dock above the card, never inside the scroller', () => {
+    render()
+    act(() => { composer.goPaint() })
+    const card = dock().querySelector(':scope > .dock-in') as HTMLElement
+    expect(Array.from(dock().children)).toEqual([el('sheetRack'), card])
+
+    act(() => { turn.dispatch({ type: 'stream', cancellable: true }) })
+    act(() => { store.drawTurnLive() })
+    const host = dock().querySelector(':scope > [data-cvl]') as HTMLElement
+    expect(host).not.toBeNull()
+    expect(host.nextElementSibling).toBe(card)
+    expect(el('stage').querySelector('[data-cvl]')).toBeNull()
+    expect(document.querySelector('.turnlive')).not.toBeNull()
+
+    act(() => { store.drawTurnLive() })
+    expect(dock().querySelector(':scope > [data-cvl]')).toBe(host)
+
+    act(() => { store.setSubagentWork(1, []) })
+    act(() => { turn.dispatch({ type: 'idle' }) })
+    act(() => { store.drawTurnLive() })
+    expect(dock().querySelector(':scope > [data-cvl]')).toBe(host)
+    expect(document.querySelector('.turnlive')!.hasAttribute('data-waiting')).toBe(true)
+
+    act(() => { store.setSubagentWork(0, []) })
+    expect(dock().querySelector(':scope > [data-cvl]')).toBeNull()
+    expect(document.querySelector('.turnlive')).toBeNull()
+    expect(Array.from(dock().children)).toEqual([el('sheetRack'), card])
   })
 
   it('renders every id the chrome, the islands and the writers reach for, once each', () => {

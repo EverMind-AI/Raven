@@ -13,9 +13,9 @@ import type { Attachment, SlashCmd } from './types'
 import type { ReactElement } from 'react'
 
 /* The dock's four drawn collections. Each is its own root over the container
- * page.html already carries -- #queued, #atts, #slashList, and a host at the
- * tail of #stage for the live turn row -- so the markup, the class names and
- * the layout read exactly as the renderer they replace.
+ * page.html already carries -- #queued, #atts, #slashList, and a host in the
+ * dock just above the composer card for the live turn row -- so the markup,
+ * the class names and the layout read exactly as the renderer they replace.
  *
  * The static single elements of the dock (the field, the send button, the
  * palette's popover shell, the back-to-bottom pill) stay markup and are

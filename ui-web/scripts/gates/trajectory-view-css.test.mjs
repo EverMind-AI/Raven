@@ -26,4 +26,9 @@ describe('the trajectory view', () => {
   it('still hides every dock child beside the rack', () => {
     expect(hidden.map(([selector]) => selector)).toContain('html[data-traj] .chat > .dock > :not(#sheetRack)')
   })
+
+  it('hides the live row inside its display-contents host too', () => {
+    expect(hidden.map(([selector]) => selector))
+      .toContain('html[data-traj] .chat > .dock > :not(#sheetRack) .turnlive')
+  })
 })

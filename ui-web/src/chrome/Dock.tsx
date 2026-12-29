@@ -46,6 +46,10 @@
  *     The one that comes and goes, the Task Board's Move on bar, is inserted
  *     before .field as well, so the two only ever trade places with each
  *     other.
+ *   - the live turn row's host (features/composer/mount.tsx), inserted between
+ *     #sheetRack and .dock-in while a turn or delegated work is live and
+ *     removed when neither is. It is not in the markup so the served skeleton
+ *     and its goldens stay as they are.
  *   - the children of #sheetRack, #queued and #slashList. Each is shared
  *     ground: the sheet rack and the composer's own roots fill them, and
  *     page.css reads `.dock .sheets:has(>*)` off the rack, so it renders with
