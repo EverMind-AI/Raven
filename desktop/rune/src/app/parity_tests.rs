@@ -1,0 +1,954 @@
+//! State and interaction parity with the web client.
+
+use super::*;
+use crate::protocol::{FileWritten, TurnEvent};
+
+fn online_state() -> State {
+    let mut state = State::default();
+    state.connection = Connection::Online;
+    state.selected = Some(Session::new("s1".into(), "Session one"));
+    state.running = true;
+    state.turn = Some("turn-1".into());
+    state
+}
+
+#[test]
+fn queued_messages_can_be_edited_removed_and_drain_after_the_turn() {
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.composer = TextEdit::new("second");
+    state.queue_message();
+    assert_eq!(state.queued_for(Some("s1"))[0].text, "second");
+    assert!(state.composer.text.is_empty());
+    state.composer = TextEdit::new("third");
+    state.queue_message();
+    assert_eq!(state.queued_for(Some("s1")).len(), 2);
+
+    state.begin_edit_queued(0);
+    assert_eq!(state.queue_edit_text.text, "second");
+    state.queue_edit_text = TextEdit::new("second edited");
+    state.commit_queue_edit();
+    assert_eq!(state.queued_for(Some("s1"))[0].text, "second edited");
+    state.remove_queued(1);
+    assert_eq!(state.queued_for(Some("s1")).len(), 1);
+    assert_eq!(state.queued_for(Some("s1"))[0].text, "second edited");
+
+    state.event(TurnEvent::Complete {
+        turn_id: "turn-1".into(),
+        target: None,
+        usage: None,
+    });
+    assert!(state.queued_for(Some("s1")).is_empty());
+    let mut sent = None;
+    while let Ok(action) = actions.try_recv() {
+        if let Action::Send {
+            session,
+            text,
+            inject,
+            ..
+        } = action
+        {
+            sent = Some((session, text, inject));
+            break;
+        }
+    }
+    let (session, text, inject) = sent.expect("expected the queued message to be sent");
+    assert_eq!(session, "s1");
+    assert_eq!(text, "second edited");
+    assert!(!inject);
+    assert!(state.sending);
+}
+
+#[test]
+fn tool_completion_adds_a_transcript_card_with_file_changes() {
+    let mut state = online_state();
+    state.event(TurnEvent::Tool {
+        tool_call_id: "call-1".into(),
+        name: "write_file".into(),
+        arguments: serde_json::from_value(json!({"path": "/tmp/notes.md"})).expect("the arguments"),
+        display: None,
+    });
+    state.event(TurnEvent::ToolDone {
+        tool_call_id: "call-1".into(),
+        result_preview: String::new(),
+        truncated: false,
+        ok: true,
+        metadata: None,
+        diff: Some("--- a/notes.md\n+++ b/notes.md\n+hello".into()),
+        file_change: None,
+        file_removed: None,
+        file_written: Some(vec![FileWritten {
+            path: "/tmp/notes.md".into(),
+            created: false,
+            added: Some(1),
+            removed: Some(0),
+            diff: Some("@@ -0,0 +1 @@\n+hello".into()),
+        }]),
+    });
+    let entry = state.entries.last().expect("tool card");
+    assert!(entry.role == Role::Tool);
+    let call = entry.tool.as_ref().expect("the tool call");
+    assert_eq!(call.name, "write_file");
+    assert_eq!(call.label, "tmp/notes.md");
+    assert_eq!(call.changes.len(), 1);
+    assert_eq!(call.changes[0].path, "/tmp/notes.md");
+    assert_eq!(call.changes[0].added, 1);
+    assert!(call.diff.contains("+hello"));
+}
+
+#[test]
+fn a_call_carries_the_passages_its_search_found() {
+    let mut state = online_state();
+    state.event(TurnEvent::Tool {
+        tool_call_id: "call-1".into(),
+        name: "knowledge_search".into(),
+        arguments: serde_json::from_value(json!({ "query": "release checklist" }))
+            .expect("the arguments"),
+        display: None,
+    });
+    state.event(TurnEvent::ToolDone {
+        tool_call_id: "call-1".into(),
+        result_preview: "[1] release-notes.md, page 1".into(),
+        truncated: false,
+        ok: true,
+        metadata: Some(json!({
+            "knowledge_hits": [
+                {
+                    "base_id": "demo",
+                    "document_id": "doc-1",
+                    "source": "release-notes.md",
+                    "page": 1,
+                    "chunk_index": 0
+                }
+            ]
+        })),
+        diff: None,
+        file_change: None,
+        file_removed: None,
+        file_written: None,
+    });
+    let entry = state.entries.last().expect("tool card");
+    let call = entry.tool.as_ref().expect("the tool call");
+    assert_eq!(call.citations.len(), 1);
+    assert_eq!(call.citations[0].document_id, "doc-1");
+}
+
+#[test]
+fn export_download_urls_resolve_and_queue_once_per_job() {
+    let mut state = online_state();
+    state.origin = "http://127.0.0.1:18792".into();
+    assert_eq!(
+        state.resolve_download_url("/trajectory/export/download?token=abc"),
+        "http://127.0.0.1:18792/trajectory/export/download?token=abc"
+    );
+    assert_eq!(
+        state.resolve_download_url("https://example.invalid/file.zip"),
+        "https://example.invalid/file.zip"
+    );
+    let mut status = TrajectoryExportStatus {
+        job_id: "job-1".into(),
+        state: "done".into(),
+        phase: "done".into(),
+        file_name: "Plan.zip".into(),
+        download_url: Some("/trajectory/export/download?token=abc".into()),
+        size_bytes: Some(2048),
+        error: None,
+    };
+    state.queue_export_download(false, &status);
+    state.queue_export_download(false, &status);
+    assert_eq!(
+        state.take_downloads(),
+        vec![(
+            "http://127.0.0.1:18792/trajectory/export/download?token=abc".to_string(),
+            "Plan.zip".to_string()
+        )]
+    );
+    status.job_id = "job-2".into();
+    status.state = "running".into();
+    status.download_url = None;
+    state.queue_export_download(false, &status);
+    assert!(state.take_downloads().is_empty());
+    status.state = "done".into();
+    status.download_url = Some("/trajectory/export/download?token=def".into());
+    state.queue_export_download(true, &status);
+    assert_eq!(
+        state.take_downloads(),
+        vec![(
+            "http://127.0.0.1:18792/trajectory/export/download?token=def".to_string(),
+            "Plan.zip".to_string()
+        )]
+    );
+    state.queue_export_download(true, &status);
+    assert!(state.take_downloads().is_empty());
+}
+
+#[test]
+fn running_exports_are_polled_until_done() {
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.export_open = true;
+    state.export_job = Some("job-1".into());
+    assert!(state.poll_exports(10.0));
+    assert!(state.export_busy);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::CheckExportStatus { job_id }) if job_id == "job-1"
+    ));
+    assert!(state.poll_exports(10.5));
+    state.export_busy = false;
+    assert!(state.poll_exports(10.5));
+    assert!(state.poll_exports(11.0));
+
+    state.export_open = false;
+    state.trajectory_export_job = Some("job-2".into());
+    state.trajectory_export_busy = false;
+    state.trajectory_export_next_poll = 12.0;
+    assert!(state.poll_exports(11.0));
+    while actions.try_recv().is_ok() {}
+    assert!(state.poll_exports(12.0));
+    assert!(state.trajectory_export_busy);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::CheckTrajectoryExport { job_id }) if job_id == "job-2"
+    ));
+    state.trajectory_export_status = Some(TrajectoryExportStatus {
+        job_id: "job-2".into(),
+        state: "done".into(),
+        phase: "done".into(),
+        file_name: "out.zip".into(),
+        download_url: None,
+        size_bytes: None,
+        error: None,
+    });
+    assert!(!state.poll_exports(20.0));
+}
+
+#[test]
+fn pasted_images_upload_as_composer_attachments() {
+    use base64::Engine as _;
+
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    let plain = rune::ClipboardContent::new("plain text");
+    assert!(!state.paste_attachments(&plain));
+    let png = base64::engine::general_purpose::STANDARD.decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    )
+    .expect("fixture png");
+    let image = rune::ClipboardImage::from_png(png).expect("valid png fixture");
+    let content = rune::ClipboardContent::new("")
+        .with_image(image)
+        .with_files(vec![std::path::PathBuf::from("/tmp/shot.PNG")]);
+    assert!(state.paste_attachments(&content));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let action = loop {
+        if let Ok(action) = actions.try_recv() {
+            break action;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "upload action arrived in time"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    match action {
+        Action::UploadAttachment {
+            name,
+            content_b64,
+            size,
+        } => {
+            assert_eq!(name, "pasted-image.png");
+            assert_eq!(size, Some(70));
+            assert!(!content_b64.is_empty());
+        }
+        _ => panic!("expected UploadAttachment"),
+    }
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert!(
+        actions.try_recv().is_err(),
+        "the raster file beside the pasted image is not uploaded twice"
+    );
+}
+
+#[test]
+fn raster_image_duplicates_are_recognized_for_paste_filtering() {
+    assert!(is_raster_image_mime("image/png"));
+    assert!(is_raster_image_mime(" IMAGE/JPEG "));
+    assert!(!is_raster_image_mime("application/pdf"));
+    assert!(is_raster_image_path(std::path::Path::new("/tmp/shot.PNG")));
+    assert!(is_raster_image_path(std::path::Path::new("photo.webp")));
+    assert!(!is_raster_image_path(std::path::Path::new("/tmp/notes.md")));
+}
+
+#[test]
+fn desk_agent_pane_opens_once_from_a_subagent_context() {
+    let mut state = online_state();
+    state.subagents_open = true;
+    state.subagent_context = Some(
+        serde_json::from_value(serde_json::json!({
+            "id": "agent-1",
+            "label": "Review helper",
+            "status": "run",
+            "agent": "hermes",
+            "tokens": 120,
+            "tool_calls": ["read_file"],
+            "messages": [{"role": "user", "text": "check the diff"}]
+        }))
+        .unwrap(),
+    );
+    state.open_subagent_in_desk();
+    assert!(!state.subagents_open);
+    assert!(state.desk_open);
+    assert_eq!(state.desk_panes.len(), 1);
+    let pane = &state.desk_panes[0];
+    assert!(pane.kind == DeskPaneKind::Agent);
+    assert_eq!(pane.title, "Review helper");
+    assert!(pane.body.contains("run / hermes"));
+    assert!(pane.body.contains("check the diff"));
+    state.open_subagent_in_desk();
+    assert_eq!(state.desk_panes.len(), 1);
+}
+
+#[test]
+fn the_saved_key_is_asked_for_on_a_press() {
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.reveal_provider_key("openrouter");
+    assert!(state.provider_busy);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::RevealProviderKey { slug }) if slug == "openrouter"
+    ));
+}
+
+#[test]
+fn the_key_on_screen_belongs_to_the_provider_that_asked_for_it() {
+    let mut state = online_state();
+    state.apply(
+        Update::ProviderKeyRevealed {
+            slug: "openrouter".into(),
+            api_key: Some("sk-saved".into()),
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state
+            .provider_key_shown
+            .as_ref()
+            .map(|(_, key)| key.as_str()),
+        Some("sk-saved")
+    );
+    // The provider the reader left takes its key with it.
+    state.select_provider("anthropic");
+    assert!(state.provider_key_shown.is_none());
+}
+
+#[test]
+fn a_provider_that_keeps_no_key_shows_nothing() {
+    let mut state = online_state();
+    state.apply(
+        Update::ProviderKeyRevealed {
+            slug: "openrouter".into(),
+            api_key: None,
+        },
+        &mut Tx::default(),
+    );
+    assert!(state.provider_key_shown.is_none());
+    assert_eq!(
+        state.provider_status.as_deref(),
+        Some("This provider keeps no key of its own.")
+    );
+}
+
+#[test]
+fn provider_model_and_base_actions_dispatch_for_the_selected_provider() {
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.provider = Some("openrouter".into());
+    state.provider_model = TextEdit::new("google/gemini-2.5-pro");
+    state.add_provider_model();
+    assert!(state.provider_busy);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::AddProviderModel { slug, model })
+            if slug == "openrouter" && model == "google/gemini-2.5-pro"
+    ));
+    state.provider_busy = false;
+    state.remove_provider_model("google/gemini-2.5-pro");
+    assert!(state.provider_busy);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::RemoveProviderModel { slug, model })
+            if slug == "openrouter" && model == "google/gemini-2.5-pro"
+    ));
+    state.provider_busy = false;
+    state.reset_provider_base();
+    assert!(state.provider_busy);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::SetProviderBase { slug, base })
+            if slug == "openrouter" && base.is_empty()
+    ));
+    state.provider_busy = false;
+    state.provider_header_name = TextEdit::new("X-Title");
+    state.provider_header_value = TextEdit::new("Raven");
+    state.add_provider_header();
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::SetProviderHeader { slug, name, value })
+            if slug == "openrouter" && name == "X-Title" && value.as_deref() == Some("Raven")
+    ));
+    state.provider_busy = false;
+    state.remove_provider_header("X-Title");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::SetProviderHeader { slug, name, value })
+            if slug == "openrouter" && name == "X-Title" && value.is_none()
+    ));
+    state.provider_busy = false;
+    state.provider_protocol_model = TextEdit::new("gpt-5");
+    state.set_provider_protocol("responses");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::SetProviderProtocol { slug, model, protocol })
+            if slug == "openrouter" && model == "gpt-5" && protocol == "responses"
+    ));
+    state.provider_busy = false;
+    state.start_provider_oauth();
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::OauthLogin { slug }) if slug == "openrouter"
+    ));
+    state.provider_busy = false;
+    state.provider_overlay_model = TextEdit::new("gpt-5");
+    state.provider_overlay_label = TextEdit::new("GPT-5");
+    state.provider_overlay_description = TextEdit::new("Flagship model");
+    state.provider_overlay_efforts = TextEdit::new("low, high");
+    state.add_provider_overlay();
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::SetProviderOverlay { slug, model, label, description, reasoning_efforts, clear })
+            if slug == "openrouter"
+                && model == "gpt-5"
+                && label == "GPT-5"
+                && description == "Flagship model"
+                && reasoning_efforts == vec!["low".to_string(), "high".to_string()]
+                && !clear
+    ));
+    state.provider_busy = false;
+    state.clear_provider_overlay("gpt-5");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::SetProviderOverlay { slug, model, clear, .. })
+            if slug == "openrouter" && model == "gpt-5" && clear
+    ));
+    state.settings_raw = serde_json::from_value(serde_json::json!({
+        "providers": {
+            "openrouter": {
+                "modelOverlay": {
+                    "gpt-5": {
+                        "label": "GPT-5",
+                        "description": "Flagship model",
+                        "reasoningEfforts": ["low", "high"]
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let overlays = state.provider_overlays("openrouter");
+    assert_eq!(overlays.len(), 1);
+    assert_eq!(overlays[0].model, "gpt-5");
+    assert_eq!(overlays[0].label, "GPT-5");
+    assert_eq!(overlays[0].description, "Flagship model");
+    assert_eq!(
+        overlays[0].reasoning_efforts,
+        vec!["low".to_string(), "high".to_string()]
+    );
+}
+
+#[test]
+fn desk_unseen_badges_clear_when_the_tab_or_item_is_seen() {
+    let mut state = online_state();
+    state.record_change("/tmp/a.rs", "edit", 2, 1, None);
+    assert_eq!(state.desk_tab_unseen("changes"), 1);
+    state.desk_open = true;
+    state.desk_tab = "changes".into();
+    state.mark_desk_tab_seen("changes");
+    assert_eq!(state.desk_tab_unseen("changes"), 0);
+    state.desk_open = false;
+    state.record_change("/tmp/b.rs", "edit", 1, 0, None);
+    assert_eq!(state.desk_tab_unseen("changes"), 1);
+    state.desk_open = true;
+    state.desk_tab = "deliverables".into();
+    state.desk_open = false;
+    state.desk_unseen_deliverables.push("/tmp/out.md".into());
+    assert_eq!(state.desk_unseen_total(), 2);
+    state.toggle_desk();
+    assert_eq!(state.desk_tab_unseen("deliverables"), 0);
+    let file: Deliverable = serde_json::from_value(serde_json::json!({
+        "path": "/tmp/out.md",
+        "name": "out.md",
+        "title": "Out",
+        "size": 12
+    }))
+    .unwrap();
+    state.desk_open = false;
+    state.desk_tab = "tasks".into();
+    state.desk_deliverables = Some(vec![file]);
+    state.mark_desk_tab_seen("deliverables");
+    assert!(
+        !state
+            .desk_unseen_deliverables
+            .iter()
+            .any(|path| path == "/tmp/out.md")
+    );
+}
+
+#[test]
+fn browser_stage_points_map_through_the_fitted_frame() {
+    assert_eq!(
+        browser_stage_point(200.0, 100.0, 1000.0, 340.0),
+        Some((200.0, 100.0))
+    );
+    assert_eq!(
+        browser_stage_point(312.0, 100.0, 1224.0, 340.0),
+        Some((200.0, 100.0))
+    );
+    assert_eq!(browser_stage_point(10.0, 100.0, 1224.0, 340.0), None);
+    assert_eq!(
+        browser_stage_point(500.0, 170.0, 500.0, 170.0),
+        Some((1000.0 - 0.01, 340.0 - 0.01))
+    );
+    assert_eq!(browser_stage_point(1.0, 1.0, 0.0, 340.0), None);
+}
+
+#[test]
+fn browser_watch_is_leased_while_a_started_page_shows() {
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.browser_open = true;
+    state.browser = Some(
+        serde_json::from_value(serde_json::json!({
+            "ok": true,
+            "started": true,
+            "headful": false,
+            "url": "https://example.test/"
+        }))
+        .unwrap(),
+    );
+    assert!(state.poll_browser_watch(0.0));
+    assert!(state.browser_watch_busy);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::BrowserWatch {
+            on: true,
+            width: 1000,
+            height: 340
+        })
+    ));
+    state.browser_watch_busy = false;
+    state.browser_watching = true;
+    state.browser_watch_next = 10.0;
+    assert!(state.poll_browser_watch(5.0));
+    assert!(actions.try_recv().is_err());
+    assert!(state.poll_browser_watch(10.0));
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::BrowserWatch { on: true, .. })
+    ));
+    state.browser_watch_busy = false;
+    state.browser_watching = true;
+    state.browser.as_mut().unwrap().headful = Some(true);
+    assert!(state.poll_browser_watch(11.0));
+    assert!(!state.browser_watching);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::BrowserWatch { on: false, .. })
+    ));
+}
+
+#[test]
+fn desk_panes_move_resize_and_clamp_inside_the_desk() {
+    let mut state = State::default();
+    let id = state.desk_push(DeskPane {
+        id: 1,
+        kind: DeskPaneKind::File,
+        title: "notes.md".into(),
+        path: "/tmp/notes.md".into(),
+        body: "hello".into(),
+        agent: String::new(),
+        handle: String::new(),
+        loading: false,
+        added: 0,
+        deleted: 0,
+        x: 0.0,
+        y: 0.0,
+        w: 624.0,
+        h: 330.0,
+    });
+    let pane = state.desk_panes.iter().find(|pane| pane.id == id).unwrap();
+    assert_eq!((pane.x, pane.y, pane.w, pane.h), (8.0, 8.0, 624.0, 330.0));
+    state.desk_move_pane(1, [8.0, 8.0, 624.0, 330.0], 100.0, 60.0);
+    let pane = state.desk_panes.iter().find(|pane| pane.id == 1).unwrap();
+    assert_eq!((pane.x, pane.y), (16.0, 68.0));
+    state.desk_resize_pane(1, [16.0, 68.0, 624.0, 330.0], -500.0, 500.0);
+    let pane = state.desk_panes.iter().find(|pane| pane.id == 1).unwrap();
+    assert_eq!((pane.w, pane.h), (280.0, 632.0));
+    state.desk_move_palette([250.0, 74.0], -300.0, -100.0);
+    assert_eq!((state.desk_palette_x, state.desk_palette_y), (8.0, 8.0));
+    state.desk_move_palette([250.0, 74.0], 1000.0, 1000.0);
+    assert_eq!((state.desk_palette_x, state.desk_palette_y), (712.0, 170.0));
+}
+
+#[test]
+fn role_values_read_chat_title_media_and_everos_sections() {
+    let mut state = State::default();
+    state.models = Some(
+        serde_json::from_value(serde_json::json!({
+            "model": "claude-sonnet-4-5",
+            "provider": "anthropic",
+            "providers": []
+        }))
+        .unwrap(),
+    );
+    state.settings_raw = serde_json::from_value(serde_json::json!({
+        "sessionTitle": {"model": "claude-sonnet-4-5", "provider": "anthropic"},
+        "tools": {
+            "disabledTools": ["image_generate"],
+            "media": {"image": {"model": "gpt-image-1", "quality": "high", "provider": ""}}
+        }
+    }))
+    .unwrap();
+    state.everos_roles = Some(
+        serde_json::from_value(serde_json::json!({
+            "available": true,
+            "owned": true,
+            "sections": {
+                "llm": {"model": "mem-model", "provider": "anthropic"},
+                "embedding": {"model": "embed-model", "provider": "openrouter"},
+                "rerank": {"model": "rerank-model", "provider": "openrouter", "follows_main": false}
+            },
+            "required": ["embedding"],
+            "supports": {"openrouter": ["rerank"]}
+        }))
+        .unwrap(),
+    );
+    let chat = role_value(&state, "chat").unwrap();
+    assert_eq!(chat.model, "claude-sonnet-4-5");
+    assert_eq!(chat.provider, "anthropic");
+    let title = role_value(&state, "title").unwrap();
+    assert_eq!(title.provider, "anthropic");
+    let image = role_value(&state, "image").unwrap();
+    assert_eq!(
+        (image.model.as_str(), image.provider.as_str()),
+        ("gpt-image-1", "openrouter")
+    );
+    assert!(role_value(&state, "video").is_none());
+    let mem = role_value(&state, "memllm").unwrap();
+    assert_eq!(
+        (mem.model.as_str(), mem.provider.as_str()),
+        ("mem-model", "anthropic")
+    );
+    assert!(role_value(&state, "multimodal").is_none());
+    assert!(!role_clearable(&state, "chat"));
+    assert!(role_clearable(&state, "title"));
+    assert!(!role_clearable(&state, "embedding"));
+    assert!(role_clearable(&state, "memllm"));
+    assert!(role_optional("image"));
+    assert!(!role_optional("chat"));
+}
+
+#[test]
+fn role_providers_filter_by_media_and_rerank_support() {
+    let mut state = State::default();
+    state.models = Some(
+        serde_json::from_value(serde_json::json!({
+            "model": "m",
+            "provider": "anthropic",
+            "providers": [
+                {"slug": "anthropic", "name": "Anthropic", "authenticated": true, "auth_type": "key"},
+                {"slug": "openrouter", "name": "OpenRouter", "authenticated": true,
+                 "auth_type": "key", "image_api": true, "video_api": true},
+                {"slug": "ollama", "name": "Ollama", "authenticated": true, "auth_type": "local"},
+                {"slug": "deepseek", "name": "DeepSeek", "authenticated": false, "auth_type": "key"}
+            ]
+        }))
+        .unwrap(),
+    );
+    state.everos_roles = Some(
+        serde_json::from_value(serde_json::json!({
+            "available": true,
+            "owned": true,
+            "sections": {"rerank": {"model": "r", "provider": "openrouter"}},
+            "supports": {"openrouter": ["rerank"], "ollama": ["rerank"]}
+        }))
+        .unwrap(),
+    );
+    let image: Vec<&str> = role_providers(&state, "image")
+        .iter()
+        .map(|p| p.slug.as_str())
+        .collect();
+    assert_eq!(image, vec!["openrouter"]);
+    let video: Vec<&str> = role_providers(&state, "video")
+        .iter()
+        .map(|p| p.slug.as_str())
+        .collect();
+    assert_eq!(video, vec!["openrouter"]);
+    let speech: Vec<&str> = role_providers(&state, "speech")
+        .iter()
+        .map(|p| p.slug.as_str())
+        .collect();
+    assert_eq!(speech, vec!["openrouter"]);
+    let rerank: Vec<&str> = role_providers(&state, "rerank")
+        .iter()
+        .map(|p| p.slug.as_str())
+        .collect();
+    assert_eq!(rerank, vec!["openrouter"]);
+    let title: Vec<&str> = role_providers(&state, "title")
+        .iter()
+        .map(|p| p.slug.as_str())
+        .collect();
+    assert_eq!(title, vec!["anthropic", "openrouter", "ollama"]);
+    state
+        .everos_roles
+        .as_mut()
+        .unwrap()
+        .sections
+        .get_mut("rerank")
+        .unwrap()
+        .provider = "ollama".into();
+    let rerank: Vec<&str> = role_providers(&state, "rerank")
+        .iter()
+        .map(|p| p.slug.as_str())
+        .collect();
+    assert_eq!(rerank, vec!["openrouter", "ollama"]);
+    state.everos_roles.as_mut().unwrap().available = false;
+    assert!(role_providers(&state, "rerank").is_empty());
+    assert!(!role_everos_missing(&state, "rerank"));
+    state
+        .everos_roles
+        .as_mut()
+        .unwrap()
+        .sections
+        .get_mut("rerank")
+        .unwrap()
+        .model
+        .clear();
+    assert!(role_everos_missing(&state, "rerank"));
+}
+
+#[test]
+fn role_offered_models_narrow_by_kind_and_pin_current() {
+    let provider: ProviderModels = serde_json::from_value(serde_json::json!({
+        "slug": "openrouter",
+        "name": "OpenRouter",
+        "configured_models": ["claude-sonnet", "bge-embed", "bge-rerank", "flux-image"],
+        "models": ["shortlist-chat"],
+        "model_labels": {
+            "claude-sonnet": {"kind": "text"},
+            "bge-embed": {"kind": "embedding"},
+            "bge-rerank": {"kind": "reranker"},
+            "flux-image": {"kind": "image"}
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        role_offered_models(&provider, "text", None),
+        vec!["claude-sonnet"]
+    );
+    assert_eq!(
+        role_offered_models(&provider, "embedding", None),
+        vec!["bge-embed"]
+    );
+    assert_eq!(
+        role_offered_models(&provider, "reranker", Some("custom-rerank")),
+        vec!["custom-rerank", "bge-rerank"]
+    );
+    assert_eq!(
+        role_offered_models(&provider, "reranker", Some("bge-rerank")),
+        vec!["bge-rerank"]
+    );
+    let empty: ProviderModels = serde_json::from_value(serde_json::json!({
+        "slug": "anthropic",
+        "name": "Anthropic",
+        "models": ["claude-short", "claude-haiku"],
+        "model_labels": {"claude-short": {"kind": "text"}, "claude-haiku": {"kind": "text"}}
+    }))
+    .unwrap();
+    assert_eq!(
+        role_offered_models(&empty, "text", None),
+        vec!["claude-short", "claude-haiku"]
+    );
+    assert!(role_offered_models(&empty, "embedding", None).is_empty());
+}
+
+#[test]
+fn media_selection_keeps_quality_and_maps_openrouter_provider() {
+    let raw: Map<String, Value> = serde_json::from_value(serde_json::json!({
+        "tools": {
+            "disabledTools": ["video_generate"],
+            "media": {
+                "image": {"model": "old", "quality": "high"},
+                "speech": {"model": "old", "quality": "medium"}
+            }
+        }
+    }))
+    .unwrap();
+    let open: Value = media_selection(&raw, "image", "flux", Some("openrouter"));
+    assert_eq!(open["model"], "flux");
+    assert_eq!(open["quality"], "high");
+    assert_eq!(open["provider"], "");
+    let custom: Value = media_selection(&raw, "image", "flux", Some("custom"));
+    assert_eq!(custom["provider"], "custom");
+    let clear: Value = media_selection(&raw, "image", "", None);
+    assert_eq!(clear["model"], "");
+    assert!(clear.get("provider").is_none());
+    let speech: Value = media_selection(&raw, "speech", "tts", Some("openrouter"));
+    assert_eq!(speech["model"], "tts");
+    assert_eq!(speech["quality"], "medium");
+    assert!(speech.get("provider").is_none());
+    assert_eq!(disabled_tools(&raw), vec!["video_generate"]);
+}
+
+#[test]
+fn chat_parameters_read_aliases_and_unbounded_caps() {
+    let mut state = State::default();
+    state.settings_raw = serde_json::from_value(serde_json::json!({
+        "agents": {
+            "defaults": {
+                "reasoningEffort": "high",
+                "max_tool_iterations": 40,
+                "context_window_tokens": 32000
+            }
+        }
+    }))
+    .unwrap();
+    assert_eq!(chat_effort(&state), "high");
+    assert_eq!(chat_iter_cap(&state), (false, 40));
+    assert_eq!(chat_context_pin(&state), Some(32000));
+    state.settings_raw = serde_json::from_value(serde_json::json!({
+        "agents": {"defaults": {"maxToolIterations": 0}}
+    }))
+    .unwrap();
+    assert_eq!(chat_iter_cap(&state), (true, 40));
+    state.settings_raw = serde_json::from_value(serde_json::json!({
+        "agents": {"defaults": {"maxToolIterations": null}}
+    }))
+    .unwrap();
+    assert_eq!(chat_iter_cap(&state), (true, 40));
+    state.settings_raw = serde_json::from_value(serde_json::json!({
+        "agents": {"defaults": {"maxToolIterations": 120}}
+    }))
+    .unwrap();
+    assert_eq!(chat_iter_cap(&state), (false, 120));
+}
+
+#[test]
+fn role_picker_dispatch_sets_media_and_clears_tool() {
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.models = Some(
+        serde_json::from_value(serde_json::json!({
+            "model": "m",
+            "provider": "p",
+            "providers": []
+        }))
+        .unwrap(),
+    );
+    state.settings_raw = serde_json::from_value(serde_json::json!({
+        "tools": {
+            "disabledTools": ["image_generate", "video_generate"],
+            "media": {"image": {"model": "old", "quality": "low"}}
+        }
+    }))
+    .unwrap();
+    state.open_role_picker("image");
+    state.pick_role("flux", "openrouter", false);
+    assert!(state.roles_busy);
+    match actions.try_recv().unwrap() {
+        Action::SetRole {
+            role,
+            model,
+            provider,
+            kind,
+            typed,
+            media_value,
+            disabled_tools,
+        } => {
+            assert_eq!(role, "image");
+            assert_eq!(
+                (model.as_str(), provider.as_str(), kind.as_str()),
+                ("flux", "openrouter", "image")
+            );
+            assert!(!typed);
+            let value = media_value.unwrap();
+            assert_eq!(value["provider"], "");
+            assert_eq!(value["quality"], "low");
+            assert_eq!(disabled_tools.unwrap(), vec!["video_generate"]);
+        }
+        _ => panic!("expected SetRole"),
+    }
+    state.roles_busy = false;
+    state.role_picker = Some("image".into());
+    state.role_picker = None;
+    state.settings_raw = serde_json::from_value(serde_json::json!({
+        "tools": {
+            "disabledTools": ["video_generate"],
+            "media": {"image": {"model": "flux", "quality": "high"}}
+        }
+    }))
+    .unwrap();
+    state.clear_role("image");
+    match actions.try_recv().unwrap() {
+        Action::ClearRole {
+            role,
+            media_value,
+            disabled_tools,
+        } => {
+            assert_eq!(role, "image");
+            assert_eq!(media_value.unwrap()["model"], "");
+            assert_eq!(
+                disabled_tools.unwrap(),
+                vec!["video_generate", "image_generate"]
+            );
+        }
+        _ => panic!("expected ClearRole"),
+    }
+}
+
+#[test]
+fn the_onboarding_language_menu_opens_and_closes_with_the_page() {
+    let mut state = online_state();
+    assert!(!state.onboard_lang_open);
+    state.toggle_onboard_lang();
+    assert!(state.onboard_lang_open);
+    state.toggle_onboard_lang();
+    assert!(!state.onboard_lang_open);
+    state.toggle_onboard_lang();
+    state.close_onboard();
+    assert!(!state.onboard_lang_open);
+}
+
+#[test]
+fn a_row_menu_opens_where_the_reader_pressed_and_closes_again() {
+    let mut state = online_state();
+    state.add(Role::Raven, "The answer.".into());
+    let id = state.entries.last().expect("the answer").id;
+    assert!(state.ctx_menu.is_none());
+    state.open_ctx_menu(id, 120.0, 240.0);
+    assert_eq!(state.ctx_menu, Some(id));
+    assert_eq!(state.ctx_menu_point, Some((120.0, 240.0)));
+    state.close_ctx_menu();
+    assert!(state.ctx_menu.is_none());
+    assert!(state.ctx_menu_point.is_none());
+    state.close_ctx_menu();
+    assert!(state.ctx_menu.is_none());
+}

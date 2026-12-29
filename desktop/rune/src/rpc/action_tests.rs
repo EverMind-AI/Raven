@@ -127,9 +127,41 @@ async fn a_finished_run_is_not_reported_as_interrupted() {
     })
     .await;
     assert!(
-        matches!(updates.as_slice(), [Update::DagStopped { run_id, found: false }, Update::DagRuns(_), Update::DagSnapshot(run)]
+        matches!(updates.as_slice(), [Update::DagStopped { run_id, found: false, .. }, Update::DagRuns { runs: _, .. }, Update::DagSnapshot { snapshot: run, .. }]
         if run_id == "run-1" && run.finalized)
     );
+}
+
+#[tokio::test]
+async fn a_cleaned_run_snapshot_failure_is_reported_for_the_session() {
+    let updates = run_action(
+        Action::LoadDag {
+            run_id: "gone".into(),
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request("dag.get", json!({"run_id":"gone","session_key":"s1"}))
+                .await;
+            gateway
+                .replies
+                .send(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32603,
+                        "message": "Internal error",
+                        "data": {"detail": "That run is gone."}
+                    }
+                }))
+                .unwrap();
+        },
+    )
+    .await;
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::DagSnapshotFailed { session, run_id, message }]
+            if session == "s1" && run_id == "gone" && message == "That run is gone."
+    ));
 }
 
 #[tokio::test]

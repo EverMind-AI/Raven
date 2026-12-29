@@ -1585,6 +1585,80 @@ fn an_instance_can_be_watched_in_the_desk() {
 }
 
 #[test]
+fn a_returning_conversation_restores_its_desk_and_selected_graph_run() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-session-restore-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the session restore directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("session-restore.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.50, "type": "tap", "key": "dag"}]}"#,
+    )
+    .expect("write the session restore script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "session-restore".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.30,1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted session restore run must finish");
+    let restored: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the restored desk tree"),
+    )
+    .expect("the restored desk tree is valid JSON");
+    let keys = tree_keys(&restored);
+    for key in ["desk-palette", "desk-panes"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the restored desk tree has no {key}: {keys:?}"
+        );
+    }
+    for name in ["release.csv", "release.json"] {
+        assert!(
+            tree_has_name(&restored, name),
+            "the restored desk does not show {name}: {:?}",
+            tree_names(&restored)
+        );
+    }
+    let panes = keys
+        .iter()
+        .filter(|key| {
+            key.strip_prefix("desk-pane-")
+                .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()))
+        })
+        .count();
+    assert!(
+        panes >= 2,
+        "the restored desk should hold two panes: {keys:?}"
+    );
+    let dag: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the restored graph tree"),
+    )
+    .expect("the restored graph tree is valid JSON");
+    let keys = tree_keys(&dag);
+    for key in [
+        "dag-page",
+        "dag-runs",
+        "dag-run-run-old",
+        "dag-run-run-new",
+        "dag-node-open-read_old",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the restored graph tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_connections_page_filters_and_sorts_its_entrances() {
     let dir = std::env::temp_dir().join(format!("raven-rune-channels-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the channels directory");

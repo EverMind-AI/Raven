@@ -20,7 +20,17 @@ impl State {
         let cached = if messages.is_none() { parked } else { None };
         let previous = self.selected.as_ref().map(|entry| entry.id.clone());
         let changed = previous.as_deref() != Some(session.id.as_str());
+        let transcript_dag = if changed {
+            messages
+                .as_ref()
+                .and_then(|rows| rows.iter().filter_map(|row| row.dag_run_id.clone()).last())
+        } else {
+            None
+        };
         if changed {
+            if let Some(id) = previous.as_deref() {
+                self.remember_session_view_for(id, true);
+            }
             self.park_session();
             self.session_pages.clear();
             self.workspace_root = None;
@@ -125,6 +135,9 @@ impl State {
         } else {
             self.restore_messages(messages.unwrap_or_default());
         }
+        if changed {
+            self.restore_session_view(transcript_dag);
+        }
         self.drain_queue();
         if !self.reveal_jump(tx) && !self.reveal_turn(tx) {
             tx.scroll_to_bottom_instant("conversation");
@@ -137,6 +150,364 @@ impl State {
 
 // Match the served page's backlog limit. A partial stream is not a transcript.
 const BACKLOG_CAP: usize = 4000;
+
+fn session_view_key(id: &str) -> String {
+    format!("{PREFS_SESSION_VIEW_PREFIX}{id}")
+}
+
+fn session_is_imported(session: &Session) -> bool {
+    session.origin() == SessionOrigin::Imported || session.id.starts_with("imported:")
+}
+
+fn saved_pane_kind(kind: DeskPaneKind) -> Option<&'static str> {
+    match kind {
+        DeskPaneKind::File => Some("file"),
+        DeskPaneKind::Task => Some("task"),
+        DeskPaneKind::Agent => Some("agent"),
+        DeskPaneKind::Instance => Some("instance"),
+        DeskPaneKind::Change => None,
+    }
+}
+
+fn finite_dimension(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        fallback
+    }
+}
+
+fn finite_position(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+impl State {
+    pub(super) fn update_belongs_here(&self, session: &str) -> bool {
+        match &self.selected {
+            Some(entry) => entry.id == session,
+            None => session.is_empty(),
+        }
+    }
+
+    fn session_view(&self) -> SessionView {
+        let mut panes = Vec::new();
+        let mut solo = None;
+        for pane in &self.desk_panes {
+            let Some(kind) = saved_pane_kind(pane.kind) else {
+                continue;
+            };
+            if self.desk_solo == Some(pane.id) {
+                solo = Some(panes.len());
+            }
+            panes.push(SavedDeskPane {
+                kind: kind.to_owned(),
+                title: pane.title.clone(),
+                path: pane.path.clone(),
+                agent: pane.agent.clone(),
+                handle: pane.handle.clone(),
+                body: if pane.kind == DeskPaneKind::Task {
+                    pane.body.clone()
+                } else {
+                    String::new()
+                },
+                x: pane.x,
+                y: pane.y,
+                w: pane.w,
+                h: pane.h,
+            });
+        }
+        SessionView {
+            desk_open: self.desk_open,
+            desk_tab: self.desk_tab.clone(),
+            desk_solo: solo,
+            desk_palette_x: self.desk_palette_x,
+            desk_palette_y: self.desk_palette_y,
+            desk_panes: panes,
+            dag_selected: self.dag_selected.clone(),
+        }
+    }
+
+    pub(super) fn remember_session_view_for(&mut self, id: &str, persist: bool) {
+        let imported = id.starts_with("imported:")
+            || self
+                .selected
+                .as_ref()
+                .is_some_and(|entry| entry.id == id && entry.origin() == SessionOrigin::Imported)
+            || self
+                .sessions
+                .iter()
+                .any(|entry| entry.id == id && entry.origin() == SessionOrigin::Imported);
+        if imported {
+            return;
+        }
+        let view = self.session_view();
+        if self.session_views.get(id) != Some(&view) {
+            self.session_views.insert(id.to_owned(), view.clone());
+        }
+        if persist
+            && let Some(prefs) = self.prefs.as_mut()
+            && let Ok(text) = serde_json::to_string(&view)
+        {
+            let key = session_view_key(id);
+            if prefs.get::<String>(&key).as_deref() != Some(text.as_str()) {
+                let _ = prefs.set(&key, &text);
+            }
+        }
+    }
+
+    pub(super) fn remember_session_view(&mut self, persist: bool) {
+        let Some(id) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        self.remember_session_view_for(&id, persist);
+    }
+
+    fn saved_session_view(&self, id: &str) -> Option<SessionView> {
+        if let Some(view) = self.session_views.get(id) {
+            return Some(view.clone());
+        }
+        let prefs = self.prefs.as_ref()?;
+        let raw: String = prefs.get(&session_view_key(id))?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub(super) fn restore_session_view(&mut self, transcript_dag: Option<String>) {
+        let Some(session) = self.selected.clone() else {
+            return;
+        };
+        if session_is_imported(&session) {
+            return;
+        }
+        let saved = self.saved_session_view(&session.id);
+        if let Some(view) = &saved {
+            self.restore_desk_layout(view);
+        }
+        let selected = saved
+            .as_ref()
+            .and_then(|view| view.dag_selected.clone())
+            .or(transcript_dag);
+        self.restore_dag_selection(selected);
+    }
+
+    fn restore_desk_layout(&mut self, view: &SessionView) {
+        self.desk_open = view.desk_open;
+        if matches!(view.desk_tab.as_str(), "deliverables" | "tasks" | "changes") {
+            self.desk_tab = view.desk_tab.clone();
+        }
+        if view.desk_palette_x.is_finite() {
+            self.desk_palette_x = view.desk_palette_x;
+        }
+        if view.desk_palette_y.is_finite() {
+            self.desk_palette_y = view.desk_palette_y;
+        }
+        self.desk_panes.clear();
+        self.desk_instance_turns.clear();
+        self.desk_instance_input.clear();
+        self.desk_solo = None;
+        let mut restored_ids = Vec::with_capacity(view.desk_panes.len());
+        for saved in &view.desk_panes {
+            restored_ids.push(self.restore_desk_pane(saved));
+        }
+        self.desk_solo = view
+            .desk_solo
+            .and_then(|index| restored_ids.get(index).copied().flatten());
+        if self.desk_open && self.desk_deliverables.is_none() && !self.desk_busy {
+            self.refresh_desk();
+        }
+    }
+
+    fn restore_desk_pane(&mut self, saved: &SavedDeskPane) -> Option<u64> {
+        let id = self.desk_next_id;
+        let x = finite_position(saved.x);
+        let y = finite_position(saved.y);
+        let w = finite_dimension(saved.w, 624.0);
+        let h = finite_dimension(saved.h, 330.0);
+        match saved.kind.as_str() {
+            "file" => {
+                let path = saved.path.trim();
+                if path.is_empty() {
+                    return None;
+                }
+                let title = if saved.title.trim().is_empty() {
+                    path.rsplit(['/', '\\'])
+                        .next()
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(path)
+                        .to_owned()
+                } else {
+                    saved.title.clone()
+                };
+                self.desk_next_id += 1;
+                let body = self.demo_files.get(path).cloned();
+                self.desk_panes.push(DeskPane {
+                    id,
+                    kind: DeskPaneKind::File,
+                    title,
+                    path: path.to_owned(),
+                    body: body.clone().unwrap_or_default(),
+                    agent: String::new(),
+                    handle: String::new(),
+                    loading: body.is_none(),
+                    added: 0,
+                    deleted: 0,
+                    x,
+                    y,
+                    w,
+                    h,
+                });
+                if body.is_none() {
+                    let dispatched = self.dispatch(Action::LoadDeskFile {
+                        pane_id: id,
+                        path: path.to_owned(),
+                    });
+                    if !dispatched
+                        && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id)
+                    {
+                        pane.loading = false;
+                        pane.body = "The gateway worker is unavailable.".into();
+                    }
+                }
+                Some(id)
+            }
+            "task" => {
+                let group = saved.path.trim();
+                if group.is_empty() {
+                    return None;
+                }
+                let title = if saved.title.trim().is_empty() {
+                    group.to_owned()
+                } else {
+                    saved.title.clone()
+                };
+                self.desk_next_id += 1;
+                self.desk_panes.push(DeskPane {
+                    id,
+                    kind: DeskPaneKind::Task,
+                    title,
+                    path: group.to_owned(),
+                    body: saved.body.clone(),
+                    agent: String::new(),
+                    handle: String::new(),
+                    loading: false,
+                    added: 0,
+                    deleted: 0,
+                    x,
+                    y,
+                    w,
+                    h,
+                });
+                Some(id)
+            }
+            "agent" => {
+                let context_id = saved.path.trim();
+                if context_id.is_empty() {
+                    return None;
+                }
+                let title = if saved.title.trim().is_empty() {
+                    context_id.to_owned()
+                } else {
+                    saved.title.clone()
+                };
+                self.desk_next_id += 1;
+                self.desk_panes.push(DeskPane {
+                    id,
+                    kind: DeskPaneKind::Agent,
+                    title,
+                    path: context_id.to_owned(),
+                    body: String::new(),
+                    agent: String::new(),
+                    handle: String::new(),
+                    loading: true,
+                    added: 0,
+                    deleted: 0,
+                    x,
+                    y,
+                    w,
+                    h,
+                });
+                let dispatched = self.dispatch(Action::LoadDeskAgent {
+                    pane_id: id,
+                    id: context_id.to_owned(),
+                });
+                if !dispatched
+                    && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id)
+                {
+                    pane.loading = false;
+                    pane.body = "The gateway worker is unavailable.".into();
+                }
+                Some(id)
+            }
+            "instance" => {
+                let agent = saved.agent.trim();
+                let handle = saved.handle.trim();
+                if agent.is_empty() || handle.is_empty() {
+                    return None;
+                }
+                let title = if saved.title.trim().is_empty() {
+                    handle.to_owned()
+                } else {
+                    saved.title.clone()
+                };
+                let reading = self.commands.is_some() && self.connection != Connection::Demo;
+                self.desk_next_id += 1;
+                self.desk_panes.push(DeskPane {
+                    id,
+                    kind: DeskPaneKind::Instance,
+                    title,
+                    path: handle.to_owned(),
+                    body: String::new(),
+                    agent: agent.to_owned(),
+                    handle: handle.to_owned(),
+                    loading: reading,
+                    added: 0,
+                    deleted: 0,
+                    x,
+                    y,
+                    w,
+                    h,
+                });
+                self.desk_instance_input.insert(id, TextEdit::new(""));
+                if reading {
+                    let dispatched = self.dispatch(Action::LoadSubagentInstanceTurns {
+                        agent: agent.to_owned(),
+                        handle: handle.to_owned(),
+                    });
+                    if !dispatched {
+                        if let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
+                            pane.loading = false;
+                        }
+                        self.desk_instance_turns.insert(id, Vec::new());
+                    }
+                } else {
+                    self.desk_instance_turns.insert(id, Vec::new());
+                }
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
+    fn restore_dag_selection(&mut self, selected: Option<String>) {
+        self.dag_selected = None;
+        self.dag_snapshot = None;
+        self.dag_node = None;
+        self.dag_snapshot_busy = false;
+        self.dag_node_busy = false;
+        let Some(run_id) = selected.filter(|id| !id.trim().is_empty()) else {
+            return;
+        };
+        self.dag_selected = Some(run_id.clone());
+        self.dag_status = None;
+        self.dag_snapshot_busy = true;
+        if !self.dispatch(Action::LoadDag { run_id }) {
+            self.dag_snapshot_busy = false;
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Background {
@@ -280,6 +651,10 @@ impl State {
         self.evict_session(id);
         self.background.badges.remove(id);
         self.background.confirms.remove(id);
+        self.session_views.remove(id);
+        if let Some(prefs) = self.prefs.as_mut() {
+            let _ = prefs.remove(&session_view_key(id));
+        }
         self.approvals
             .retain(|_, a| a.conversation_id.as_deref() != Some(id));
         self.clarify_queue.retain(|q| q.conversation_id != id);
@@ -694,5 +1069,613 @@ mod tests {
             s.apply(update, &mut Tx::default());
             assert!(!s.is_parked("a"));
         }
+    }
+
+    fn online() -> (State, mpsc::UnboundedReceiver<Action>) {
+        let (sender, rx) = mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.connection = Connection::Online;
+        (state, rx)
+    }
+
+    fn drain(rx: &mut mpsc::UnboundedReceiver<Action>) -> Vec<Action> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    fn open_with(s: &mut State, id: &str, messages: Vec<crate::protocol::StoredMessage>) {
+        s.apply(
+            Update::Opened {
+                session: session(id),
+                messages,
+                knowledge: vec![],
+            },
+            &mut Tx::default(),
+        );
+    }
+
+    fn stored_dag(run: &str) -> crate::protocol::StoredMessage {
+        serde_json::from_value(json!({
+            "role": "tool",
+            "text": "started",
+            "dag_run_id": run
+        }))
+        .unwrap()
+    }
+
+    fn snapshot(run_id: &str, status: &str) -> Box<DagRunSnapshot> {
+        Box::new(DagRunSnapshot {
+            run_id: run_id.to_owned(),
+            finalized: false,
+            task_summary: Some("Check the release notes".into()),
+            files: vec![DagSnapshotNode {
+                node: "read".into(),
+                subagent: "hermes".into(),
+                depends_on: Vec::new(),
+                status: status.to_owned(),
+                node_summary: None,
+                error: None,
+            }],
+            summary: DagSummary {
+                total: 1,
+                completed: u64::from(status == "completed"),
+                failed: 0,
+                skipped: 0,
+                cancelled: 0,
+            },
+        })
+    }
+
+    fn temp_prefs(name: &str) -> (std::path::PathBuf, rune::prefs::Prefs) {
+        let dir = std::env::temp_dir().join(format!(
+            "raven-rune-session-view-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let prefs = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        (dir, prefs)
+    }
+
+    #[test]
+    fn a_switch_keeps_the_desk_layout_and_selected_run_per_conversation() {
+        let (mut s, mut rx) = online();
+        open(&mut s, "a");
+        drain(&mut rx);
+        s.desk_open_path("/tmp/a/one.md");
+        s.desk_open_path("/tmp/a/two.md");
+        let first = s.desk_panes[0].id;
+        let (start_x, start_y) = (s.desk_panes[0].x, s.desk_panes[0].y);
+        s.desk_move_pane(first, [start_x, start_y, 624.0, 330.0], 2.0, 4.0);
+        s.desk_finish_drag();
+        let layout: Vec<(String, f32, f32, f32, f32)> = s
+            .desk_panes
+            .iter()
+            .map(|pane| (pane.path.clone(), pane.x, pane.y, pane.w, pane.h))
+            .collect();
+        s.desk_toggle_solo(first);
+        s.show_desk_tab("changes");
+        s.select_dag("run-old");
+        let actions = drain(&mut rx);
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadDag { run_id } if run_id == "run-old"))
+        );
+
+        open(&mut s, "b");
+        drain(&mut rx);
+        assert!(s.desk_panes.is_empty());
+        assert!(s.dag_selected.is_none());
+
+        s.dag_selected = Some("run-b".into());
+        s.dag_busy = true;
+        s.apply(
+            Update::DagRuns {
+                session: "a".into(),
+                runs: vec![DagRunRow {
+                    id: "run-old".into(),
+                    kind: "dag".into(),
+                    task_summary: None,
+                    status: "completed".into(),
+                }],
+            },
+            &mut Tx::default(),
+        );
+        s.apply(
+            Update::DagStopped {
+                session: "a".into(),
+                run_id: "run-old".into(),
+                found: true,
+            },
+            &mut Tx::default(),
+        );
+        s.apply(
+            Update::DeskDeliverables {
+                session: "a".into(),
+                files: vec![],
+            },
+            &mut Tx::default(),
+        );
+        s.apply(
+            Update::DeskFile {
+                session: "a".into(),
+                pane_id: first,
+                content: "late".into(),
+                truncated: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(s.dag_runs.is_none());
+        assert!(s.dag_busy);
+        assert!(s.dag_status.is_none());
+        assert!(s.desk_deliverables.is_none());
+        assert!(s.desk_panes.is_empty());
+        s.dag_busy = false;
+        s.dag_selected = None;
+
+        open(&mut s, "a");
+        let actions = drain(&mut rx);
+        assert_eq!(s.dag_selected.as_deref(), Some("run-old"));
+        assert!(s.dag_snapshot_busy);
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadDag { run_id } if run_id == "run-old"))
+        );
+        let loaded: Vec<(u64, String)> = actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::LoadDeskFile { pane_id, path } => Some((*pane_id, path.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|(_, path)| path.as_str())
+                .collect::<Vec<_>>(),
+            ["/tmp/a/one.md", "/tmp/a/two.md"]
+        );
+        assert_eq!(s.desk_panes.len(), 2);
+        assert_eq!(s.desk_tab, "changes");
+        assert!(s.desk_open);
+        let restored: Vec<(String, f32, f32, f32, f32)> = s
+            .desk_panes
+            .iter()
+            .map(|pane| (pane.path.clone(), pane.x, pane.y, pane.w, pane.h))
+            .collect();
+        assert_eq!(restored, layout);
+        assert_eq!(s.desk_solo, Some(s.desk_panes[0].id));
+
+        s.apply(
+            Update::DagSnapshot {
+                session: "a".into(),
+                snapshot: snapshot("run-old", "completed"),
+            },
+            &mut Tx::default(),
+        );
+        let ids: Vec<u64> = s.desk_panes.iter().map(|pane| pane.id).collect();
+        s.apply(
+            Update::DeskFile {
+                session: "a".into(),
+                pane_id: ids[0],
+                content: "# one".into(),
+                truncated: false,
+            },
+            &mut Tx::default(),
+        );
+        s.apply(
+            Update::DeskFile {
+                session: "a".into(),
+                pane_id: ids[1],
+                content: "# two".into(),
+                truncated: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!s.dag_snapshot_busy);
+        assert_eq!(
+            s.dag_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.files[0].status.as_str()),
+            Some("completed")
+        );
+        assert_eq!(s.desk_panes[0].body, "# one");
+        assert_eq!(s.desk_panes[1].body, "# two");
+        assert!(!s.desk_panes[0].loading && !s.desk_panes[1].loading);
+    }
+
+    #[test]
+    fn a_reloaded_page_restores_the_saved_layout_and_earlier_run() {
+        let (dir, prefs) = temp_prefs("reload");
+        let (mut s, mut rx) = online();
+        s.adopt_prefs(prefs);
+        open(&mut s, "a");
+        drain(&mut rx);
+        s.desk_open_path("/tmp/a/one.md");
+        s.desk_open_path("/tmp/a/two.md");
+        let moved = s.desk_panes[0].id;
+        let start = [s.desk_panes[0].x, s.desk_panes[0].y];
+        s.desk_move_pane(moved, [start[0], start[1], 624.0, 330.0], 1.0, 2.0);
+        s.desk_finish_drag();
+        let layout: Vec<(String, f32, f32, f32, f32)> = s
+            .desk_panes
+            .iter()
+            .map(|pane| (pane.path.clone(), pane.x, pane.y, pane.w, pane.h))
+            .collect();
+        s.desk_toggle_solo(moved);
+        s.select_dag("run-old");
+        drain(&mut rx);
+
+        let (mut reopened, mut rx) = online();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        open_with(&mut reopened, "a", vec![stored_dag("run-new")]);
+        let actions = drain(&mut rx);
+        assert_eq!(reopened.dag_selected.as_deref(), Some("run-old"));
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadDag { run_id } if run_id == "run-old"))
+        );
+        let restored: Vec<(String, f32, f32, f32, f32)> = reopened
+            .desk_panes
+            .iter()
+            .map(|pane| (pane.path.clone(), pane.x, pane.y, pane.w, pane.h))
+            .collect();
+        assert_eq!(restored, layout);
+        assert_eq!(reopened.desk_solo, Some(reopened.desk_panes[0].id));
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| matches!(action, Action::LoadDeskFile { .. }))
+                .count(),
+            2
+        );
+
+        let (mut fresh, mut rx) = online();
+        open_with(
+            &mut fresh,
+            "b",
+            vec![stored_dag("run-1"), stored_dag("run-2")],
+        );
+        let actions = drain(&mut rx);
+        assert_eq!(fresh.dag_selected.as_deref(), Some("run-2"));
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadDag { run_id } if run_id == "run-2"))
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_deleted_file_and_a_missing_agent_still_leave_the_other_panes() {
+        let (mut s, mut rx) = online();
+        open(&mut s, "a");
+        drain(&mut rx);
+        s.desk_open_path("/tmp/a/gone.md");
+        s.desk_open_path("/tmp/a/keep.md");
+        open(&mut s, "b");
+        drain(&mut rx);
+        open(&mut s, "a");
+        let actions = drain(&mut rx);
+        assert_eq!(s.desk_panes.len(), 2);
+        let gone = s
+            .desk_panes
+            .iter()
+            .find(|pane| pane.path == "/tmp/a/gone.md")
+            .map(|pane| pane.id)
+            .unwrap();
+        let keep = s
+            .desk_panes
+            .iter()
+            .find(|pane| pane.path == "/tmp/a/keep.md")
+            .map(|pane| pane.id)
+            .unwrap();
+        assert!(actions.iter().any(|action| {
+            matches!(action, Action::LoadDeskFile { pane_id, path } if *pane_id == gone && path == "/tmp/a/gone.md")
+        }));
+        s.apply(
+            Update::DeskFileError {
+                session: "a".into(),
+                pane_id: gone,
+                message: "That file is gone.".into(),
+            },
+            &mut Tx::default(),
+        );
+        s.apply(
+            Update::DeskFile {
+                session: "a".into(),
+                pane_id: keep,
+                content: "# kept".into(),
+                truncated: false,
+            },
+            &mut Tx::default(),
+        );
+        let gone = s.desk_panes.iter().find(|pane| pane.id == gone).unwrap();
+        assert_eq!(gone.body, "That file is gone.");
+        assert!(!gone.loading);
+        let keep = s.desk_panes.iter().find(|pane| pane.id == keep).unwrap();
+        assert_eq!(keep.body, "# kept");
+        assert!(!keep.loading);
+    }
+
+    #[test]
+    fn an_unknown_pane_is_skipped_while_the_rest_of_the_layout_opens() {
+        let (mut s, mut rx) = online();
+        s.session_views.insert(
+            "a".into(),
+            SessionView {
+                desk_open: true,
+                desk_tab: "deliverables".into(),
+                desk_solo: Some(0),
+                desk_palette_x: 250.0,
+                desk_palette_y: 74.0,
+                desk_panes: vec![
+                    SavedDeskPane {
+                        kind: "unknown".into(),
+                        title: "Unknown".into(),
+                        path: "/tmp/a/unknown".into(),
+                        ..Default::default()
+                    },
+                    SavedDeskPane {
+                        kind: "agent".into(),
+                        title: "Survey".into(),
+                        path: "ctx-1".into(),
+                        x: 1.0,
+                        y: 2.0,
+                        w: 300.0,
+                        h: 200.0,
+                        ..Default::default()
+                    },
+                    SavedDeskPane {
+                        kind: "file".into(),
+                        title: "notes".into(),
+                        path: "/tmp/a/notes.md".into(),
+                        ..Default::default()
+                    },
+                ],
+                dag_selected: None,
+            },
+        );
+        open(&mut s, "a");
+        let actions = drain(&mut rx);
+        assert_eq!(s.desk_panes.len(), 2);
+        assert!(s.desk_solo.is_none());
+        assert_eq!(s.desk_panes[0].kind, DeskPaneKind::Agent);
+        assert_eq!(s.desk_panes[0].path, "ctx-1");
+        assert_eq!((s.desk_panes[0].x, s.desk_panes[0].y), (1.0, 2.0));
+        assert_eq!(
+            (
+                s.desk_panes[0].w,
+                s.desk_panes[0].h,
+                s.desk_panes[0].loading
+            ),
+            (300.0, 200.0, true)
+        );
+        let agent = s.desk_panes[0].id;
+        let file = s.desk_panes[1].id;
+        assert!(actions.iter().any(|action| {
+            matches!(action, Action::LoadDeskAgent { pane_id, id } if *pane_id == agent && id == "ctx-1")
+        }));
+        assert!(actions.iter().any(|action| {
+            matches!(action, Action::LoadDeskFile { pane_id, path } if *pane_id == file && path == "/tmp/a/notes.md")
+        }));
+        s.apply(
+            Update::DeskAgentFailed {
+                session: "a".into(),
+                pane_id: agent,
+                message: "That subagent record is gone.".into(),
+            },
+            &mut Tx::default(),
+        );
+        s.apply(
+            Update::DeskFile {
+                session: "a".into(),
+                pane_id: file,
+                content: "# notes".into(),
+                truncated: false,
+            },
+            &mut Tx::default(),
+        );
+        let agent = s.desk_panes.iter().find(|pane| pane.id == agent).unwrap();
+        assert_eq!(agent.body, "That subagent record is gone.");
+        assert!(!agent.loading);
+        assert_eq!(s.desk_panes[1].body, "# notes");
+    }
+
+    #[test]
+    fn a_restored_agent_pane_reads_its_record_again() {
+        let (mut s, mut rx) = online();
+        s.session_views.insert(
+            "a".into(),
+            SessionView {
+                desk_open: true,
+                desk_panes: vec![SavedDeskPane {
+                    kind: "agent".into(),
+                    title: "Old title".into(),
+                    path: "ctx-1".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        open(&mut s, "a");
+        let actions = drain(&mut rx);
+        let pane_id = s.desk_panes[0].id;
+        assert!(actions.iter().any(|action| {
+            matches!(action, Action::LoadDeskAgent { pane_id: id, id: target } if *id == pane_id && target == "ctx-1")
+        }));
+        let context: SubagentContext =
+            serde_json::from_value(json!({"id":"ctx-1","label":"Fresh title","status":"done"}))
+                .unwrap();
+        s.apply(
+            Update::DeskAgent {
+                session: "a".into(),
+                pane_id,
+                context: Box::new(context),
+            },
+            &mut Tx::default(),
+        );
+        let pane = &s.desk_panes[0];
+        assert_eq!(pane.title, "Fresh title");
+        assert!(!pane.loading);
+        assert!(pane.body.contains("done / raven"));
+    }
+
+    #[test]
+    fn a_cleaned_run_clears_the_selection_without_stuck_loading() {
+        let (mut s, mut rx) = online();
+        s.session_views.insert(
+            "a".into(),
+            SessionView {
+                dag_selected: Some("run-gone".into()),
+                ..Default::default()
+            },
+        );
+        open(&mut s, "a");
+        let actions = drain(&mut rx);
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadDag { run_id } if run_id == "run-gone"))
+        );
+        assert!(s.dag_snapshot_busy);
+        s.apply(
+            Update::DagSnapshotFailed {
+                session: "a".into(),
+                run_id: "run-gone".into(),
+                message: "That run is no longer on disk.".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(s.dag_selected.is_none());
+        assert!(s.dag_snapshot.is_none());
+        assert!(!s.dag_snapshot_busy);
+        assert_eq!(
+            s.dag_status.as_deref(),
+            Some("That run is no longer on disk.")
+        );
+    }
+
+    #[test]
+    fn an_imported_conversation_restores_and_saves_nothing() {
+        let (mut s, mut rx) = online();
+        let view = SessionView {
+            desk_open: true,
+            desk_panes: vec![SavedDeskPane {
+                kind: "file".into(),
+                path: "/tmp/a/notes.md".into(),
+                ..Default::default()
+            }],
+            dag_selected: Some("run-old".into()),
+            ..Default::default()
+        };
+        s.session_views.insert("imported:pack".into(), view.clone());
+        let mut imported = session("imported:pack");
+        imported.source = "imported".into();
+        s.apply(
+            Update::Opened {
+                session: imported,
+                messages: vec![stored_dag("run-new")],
+                knowledge: vec![],
+            },
+            &mut Tx::default(),
+        );
+        let actions = drain(&mut rx);
+        assert!(s.desk_panes.is_empty());
+        assert!(!s.desk_open);
+        assert!(s.dag_selected.is_none());
+        assert!(!actions.iter().any(|action| matches!(
+            action,
+            Action::LoadDag { .. } | Action::LoadDeskFile { .. } | Action::LoadDeskAgent { .. }
+        )));
+        s.remember_session_view(true);
+        assert_eq!(s.session_views.get("imported:pack"), Some(&view));
+    }
+
+    #[test]
+    fn a_cached_running_conversation_gets_its_desk_and_run_back() {
+        let (mut s, mut rx) = online();
+        open(&mut s, "a");
+        emit(
+            &mut s,
+            "a",
+            "message.start",
+            json!({"turn_id":"t1","content":"ask"}),
+        );
+        emit(&mut s, "a", "token.delta", json!({"text":"cached"}));
+        s.desk_open_path("/tmp/a/one.md");
+        s.desk_open_path("/tmp/a/two.md");
+        s.select_dag("run-old");
+        drain(&mut rx);
+        open(&mut s, "b");
+        drain(&mut rx);
+        assert!(s.is_parked("a"));
+        s.open(Action::Open(session("a")));
+        let actions = drain(&mut rx);
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::ResumeCached(entry) if entry.id == "a"))
+        );
+        s.apply(Update::Resumed(session("a")), &mut Tx::default());
+        let actions = drain(&mut rx);
+        assert_eq!(s.entries.last().unwrap().text, "cached");
+        assert_eq!(s.desk_panes.len(), 2);
+        assert_eq!(s.dag_selected.as_deref(), Some("run-old"));
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadDag { run_id } if run_id == "run-old"))
+        );
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| matches!(action, Action::LoadDeskFile { .. }))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_restored_instance_whose_history_fails_is_reported_in_its_pane() {
+        let (mut s, mut rx) = online();
+        s.session_views.insert(
+            "a".into(),
+            SessionView {
+                desk_open: true,
+                desk_panes: vec![SavedDeskPane {
+                    kind: "instance".into(),
+                    title: "Survey".into(),
+                    path: "hermes-1".into(),
+                    agent: "hermes".into(),
+                    handle: "hermes-1".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        open(&mut s, "a");
+        let actions = drain(&mut rx);
+        let pane_id = s.desk_panes[0].id;
+        assert!(s.desk_panes[0].loading);
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::LoadSubagentInstanceTurns { agent, handle }
+                if agent == "hermes" && handle == "hermes-1"
+        )));
+        s.apply(
+            Update::SubagentInstanceTurnsFailed {
+                session: "a".into(),
+                agent: "hermes".into(),
+                handle: "hermes-1".into(),
+                message: "That instance is gone.".into(),
+            },
+            &mut Tx::default(),
+        );
+        let pane = s.desk_panes.iter().find(|pane| pane.id == pane_id).unwrap();
+        assert_eq!(pane.body, "That instance is gone.");
+        assert!(!pane.loading);
     }
 }

@@ -3002,6 +3002,9 @@ pub struct StoredMessage {
     pub file_written: Option<Vec<FileWritten>>,
     #[serde(default)]
     pub delegated: Option<DelegatedRun>,
+    /// The graph a delegated call started, when the row started one.
+    #[serde(default)]
+    pub dag_run_id: Option<String>,
     #[serde(default)]
     pub origin: Option<String>,
     #[serde(default)]

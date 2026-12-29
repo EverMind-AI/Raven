@@ -1136,30 +1136,54 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
 
     async fn load_dag_runs(&mut self) -> Result<()> {
         let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
-            (self.notify)(Update::DagRuns(Vec::new()));
+            (self.notify)(Update::DagRuns {
+                session: String::new(),
+                runs: Vec::new(),
+            });
             return Ok(());
         };
         let reply: DagRunList = self
             .rpc
-            .call("tasks.list", json!({"session_key": session, "kind": "dag"}))
+            .call(
+                "tasks.list",
+                json!({"session_key": session.clone(), "kind": "dag"}),
+            )
             .await?;
         let runs = reply
             .tasks
             .into_iter()
             .filter(|row| row.kind == "dag")
             .collect();
-        (self.notify)(Update::DagRuns(runs));
+        (self.notify)(Update::DagRuns { session, runs });
         Ok(())
     }
 
     async fn load_dag(&mut self, run_id: String) -> Result<()> {
-        let session = self.current.as_ref().map(|entry| entry.id.clone());
-        let mut params = json!({"run_id": run_id});
-        if let Some(id) = session {
-            params["session_key"] = json!(id);
+        let session = self
+            .current
+            .as_ref()
+            .map(|entry| entry.id.clone())
+            .unwrap_or_default();
+        let mut params = json!({"run_id": run_id.clone()});
+        if !session.is_empty() {
+            params["session_key"] = json!(session.clone());
         }
-        let reply: DagGet = self.rpc.call("dag.get", params).await?;
-        (self.notify)(Update::DagSnapshot(Box::new(reply.run)));
+        match self.rpc.call::<DagGet>("dag.get", params).await {
+            Ok(reply) => {
+                (self.notify)(Update::DagSnapshot {
+                    session,
+                    snapshot: Box::new(reply.run),
+                });
+            }
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::DagSnapshotFailed {
+                    session,
+                    run_id,
+                    message: error.message(),
+                });
+            }
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -2269,26 +2293,62 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .unwrap_or_default();
                 let reply: DeliverablesList = self
                     .rpc
-                    .call("deliverables.list", json!({"session_key": session}))
+                    .call("deliverables.list", json!({"session_key": session.clone()}))
                     .await?;
-                (self.notify)(Update::DeskDeliverables(reply.files));
+                (self.notify)(Update::DeskDeliverables {
+                    session,
+                    files: reply.files,
+                });
                 self.include_completed = include_completed;
                 self.load_boards().await?;
             }
             Action::LoadDeskFile { pane_id, path } => {
-                let session = self.current.as_ref().map(|entry| entry.id.clone());
+                let session = self
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.id.clone())
+                    .unwrap_or_default();
                 let mut params = json!({"path": path, "max_bytes": 40_000});
-                if let Some(id) = session {
-                    params["session"] = json!(id);
+                if !session.is_empty() {
+                    params["session"] = json!(session.clone());
                 }
                 match self.rpc.call::<FsRead>("fs.read", params).await {
                     Ok(reply) => (self.notify)(Update::DeskFile {
+                        session,
                         pane_id,
                         content: reply.content,
                         truncated: reply.truncated,
                     }),
                     Err(error @ Failure::Rejected { .. }) => {
                         (self.notify)(Update::DeskFileError {
+                            session,
+                            pane_id,
+                            message: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::LoadDeskAgent { pane_id, id } => {
+                let session = self
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.id.clone())
+                    .unwrap_or_default();
+                let params = json!({"id": id, "session_id": session.clone()});
+                match self
+                    .rpc
+                    .call::<SubagentContext>("subagent.context", params)
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::DeskAgent {
+                        session,
+                        pane_id,
+                        context: Box::new(reply),
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::DeskAgentFailed {
+                            session,
                             pane_id,
                             message: error.message(),
                         });
@@ -3049,15 +3109,26 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::LoadDagRuns => self.load_dag_runs().await?,
             Action::LoadDag { run_id } => self.load_dag(run_id).await?,
             Action::LoadDagNode { run_id, node } => {
-                let session = self.current.as_ref().map(|entry| entry.id.clone());
-                let mut params = json!({"run_id": run_id, "node": node});
-                if let Some(id) = session {
-                    params["session_key"] = json!(id);
+                let session = self
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.id.clone())
+                    .unwrap_or_default();
+                let mut params = json!({"run_id": run_id.clone(), "node": node});
+                if !session.is_empty() {
+                    params["session_key"] = json!(session.clone());
                 }
                 match self.rpc.call::<DagNodeReply>("dag.node", params).await {
-                    Ok(reply) => (self.notify)(Update::DagNode(Box::new(reply.node))),
+                    Ok(reply) => (self.notify)(Update::DagNode {
+                        session,
+                        node: Box::new(reply.node),
+                    }),
                     Err(error @ Failure::Rejected { .. }) => {
-                        (self.notify)(Update::DagNodeFailed(error.message()));
+                        (self.notify)(Update::DagNodeFailed {
+                            session,
+                            run_id,
+                            detail: error.message(),
+                        });
                     }
                     Err(error) => return Err(error),
                 }
@@ -3073,6 +3144,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     self.load_tasks(epoch).await?;
                 } else {
                     (self.notify)(Update::DagStopped {
+                        session: session_key,
                         run_id: run_id.clone(),
                         found,
                     });
@@ -3568,14 +3640,28 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
                 };
-                let reply: SubagentInstanceTurnsReply = self
+                let reply: SubagentInstanceTurnsReply = match self
                     .rpc
                     .call(
                         "subagents.instance.history",
-                        json!({"session_key": session, "agent": agent, "handle": handle}),
+                        json!({"session_key": session.clone(), "agent": agent.clone(), "handle": handle.clone()}),
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::SubagentInstanceTurnsFailed {
+                            session,
+                            agent,
+                            handle,
+                            message: error.message(),
+                        });
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
                 (self.notify)(Update::SubagentInstanceTurns {
+                    session,
                     agent,
                     handle,
                     turns: reply.turns,

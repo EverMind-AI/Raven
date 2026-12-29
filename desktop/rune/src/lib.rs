@@ -639,6 +639,77 @@ fn desk_scene(state: &mut State) {
     state.toggle_desk();
 }
 
+/// The preview scene after the reader left one conversation and came back:
+/// the two desk windows and the earlier graph run come from the saved session
+/// view, and the restored desk bodies come from the demo files again.
+fn session_restore_scene(state: &mut State) {
+    state.demo();
+    state.select_dag("run-old");
+    state.toggle_desk();
+    let mut tx = rune::Tx::default();
+    state.apply(
+        crate::app::Update::Opened {
+            session: crate::protocol::Session::new("demo:notes".into(), "Sort the project notes"),
+            messages: Vec::new(),
+            knowledge: Vec::new(),
+        },
+        &mut tx,
+    );
+    state.apply(
+        crate::app::Update::Opened {
+            session: crate::protocol::Session::new(
+                "demo:checks".into(),
+                "Review the release checks",
+            ),
+            messages: Vec::new(),
+            knowledge: Vec::new(),
+        },
+        &mut tx,
+    );
+    assert_eq!(state.desk_panes.len(), 2);
+    assert_eq!(state.dag_selected.as_deref(), Some("run-old"));
+    assert!(
+        state
+            .desk_panes
+            .iter()
+            .all(|pane| !pane.loading && !pane.body.is_empty())
+    );
+    state.dag_runs = Some(vec![
+        crate::protocol::DagRunRow {
+            id: "run-old".into(),
+            kind: "dag".into(),
+            task_summary: Some("Check the release notes".into()),
+            status: "completed".into(),
+        },
+        crate::protocol::DagRunRow {
+            id: "run-new".into(),
+            kind: "dag".into(),
+            task_summary: Some("Ship the release checks".into()),
+            status: "running".into(),
+        },
+    ]);
+    state.dag_snapshot = Some(crate::protocol::DagRunSnapshot {
+        run_id: "run-old".into(),
+        finalized: true,
+        task_summary: Some("Check the release notes".into()),
+        files: vec![crate::protocol::DagSnapshotNode {
+            node: "read_old".into(),
+            subagent: "hermes".into(),
+            depends_on: Vec::new(),
+            status: "completed".into(),
+            node_summary: Some("The older run read the notes.".into()),
+            error: None,
+        }],
+        summary: crate::protocol::DagSummary {
+            total: 1,
+            completed: 1,
+            failed: 0,
+            skipped: 0,
+            cancelled: 0,
+        },
+    });
+}
+
 /// The preview scene with the trajectory page open on a loaded page of a
 /// list block and blocks drawn by the message and reference renderers.
 fn trajectory_scene(state: &mut State) {
@@ -737,6 +808,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("browser", browser_scene),
             ("dag", dag_scene),
             ("desk", desk_scene),
+            ("session-restore", session_restore_scene),
             ("trajectory", trajectory_scene),
         ],
         poll: Some(poll),
