@@ -199,3 +199,29 @@ def test_install_lock_removes_created_dirs_when_the_guard_fails_after_the_lock(t
 
     assert calls["n"] == 3
     assert not root.exists()
+
+
+def test_ensure_pool_dir_skips_a_directory_created_by_a_racing_taker(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "pool"
+    original = Path.mkdir
+
+    def _race(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        if self == root:
+            raise FileExistsError("another taker created the pool first")
+        return result
+
+    monkeypatch.setattr(Path, "mkdir", _race)
+
+    assert locking._ensure_pool_dir(root) == []
+    assert root.is_dir()
+
+
+def test_remove_created_dirs_leaves_a_non_empty_directory(tmp_path: Path) -> None:
+    root = tmp_path / "pool"
+    root.mkdir()
+    (root / "keep").write_text("user data", encoding="utf-8")
+
+    locking._remove_created_dirs([root])
+
+    assert (root / "keep").read_text(encoding="utf-8") == "user data"

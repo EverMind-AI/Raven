@@ -1,5 +1,7 @@
 """Tests for the cross-platform advisory lock wrapper."""
 
+from pathlib import Path
+
 import portalocker
 import pytest
 
@@ -61,3 +63,85 @@ def test_cleanup_removes_the_anchor_after_use(tmp_path):
     with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
         assert anchor.is_file()
     assert not anchor.exists()
+
+
+def test_cleanup_tolerates_an_anchor_that_already_vanished(tmp_path):
+    anchor = tmp_path / "guard"
+    with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
+        anchor.unlink()
+    assert not anchor.exists()
+
+
+def test_cleanup_leaves_a_replaced_anchor_alone(tmp_path):
+    anchor = tmp_path / "guard"
+    with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
+        anchor.unlink()
+        anchor.write_text("replacement", encoding="utf-8")
+    assert anchor.read_text(encoding="utf-8") == "replacement"
+
+
+def test_cleanup_ignores_an_unlink_failure(tmp_path, monkeypatch):
+    anchor = tmp_path / "guard"
+
+    def _deny(*_args, **_kwargs):
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(portable_lock.os, "unlink", _deny)
+    with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
+        pass
+    assert anchor.exists()
+
+
+def test_cleanup_refuses_a_lock_path_replaced_before_entry(tmp_path, monkeypatch):
+    anchor = tmp_path / "guard"
+    monkeypatch.setattr(portable_lock, "_same_open_file", lambda *_args, **_kwargs: False)
+    with pytest.raises(portable_lock.LockTimeoutError, match="replaced"):
+        with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
+            pytest.fail("entered the lock through a replaced anchor")
+
+
+def test_cleanup_retries_the_unlink_after_close_on_windows(tmp_path, monkeypatch):
+    anchor = tmp_path / "guard"
+    monkeypatch.setattr(portable_lock.sys, "platform", "win32")
+    with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
+        pass
+    assert not anchor.exists()
+
+
+def test_cleanup_ignores_an_unlock_failure(tmp_path, monkeypatch):
+    anchor = tmp_path / "guard"
+
+    def _deny(_fh):
+        raise RuntimeError("unlock failed")
+
+    monkeypatch.setattr(portalocker, "unlock", _deny)
+    with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
+        pass
+    assert not anchor.exists()
+
+
+def test_cleanup_ignores_an_unlock_failure_after_a_replaced_path_refusal(tmp_path, monkeypatch):
+    anchor = tmp_path / "guard"
+
+    def _deny(_fh):
+        raise RuntimeError("unlock failed")
+
+    monkeypatch.setattr(portalocker, "unlock", _deny)
+    monkeypatch.setattr(portable_lock, "_same_open_file", lambda *_args, **_kwargs: False)
+    with pytest.raises(portable_lock.LockTimeoutError, match="replaced"):
+        with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
+            pytest.fail("entered the lock through a replaced anchor")
+
+
+def test_windows_cleanup_ignores_a_failed_unlink_after_close(tmp_path, monkeypatch):
+    anchor = tmp_path / "guard"
+    monkeypatch.setattr(portable_lock.sys, "platform", "win32")
+
+    def _deny(*_args, **_kwargs):
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(portable_lock.os, "unlink", _deny)
+    monkeypatch.setattr(Path, "unlink", _deny)
+    with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
+        pass
+    assert anchor.exists()

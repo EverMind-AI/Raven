@@ -1554,3 +1554,32 @@ async def test_a_project_install_checks_the_boundary_before_creating_the_pool(
         await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
 
     assert not (outside / "skills").exists()
+
+
+@pytest.mark.asyncio
+async def test_bundle_removal_rechecks_ownership_under_the_lock(workspace, monkeypatch):
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    skill_meta = skill / hub.INSTALL_META
+    real_install_lock = hub._install_lock
+
+    @contextmanager
+    def _strip_stamp(root, name, *, guard=None):
+        skill_meta.unlink()
+        with real_install_lock(root, name, guard=guard):
+            yield
+
+    monkeypatch.setattr(hub, "_install_lock", _strip_stamp)
+
+    with pytest.raises(ConfigValidationError, match="bundle was replaced by a different hub entry"):
+        await skillhub.skillhub_remove({"name": "tool"})
+
+    assert bundle.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_remove_scope_is_refused(workspace):
+    with pytest.raises(hub.SkillHubRequestError, match="unknown remove scope"):
+        await hub.remove("demo-skill", scope="team")
