@@ -22,6 +22,7 @@ import { act } from '@testing-library/react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import * as look from '../state/look'
 import { AgentMark, agentMarkPath, isOwnAgent } from './AgentMark'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -29,15 +30,45 @@ import { AgentMark, agentMarkPath, isOwnAgent } from './AgentMark'
 let host: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 
+let reduced = false
+const motionListeners = new Set<() => void>()
+const motionMedia = {
+  get matches() { return reduced },
+  media: '(prefers-reduced-motion: reduce)',
+  addEventListener: (type: string, listener: () => void) => {
+    if (type === 'change') motionListeners.add(listener)
+  },
+  removeEventListener: (type: string, listener: () => void) => {
+    if (type === 'change') motionListeners.delete(listener)
+  },
+}
+const realMatchMedia = window.matchMedia
+
+function setReduced(value: boolean): void {
+  reduced = value
+  for (const listener of [...motionListeners]) listener()
+}
+
 beforeEach(() => {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
+  reduced = false
+  motionListeners.clear()
+  window.matchMedia = ((query: string) =>
+    query.includes('prefers-reduced-motion')
+      ? motionMedia as unknown as MediaQueryList
+      : realMatchMedia.call(window, query)) as typeof window.matchMedia
 })
 
 afterEach(() => {
   act(() => { root.unmount() })
+  look._resetForTests()
+  localStorage.clear()
   document.body.innerHTML = ''
+  window.matchMedia = realMatchMedia
+  reduced = false
+  motionListeners.clear()
 })
 
 const draw = (preset?: string, own?: boolean, agent?: string): void => {
@@ -45,6 +76,10 @@ const draw = (preset?: string, own?: boolean, agent?: string): void => {
 }
 
 const img = (): HTMLImageElement | null => host.querySelector('img')
+
+const loadStill = (): void => {
+  act(() => { img()?.dispatchEvent(new Event('load')) })
+}
 
 describe('an agent row s brand mark', () => {
   it('addresses the file under the assets path the build copies', () => {
@@ -246,5 +281,80 @@ describe('an agent row s brand mark', () => {
         expect(host.querySelector('img')?.getAttribute('src')).toBe('assets/agents/mirasim.svg')
       }
     })
+  })
+})
+
+describe('Raven avatars', () => {
+  it('reserves animation for own agents and keeps transcript marks static', () => {
+    act(() => root.render(<AgentMark activity="live" own agent="Raven-Code-2" />))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code-still.webp')
+    loadStill()
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.webp')
+    act(() => look.set({ motion: 'off' }))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code-still.webp')
+    act(() => look.set({ avatar: 'flat' }))
+    expect(img()?.getAttribute('src')).toBe('assets/agents/raven-code.svg')
+    loadStill()
+    act(() => look.set({ motion: 'on' }))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.svg')
+    act(() => look.set({ motion: 'off' }))
+    expect(img()?.getAttribute('src')).toBe('assets/agents/raven-code.svg')
+    act(() => look.set({ motion: 'on' }))
+    draw(undefined, true, 'Raven-Code')
+    expect(img()?.getAttribute('src')).toBe('assets/agents/raven-code.svg')
+    act(() => root.render(<AgentMark activity="live" preset="codex" agent="Raven-Code" />))
+    expect(img()?.getAttribute('src')).toBe('assets/agents/codex-color.svg')
+  })
+
+  it('shows the still first and swaps in the animation once it has loaded', () => {
+    act(() => root.render(<AgentMark activity="live" own agent="Raven-Code" />))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code-still.webp')
+    expect(img()?.getAttribute('decoding')).toBe('async')
+    loadStill()
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.webp')
+  })
+
+  it('animates the Agent Hub preview only while pointed at', () => {
+    act(() => root.render(<AgentMark activity="hover" own agent="Raven-Design" />))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-design-still.webp')
+    loadStill()
+    act(() => { img()?.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-design.webp')
+    act(() => { img()?.dispatchEvent(new PointerEvent('pointerout', { bubbles: true })) })
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-design-still.webp')
+  })
+
+  it('follows the system reduced-motion query, including live changes', () => {
+    act(() => root.render(<AgentMark activity="live" own agent="Raven-Code" />))
+    loadStill()
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.webp')
+    act(() => setReduced(true))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code-still.webp')
+    act(() => setReduced(false))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.webp')
+    act(() => look.set({ avatar: 'flat' }))
+    loadStill()
+    act(() => setReduced(true))
+    expect(img()?.getAttribute('src')).toBe('assets/agents/raven-code.svg')
+  })
+
+  it('starts still when the system already prefers reduced motion', () => {
+    reduced = true
+    act(() => root.render(<AgentMark activity="live" own agent="Raven-Code" />))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code-still.webp')
+    loadStill()
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code-still.webp')
+    act(() => setReduced(false))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.webp')
+  })
+
+  it('stops watching the system query when unmounted', () => {
+    const other = document.createElement('div')
+    document.body.appendChild(other)
+    const otherRoot = createRoot(other)
+    act(() => otherRoot.render(<AgentMark activity="live" own agent="Raven-Code" />))
+    expect(motionListeners.size).toBe(1)
+    act(() => otherRoot.unmount())
+    expect(motionListeners.size).toBe(0)
   })
 })

@@ -175,7 +175,9 @@ export function SubagentOrbs({ orbs }: { orbs: readonly SubagentOrb[] }): ReactE
             openOrb(orb)
           }}
         >
-          <span className="cp-ball"><AgentMark preset={orb.preset} own={orb.own} agent={orb.name} /></span>
+          <span className="cp-ball" data-own={orb.own || undefined}>
+            <AgentMark activity={phase === 'leave' ? 'still' : 'live'} preset={orb.preset} own={orb.own} agent={orb.name} />
+          </span>
         </button>
       ))}
       {more ? (

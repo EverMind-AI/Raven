@@ -74,6 +74,7 @@ import { ModelChip } from './ModelChip'
 import { PermChip } from './PermChip'
 import { PermPopover } from './PermPopover'
 import { Plus } from './PlusMenu'
+import { QuickTasks } from './Welcome'
 
 import type { JSX } from 'react'
 
@@ -140,11 +141,13 @@ function DockIn(): JSX.Element {
   )
 }
 
-/* The band and its children, in the order page.html had them. It has to stay
-   one node: the composer watches it for every reason its height changes. The
-   rack is handed over empty, which is load-bearing: `.dock .sheets:has(> *)`
-   is what gives the stack its frost, so an empty rack has to be an element with
-   no children rather than a wrapper around none. */
+/* The band and its children: the empty sheet rack and the composer card keep
+   the order page.html had them, and QuickTasks is the welcome screen's starter
+   prompt row appended after the card. The band has to stay one node: the
+   composer watches it for every reason its height changes. The rack is handed
+   over empty, which is load-bearing: `.dock .sheets:has(> *)` is what gives
+   the stack its frost, so an empty rack has to be an element with no children
+   rather than a wrapper around none. */
 export function Dock(): JSX.Element {
   return (
     <div className="dock">
@@ -153,6 +156,7 @@ export function Dock(): JSX.Element {
            strip embedded in the box the user types in. */}
       <div className="sheets" id="sheetRack" />
       <DockIn />
+      <QuickTasks />
     </div>
   )
 }

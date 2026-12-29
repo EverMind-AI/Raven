@@ -96,12 +96,37 @@ describe('the chat column chrome', () => {
     ])
     expect(Array.from(el('backpill').children).map((child) => child.tagName.toLowerCase())).toEqual(['svg'])
     expect(Array.from(el('toppill').children).map((child) => child.tagName.toLowerCase())).toEqual(['svg'])
-    expect(Array.from(el('brand').children).map((child) => child.className)).toEqual(['mk', 'wl'])
+    expect(Array.from(el('brand').children).map((child) => child.className)).toEqual(['chrome-greeting', 'chrome-flock'])
     /* Nothing portals into the seam: it has no interior, which is why it is
        the one region of the five this step leaves entirely to page.html. */
     expect(el('wsGrip').childNodes).toHaveLength(0)
     /* Handed over empty: the transcript island's turn nav roots itself there. */
     expect(el('turnNav').childNodes).toHaveLength(0)
+  })
+
+  it('previews each assistant without editing or submitting the draft, then resets on a new conversation', () => {
+    render()
+    const draft = el('ta') as HTMLTextAreaElement
+    draft.value = 'Leave this alone'
+    const input = vi.fn()
+    draft.addEventListener('input', input)
+    const buttons = el('brand').querySelectorAll<HTMLButtonElement>('.chrome-flock button')
+    expect(Array.from(buttons, (b) => b.textContent)).toEqual([
+      'Raven-Research', 'Raven-Code', 'Raven', 'Raven-Design', 'Raven-Oncall',
+    ])
+    for (const button of buttons) {
+      act(() => button.click())
+      expect(button.getAttribute('aria-pressed')).toBe('true')
+      expect(el('brand').querySelector('em')?.textContent).toBe(button.textContent)
+      if (button.textContent !== 'Raven') expect(el('brand').querySelector('p')?.textContent).toContain(button.textContent)
+      expect(draft.value).toBe('Leave this alone')
+    }
+    expect(input).not.toHaveBeenCalled()
+    act(() => unpitch())
+    expect(document.getElementById('brand')).toBeNull()
+    expect(document.querySelector('.chrome-quick-tasks')).toBeNull()
+    act(() => pitch())
+    expect(el('brand').querySelector('em')?.textContent).toBe('Raven')
   })
 
   it('renders every id the chrome, the islands and the writers reach for, once each', () => {
@@ -125,11 +150,8 @@ describe('the chat column chrome', () => {
     /* The greeting comes from the catalogue now, so what is pinned is that the
        lockup says something rather than what the copy is -- the same way the
        session title above is asserted. */
-    expect(document.querySelector('#brand .wl')?.textContent).not.toBe('')
-    /* The slot carries the mark now (components/RavenMark.tsx), drawn rather
-       than fetched -- so it is one element, and it is hidden from the reader
-       along with the lockup around it. */
-    expect(document.querySelector('#brand .mk > svg')).toBeTruthy()
+    expect(el('brand').querySelector('.chrome-greeting em')?.textContent).toBe('Raven')
+    expect(el('brand').querySelectorAll('.chrome-flock img')).toHaveLength(5)
     for (const svg of [
       ...top().querySelectorAll('svg'),
       ...el('backpill').querySelectorAll('svg'),

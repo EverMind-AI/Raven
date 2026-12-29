@@ -33,8 +33,6 @@ export const isFresh = fresh.get
 /** For `useSyncExternalStore` and for a store that mirrors the flag. */
 export const onFresh = fresh.subscribe
 
-/* The empty state is the composer itself, moved to the visual centre -- no
-   mark, no facts, no title. `unpitch` lifts the flag again. */
 const column = (): HTMLElement | null => document.querySelector<HTMLElement>('.chat')
 
 export function pitch(): void {
@@ -43,12 +41,8 @@ export function pitch(): void {
   fresh.set(true)
 }
 
-/* Leaving the empty state. Its own verb, because the flag drives a whole layout
-   -- the wordmark, the crew, a centred composer 81px above where the dock sits,
-   and an opaque card instead of the glass one -- so every path out of it has to
-   lift the flag at the same moment, and there are four of them (content
-   arriving, a stored conversation replaying, and either kind of switch through
-   resetView). */
+/* Every way out of the welcome layout must release the composer at the same
+   time: a new turn, replay and both session switches through resetView. */
 export function unpitch(): void {
   const c = column()
   if (c) delete c.dataset.fresh

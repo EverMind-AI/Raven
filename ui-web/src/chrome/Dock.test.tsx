@@ -111,14 +111,12 @@ afterEach(() => {
 })
 
 describe('the dock', () => {
-  /* Two, where page.html had four: the five characters that used to perch on
-     the composer were the landing page's decoration, and the landing page is
-     the composer on its own now. */
-  it('renders the band with the children page.html had, in order', () => {
+  it('keeps the starter prompts after the composer card', () => {
     render()
     expect(Array.from(dock().children).map((child) => child.id || child.className)).toEqual([
       'sheetRack',
       'dock-in',
+      'chrome-quick-tasks',
     ])
   })
 
@@ -128,7 +126,9 @@ describe('the dock', () => {
     render()
     act(() => { composer.goPaint() })
     const card = dock().querySelector(':scope > .dock-in') as HTMLElement
-    expect(Array.from(dock().children)).toEqual([el('sheetRack'), card])
+    const quick = dock().querySelector(':scope > .chrome-quick-tasks') as HTMLElement
+    expect(quick).not.toBeNull()
+    expect(Array.from(dock().children)).toEqual([el('sheetRack'), card, quick])
 
     act(() => { turn.dispatch({ type: 'stream', cancellable: true }) })
     act(() => { store.drawTurnLive() })
@@ -150,7 +150,46 @@ describe('the dock', () => {
     act(() => { store.setSubagentWork(0, []) })
     expect(dock().querySelector(':scope > [data-cvl]')).toBeNull()
     expect(document.querySelector('.turnlive')).toBeNull()
-    expect(Array.from(dock().children)).toEqual([el('sheetRack'), card])
+    expect(Array.from(dock().children)).toEqual([el('sheetRack'), card, quick])
+  })
+
+  it('appends each starter to the draft without sending, and focuses the editable field', () => {
+    render()
+    composer.install()
+    const buttons = dock().querySelectorAll<HTMLButtonElement>('.chrome-quick-tasks button')
+    expect(buttons).toHaveLength(4)
+    for (const [i, button] of buttons.entries()) {
+      const draft = ['', 'My draft', 'My draft\n', 'Second draft'][i]!
+      ta().value = draft
+      act(() => button.click())
+      expect(ta().value).toBe(draft ? draft.trimEnd() + '\n' + button.title : button.title)
+      expect(document.activeElement).toBe(ta())
+      expect(ta().selectionStart).toBe(ta().value.length)
+      expect((el('go') as HTMLButtonElement).disabled).toBe(false)
+    }
+    expect(sent).toEqual([])
+  })
+
+  it('leaves the draft alone when the field is disabled, read-only or showing an imported session', () => {
+    render()
+    composer.install()
+    const button = dock().querySelector<HTMLButtonElement>('.chrome-quick-tasks button')!
+    const input = vi.fn()
+    ta().addEventListener('input', input)
+    const cases: Array<[string, () => void, () => void]> = [
+      ['disabled', () => { ta().disabled = true }, () => { ta().disabled = false }],
+      ['read-only', () => { ta().readOnly = true }, () => { ta().readOnly = false }],
+      ['imported', () => { session.setCurrent('imported:' + 'a'.repeat(32)) }, () => { session.setCurrent(null) }],
+    ]
+    for (const [label, arm, disarm] of cases) {
+      ta().value = 'Keep this draft'
+      arm()
+      act(() => button.click())
+      expect(ta().value, label).toBe('Keep this draft')
+      expect(input, label).not.toHaveBeenCalled()
+      expect(document.activeElement, label).not.toBe(ta())
+      disarm()
+    }
   })
 
   it('renders every id the chrome, the islands and the writers reach for, once each', () => {
@@ -380,7 +419,7 @@ describe('the dock', () => {
     const OWN = ['plusBtn', 'atBtn', 'permChip', 'ctxChip', 'modelChip']
     for (const id of OWN) expect(typeof el(id).onclick, id).toBe('function')
     for (const node of dock().querySelectorAll('*')) {
-      if (OWN.includes(node.id)) continue
+      if (OWN.includes(node.id) || node.matches('.chrome-quick-tasks > button')) continue
       expect((node as HTMLElement).onclick, node.id || node.className).toBe(null)
     }
     /* And the one the composer does bind, once it has: the id it reaches for is
