@@ -30,7 +30,7 @@ export const resolveEditor = (
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
 ): string[] => {
-  const explicit = env.VISUAL ?? env.EDITOR
+  const explicit = env.VISUAL?.trim() ? env.VISUAL : env.EDITOR
 
   if (explicit?.trim()) {
     return explicit.trim().split(/\s+/)
