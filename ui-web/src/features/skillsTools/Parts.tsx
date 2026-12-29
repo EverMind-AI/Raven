@@ -85,12 +85,13 @@ export function Pill({ tone = 'neutral', children }: {
   return <span className="skillsTools-pill" data-tone={tone}>{children}</span>
 }
 
-export function SearchBox({ id, value, placeholder, onChange, compact }: {
+export function SearchBox({ id, value, placeholder, onChange, compact, ariaLabel }: {
   id: string
   value: string
   placeholder: string
   onChange(v: string): void
   compact?: boolean
+  ariaLabel?: string
 }): JSX.Element {
   const cls = compact ? 'skillsTools-srch skillsTools-srch-compact' : 'skillsTools-srch'
   return (
@@ -100,6 +101,7 @@ export function SearchBox({ id, value, placeholder, onChange, compact }: {
         id={id}
         value={value}
         placeholder={placeholder}
+        aria-label={ariaLabel ?? placeholder}
         autoComplete="off"
         spellCheck={false}
         onChange={(e) => onChange(e.currentTarget.value)}
@@ -258,28 +260,9 @@ export function WaitView({ tab }: { tab: SkillsToolsTab }): JSX.Element {
   return (
     <div className="skillsTools-wait" role="status" aria-busy="true" aria-label={t('gui.skillsTools.loading')}>
       {tab === 'skills' ? (
-        <div className="skillsTools-bento-hero">
-          <div className="skillsTools-hub-bento skillsTools-wcard">
-            <WBar w="42px" h={42} />
-            <div className="skillsTools-wcol">
-              <WBar w="52%" h={14} />
-              <WBar w="84%" h={11} />
-            </div>
-          </div>
-          <div className="skillsTools-summary-bento skillsTools-wcard">
-            <div className="skillsTools-summary-top">
-              <WBar w="32%" h={11} />
-              <WBar w="18%" h={11} />
-            </div>
-            <div className="skillsTools-summary-grid">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="skillsTools-stat-cell">
-                  <WBar w="48%" h={18} />
-                  <WBar w="66%" h={10} />
-                </div>
-              ))}
-            </div>
-          </div>
+        <div className="skillsTools-subtabs">
+          <WBar w="148px" h={22} />
+          <WBar w="168px" h={22} />
         </div>
       ) : null}
       <div className="skillsTools-grid">

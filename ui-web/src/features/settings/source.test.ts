@@ -336,11 +336,12 @@ describe('settings source', () => {
     ])
   })
 
-  it('projectSkills maps the gateway rows, and an absent blocked reads as not blocked', async () => {
+  it('projectSkills maps the gateway rows, keeps hub ownership, and an absent blocked reads as not blocked', async () => {
     /* `blocked` is the server's own casefold match, so the page copies it
        rather than deriving one. A row the gateway answers without the field is
        a row nobody blocked -- `undefined === true` is what keeps it drawn on
-       instead of off. */
+       instead of off. `hub`/`hub_id` are the server's too: the shelf matches a
+       project copy against them, so dropping them hides the copy as installed. */
     const mod = await load({
       'skills.manage': {
         project_dir: '/work/raven',
@@ -348,6 +349,13 @@ describe('settings source', () => {
         project_skills: [
           { name: 'lint', description: 'Lint it', source: 'project', path: '/work/raven/.agents/skills/lint/SKILL.md', blocked: true },
           { name: 'notes', description: 'Notes', path: '/work/raven/.agents/skills/notes/SKILL.md' },
+          {
+            name: 'sql-style',
+            description: 'Hub copy',
+            path: '/work/raven/.agents/skills/sql-style/SKILL.md',
+            hub: true,
+            hub_id: 'sh-sql-style',
+          },
         ],
       },
     })
@@ -357,8 +365,9 @@ describe('settings source', () => {
     expect(seen).toContainEqual(['skills.manage', { action: 'project_list', project_dir: '/work/elsewhere' }])
     expect(info.projectDir).toBe('/work/raven')
     expect(info.enabled).toBe(false)
-    expect(info.skills.map((row) => [row.name, row.blocked])).toEqual([['lint', true], ['notes', false]])
+    expect(info.skills.map((row) => [row.name, row.blocked])).toEqual([['lint', true], ['notes', false], ['sql-style', false]])
     expect(info.skills[1]).toMatchObject({ source: 'project', always: false, hub: false, hub_id: '' })
+    expect(info.skills[2]).toMatchObject({ source: 'project', always: false, hub: true, hub_id: 'sh-sql-style' })
   })
 
   it('the plugin verbs name the server and reload the inventory afterwards', async () => {

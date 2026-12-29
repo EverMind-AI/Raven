@@ -218,6 +218,12 @@ class TestSkillForgeRouterAssembly:
         hub = next(source for source in sources if isinstance(source, HubSkillSource))
         assert hub._client._base == "https://skillhub.evermind.ai"
 
+    def test_hub_client_records_usage_in_the_workspace(self, tmp_path: Path) -> None:
+        _, sources = _router_sources(_build_engine(tmp_path, backend=_FakeBackend(), hub_endpoint=None))
+        hub = next(source for source in sources if isinstance(source, HubSkillSource))
+
+        assert hub._client._usage_root == tmp_path
+
     def test_hub_source_present_when_endpoint_set(self, tmp_path: Path) -> None:
         types, _ = _router_sources(_build_engine(tmp_path, backend=_FakeBackend(), hub_endpoint="http://hub.test"))
         assert HubSkillSource in types

@@ -221,22 +221,26 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
         enabled = project_skills_on(read_raw_or_raise(get_config_path()))
     except Exception:
         enabled = False
-    return {
-        "project_dir": str(resolved),
-        "project_skills_enabled": enabled,
-        "project_skills": [
+    project_skills: list[dict[str, object]] = []
+    for m in metas:
+        skill_dir = _skill_dir(m)
+        hub_installed, hub_id = _hub_marker(skill_dir)
+        project_skills.append(
             {
                 "name": m.name,
                 "description": (m.description or "")[:200],
                 "source": "project",
                 "path": str(m.path),
                 "always": False,
-                "hub": False,
-                "hub_id": "",
+                "hub": hub_installed,
+                "hub_id": hub_id,
                 "blocked": is_blocked(blocked_now, m.name),
             }
-            for m in metas
-        ],
+        )
+    return {
+        "project_dir": str(resolved),
+        "project_skills_enabled": enabled,
+        "project_skills": project_skills,
     }
 
 
@@ -295,6 +299,7 @@ async def _action_inspect(
         if meta is None:
             return {"info": {}}
         skill_dir = _skill_dir(meta)
+        hub, hub_id = _hub_marker(skill_dir)
         body_path = Path(meta.path)
         return {
             "info": {
@@ -305,8 +310,8 @@ async def _action_inspect(
                 "body": (_fenced_project_read(body_path).read_text(encoding="utf-8") if body_path.is_file() else ""),
                 "files": _safe_project_files(skill_dir, roots),
                 "always": False,
-                "hub": False,
-                "hub_id": "",
+                "hub": hub,
+                "hub_id": hub_id,
                 "install": None,
             }
         }

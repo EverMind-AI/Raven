@@ -378,6 +378,33 @@ async def test_search_adds_hub_hits_that_are_not_installed() -> None:
     assert "canary" in names
 
 
+async def test_skills_search_and_browse_record_searched_usage(tmp_path: Path) -> None:
+    import httpx
+
+    from raven.skill_hub import usage
+    from raven.skill_hub.client import SkillHubClient
+
+    items = [
+        {"id": "uuid-1", "skill_id": "acme/deploy", "slug": "deploy", "name": "deploy", "description": "ship"},
+        {"id": "uuid-2", "skill_id": "acme/canary", "slug": "canary", "name": "canary", "description": "rollout"},
+    ]
+    client = SkillHubClient(
+        "https://hub.test",
+        usage_root=tmp_path,
+        client=httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"error": "ok", "status": 0, "result": {"items": items}})
+            )
+        ),
+    )
+    factory = _factory(_Registry(_METAS), client)
+
+    await skills_manage({"action": "search", "query": "deploy"}, agent_loop_factory=factory)
+    await skills_manage({"action": "browse", "page": 1}, agent_loop_factory=factory)
+
+    assert usage.counts(root=tmp_path) == {"searched": 2, "used": 0}
+
+
 async def test_a_dead_hub_does_not_take_the_local_results_with_it() -> None:
     hub = _Hub(raises=RuntimeError("connection refused"))
     result = await skills_manage(
@@ -591,6 +618,40 @@ async def test_project_list_reports_a_block_written_with_another_spelling(
 
     await skills_manage({"action": "unblock", "query": "Straße"})
     assert await listed() is False
+
+
+async def test_project_list_reports_hub_provenance_from_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config import loader as config_loader
+    from raven.rpc.models import SkillsManageResult
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    hub_dir = repo / ".agents" / "skills" / "hub-skill"
+    hub_dir.mkdir(parents=True)
+    (hub_dir / "SKILL.md").write_text("---\nname: hub-skill\n---\n", encoding="utf-8")
+    (hub_dir / ".skillhub.json").write_text(
+        json.dumps({"id": "hub-uuid", "skill_id": "acme/hub-skill", "name": "hub-skill"}),
+        encoding="utf-8",
+    )
+    hand_dir = repo / ".agents" / "skills" / "hand-skill"
+    hand_dir.mkdir(parents=True)
+    (hand_dir / "SKILL.md").write_text("---\nname: hand-skill\n---\n", encoding="utf-8")
+
+    listed = await skills_manage(
+        {"action": "project_list", "project_dir": str(repo)},
+        agent_loop_factory=lambda: None,
+    )
+    SkillsManageResult.model_validate(listed)
+    by_name = {row["name"]: row for row in listed["project_skills"]}
+
+    assert (by_name["hub-skill"]["hub"], by_name["hub-skill"]["hub_id"]) == (True, "hub-uuid")
+    assert (by_name["hand-skill"]["hub"], by_name["hand-skill"]["hub_id"]) == (False, "")
 
 
 async def test_block_without_a_name_is_a_typed_error() -> None:
@@ -1170,3 +1231,44 @@ async def test_settings_set_reports_a_malformed_project_skills_block(
 
     with pytest.raises(ConfigValidationError, match="must be an object"):
         await settings_set({"key": "skillForge.projectSkills.enabled", "value": False})
+
+
+async def test_project_inspect_reports_hub_provenance_from_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config import loader as config_loader
+    from raven.rpc.models import SkillsManageResult
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    hub_dir = repo / ".agents" / "skills" / "hub-skill"
+    hub_dir.mkdir(parents=True)
+    (hub_dir / "SKILL.md").write_text("---\nname: hub-skill\n---\n# Hub\n", encoding="utf-8")
+    (hub_dir / ".skillhub.json").write_text(
+        json.dumps({"id": "hub-uuid", "skill_id": "acme/hub-skill", "name": "hub-skill"}),
+        encoding="utf-8",
+    )
+    hand_dir = repo / ".agents" / "skills" / "hand-skill"
+    hand_dir.mkdir(parents=True)
+    (hand_dir / "SKILL.md").write_text("---\nname: hand-skill\n---\n# Hand\n", encoding="utf-8")
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    hub_info = await skills_manage(
+        {"action": "inspect", "query": "hub-skill", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+    hand_info = await skills_manage(
+        {"action": "inspect", "query": "hand-skill", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+
+    SkillsManageResult.model_validate(hub_info)
+    SkillsManageResult.model_validate(hand_info)
+    assert (hub_info["info"]["hub"], hub_info["info"]["hub_id"]) == (True, "hub-uuid")
+    assert (hand_info["info"]["hub"], hand_info["info"]["hub_id"]) == (False, "")

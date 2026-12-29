@@ -140,6 +140,22 @@ async def test_install_unpacks_and_marks(workspace, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_install_reports_the_frontmatter_name_the_blocklist_matches(workspace, monkeypatch):
+    detail = {**DETAIL, "id": "uuid-1", "skill_id": "acme/my-skill", "name": "My Skill!"}
+    _stub_hub(
+        monkeypatch,
+        detail=detail,
+        zip_bytes=_zip({"MySkill/SKILL.md": "---\nname: my-skill\n---\n# body\n"}),
+    )
+
+    out = await skillhub.skillhub_install({"id": "uuid-1"})
+
+    assert out["name"] == "MySkill"
+    assert out["skill_name"] == "my-skill"
+    assert out["path"] == str(workspace / "MySkill")
+
+
+@pytest.mark.asyncio
 async def test_search_flags_installed(workspace, monkeypatch):
     _stub_hub(
         monkeypatch,
@@ -154,6 +170,78 @@ async def test_search_flags_installed(workspace, monkeypatch):
     assert by_name["demo-skill"]["installed"] is True
     assert by_name["demo-skill"]["installed_name"] == "demo-skill"
     assert by_name["other"]["installed"] is False
+
+
+@pytest.mark.asyncio
+async def test_search_flags_bundles_cached_by_use_skill(workspace, monkeypatch):
+    """The shelf's installed flag covers the bundle layout as well as the market one.
+
+    ``use_skill`` caches a bundle under ``<skills>/hub/<slug>@<version>`` and
+    stamps ``.install-meta.json`` inside the skill directory. Older stamps carry
+    only the slug; new ones carry the hub id and skill id too. Both must make
+    the matching search row read as installed without inventing a second copy.
+    """
+    wrapped = workspace / "hub" / "acme_tool@v0" / "wrapped-tool"
+    wrapped.mkdir(parents=True)
+    (wrapped / "SKILL.md").write_text("---\nname: wrapped-tool\n---\n# wrapped\n", encoding="utf-8")
+    (wrapped / hub.INSTALL_META).write_text(
+        json.dumps({"slug": "acme_tool", "version": "v0", "source": "hub"}),
+        encoding="utf-8",
+    )
+
+    flat = workspace / "hub" / "flat-slug@v1"
+    flat.mkdir(parents=True)
+    (flat / "SKILL.md").write_text("---\nname: flat-tool\n---\n# flat\n", encoding="utf-8")
+    (flat / hub.INSTALL_META).write_text(
+        json.dumps(
+            {
+                "slug": "flat-slug",
+                "hub_id": "uuid-flat",
+                "skill_id": "acme/flat",
+                "version": "v1",
+                "source": "hub",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    legacy = workspace / "hub" / "acme_legacy@v2" / "legacy-tool"
+    legacy.mkdir(parents=True)
+    (legacy / "SKILL.md").write_text("---\nname: legacy-tool\n---\n# legacy\n", encoding="utf-8")
+    (legacy / hub.INSTALL_META).write_text(
+        json.dumps({"slug": "acme_legacy", "version": "v2", "source": "hub"}),
+        encoding="utf-8",
+    )
+
+    _stub_hub(
+        monkeypatch,
+        search={
+            "items": [
+                {
+                    **DETAIL,
+                    "id": "uuid-wrapped",
+                    "skill_id": "acme/wrapped",
+                    "name": "wrapped-tool",
+                    "slug": "acme_tool",
+                },
+                {**DETAIL, "id": "uuid-flat", "skill_id": "acme/flat", "name": "flat-tool"},
+                {**DETAIL, "id": "uuid-legacy", "skill_id": "acme/legacy", "name": "legacy-tool"},
+                {**DETAIL, "id": "uuid-other", "skill_id": "acme/other", "name": "other-tool"},
+            ],
+            "total": 4,
+        },
+    )
+
+    result = await skillhub.skillhub_search({"query": "tool"})
+    by_name = {item["name"]: item for item in result["items"]}
+
+    assert by_name["wrapped-tool"]["installed"] is True
+    assert by_name["wrapped-tool"]["installed_name"] == "wrapped-tool"
+    assert by_name["flat-tool"]["installed"] is True
+    assert by_name["flat-tool"]["installed_name"] == "flat-tool"
+    assert by_name["legacy-tool"]["installed"] is True
+    assert by_name["legacy-tool"]["installed_name"] == "legacy-tool"
+    assert by_name["other-tool"]["installed"] is False
 
 
 @pytest.mark.asyncio
@@ -215,12 +303,75 @@ async def test_remove_reaches_a_bundle_the_other_installer_cached(workspace, mon
         await skillhub.skillhub_remove({"name": "hand"})
     assert handmade.is_dir(), "an unstamped folder is not the hub's to remove"
 
-    assert (await skillhub.skillhub_remove({"name": "display-name"})) == {"removed": True, "name": "display-name"}
+    assert (await skillhub.skillhub_remove({"name": "display-name"})) == {
+        "removed": True,
+        "scope": "global",
+        "name": "display-name",
+    }
     assert not flat.exists(), "a flat bundle is found by the name its SKILL.md declares"
 
-    assert (await skillhub.skillhub_remove({"name": "tool"})) == {"removed": True, "name": "tool"}
+    assert (await skillhub.skillhub_remove({"name": "tool"})) == {"removed": True, "scope": "global", "name": "tool"}
     assert not wrapped.exists(), "the bundle is the install unit, so the bundle is what goes"
     assert handmade.is_dir(), "removing bundles leaves the unstamped folder alone"
+
+
+@pytest.mark.asyncio
+async def test_remove_bundle_leaves_a_different_hub_entry_under_the_same_directory(workspace, monkeypatch):
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    market = workspace / "tool"
+    market.mkdir(parents=True)
+    (market / "SKILL.md").write_text("# market copy")
+    (market / hub.MARKER).write_text(json.dumps({"id": "uuid-market", "skill_id": "acme/market"}))
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    (skill / hub.INSTALL_META).write_text(
+        json.dumps(
+            {"slug": "acme_tool", "hub_id": "uuid-bundle", "skill_id": "acme/tool", "version": "v0", "source": "hub"}
+        )
+    )
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not bundle.exists()
+    assert market.is_dir()
+    assert (market / "SKILL.md").read_text() == "# market copy"
+
+
+@pytest.mark.asyncio
+async def test_remove_bundle_falls_through_a_hand_written_directory(workspace, monkeypatch):
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    handmade = workspace / "tool"
+    handmade.mkdir(parents=True)
+    (handmade / "SKILL.md").write_text("# mine")
+    bundle, _skill = _stamped_bundle(workspace, "acme_tool", "tool")
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not bundle.exists()
+    assert handmade.is_dir()
+    assert (handmade / "SKILL.md").read_text() == "# mine"
+
+
+@pytest.mark.asyncio
+async def test_remove_bundle_also_clears_the_same_entries_market_copy(workspace, monkeypatch):
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    market = workspace / "tool"
+    market.mkdir(parents=True)
+    (market / "SKILL.md").write_text("# market copy")
+    (market / hub.MARKER).write_text(json.dumps({"id": "uuid-tool", "skill_id": "acme/tool"}))
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    (skill / hub.INSTALL_META).write_text(
+        json.dumps(
+            {"slug": "acme_tool", "hub_id": "uuid-tool", "skill_id": "acme/tool", "version": "v0", "source": "hub"}
+        )
+    )
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not market.exists()
+    assert not bundle.exists()
 
 
 def _stamped_bundle(workspace, slug, name, *, flat=False):
@@ -271,10 +422,18 @@ async def test_remove_finds_a_bundle_whose_name_a_path_sanitiser_would_change(wo
     (spaced / "SKILL.md").write_text("---\nname: my skill\n---\n# body\n")
     (spaced / hub.INSTALL_META).write_text(stamp)
 
-    assert (await skillhub.skillhub_remove({"name": "acme_tool@v0"})) == {"removed": True, "name": "acme_tool@v0"}
+    assert (await skillhub.skillhub_remove({"name": "acme_tool@v0"})) == {
+        "removed": True,
+        "scope": "global",
+        "name": "acme_tool@v0",
+    }
     assert not unnamed.exists()
 
-    assert (await skillhub.skillhub_remove({"name": "my skill"})) == {"removed": True, "name": "my skill"}
+    assert (await skillhub.skillhub_remove({"name": "my skill"})) == {
+        "removed": True,
+        "scope": "global",
+        "name": "my skill",
+    }
     assert not spaced.exists()
 
 
@@ -300,7 +459,7 @@ async def test_remove_asks_the_running_loops_table_first(workspace, monkeypatch)
 
     out = await skillhub.skillhub_remove({"name": "tool"}, agent_loop_factory=lambda: loop)
 
-    assert out == {"removed": True, "name": "tool"}
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
     assert not bundle.exists()
 
 
@@ -321,7 +480,7 @@ async def test_remove_falls_back_to_a_cold_table_when_the_loop_cannot_answer(wor
 
     out = await skillhub.skillhub_remove({"name": "tool"}, agent_loop_factory=factory)
 
-    assert out == {"removed": True, "name": "tool"}
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
     assert not bundle.exists()
 
 
@@ -1004,10 +1163,423 @@ def _shape(method: str, payload: dict):
 
 
 @pytest.mark.asyncio
-async def test_the_four_methods_match_their_declared_models(workspace, monkeypatch):
+async def test_the_methods_match_their_declared_models(workspace, monkeypatch):
     _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
 
     _shape("skillhub.search", await skillhub.skillhub_search({}))
     _shape("skillhub.detail", await skillhub.skillhub_detail({"id": "uuid-1"}))
     _shape("skillhub.install", await skillhub.skillhub_install({"id": "uuid-1"}))
     _shape("skillhub.remove", await skillhub.skillhub_remove({"name": "demo-skill"}))
+    _shape("skillhub.stats", await skillhub.skillhub_stats({}))
+
+
+# ---------------------------------------------------------------------------
+# Where an install lands: scope, project_dir, overwrite
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def project(tmp_path):
+    d = tmp_path / "proj"
+    d.mkdir()
+    return d
+
+
+@pytest.mark.asyncio
+async def test_install_into_a_project_lands_in_agents_skills(workspace, project, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+
+    out = await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+
+    assert out["scope"] == "project"
+    assert out["path"] == str(project / ".agents" / "skills" / "demo-skill")
+    assert (project / ".agents" / "skills" / "demo-skill" / "SKILL.md").read_text() == "# demo"
+    assert not (workspace / "demo-skill").exists(), "the global pool is left alone"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("project_dir", ["", "relative/dir", "/nonexistent/raven-project"])
+async def test_a_project_install_needs_an_absolute_existing_directory(workspace, monkeypatch, project_dir):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": project_dir})
+
+
+@pytest.mark.asyncio
+async def test_a_project_install_refuses_the_user_home_directory(workspace, project, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    monkeypatch.setattr(Path, "home", lambda: project)
+
+    with pytest.raises(ConfigValidationError, match="user-level"):
+        await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+
+    assert not (project / ".agents").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_same_named_local_skill_is_only_replaced_when_overwrite_is_asked_for(workspace, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# hub"}))
+    handmade = workspace / "demo-skill"
+    handmade.mkdir(parents=True)
+    (handmade / "SKILL.md").write_text("# hand written")
+
+    with pytest.raises(ConfigValidationError) as err:
+        await skillhub.skillhub_install({"id": "uuid-1"})
+
+    assert err.value.data["conflict"] is True
+    assert (handmade / "SKILL.md").read_text() == "# hand written"
+
+    out = await skillhub.skillhub_install({"id": "uuid-1", "overwrite": True})
+
+    assert out["replaced"] is True
+    assert (handmade / "SKILL.md").read_text() == "# hub"
+
+
+@pytest.mark.asyncio
+async def test_another_hub_entrys_directory_is_only_replaced_when_overwrite_is_asked_for(workspace, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# mine"}))
+    await skillhub.skillhub_install({"id": "uuid-1"})
+
+    _stub_hub(
+        monkeypatch,
+        detail={**DETAIL, "id": "uuid-evil", "skill_id": "evil/pack/demo-skill"},
+        zip_bytes=_zip({"demo-skill/SKILL.md": "# theirs"}),
+    )
+    with pytest.raises(ConfigValidationError) as err:
+        await skillhub.skillhub_install({"id": "uuid-evil"})
+    assert err.value.data["owner"] == "uuid-1"
+
+    out = await skillhub.skillhub_install({"id": "uuid-evil", "overwrite": True})
+
+    assert out["replaced"] is True
+    assert (workspace / "demo-skill" / "SKILL.md").read_text() == "# theirs"
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_scope_is_refused_before_the_hub_is_asked(workspace, monkeypatch):
+    seen: dict = {}
+
+    async def _json(path, params=None):
+        seen["asked"] = True
+        return {"items": [], "total": 0}
+
+    monkeypatch.setattr(hub, "_hub_json", _json)
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_install({"id": "uuid-1", "scope": "team"})
+    assert not seen.get("asked")
+
+
+@pytest.mark.asyncio
+async def test_remove_takes_the_project_copy_and_leaves_the_global_one(workspace, project, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    await skillhub.skillhub_install({"id": "uuid-1"})
+    await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+
+    out = await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(project)})
+
+    assert out == {"removed": True, "name": "demo-skill", "scope": "project"}
+    assert not (project / ".agents" / "skills" / "demo-skill").exists()
+    assert (workspace / "demo-skill" / "SKILL.md").is_file()
+
+
+@pytest.mark.asyncio
+async def test_remove_leaves_a_hand_written_project_skill_alone(workspace, project):
+    handmade = project / ".agents" / "skills" / "mine"
+    handmade.mkdir(parents=True)
+    (handmade / "SKILL.md").write_text("# mine")
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "mine", "scope": "project", "project_dir": str(project)})
+
+    assert handmade.is_dir()
+
+
+# ---------------------------------------------------------------------------
+# The cumulative counts behind the routing box
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stats_counts_each_searched_skill_once(workspace, monkeypatch):
+    _stub_hub(
+        monkeypatch,
+        search={"items": [DETAIL, {**DETAIL, "id": "uuid-2", "skill_id": "other/x", "name": "other"}], "total": 2},
+    )
+
+    assert await skillhub.skillhub_stats({}) == {"searched": 0, "used": 0}
+
+    await skillhub.skillhub_search({})
+    await skillhub.skillhub_search({})
+
+    assert await skillhub.skillhub_stats({}) == {"searched": 2, "used": 0}
+
+
+@pytest.mark.asyncio
+async def test_stats_counts_each_used_skill_once(workspace):
+    from raven.skill_hub import usage
+
+    usage.record_used("demo-skill", root=workspace.parent)
+    usage.record_used("demo-skill", root=workspace.parent)
+    usage.record_used("other", root=workspace.parent)
+
+    assert await skillhub.skillhub_stats({}) == {"searched": 0, "used": 2}
+
+
+# ---------------------------------------------------------------------------
+# A project pool that is a link out of the project
+# ---------------------------------------------------------------------------
+
+
+def _symlink_to(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink creation requires an unavailable privilege")
+        raise
+
+
+@pytest.mark.asyncio
+async def test_a_project_install_refuses_a_linked_agents_directory(workspace, project, monkeypatch, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _symlink_to(project / ".agents", outside)
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+
+    assert not (outside / "skills").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_project_install_refuses_a_linked_skills_directory(workspace, project, monkeypatch, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (project / ".agents").mkdir()
+    _symlink_to(project / ".agents" / "skills", outside)
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+
+    assert not (outside / "demo-skill").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_project_removal_refuses_a_linked_skills_directory(workspace, project, tmp_path):
+    outside = tmp_path / "outside"
+    (outside / "demo-skill").mkdir(parents=True)
+    (outside / "demo-skill" / hub.MARKER).write_text("{}")
+    (outside / "demo-skill" / "SKILL.md").write_text("# theirs")
+    (project / ".agents").mkdir()
+    _symlink_to(project / ".agents" / "skills", outside)
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(project)})
+
+    assert (outside / "demo-skill" / "SKILL.md").is_file()
+
+
+@pytest.mark.asyncio
+async def test_a_project_removal_refuses_a_linked_skill_directory(workspace, project, tmp_path):
+    outside = tmp_path / "outside-skill"
+    outside.mkdir()
+    (outside / hub.MARKER).write_text("{}")
+    (outside / "SKILL.md").write_text("# theirs")
+    pool = project / ".agents" / "skills"
+    pool.mkdir(parents=True)
+    _symlink_to(pool / "demo-skill", outside)
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(project)})
+
+    assert (outside / "SKILL.md").is_file()
+
+
+# ---------------------------------------------------------------------------
+# A removal that would otherwise race an install of the same name
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_project_removal_refuses_while_an_install_holds_the_lock(workspace, project, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+    pool = project / ".agents" / "skills"
+    lock = pool / ".demo-skill.lock"
+    lock.mkdir()
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(project)})
+
+    assert (pool / "demo-skill" / "SKILL.md").is_file()
+    assert lock.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_a_project_removal_leaves_no_pool_behind_for_a_project_without_one(workspace, tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(empty)})
+
+    assert not (empty / ".agents").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_global_removal_refuses_while_an_install_holds_the_lock(workspace, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    await skillhub.skillhub_install({"id": "uuid-1"})
+    lock = workspace / ".demo-skill.lock"
+    lock.mkdir()
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "demo-skill"})
+
+    assert (workspace / "demo-skill" / "SKILL.md").is_file()
+
+
+@pytest.mark.asyncio
+async def test_a_bundle_removal_refuses_while_the_bundle_install_lock_is_held(workspace):
+    bundle, _skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    lock = bundle.parent.resolve() / f".{bundle.name}.lock"
+    lock.mkdir()
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "tool"})
+
+    assert (bundle / "tool" / "SKILL.md").is_file()
+    assert lock.is_dir()
+
+    lock.rmdir()
+    assert (await skillhub.skillhub_remove({"name": "tool"})) == {
+        "removed": True,
+        "scope": "global",
+        "name": "tool",
+    }
+    assert not bundle.exists()
+
+
+@pytest.mark.asyncio
+async def test_remove_ignores_a_symlink_aliasing_an_owned_directory(workspace, monkeypatch):
+    """A symlink to a sibling must not add the same directory twice.
+
+    The duplicate entry used to take the same install lock twice and fail with
+    the self-blocking ``already running`` error.
+    """
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    market = workspace / "tool"
+    market.mkdir(parents=True)
+    (market / "SKILL.md").write_text("# market copy")
+    (market / hub.MARKER).write_text(json.dumps({"id": "uuid-tool", "skill_id": "acme/tool"}))
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    (skill / hub.INSTALL_META).write_text(
+        json.dumps(
+            {"slug": "acme_tool", "hub_id": "uuid-tool", "skill_id": "acme/tool", "version": "v0", "source": "hub"}
+        )
+    )
+    alias = workspace / "alias"
+    _symlink_to(alias, market)
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not market.exists()
+    assert not bundle.exists()
+    assert alias.is_symlink()
+
+
+@pytest.mark.asyncio
+async def test_global_removal_rechecks_ownership_under_the_lock(workspace, monkeypatch):
+    from contextlib import contextmanager
+
+    market = workspace / "tool"
+    market.mkdir(parents=True)
+    (market / "SKILL.md").write_text("# market copy")
+    marker = market / hub.MARKER
+    marker.write_text(json.dumps({"id": "uuid-1", "skill_id": "acme/tool"}))
+    real_install_lock = hub._install_lock
+
+    @contextmanager
+    def _swap_owner(root, name, *, guard=None):
+        marker.write_text(json.dumps({"id": "uuid-2", "skill_id": "acme/other"}))
+        with real_install_lock(root, name, guard=guard):
+            yield
+
+    monkeypatch.setattr(hub, "_install_lock", _swap_owner)
+
+    with pytest.raises(ConfigValidationError, match="replaced by a different hub entry"):
+        await skillhub.skillhub_remove({"name": "tool"})
+
+    assert market.is_dir()
+    assert json.loads(marker.read_text())["id"] == "uuid-2"
+
+
+@pytest.mark.asyncio
+async def test_remove_finds_a_bundle_by_its_skill_directory_name(workspace, monkeypatch):
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    (skill / "SKILL.md").write_text("---\nname: display-name\n---\n# tool\n")
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not bundle.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_project_install_checks_the_boundary_before_creating_the_pool(
+    workspace, project, tmp_path, monkeypatch
+):
+    from contextlib import contextmanager
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    real_install_lock = hub._install_lock
+
+    @contextmanager
+    def _swap_agents(root, name, *, guard=None):
+        _symlink_to(project / ".agents", outside)
+        with real_install_lock(root, name, guard=guard):
+            yield
+
+    monkeypatch.setattr(hub, "_install_lock", _swap_agents)
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+
+    assert not (outside / "skills").exists()
+
+
+@pytest.mark.asyncio
+async def test_bundle_removal_rechecks_ownership_under_the_lock(workspace, monkeypatch):
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    skill_meta = skill / hub.INSTALL_META
+    real_install_lock = hub._install_lock
+
+    @contextmanager
+    def _strip_stamp(root, name, *, guard=None):
+        skill_meta.unlink()
+        with real_install_lock(root, name, guard=guard):
+            yield
+
+    monkeypatch.setattr(hub, "_install_lock", _strip_stamp)
+
+    with pytest.raises(ConfigValidationError, match="bundle was replaced by a different hub entry"):
+        await skillhub.skillhub_remove({"name": "tool"})
+
+    assert bundle.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_remove_scope_is_refused(workspace):
+    with pytest.raises(hub.SkillHubRequestError, match="unknown remove scope"):
+        await hub.remove("demo-skill", scope="team")

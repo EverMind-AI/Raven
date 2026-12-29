@@ -2,19 +2,90 @@
 /* State and lifecycle tests for the Skills & Tools domain store. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { hostPlatform, hostPlatformSet } from '../../lib/platform'
 import * as detail from '../../state/detail'
 import * as page from '../../state/page'
 import { PAGES } from '../../state/pages'
 import { resetSources, setSources } from '../../state/sources'
 import { pkgList, snap } from '../../test/settingsHarness'
+import { globalSkillNames, hubConflict, hubCopies } from './hub'
 import * as store from './store'
 
-import type { ProjectSkillsInfo, SettingsSnapshot, SkillsToolsSource } from './types'
+import type {
+  HubItem,
+  HubQuery,
+  HubSearch,
+  ProjectSkillRow,
+  ProjectSkillsInfo,
+  SettingsSnapshot,
+  SkillRow,
+  SkillsToolsSource,
+} from './types'
 
 const PAGE_SHELL =
   '<div class="app"></div>'
   + PAGES.map((p) => `<section class="page" id="${p.id}" data-open="false"><div class="work"><div class="wrap" id="${p.bodyId}"></div></div></section>`).join('')
   + '<aside class="detail" id="detail" data-open="false"><div class="dpanel"><header><b id="dTitle"></b></header><div class="body" id="dBody"></div></div></aside>'
+
+const hubRow = (id: string, over: Partial<HubItem> = {}): HubItem => ({
+  id,
+  skill_id: id,
+  name: id,
+  description: 'A hub entry',
+  source: 'skillhub',
+  source_url: '',
+  category: 'DEV',
+  quality_score: 0.8,
+  install_count: 10,
+  github_star: 2,
+  license: 'MIT',
+  tags: [],
+  installed: false,
+  installed_name: '',
+  ...over,
+})
+
+const hubAnswer = (items: HubItem[], over: Partial<HubSearch> = {}): HubSearch => ({
+  items,
+  total: items.length,
+  page: 1,
+  limit: 8,
+  base_url: '',
+  ...over,
+})
+
+const projectRow = (over: Partial<ProjectSkillRow> = {}): ProjectSkillRow => ({
+  name: 'Straße',
+  description: 'Project copy',
+  source: 'project',
+  path: '/work/raven/.agents/skills/Straße/SKILL.md',
+  always: false,
+  hub: true,
+  hub_id: 'sh-strasse',
+  blocked: false,
+  ...over,
+})
+
+const skillRow = (name: string, over: Partial<SkillRow> = {}): SkillRow => ({
+  name,
+  description: 'A global skill',
+  source: 'workspace',
+  always: false,
+  hub: false,
+  hub_id: '',
+  blocked: false,
+  ...over,
+})
+
+const withHostPlatform = (platform: string, run: () => void): void => {
+  const prior = hostPlatform()
+  hostPlatformSet(platform)
+  try {
+    run()
+  } finally {
+    hostPlatformSet(prior)
+  }
+}
 
 const sourceOf = (over: Partial<SkillsToolsSource> = {}): SkillsToolsSource => ({
   load: async () => snap(),
@@ -33,6 +104,11 @@ const sourceOf = (over: Partial<SkillsToolsSource> = {}): SkillsToolsSource => (
   authServer: async () => snap(),
   agentPlugins: async () => pkgList(),
   setPackageMcp: async () => pkgList(),
+  hubSearch: async () => ({ items: [], total: 0, page: 1, limit: 8, base_url: '' }),
+  hubDetail: async () => { throw new Error('no') },
+  hubStats: async () => ({ searched: 0, used: 0 }),
+  hubInstall: async () => { throw new Error('no') },
+  hubRemove: async () => { throw new Error('no') },
   ...over,
 })
 
@@ -274,5 +350,470 @@ describe('blocking a project skill', () => {
     projectSkills.mockClear()
     expect(await store.toggleSkillBlocked('Straße', false)).toBe(true)
     expect(projectSkills).not.toHaveBeenCalled()
+  })
+})
+
+describe('project picker ownership', () => {
+  it('switches the open picker to the panel or dialog that asked for it', () => {
+    store.togglePicker('all')
+    expect(store.get()).toMatchObject({ pickerOpen: true, pickerOwner: 'all' })
+    store.togglePicker('install')
+    expect(store.get()).toMatchObject({ pickerOpen: true, pickerOwner: 'install' })
+    store.togglePicker('install')
+    expect(store.get()).toMatchObject({ pickerOpen: false, pickerOwner: null })
+  })
+})
+
+describe('the Skillhub shelf', () => {
+  it('discards a search started before an uninstall in All', async () => {
+    const installed = hubRow('tool', { installed: true, installed_name: 'tool' })
+    let release!: (answer: HubSearch) => void
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('tool')]))
+      .mockImplementationOnce(() => new Promise<HubSearch>((resolve) => { release = resolve }))
+    setSources({ skillsTools: sourceOf({ hubSearch }) })
+
+    const pending = store.hubLoad()
+    await store.uninstallSkill('tool')
+    release(hubAnswer([installed]))
+    await pending
+    expect(store.get().hubLoaded).toBe(false)
+    store.setView('hub')
+    await vi.waitFor(() => expect(store.get().hubItems[0]?.installed).toBe(false))
+    expect(hubSearch).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not claim a removal when reloading the shelf fails', async () => {
+    const item = hubRow('tool', { installed: true, installed_name: 'tool' })
+    const hubSearch = vi.fn<SkillsToolsSource['hubSearch']>()
+      .mockResolvedValueOnce(hubAnswer([item]))
+      .mockRejectedValueOnce(new Error('offline'))
+    const hubRemove = async () => ({ removed: true, name: 'tool', scope: 'global' as const })
+    setSources({ skillsTools: sourceOf({ hubSearch, hubRemove }) })
+
+    await store.hubLoad()
+    expect(await store.removeHubSkill(item, hubCopies(item, [], null))).toBe(false)
+    expect(store.get().hubItems).toEqual([])
+    expect(store.get().hubErr).toBe('offline')
+  })
+
+  it('reads back which of two same-named entries survived global removal', async () => {
+    const market = hubRow('market', { name: 'tool', installed: true, installed_name: 'tool' })
+    const bundle = hubRow('bundle', { name: 'tool', installed: true, installed_name: 'tool' })
+    const hubSearch = vi.fn(async () => hubAnswer([market, hubRow('bundle', { name: 'tool' })]))
+      .mockResolvedValueOnce(hubAnswer([market, bundle]))
+    const hubRemove = vi.fn(async () => ({ removed: true, name: 'tool', scope: 'global' as const }))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubRemove }) })
+
+    await store.hubLoad()
+    await store.removeHubSkill(market, hubCopies(market, [], null))
+    expect(hubRemove).toHaveBeenCalledWith({ name: 'tool', scope: 'global' })
+    expect(hubSearch).toHaveBeenCalledTimes(2)
+    expect(store.get().hubItems).toMatchObject([
+      { id: 'market', installed: true, installed_name: 'tool' },
+      { id: 'bundle', installed: false, installed_name: '' },
+    ])
+  })
+
+  it('debounces a typed query into one search', async () => {
+    vi.useFakeTimers()
+    const hubSearch = vi.fn(async (query: HubQuery) => hubAnswer([hubRow('a')], { page: query.page ?? 1, limit: query.limit ?? 8 }))
+    setSources({ skillsTools: sourceOf({ hubSearch }) })
+
+    store.hubQuery('re')
+    store.hubQuery('rev')
+    store.hubQuery('review')
+    expect(hubSearch).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(store.HUB_QUERY_DELAY_MS + 10)
+    expect(hubSearch).toHaveBeenCalledTimes(1)
+    expect(hubSearch).toHaveBeenCalledWith({ query: 'review', category: '', page: 1, limit: store.HUB_PAGE })
+  })
+
+  it('does not read the searched count before the first shelf search lands', async () => {
+    let searched = 0
+    let release!: (answer: HubSearch) => void
+    const hubSearch = vi.fn(() => new Promise<HubSearch>((resolve) => { release = resolve }))
+    const hubStats = vi.fn(async () => ({ searched, used: 0 }))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubStats }) })
+
+    store.setView('hub')
+    expect(hubSearch).toHaveBeenCalledTimes(1)
+    expect(hubStats).not.toHaveBeenCalled()
+
+    searched = 2
+    release(hubAnswer([hubRow('a'), hubRow('b')]))
+    await vi.waitFor(() => expect(store.get().hubStats).toEqual({ searched: 2, used: 0 }))
+    expect(hubStats).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes the searched count after search, category, refresh, and pagination', async () => {
+    const searched = new Set<string>()
+    const batches = [
+      [hubRow('a'), hubRow('b')],
+      [hubRow('c')],
+      [hubRow('d')],
+      [hubRow('e')],
+      [hubRow('f')],
+    ]
+    let request = 0
+    const hubSearch = vi.fn(async () => {
+      const rows = batches[request] ?? []
+      request += 1
+      for (const row of rows) searched.add(row.id)
+      return hubAnswer(rows, { total: 99 })
+    })
+    const hubStats = vi.fn(async () => ({ searched: searched.size, used: 0 }))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubStats }) })
+
+    await store.hubLoad()
+    expect(store.get().hubStats).toEqual({ searched: 2, used: 0 })
+
+    store.hubCategory('SECURITY')
+    await vi.waitFor(() => expect(store.get().hubStats).toEqual({ searched: 3, used: 0 }))
+
+    store.hubReset()
+    await vi.waitFor(() => expect(store.get().hubStats).toEqual({ searched: 4, used: 0 }))
+
+    await store.hubLoad()
+    expect(store.get().hubStats).toEqual({ searched: 5, used: 0 })
+
+    await store.hubLoad(true)
+    expect(store.get().hubStats).toEqual({ searched: 6, used: 0 })
+  })
+
+  it('appends the next page to the rows the first one answered', async () => {
+    const hubSearch = vi.fn(async (query: HubQuery) => hubAnswer(
+      query.page === 1 ? [hubRow('a')] : [hubRow('b')],
+      { total: 2, page: query.page ?? 1, limit: query.limit ?? 8 },
+    ))
+    setSources({ skillsTools: sourceOf({ hubSearch }) })
+
+    await store.hubLoad()
+    expect(store.get().hubItems.map((i) => i.id)).toEqual(['a'])
+    expect(store.get().hubMore).toBe(true)
+
+    await store.hubLoad(true)
+    expect(store.get().hubItems.map((i) => i.id)).toEqual(['a', 'b'])
+    expect(store.get().hubMore).toBe(false)
+  })
+
+  it('drops an answer that belongs to a search it has superseded', async () => {
+    const answers: Array<(answer: HubSearch) => void> = []
+    const hubSearch = vi.fn(() => new Promise<HubSearch>((resolve) => { answers.push(resolve) }))
+    setSources({ skillsTools: sourceOf({ hubSearch }) })
+
+    const first = store.hubLoad()
+    store.set({ hubCat: 'DEV' })
+    const second = store.hubLoad()
+    expect(hubSearch).toHaveBeenCalledTimes(2)
+
+    answers[1]!(hubAnswer([hubRow('b')]))
+    answers[0]!(hubAnswer([hubRow('a')]))
+    await Promise.all([first, second])
+
+    expect(store.get().hubItems.map((i) => i.id)).toEqual(['b'])
+  })
+
+  it('patches the row a write changed instead of refetching the page', async () => {
+    const hubInstall = vi.fn(async (ask: { id: string; scope: 'global' | 'project' }) => ({
+      name: 'code-review',
+      path: '~/.raven/workspace/skills/code-review',
+      files: ['SKILL.md'],
+      skipped: [],
+      replaced: false,
+      size_bytes: 2048,
+      install_count: 0,
+      scope: ask.scope,
+    }))
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('sh-code-review', { name: 'code-review' })]))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubInstall }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-code-review')
+    expect(await store.installHubSkill(true)).toBe(true)
+
+    expect(hubInstall).toHaveBeenCalledWith({ id: 'sh-code-review', scope: 'global' })
+    expect(store.get().hubItems[0]).toMatchObject({ installed: true, installed_name: 'code-review' })
+    expect(hubSearch).toHaveBeenCalledTimes(1)
+    expect(store.get().hubInstallId).toBe('')
+  })
+
+  it('keeps a failed install error on the dialog and clears it when closed', async () => {
+    const hubInstall = vi.fn(async () => { throw new Error('disk full') })
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('sh-code-review', { name: 'code-review' })]))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubInstall }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-code-review')
+    expect(await store.installHubSkill(true)).toBe(false)
+
+    expect(store.get().hubInstallId).toBe('sh-code-review')
+    expect(store.get().hubInstallErr).toContain('disk full')
+
+    store.closeHubInstall()
+    expect(store.get().hubInstallErr).toBe('')
+  })
+
+  /* `project_list` names a skill's SKILL.md, so the directory a removal has to
+     name is that file's parent -- not the file. */
+  it('names a project copy by the directory its SKILL.md sits in', async () => {
+    document.body.innerHTML = PAGE_SHELL
+    const hubRemove = vi.fn(async () => ({ removed: true, name: 'Straße', scope: 'project' as const }))
+    const projectSkills = vi.fn(async () => ({ ...projectInfo(false), skills: [projectRow()] }))
+    setSources({ skillsTools: sourceOf({ hubRemove, projectSkills }) })
+
+    await store.loadProjectSkills('/work/raven')
+    const item = hubRow('sh-strasse', { name: 'Straße' })
+    const copies = hubCopies(item, store.get().projectInfo?.skills ?? [], '/work/raven')
+
+    expect(copies).toEqual({ global: false, project: true, projectName: 'Straße', projectConflict: false })
+    expect(await store.removeHubSkill(item, copies)).toBe(true)
+    expect(hubRemove).toHaveBeenCalledWith({ name: 'Straße', scope: 'project', projectDir: '/work/raven' })
+  })
+
+  it('does not claim a hand-written or differently-owned project skill as this entry', () => {
+    const item = hubRow('sh-strasse', { name: 'Straße' })
+    const handWritten = projectRow({ hub: false, hub_id: '' })
+    const otherHub = projectRow({ hub_id: 'sh-other' })
+
+    expect(hubCopies(item, [handWritten], '/work/raven')).toEqual({
+      global: false,
+      project: false,
+      projectName: '',
+      projectConflict: true,
+    })
+    expect(hubCopies(item, [otherHub], '/work/raven')).toEqual({
+      global: false,
+      project: false,
+      projectName: '',
+      projectConflict: true,
+    })
+    expect(hubConflict(item, 'project', hubCopies(item, [handWritten], '/work/raven'), new Set())).toBe(true)
+    expect(hubConflict(item, 'project', hubCopies(item, [projectRow()], '/work/raven'), new Set())).toBe(false)
+  })
+
+  it('ignores a project skill found in an ancestor .agents/skills directory', () => {
+    const item = hubRow('sh-strasse', { name: 'Straße' })
+    const ancestor = projectRow({ path: '/work/repo/.agents/skills/Straße/SKILL.md' })
+
+    expect(hubCopies(item, [ancestor], '/work/repo/packages/app')).toEqual({
+      global: false,
+      project: false,
+      projectName: '',
+      projectConflict: false,
+    })
+  })
+
+  it('maps the sanitised project directory back to the hub entry', () => {
+    const item = hubRow('sh-my-skill', { name: 'My Skill!' })
+    const row = projectRow({
+      name: 'my-skill',
+      hub_id: 'sh-my-skill',
+      path: '/work/raven/.agents/skills/MySkill/SKILL.md',
+    })
+
+    expect(hubCopies(item, [row], '/work/raven')).toEqual({
+      global: false,
+      project: true,
+      projectName: 'MySkill',
+      projectConflict: false,
+    })
+  })
+
+  it('only flags workspace skills as global directory conflicts', () => {
+    const item = hubRow('sh-weather', { name: 'weather' })
+    const copies = hubCopies(item, [], null)
+    const other = ['builtin', 'localDirs', 'hub', 'my-package'].map((source) => skillRow('weather', { source }))
+    expect(hubConflict(item, 'global', copies, globalSkillNames(other))).toBe(false)
+    expect(hubConflict(item, 'global', copies, globalSkillNames([...other, skillRow('weather')]))).toBe(true)
+  })
+
+  it('checks the global conflict at the sanitised install directory', () => {
+    const item = hubRow('sh-my-skill', { name: 'My Skill!' })
+    const names = globalSkillNames([skillRow('MySkill')])
+
+    expect(hubConflict(item, 'global', hubCopies(item, [], null), names)).toBe(true)
+  })
+
+  it('treats differently cased project paths and skill directories as the same target on Windows', () => {
+    withHostPlatform('windows', () => {
+      const item = hubRow('sh-demo', { name: 'demo-skill' })
+      const owned = projectRow({
+        name: 'Demo-Skill',
+        hub_id: 'sh-demo',
+        path: 'C:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md',
+      })
+      const handmade = projectRow({
+        name: 'Demo-Skill',
+        hub: false,
+        hub_id: '',
+        path: 'c:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md',
+      })
+
+      expect(hubCopies(item, [owned], 'c:\\repo')).toEqual({
+        global: false,
+        project: true,
+        projectName: 'Demo-Skill',
+        projectConflict: false,
+      })
+      const clash = hubCopies(item, [handmade], 'c:\\repo')
+      expect(clash).toEqual({
+        global: false,
+        project: false,
+        projectName: '',
+        projectConflict: true,
+      })
+      expect(hubConflict(item, 'project', clash, new Set())).toBe(true)
+      const names = globalSkillNames([skillRow('Demo-Skill')])
+      expect(hubConflict(item, 'global', hubCopies(item, [], 'c:\\repo'), names)).toBe(true)
+    })
+  })
+
+  it('keeps differently cased project paths and skill directories distinct on POSIX hosts', () => {
+    withHostPlatform('linux', () => {
+      const item = hubRow('sh-demo', { name: 'demo-skill' })
+      const owned = projectRow({
+        name: 'Demo-Skill',
+        hub_id: 'sh-demo',
+        path: 'C:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md',
+      })
+      const handmade = projectRow({
+        name: 'Demo-Skill',
+        hub: false,
+        hub_id: '',
+        path: 'c:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md',
+      })
+
+      expect(hubCopies(item, [owned], 'c:\\repo')).toEqual({
+        global: false,
+        project: false,
+        projectName: '',
+        projectConflict: false,
+      })
+      expect(hubCopies(item, [handmade], 'c:\\repo')).toEqual({
+        global: false,
+        project: false,
+        projectName: '',
+        projectConflict: false,
+      })
+      const names = globalSkillNames([skillRow('Demo-Skill')])
+      expect(hubConflict(item, 'global', hubCopies(item, [], 'c:\\repo'), names)).toBe(false)
+    })
+  })
+
+  it('clears another same-named entry when an install overwrites its directory', async () => {
+    const hubInstall = vi.fn(async (ask: { id: string; scope: 'global'; overwrite?: boolean }) => ({
+      name: 'shared-skill',
+      path: '~/.raven/workspace/skills/shared-skill',
+      files: ['SKILL.md'],
+      skipped: [],
+      replaced: true,
+      size_bytes: 2048,
+      install_count: 0,
+      scope: ask.scope,
+    }))
+    const rows = [
+      hubRow('sh-old', { name: 'shared-skill', installed: true, installed_name: 'shared-skill' }),
+      hubRow('sh-new', { name: 'shared-skill' }),
+    ]
+    setSources({ skillsTools: sourceOf({ hubSearch: async () => hubAnswer(rows, { total: 2 }), hubInstall }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-new')
+    store.setHubOverwrite(true)
+    expect(await store.installHubSkill(true)).toBe(true)
+
+    expect(store.get().hubItems.find((i) => i.id === 'sh-old')).toMatchObject({ installed: false, installed_name: '' })
+    expect(store.get().hubItems.find((i) => i.id === 'sh-new')).toMatchObject({
+      installed: true,
+      installed_name: 'shared-skill',
+    })
+  })
+
+  it('turns a server-side directory conflict into an overwrite choice', async () => {
+    const hubInstall = vi.fn(async (ask: { id: string; scope: 'global' | 'project'; overwrite?: boolean }) => {
+      if (!ask.overwrite) {
+        throw Object.assign(new Error('a local skill named MySkill already exists; enable overwrite to replace it'), {
+          data: { detail: 'a local skill named MySkill already exists; enable overwrite to replace it', conflict: true },
+        })
+      }
+      return {
+        name: 'MySkill',
+        skill_name: 'my-skill',
+        path: '~/.raven/workspace/skills/MySkill',
+        files: ['SKILL.md'],
+        skipped: [],
+        replaced: true,
+        size_bytes: 2048,
+        install_count: 0,
+        scope: ask.scope,
+      }
+    })
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('sh-my-skill', { name: 'My Skill!' })]))
+    setSources({ skillsTools: sourceOf({ hubSearch, hubInstall }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-my-skill')
+    expect(await store.installHubSkill(true)).toBe(false)
+    expect(store.get().hubInstallId).toBe('sh-my-skill')
+    expect(store.get().hubInstallConflict).toBe(true)
+
+    store.setHubOverwrite(true)
+    expect(await store.installHubSkill(true)).toBe(true)
+    expect(hubInstall).toHaveBeenLastCalledWith({ id: 'sh-my-skill', scope: 'global', overwrite: true })
+    expect(store.get().hubInstallConflict).toBe(false)
+  })
+
+  it('blocks the installed skill by the frontmatter name the registry uses', async () => {
+    const blockSkill = vi.fn(async () => snap())
+    const hubInstall = vi.fn(async (ask: { id: string; scope: 'global' | 'project' }) => ({
+      name: 'MySkill',
+      skill_name: 'my-skill',
+      path: '~/.raven/workspace/skills/MySkill',
+      files: ['SKILL.md'],
+      skipped: [],
+      replaced: false,
+      size_bytes: 2048,
+      install_count: 0,
+      scope: ask.scope,
+    }))
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('sh-my-skill', { name: 'My Skill!' })]))
+    setSources({ skillsTools: sourceOf({ blockSkill, hubInstall, hubSearch }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-my-skill')
+    expect(await store.installHubSkill(false)).toBe(true)
+    expect(blockSkill).toHaveBeenCalledWith('my-skill', true)
+  })
+
+  it('resolves the blocklist name from the refreshed rows when an install omits it', async () => {
+    const blockSkill = vi.fn(async () => snap())
+    let installed = false
+    const load = vi.fn(async () => {
+      const base = snap()
+      return installed
+        ? { ...base, skills: [...base.skills, skillRow('my-skill', { hub: true, hub_id: 'sh-my-skill' })] }
+        : base
+    })
+    const hubInstall = vi.fn(async (ask: { id: string; scope: 'global' | 'project' }) => {
+      installed = true
+      return {
+        name: 'MySkill',
+        path: '~/.raven/workspace/skills/MySkill',
+        files: ['SKILL.md'],
+        skipped: [],
+        replaced: false,
+        size_bytes: 2048,
+        install_count: 0,
+        scope: ask.scope,
+      }
+    })
+    const hubSearch = vi.fn(async () => hubAnswer([hubRow('sh-my-skill', { name: 'My Skill!' })]))
+    setSources({ skillsTools: sourceOf({ blockSkill, hubInstall, hubSearch, load }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-my-skill')
+    expect(await store.installHubSkill(false)).toBe(true)
+    expect(blockSkill).toHaveBeenCalledWith('my-skill', true)
   })
 })
