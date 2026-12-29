@@ -290,6 +290,19 @@
           ],
           "default": null
         },
+        "ravenModelTransport": {
+          "anyOf": [
+            {
+              "const": "direct",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ravenmodeltransport"
+        },
         "readyTimeoutMs": {
           "default": 30000,
           "title": "Readytimeoutms",
