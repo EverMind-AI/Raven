@@ -1231,3 +1231,44 @@ async def test_settings_set_reports_a_malformed_project_skills_block(
 
     with pytest.raises(ConfigValidationError, match="must be an object"):
         await settings_set({"key": "skillForge.projectSkills.enabled", "value": False})
+
+
+async def test_project_inspect_reports_hub_provenance_from_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config import loader as config_loader
+    from raven.rpc.models import SkillsManageResult
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    hub_dir = repo / ".agents" / "skills" / "hub-skill"
+    hub_dir.mkdir(parents=True)
+    (hub_dir / "SKILL.md").write_text("---\nname: hub-skill\n---\n# Hub\n", encoding="utf-8")
+    (hub_dir / ".skillhub.json").write_text(
+        json.dumps({"id": "hub-uuid", "skill_id": "acme/hub-skill", "name": "hub-skill"}),
+        encoding="utf-8",
+    )
+    hand_dir = repo / ".agents" / "skills" / "hand-skill"
+    hand_dir.mkdir(parents=True)
+    (hand_dir / "SKILL.md").write_text("---\nname: hand-skill\n---\n# Hand\n", encoding="utf-8")
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    hub_info = await skills_manage(
+        {"action": "inspect", "query": "hub-skill", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+    hand_info = await skills_manage(
+        {"action": "inspect", "query": "hand-skill", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+
+    SkillsManageResult.model_validate(hub_info)
+    SkillsManageResult.model_validate(hand_info)
+    assert (hub_info["info"]["hub"], hub_info["info"]["hub_id"]) == (True, "hub-uuid")
+    assert (hand_info["info"]["hub"], hand_info["info"]["hub_id"]) == (False, "")

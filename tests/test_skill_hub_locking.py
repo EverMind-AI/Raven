@@ -153,3 +153,49 @@ def test_install_lock_refuses_when_the_lock_stat_fails(tmp_path: Path, monkeypat
         with install_lock(tmp_path, "demo"):
             pytest.fail("entered the critical section")
     failing["on"] = False
+
+
+def test_a_stale_takeover_removes_its_guard_anchor(tmp_path: Path) -> None:
+    lock = _stale_lock(tmp_path, "demo")
+    guard = tmp_path / ".demo.lock.takeover"
+    guard.write_text("leftover from an older build", encoding="utf-8")
+
+    with install_lock(tmp_path, "demo", stale_s=1.0):
+        assert lock.is_dir()
+
+    assert not lock.exists()
+    assert not guard.exists()
+
+
+def test_install_lock_removes_created_dirs_when_the_guard_fails_after_creation(tmp_path: Path) -> None:
+    root = tmp_path / "project" / ".agents" / "skills"
+    calls = {"n": 0}
+
+    def _guard() -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("swapped after creation")
+
+    with pytest.raises(RuntimeError, match="swapped after creation"):
+        with install_lock(root, "demo", guard=_guard):
+            pytest.fail("entered the critical section")
+
+    assert calls["n"] == 2
+    assert not (tmp_path / "project").exists()
+
+
+def test_install_lock_removes_created_dirs_when_the_guard_fails_after_the_lock(tmp_path: Path) -> None:
+    root = tmp_path / "pool"
+    calls = {"n": 0}
+
+    def _guard() -> None:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("swapped under the lock")
+
+    with pytest.raises(RuntimeError, match="swapped under the lock"):
+        with install_lock(root, "demo", guard=_guard):
+            pytest.fail("entered the critical section")
+
+    assert calls["n"] == 3
+    assert not root.exists()

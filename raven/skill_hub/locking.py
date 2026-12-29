@@ -13,6 +13,7 @@ import os
 import shutil
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -49,10 +50,17 @@ def _remove_lock_path(path: Path) -> None:
 
 
 def _take_stale_lock(lock: Path, name: str, stale_s: float, before: os.stat_result) -> bool:
-    """Take one stale directory only while no other taker holds the guard."""
+    """Take one stale directory only while no other taker holds the guard.
+
+    The guard anchor is removed on release: on POSIX the unlink happens while
+    the flock is still held, after the takeover work, and ``file_lock`` verifies
+    the path still names the locked inode before entering. A waiter that opened
+    the old inode before the unlink therefore fails instead of sharing the guard
+    with the next holder.
+    """
     guard = lock.with_name(f"{lock.name}.takeover")
     try:
-        with file_lock(guard, blocking=False):
+        with file_lock(guard, blocking=False, cleanup=True):
             try:
                 current = lock.stat()
             except FileNotFoundError:
@@ -76,10 +84,58 @@ def _take_stale_lock(lock: Path, name: str, stale_s: float, before: os.stat_resu
         return False
 
 
+def _ensure_pool_dir(root: Path) -> list[Path]:
+    """Create ``root`` and any missing parents, returning only what it created."""
+    missing: list[Path] = []
+    current = root
+    while not current.exists() and not current.is_symlink():
+        missing.append(current)
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    created: list[Path] = []
+    for directory in reversed(missing):
+        try:
+            directory.mkdir()
+        except FileExistsError:
+            continue
+        created.append(directory)
+    return created
+
+
+def _remove_created_dirs(created: list[Path]) -> None:
+    for directory in reversed(created):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
+
 @contextmanager
-def install_lock(root: Path, name: str, *, stale_s: float = LOCK_STALE_S):
-    """Serialise installs and removals of one unit across processes."""
-    root.mkdir(parents=True, exist_ok=True)
+def install_lock(
+    root: Path,
+    name: str,
+    *,
+    stale_s: float = LOCK_STALE_S,
+    guard: Callable[[], None] | None = None,
+):
+    """Serialise installs and removals of one unit across processes.
+
+    ``guard`` runs before the pool directory is created and again once the lock
+    is held. A failing guard removes the directories this acquisition created
+    before raising, so a symlink race cannot leave an empty pool outside its
+    boundary.
+    """
+    if guard is not None:
+        guard()
+    created = _ensure_pool_dir(root)
+    if guard is not None:
+        try:
+            guard()
+        except BaseException:
+            _remove_created_dirs(created)
+            raise
     lock = root / f".{name}.lock"
     acquired = _take_lock(lock)
     if not acquired:
@@ -96,10 +152,19 @@ def install_lock(root: Path, name: str, *, stale_s: float = LOCK_STALE_S):
                 acquired = _take_stale_lock(lock, name, stale_s, before)
         if not acquired:
             raise InstallLockError(f"an install of {name} is already running; try again in a moment")
+    guard_failed = False
     try:
+        if guard is not None:
+            try:
+                guard()
+            except BaseException:
+                guard_failed = True
+                raise
         yield
     finally:
         _remove_lock_path(lock)
+        if guard_failed:
+            _remove_created_dirs(created)
 
 
 __all__ = ["InstallLockError", "LOCK_STALE_S", "install_lock"]

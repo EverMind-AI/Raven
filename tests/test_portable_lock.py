@@ -54,3 +54,10 @@ def test_other_lock_failures_do_not_retry(tmp_path, monkeypatch, blocking, platf
 
     assert isinstance(caught.value.__cause__, error)
     assert len(attempts) == 1
+
+
+def test_cleanup_removes_the_anchor_after_use(tmp_path):
+    anchor = tmp_path / "guard"
+    with portable_lock.file_lock(anchor, blocking=False, cleanup=True):
+        assert anchor.is_file()
+    assert not anchor.exists()

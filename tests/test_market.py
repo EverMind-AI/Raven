@@ -761,3 +761,43 @@ def test_a_catalog_entry_may_name_a_public_https_server() -> None:
 
     cfg = {"type": "streamableHttp", "url": "https://mcp.example.com/mcp"}
     assert validate_mcp_connection(cfg) is cfg
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_rollback_removes_only_the_market_copy_not_a_cached_bundle(
+    _isolated, tmp_path, monkeypatch
+) -> None:
+    """A rollback undoes the directory the plugin created, not a same-named
+    bundle the user already had under the other installer's cache."""
+    from raven.skill_hub import hub
+
+    skills = tmp_path / "skills"
+    bundle_skill = skills / "hub" / "acme_notes@v1" / "notes"
+    bundle_skill.mkdir(parents=True)
+    (bundle_skill / "SKILL.md").write_text("---\nname: notes\ndescription: d\n---\n# notes\n", encoding="utf-8")
+    (bundle_skill / hub.INSTALL_META).write_text(
+        json.dumps({"hub_id": "hub-1", "slug": "acme_notes", "version": "v1"}), encoding="utf-8"
+    )
+
+    monkeypatch.setattr(hub, "_skills_dir", lambda: skills)
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+
+    async def _fake_install(skill_id, *, agent_loop_factory=None, if_absent=False):
+        target = skills / "notes"
+        target.mkdir(parents=True)
+        (target / "SKILL.md").write_text("# installed by plugin\n", encoding="utf-8")
+        (target / hub.MARKER).write_text(json.dumps({"id": skill_id, "skill_id": "acme/notes"}), encoding="utf-8")
+        return {"name": "notes", "path": str(target)}
+
+    monkeypatch.setattr("raven.skill_hub.hub.install", _fake_install)
+    entry = {
+        "id": "with-notes",
+        "version": "1.0.0",
+        "contributes": [{"kind": "skill", "skillhub_id": "hub-1"}, {"kind": "unknown"}],
+    }
+    with pytest.raises(PlugInstallError, match="unknown contribution"):
+        await install_plugin(entry)
+
+    assert not (skills / "notes").exists()
+    assert bundle_skill.is_dir()
+    assert read_ledger("with-notes") is None

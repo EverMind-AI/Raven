@@ -299,6 +299,7 @@ async def _action_inspect(
         if meta is None:
             return {"info": {}}
         skill_dir = _skill_dir(meta)
+        hub, hub_id = _hub_marker(skill_dir)
         body_path = Path(meta.path)
         return {
             "info": {
@@ -309,8 +310,8 @@ async def _action_inspect(
                 "body": (_fenced_project_read(body_path).read_text(encoding="utf-8") if body_path.is_file() else ""),
                 "files": _safe_project_files(skill_dir, roots),
                 "always": False,
-                "hub": False,
-                "hub_id": "",
+                "hub": hub,
+                "hub_id": hub_id,
                 "install": None,
             }
         }

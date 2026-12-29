@@ -78,7 +78,12 @@ def record_used(name: str, *, root: Path) -> None:
 
 def counts(*, root: Path) -> dict[str, int]:
     """How many distinct skills this machine has searched and used so far."""
-    sets = _parse(atomic_read_text(_path(root)))
+    try:
+        raw = atomic_read_text(_path(root))
+    except OSError:
+        logger.warning("failed to read skillhub usage from %s", _path(root), exc_info=True)
+        return {key: 0 for key in _KEYS}
+    sets = _parse(raw)
     return {key: len(sets[key]) for key in _KEYS}
 
 

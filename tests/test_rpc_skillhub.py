@@ -1462,3 +1462,95 @@ async def test_a_bundle_removal_refuses_while_the_bundle_install_lock_is_held(wo
         "name": "tool",
     }
     assert not bundle.exists()
+
+
+@pytest.mark.asyncio
+async def test_remove_ignores_a_symlink_aliasing_an_owned_directory(workspace, monkeypatch):
+    """A symlink to a sibling must not add the same directory twice.
+
+    The duplicate entry used to take the same install lock twice and fail with
+    the self-blocking ``already running`` error.
+    """
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    market = workspace / "tool"
+    market.mkdir(parents=True)
+    (market / "SKILL.md").write_text("# market copy")
+    (market / hub.MARKER).write_text(json.dumps({"id": "uuid-tool", "skill_id": "acme/tool"}))
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    (skill / hub.INSTALL_META).write_text(
+        json.dumps(
+            {"slug": "acme_tool", "hub_id": "uuid-tool", "skill_id": "acme/tool", "version": "v0", "source": "hub"}
+        )
+    )
+    alias = workspace / "alias"
+    _symlink_to(alias, market)
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not market.exists()
+    assert not bundle.exists()
+    assert alias.is_symlink()
+
+
+@pytest.mark.asyncio
+async def test_global_removal_rechecks_ownership_under_the_lock(workspace, monkeypatch):
+    from contextlib import contextmanager
+
+    market = workspace / "tool"
+    market.mkdir(parents=True)
+    (market / "SKILL.md").write_text("# market copy")
+    marker = market / hub.MARKER
+    marker.write_text(json.dumps({"id": "uuid-1", "skill_id": "acme/tool"}))
+    real_install_lock = hub._install_lock
+
+    @contextmanager
+    def _swap_owner(root, name, *, guard=None):
+        marker.write_text(json.dumps({"id": "uuid-2", "skill_id": "acme/other"}))
+        with real_install_lock(root, name, guard=guard):
+            yield
+
+    monkeypatch.setattr(hub, "_install_lock", _swap_owner)
+
+    with pytest.raises(ConfigValidationError, match="replaced by a different hub entry"):
+        await skillhub.skillhub_remove({"name": "tool"})
+
+    assert market.is_dir()
+    assert json.loads(marker.read_text())["id"] == "uuid-2"
+
+
+@pytest.mark.asyncio
+async def test_remove_finds_a_bundle_by_its_skill_directory_name(workspace, monkeypatch):
+    monkeypatch.setattr(hub, "_refresh_pool", lambda _factory: None)
+    bundle, skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    (skill / "SKILL.md").write_text("---\nname: display-name\n---\n# tool\n")
+
+    out = await skillhub.skillhub_remove({"name": "tool"})
+
+    assert out == {"removed": True, "scope": "global", "name": "tool"}
+    assert not bundle.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_project_install_checks_the_boundary_before_creating_the_pool(
+    workspace, project, tmp_path, monkeypatch
+):
+    from contextlib import contextmanager
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    real_install_lock = hub._install_lock
+
+    @contextmanager
+    def _swap_agents(root, name, *, guard=None):
+        _symlink_to(project / ".agents", outside)
+        with real_install_lock(root, name, guard=guard):
+            yield
+
+    monkeypatch.setattr(hub, "_install_lock", _swap_agents)
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+
+    assert not (outside / "skills").exists()

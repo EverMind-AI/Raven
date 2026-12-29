@@ -511,10 +511,10 @@ def _marker_owner(marker: Path) -> str:
 
 
 @contextmanager
-def _install_lock(root: Path, name: str):
+def _install_lock(root: Path, name: str, *, guard=None):
     """Serialise installs and removals of one skill name across processes."""
     try:
-        with install_lock(root, name, stale_s=_LOCK_STALE_S):
+        with install_lock(root, name, stale_s=_LOCK_STALE_S, guard=guard):
             yield
     except InstallLockError as exc:
         raise SkillHubRequestError(str(exc), data={"name": name}) from exc
@@ -670,10 +670,14 @@ async def install(
         because a check the lock does not cover is a check another install can
         invalidate.
         """
-        with _install_lock(root, name):
-            if boundary is not None:
-                _assert_inside(root, boundary, what="the project skill directory")
-                _assert_inside(target, boundary, what=f"the skill directory {name}")
+
+        def _check_boundary() -> None:
+            if boundary is None:
+                return
+            _assert_inside(root, boundary, what="the project skill directory")
+            _assert_inside(target, boundary, what=f"the skill directory {name}")
+
+        with _install_lock(root, name, guard=_check_boundary):
             replaced = target.exists()
             if replaced:
                 if if_absent:
@@ -815,12 +819,12 @@ def _bundle_for(root: Path, name: str, agent_loop_factory=None) -> Path | None:
     except Exception:
         return None
     for meta in metas:
-        if getattr(meta, "name", None) != name:
-            continue
         path = getattr(meta, "path", None)
         if not path:
             continue
         skill_dir = Path(path).parent.resolve()
+        if getattr(meta, "name", None) != name and skill_dir.name != name:
+            continue
         try:
             top = skill_dir.relative_to(hub_root).parts[0]
         except (ValueError, IndexError):
@@ -865,16 +869,18 @@ def _owned_market_dirs(root: Path, ids: set[str]) -> list[Path]:
     except OSError:
         return []
     owned: list[Path] = []
+    seen: set[Path] = set()
     for child in children:
-        if child.name.startswith(".") or not child.is_dir() or not (child / MARKER).is_file():
+        if child.name.startswith(".") or child.is_symlink() or not child.is_dir() or not (child / MARKER).is_file():
             continue
         try:
             resolved = child.resolve()
         except (OSError, RuntimeError):
             continue
-        if resolved.parent != root:
+        if resolved.parent != root or resolved in seen:
             continue
         if _marker_ids(resolved) & ids:
+            seen.add(resolved)
             owned.append(resolved)
     return owned
 
@@ -885,11 +891,14 @@ async def remove(
     scope: str = "global",
     project_dir: str = "",
     agent_loop_factory=None,
+    include_bundles: bool = True,
 ) -> dict:
     """Delete one hub-installed skill, whichever installer put it there.
 
     ``scope`` names the pool the skill is removed from: the workspace pool,
-    or one project's ``.agents/skills``.
+    or one project's ``.agents/skills``. ``include_bundles`` lets the plugin
+    rollback delete only the market directory it created, without also removing
+    a cached ``use_skill`` bundle that happens to declare the same name.
 
     A bundle is removed whole, not just its skill directory: the bundle *is*
     the install unit (one zip, one ``<slug>@<version>`` folder, one skill
@@ -914,14 +923,17 @@ async def remove(
             # because somebody asked to remove a skill it does not hold.
             if not target.is_dir():
                 raise SkillHubRequestError("no such installed skill", data={"name": skill_name, "scope": scope})
+
             # The lock an install of this name takes, so a swap in flight cannot
             # be deleted underneath it. Every check runs again inside it: the
             # directory the checks above described may have been swapped for a
             # link since, and a check the lock does not cover is a check another
             # install can invalidate.
-            with _install_lock(root, name):
+            def _check_boundary() -> None:
                 _assert_inside(root, boundary, what="the project skill directory")
                 _assert_inside(target, boundary, what=f"the skill directory {name}")
+
+            with _install_lock(root, name, guard=_check_boundary):
                 if not target.is_dir():
                     raise SkillHubRequestError("no such installed skill", data={"name": skill_name, "scope": scope})
                 if not (target / MARKER).is_file():
@@ -939,12 +951,15 @@ async def remove(
     root = _skills_dir().resolve()
     target = (root / name).resolve()
     target_is_dir = target.parent == root and target.is_dir()
-    bundle = _bundle_for(root, skill_name, agent_loop_factory) if (root / "hub").is_dir() else None
+    bundle = _bundle_for(root, skill_name, agent_loop_factory) if include_bundles and (root / "hub").is_dir() else None
     market_dirs: list[Path] = []
+    owner_ids: set[str] = set()
     if bundle is not None:
-        market_dirs = _owned_market_dirs(root, _bundle_ids(bundle))
+        owner_ids = _bundle_ids(bundle)
+        market_dirs = _owned_market_dirs(root, owner_ids)
     elif target_is_dir and (target / MARKER).is_file():
         market_dirs = [target]
+        owner_ids = _marker_ids(target)
     if bundle is None and not market_dirs:
         if target_is_dir:
             raise SkillHubRequestError(
@@ -954,11 +969,14 @@ async def remove(
         raise SkillHubRequestError("no such installed skill", data={"name": skill_name})
 
     def _delete_bundle() -> None:
-        locks = [(root, path.name) for path in market_dirs]
-        if bundle is not None:
-            locks.append((bundle.parent, bundle.name))
+        lock_entries: dict[str, tuple[Path, str]] = {}
+        for lock_root, lock_name in [(root, path.name) for path in market_dirs] + (
+            [(bundle.parent, bundle.name)] if bundle is not None else []
+        ):
+            lock_entries.setdefault(str(lock_root / f".{lock_name}.lock"), (lock_root, lock_name))
         with ExitStack() as stack:
-            for lock_root, lock_name in sorted(locks, key=lambda pair: str(pair[0] / f".{pair[1]}.lock")):
+            for lock_path in sorted(lock_entries):
+                lock_root, lock_name = lock_entries[lock_path]
                 stack.enter_context(_install_lock(lock_root, lock_name))
             for path in market_dirs:
                 if not (path / MARKER).is_file():
@@ -966,8 +984,19 @@ async def remove(
                         "that skill was not installed from the hub, so it is not removed here",
                         data={"name": path.name},
                     )
-            if bundle is not None and not bundle.is_dir():
-                raise SkillHubRequestError("no such installed skill", data={"name": skill_name})
+                if owner_ids and not (_marker_ids(path) & owner_ids):
+                    raise SkillHubRequestError(
+                        "the skill directory was replaced by a different hub entry before removal",
+                        data={"name": path.name},
+                    )
+            if bundle is not None:
+                if not bundle.is_dir():
+                    raise SkillHubRequestError("no such installed skill", data={"name": skill_name})
+                if owner_ids and not (_bundle_ids(bundle) & owner_ids):
+                    raise SkillHubRequestError(
+                        "the skill bundle was replaced by a different hub entry before removal",
+                        data={"name": bundle.name},
+                    )
             for path in market_dirs:
                 shutil.rmtree(path)
             if bundle is not None:
