@@ -1,6 +1,6 @@
 # Model gateway control contract
 
-This reserves the Host and Raven node message shapes in
+The Host and Raven node share message shapes defined in
 [`raven/node/model_gateway.py`](../../raven/node/model_gateway.py).
 [Executable examples](../../tests/test_model_gateway_contracts.py) cover each method.
 The contract opens no listener, chooses no route and issues no credentials.
@@ -15,10 +15,62 @@ The contract opens no listener, chooses no route and issues no credentials.
   Never write a managed row for an old reader that could ignore the transport.
 - Raven node v6 keeps its exact protocol and code digest checks. Source
   changes still change the bundle digest. The six methods below remain
-  unregistered. Only upgrade to v7 when both peers implement them. Require
+  unregistered. An explicit v7 probe checks component readiness only. Require
   matching protocol and digest, negotiated `modelGatewayV1`, an authorized
   device and a verified build and route before enabling a managed launch.
   Refuse an unavailable route without retrying direct or native credentials.
+
+## Planning and preparing a dispatch
+
+The Host calls [`plan_route`](../../raven/agent/subagent/backends/model_routes.py)
+with an unbound ACP draft, an explicit model reference, a config snapshot
+and the verified route policy. `list_routes` applies the same checks to the
+catalogue. Callers supply build and device verification. Unknown combinations
+stay unavailable. These functions never prepare a process or resolve a key.
+They are separate from the current direct connector menus.
+
+[`GatewayKeys`](../../raven/providers/gateway_keys.py) stores policy metadata
+and audit events in a private Host SQLite file. Add a policy for the authenticated
+subject, device and stored model. Bind a named endpoint by its exact label or
+omit the label for a flat provider source. The initial implementation supports
+one endpoint per provider. After preflight, `issue` rechecks the binding and
+prepares a sensitive install message. Only the Host selects the key.
+A private fingerprint binds the version to the first resolved credential.
+To rotate, replace the Host credential and call `rotate(key_id)` before new
+dispatches. A change without rotation after first use fails closed.
+Disabling stops new issuance. The [combined test](../../tests/integration/test_model_gateway_smoke.py)
+exercises an existing grant after disable and then explicitly revokes it.
+
+## Optional Node component
+
+Run `raven ops connection install-node <machine> --model-gateway` to install
+the base node if needed and provision an isolated environment under its
+versioned directory. The default install remains unchanged. The optional
+environment shares the node's code and pins aiohttp and httpx to the Host
+versions. It is verified before publication. A failed component installation
+leaves the base node usable. Repeating the command verifies an existing
+environment. If incompatible, drain running tasks before replacing the
+incompatible component.
+
+After the ordinary v6 handshake, `NodePool.model_gateway_available` requests
+`node/hello` with protocol 7, the Host code digest and
+`capabilities: ["modelGatewayV1"]`. Only a persistent daemon may answer.
+The Host checks the protocol, code digest and package pins. An absent
+component returns an empty capabilities map. A failed check requires repair
+or upgrade. The response reports `managed_launch: false`.
+
+The daemon supervises a worker over private stdin and stdout pipes. A probe
+verifies imports without binding a port. A local start opens an empty listener
+on a random IPv4 loopback port. The relay cannot start a listener or obtain
+its URL. Detaching the relay leaves the worker with the daemon. A dead worker
+requires recovery and cannot silently recreate the old grants.
+
+[`ModelGateway`](../../raven/providers/model_gateway/ingress.py) accepts
+authenticated JSON Chat requests and a per-grant model list. It checks the
+executing grant against a local resolver and passes an allowed body to an
+injected callback. Revocation cancels active calls. Streaming, upstream
+transport, remote grant delivery and managed Agent launch are pending.
+The installed worker has no active grants or inference callback.
 
 ## Reserved SSH messages
 

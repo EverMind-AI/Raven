@@ -70,6 +70,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from raven.node import bundle, protocol
+from raven.node.gateway_process import GatewayProcess, GatewayUnavailableError
 from raven.utils import mirrors
 
 _PARSE_ERROR = -32700
@@ -1134,6 +1135,7 @@ class Daemon:
     def __init__(self, root: Path, *, ephemeral: bool = False) -> None:
         self.root = root
         self.ephemeral = ephemeral
+        self.gateway = GatewayProcess()
         self.tasks: dict[str, _Task] = {}
         self._starting: set[str] = set()
         """The task ids whose launch is under way: they take a place before their task is registered."""
@@ -1406,6 +1408,7 @@ class Daemon:
         for task in self.running():
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(task.proc.wait(), timeout=_END_WAIT_S)
+        await self.gateway.close()
 
 
 def _read_record(record: Path) -> dict[str, Any] | None:
@@ -1541,6 +1544,24 @@ class Node:
         return self.channels[self._channel(params, free=False)]
 
     async def hello(self, params: dict[str, Any]) -> dict[str, Any]:
+        if params.get("protocol") == protocol.MODEL_GATEWAY_PROTOCOL:
+            if (
+                self.daemon.ephemeral
+                or type(params.get("protocol")) is not int
+                or params.get("capabilities") != [protocol.MODEL_GATEWAY_CAPABILITY]
+                or params.get("digest") != bundle.digest()
+            ):
+                raise _RefusedError(_INVALID_REQUEST, "gateway handshake mismatch; upgrade the Raven node")
+            try:
+                identity = await self.daemon.gateway.probe()
+            except GatewayUnavailableError:
+                raise _RefusedError(_INVALID_REQUEST, "check or upgrade the model gateway component") from None
+            return {
+                "protocol": protocol.MODEL_GATEWAY_PROTOCOL,
+                "digest": bundle.digest(),
+                "capabilities": {protocol.MODEL_GATEWAY_CAPABILITY: identity} if identity else {},
+                "managed_launch": False,
+            }
         answer = await _hello(params)
         answer["mode"] = "stdio" if self.daemon.ephemeral else "daemon"
         answer["tasks"] = len(self.daemon.running())

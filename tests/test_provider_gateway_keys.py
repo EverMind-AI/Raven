@@ -1,0 +1,298 @@
+"""Host model gateway key authorization, persistence and credential isolation."""
+
+import hashlib
+import json
+import secrets
+import sqlite3
+import sys
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import asdict, replace
+from unittest.mock import Mock
+
+import pytest
+
+from raven.config.schema import Config
+from raven.node import protocol
+from raven.node.model_gateway import ContractError, Device, GrantInstall, Refusal, RoutePlan, public_params
+from raven.providers import gateway_keys
+from raven.providers.gateway_keys import GatewayKeys, ProviderKeyPolicy
+
+DEVICE = Device("host", "install", "lab")
+FOREIGN = replace(DEVICE, authority_id="foreign")
+PLAN = RoutePlan(
+    device=DEVICE,
+    revision=42,
+    preset="opencode",
+    build="1.18.25",
+    transport="gateway",
+    provider="custom",
+    stored_model="custom/demo-text-1",
+    wire_model="demo-text-1",
+    client_model="demo-text-1",
+    agent_protocol="chat",
+    upstream_protocol="chat",
+    endpoint="https://models.example.test/v1",
+    operations=("chat", "models"),
+    capabilities=("tools",),
+)
+POLICY = ProviderKeyPolicy("custom-lab", PLAN.provider, "alice", (DEVICE,), (PLAN.stored_model,))
+
+
+def config(**fields):
+    section = {"apiBase": PLAN.endpoint, "protocol": "chat", "models": [PLAN.wire_model], **fields}
+    return Config.model_validate({"providers": {"custom": section, "openai": {"apiKeyEnv": "UNRELATED"}}})
+
+
+@pytest.fixture
+def keys(tmp_path):
+    return GatewayKeys(tmp_path / "keys.sqlite", authority_id=DEVICE.authority_id)
+
+
+@pytest.fixture
+def dispatch(monkeypatch):
+    monkeypatch.setenv("RAVEN_TEST_GATEWAY_KEY", secrets.token_hex(32))
+    return dict(
+        plan=PLAN,
+        device=DEVICE,
+        subject=POLICY.subject,
+        config=config(apiKeyEnv="RAVEN_TEST_GATEWAY_KEY"),
+        task="task",
+        dispatch_id="dispatch",
+        grant_id="grant",
+    )
+
+
+@pytest.fixture
+def reader(monkeypatch):
+    spy = Mock(wraps=gateway_keys.provider_endpoints_for_request)
+    monkeypatch.setattr(gateway_keys, "provider_endpoints_for_request", spy)
+    return spy
+
+
+def test_issuance_rotation_disable_and_public_data(keys, dispatch, reader, tmp_path, monkeypatch, caplog):
+    old = secrets.token_hex(32)
+    new = secrets.token_hex(32)
+    monkeypatch.setenv("RAVEN_TEST_GATEWAY_KEY", old)
+    keys.add(POLICY)
+    assert keys.list_keys() == (POLICY,)
+    assert [e.action for e in keys.audit()] == ["add"]
+    reader.assert_not_called()
+    initial = keys.issue(**dispatch)
+    assert isinstance(initial, GrantInstall)
+    assert initial.upstream_key() == old
+    assert initial.grant.key_id == POLICY.key_id
+    assert initial.grant.key_version == 1
+    reader.assert_called_once_with(dispatch["config"].providers.custom, provider="custom")
+
+    path = tmp_path / "keys.sqlite"
+    if sys.platform != "win32":
+        assert path.stat().st_mode & 0o777 == 0o600
+    reopened = GatewayKeys(path, authority_id=DEVICE.authority_id)
+    monkeypatch.setenv("RAVEN_TEST_GATEWAY_KEY", new)
+    second = dict(dispatch, dispatch_id="second", task="task2", grant_id="grant2")
+    with pytest.raises(ContractError, match=Refusal.KEY_UNAVAILABLE):
+        reopened.issue(**second)
+    assert reopened.rotate(POLICY.key_id) == replace(POLICY, key_version=2)
+    current = keys.issue(**second)
+    assert current.upstream_key() == new
+    assert current.grant.key_version == 2
+    keys.disable(POLICY.key_id)
+    assert reopened.list_keys() == (replace(POLICY, key_version=2, enabled=False),)
+    reader.reset_mock()
+    with pytest.raises(ContractError):
+        reopened.issue(**dict(dispatch, dispatch_id="third", grant_id="grant3"))
+    reader.assert_not_called()
+    assert initial.upstream_key() == old
+    assert current.upstream_key() == new
+    events = reopened.audit()
+    assert [(e.action, e.key_version) for e in events] == [
+        ("add", 1),
+        ("issue", 1),
+        ("rotate", 2),
+        ("issue", 2),
+        ("disable", 2),
+    ]
+    assert events[1].installation_id == DEVICE.installation_id
+    assert events[1].dispatch_id == dispatch["dispatch_id"]
+    assert events[1].grant_id == dispatch["grant_id"]
+    assert [event.seq for event in events] == list(range(1, 6))
+    metadata = json.dumps([asdict(row) for row in (*events, *keys.list_keys())])
+    public = metadata + repr(initial) + repr(current) + json.dumps(initial.grant.to_wire()) + caplog.text
+    for value in (old, new):
+        assert value not in public
+        assert hashlib.sha256(value.encode()).hexdigest() not in public
+        assert value.encode() not in path.read_bytes()
+    with pytest.raises(TypeError):
+        json.dumps(current)
+    with pytest.raises(ContractError):
+        public_params(protocol.MODEL_GRANT_INSTALL, current, device=DEVICE)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"subject": "bob"},
+        {"device": FOREIGN},
+        {"device": FOREIGN, "plan": replace(PLAN, device=FOREIGN)},
+        {
+            "device": replace(DEVICE, installation_id="new"),
+            "plan": replace(PLAN, device=replace(DEVICE, installation_id="new")),
+        },
+        {"device": replace(DEVICE, machine="other"), "plan": replace(PLAN, device=replace(DEVICE, machine="other"))},
+        {"plan": replace(PLAN, provider="openai")},
+        {"plan": replace(PLAN, stored_model="custom/other")},
+        {"plan": replace(PLAN, endpoint="https://other.example.test/v1")},
+        {"plan": replace(PLAN, upstream_protocol="responses")},
+        {"plan": replace(PLAN, wire_model="other")},
+        {"task": "invalid task"},
+    ],
+)
+def test_denied_before_source_resolution(keys, dispatch, reader, change):
+    keys.add(POLICY)
+    with pytest.raises(ContractError):
+        keys.issue(**(dispatch | change))
+    reader.assert_not_called()
+    assert len(keys.audit()) == 1
+
+
+@pytest.mark.parametrize("param", ["key_id", "key_version", "api_key", "endpoint_label"])
+def test_no_caller_key_selection(keys, dispatch, reader, param):
+    keys.add(POLICY)
+    with pytest.raises(TypeError):
+        keys.issue(**dispatch, **{param: "forced"})
+    reader.assert_not_called()
+
+
+def test_scopes_and_authorities_are_isolated(keys, dispatch, tmp_path, reader):
+    keys.add(POLICY)
+    with pytest.raises(ContractError, match=Refusal.GRANT_CONFLICT):
+        keys.add(replace(POLICY, key_id="ambiguous"))
+    other = replace(POLICY, subject="bob", key_id="custom-bob")
+    keys.add(other)
+    foreign = GatewayKeys(tmp_path / "keys.sqlite", authority_id=FOREIGN.authority_id)
+    assert not foreign.list_keys() and not foreign.audit()
+    with pytest.raises(ContractError):
+        foreign.add(POLICY)
+    reader.assert_not_called()
+    assert keys.issue(**dict(dispatch, subject="bob")).grant.key_id == other.key_id
+    foreign.add(replace(POLICY, devices=(FOREIGN,)))
+    issued = foreign.issue(**dict(dispatch, device=FOREIGN, plan=replace(PLAN, device=FOREIGN)))
+    assert issued.grant.key_id == POLICY.key_id
+
+
+@pytest.mark.parametrize("label", ["lab", "default"])
+def test_named_endpoint_overrides_flat_source_only_when_selected(keys, dispatch, reader, label):
+    selected = secrets.token_hex(32)
+    dispatch["config"] = config(apiKeyEnv="IGNORED", endpoints=[{"label": label, "apiKey": selected}])
+    keys.add(POLICY)
+    with pytest.raises(ContractError, match=Refusal.KEY_UNAVAILABLE):
+        keys.issue(**dispatch)
+    keys.disable(POLICY.key_id)
+    keys.add(replace(POLICY, key_id="named", endpoint_label=label))
+    reader.assert_not_called()
+    assert keys.issue(**dispatch).upstream_key() == selected
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"apiKeyEnv": "RAVEN_GATEWAY_MISSING_KEY"},
+        {"apiKey": "invalid secret"},
+        {"apiKey": "flat", "endpoints": [{"label": "default"}]},
+        {"apiKey": "flat", "extraHeaders": {"Authorization": "secret-header"}},
+        {"apiKey": "flat", "models": ["different"]},
+        {"apiKey": "flat", "tlsVerify": False},
+        {"endpoints": [{"label": "a", "apiKey": "first"}, {"label": "b", "apiKey": "second"}]},
+    ],
+)
+def test_no_fallback_for_missing_ambiguous_or_unavailable_sources(keys, dispatch, fields, monkeypatch):
+    monkeypatch.delenv("RAVEN_GATEWAY_MISSING_KEY", raising=False)
+    keys.add(POLICY)
+    with pytest.raises(ContractError) as error:
+        keys.issue(**dict(dispatch, config=config(**fields)))
+    assert error.value.__context__ is None
+    assert len(keys.audit()) == 1
+
+
+def test_provider_exception_has_no_secret_context(keys, dispatch, reader, caplog):
+    keys.add(POLICY)
+    secret = secrets.token_hex(32)
+    reader.side_effect = RuntimeError(secret)
+    with pytest.raises(ContractError, match=Refusal.KEY_UNAVAILABLE) as error:
+        keys.issue(**dispatch)
+    assert error.value.__context__ is error.value.__cause__ is None
+    assert secret not in "".join(traceback.format_exception(error.value)) + caplog.text
+
+
+def test_repeated_dispatch_or_grant_requires_reconciliation(keys, dispatch, reader):
+    keys.add(POLICY)
+    keys.issue(**dispatch)
+    reader.reset_mock()
+    for change in ({}, {"grant_id": "other"}, {"dispatch_id": "other"}):
+        with pytest.raises(ContractError, match=Refusal.DISPATCH_CONFLICT):
+            keys.issue(**(dispatch | change))
+    reader.assert_not_called()
+
+
+def test_concurrent_dispatch_prepares_one_install(keys, dispatch, reader):
+    keys.add(POLICY)
+
+    def attempt():
+        try:
+            return keys.issue(**dispatch).grant.key_id
+        except ContractError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(attempt) for _ in range(2)]
+        assert {r.result() for r in results} == {POLICY.key_id, Refusal.DISPATCH_CONFLICT}
+    reader.assert_called_once()
+
+
+def test_failed_audit_rolls_back_policy_change(keys, tmp_path):
+    keys.add(POLICY)
+    with closing(sqlite3.connect(tmp_path / "keys.sqlite")) as db:
+        db.execute("CREATE TRIGGER reject BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'failed'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        keys.disable(POLICY.key_id)
+    assert keys.list_keys() == (POLICY,)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"key_id": ""},
+        {"provider": "Custom"},
+        {"subject": " "},
+        {"endpoint_label": ""},
+        {"devices": ()},
+        {"stored_models": ("demo-text-1",)},
+        {"stored_models": ()},
+        {"enabled": False},
+        {"key_version": True},
+        {"key_version": 2},
+    ],
+)
+def test_invalid_initial_policy_is_not_persisted(keys, values, reader):
+    with pytest.raises(ContractError):
+        keys.add(replace(POLICY, **values))
+    assert keys.list_keys() == keys.audit() == ()
+    reader.assert_not_called()
+
+
+def test_flat_source_reused_only_for_distinct_dispatches(keys, dispatch):
+    value = secrets.token_hex(32)
+    dispatch["config"] = config(apiKey=value)
+    keys.add(POLICY)
+    first = keys.issue(**dispatch)
+    next_task = keys.issue(**dict(dispatch, task="task2", dispatch_id="dispatch2", grant_id="grant2"))
+    assert first.upstream_key() == next_task.upstream_key() == value
+    assert first.grant.key_version == next_task.grant.key_version == 1
+    keys.disable(POLICY.key_id)
+    with pytest.raises(ContractError):
+        keys.rotate(POLICY.key_id)
+    with pytest.raises(ContractError):
+        keys.add(POLICY)

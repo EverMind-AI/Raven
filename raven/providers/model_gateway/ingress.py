@@ -1,0 +1,254 @@
+"""Authenticate loopback model requests against the execution machine's live grants."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import secrets
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from aiohttp import HttpVersion11, web
+from aiohttp.web_request import BaseRequest
+
+from raven.node.model_gateway import ContractError, Grant, GrantTarget, LocalToken, Refusal
+
+_LOOPBACK = "127.0.0.1"
+_MAX_BODY = 8 * 1024 * 1024
+_OTHER_AUTH = ("Proxy-Authorization", "X-Api-Key", "Api-Key", "X-Goog-Api-Key", "X-Auth-Token")
+_OPERATIONS = {("POST", "/v1/chat/completions"): "chat", ("GET", "/v1/models"): "models"}
+_CHAT_FIELDS = {
+    "model",
+    "messages",
+    "temperature",
+    "top_p",
+    "stop",
+    "max_tokens",
+    "max_completion_tokens",
+    "frequency_penalty",
+    "presence_penalty",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "n",
+    "stream",
+}
+_JSON_TYPE = re.compile(r'application/json(?:\s*;\s*charset=(?:utf-8|"utf-8"))?', re.IGNORECASE)
+type _Body = dict[str, Any]
+
+
+@dataclass(slots=True)
+class _Binding:
+    grant: Grant
+    pending: set[asyncio.Task] = field(default_factory=set)
+    released: bool = False
+
+    def release(self) -> None:
+        self.released = True
+        for task in self.pending:
+            task.cancel()
+
+
+def _error(status: int, code: Refusal) -> web.Response:
+    response = web.json_response({"error": {"code": code.value}}, status=status)
+    response.force_close()
+    return response
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> _Body:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ContractError()
+    return obj
+
+
+def _chat_body(raw: bytes, grant: Grant) -> _Body:
+    body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+    if not isinstance(body, dict) or not body.keys() <= _CHAT_FIELDS:
+        raise ContractError()
+    # Reject escaped lone surrogates and non-finite floats, including overflowed exponents.
+    json.dumps(body, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    plan = grant.plan
+    if body.get("model") != plan.client_model:
+        raise ContractError(Refusal.MODEL_UNAVAILABLE)
+    if not isinstance(body.get("messages"), list) or not body["messages"]:
+        raise ContractError()
+    if type(body.get("n", 1)) is not int or body.get("n", 1) != 1 or body.get("stream", False) is not False:
+        raise ContractError(Refusal.UNSUPPORTED_CAPABILITY)
+    if {"tools", "tool_choice", "parallel_tool_calls"} & body.keys() and "tools" not in plan.capabilities:
+        raise ContractError(Refusal.UNSUPPORTED_CAPABILITY)
+    if body.get("parallel_tool_calls") and "parallel_tools" not in plan.capabilities:
+        raise ContractError(Refusal.UNSUPPORTED_CAPABILITY)
+    body["model"] = plan.wire_model
+    return body
+
+
+class ModelGateway:
+    """One listener. The local resolver supplies the independently verified executing grant."""
+
+    def __init__(
+        self,
+        *,
+        resolve: Callable[[GrantTarget], Grant | None] | None = None,
+        infer: Callable[[Grant, _Body], Awaitable[_Body]] | None = None,
+    ) -> None:
+        self._resolve = resolve
+        self._infer = infer
+        self._tokens: dict[bytes, _Binding] = {}
+        self._runner: web.ServerRunner | None = None
+        self._host = ""
+        self._lock = asyncio.Lock()
+
+    async def start(self) -> str:
+        """Return the Agent base URL, including /v1."""
+        async with self._lock:
+            if self._runner is None:
+                # Dispatch raw targets directly so no router can normalize a URL or send 100 before authentication.
+                logger = logging.Logger(__name__)
+                logger.disabled = True
+                server = web.Server(
+                    self._handle,
+                    access_log=None,
+                    logger=logger,
+                    handler_cancellation=True,
+                    auto_decompress=False,
+                    lingering_time=0,
+                )
+                runner = web.ServerRunner(server, shutdown_timeout=1)
+                await runner.setup()
+                try:
+                    await web.TCPSite(runner, _LOOPBACK, 0).start()
+                    self._host = f"{_LOOPBACK}:{runner.addresses[0][1]}"
+                except BaseException:
+                    await runner.cleanup()
+                    raise
+                self._runner = runner
+            return f"http://{self._host}/v1"
+
+    async def close(self) -> None:
+        async with self._lock:
+            runner, self._runner = self._runner, None
+            for binding in self._tokens.values():
+                binding.release()
+            self._tokens.clear()
+            self._host = ""
+            if runner is not None:
+                await runner.cleanup()
+
+    def _check_execution(self, grant: Grant) -> None:
+        if self._resolve is None or self._resolve(grant.target) != grant:
+            raise ContractError(Refusal.GRANT_CLOSED)
+
+    def issue(self, grant: Grant) -> LocalToken:
+        """Issue a process token only for an already installed, active model grant."""
+        if self._runner is None:
+            raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
+        if grant.plan.agent_protocol != "chat" or grant.plan.upstream_protocol != "chat":
+            raise ContractError(Refusal.UNSUPPORTED_PROTOCOL)
+        self._check_execution(grant)
+        if any(active.grant.target == grant.target for active in self._tokens.values()):
+            raise ContractError(Refusal.GRANT_CONFLICT)
+        token = LocalToken(grant, secrets.token_urlsafe(32))
+        self._tokens[hashlib.sha256(token.agent_token().encode()).digest()] = _Binding(grant)
+        return token
+
+    def revoke(self, target: GrantTarget) -> None:
+        """Invalidate the process token when the execution machine releases its grant."""
+        for digest, binding in self._tokens.items():
+            if binding.grant.target == target:
+                self._tokens.pop(digest).release()
+                break
+
+    def _authorize(self, request: BaseRequest, operation: str) -> _Binding:
+        headers = request.headers
+        values = headers.getall("Authorization", [])
+        if len(values) != 1 or any(name in headers for name in _OTHER_AUTH):
+            raise ContractError(Refusal.AUTHENTICATION_FAILED)
+        match = re.fullmatch(r"(?i:Bearer) ([A-Za-z0-9_-]{43})", values[0])
+        if not match:
+            raise ContractError(Refusal.AUTHENTICATION_FAILED)
+        binding = self._tokens.get(hashlib.sha256(match[1].encode()).digest())
+        if binding is None:
+            raise ContractError(Refusal.AUTHENTICATION_FAILED)
+        self._check_execution(binding.grant)
+        if operation not in binding.grant.plan.operations:
+            raise ContractError(Refusal.OPERATION_DENIED)
+        return binding
+
+    async def _handle(self, request: BaseRequest) -> web.Response:
+        headers = request.headers
+        operation = _OPERATIONS.get((request.method, request.raw_path))
+        if (
+            operation is None
+            or request.remote != _LOOPBACK
+            or headers.getall("Host", []) != [self._host]
+            or "Origin" in headers
+            or "Upgrade" in headers
+            or any(name.lower().startswith("x-raven-") for name in headers)
+        ):
+            return _error(403, Refusal.OPERATION_DENIED)
+        try:
+            binding = self._authorize(request, operation)
+            if "Content-Encoding" in headers:
+                return _error(415, Refusal.INVALID_MESSAGE)
+            if operation == "models":
+                if request.body_exists or "Expect" in headers:
+                    return _error(400, Refusal.INVALID_MESSAGE)
+                model = {"id": binding.grant.plan.client_model, "object": "model", "owned_by": "raven", "created": 0}
+                return web.json_response({"object": "list", "data": [model]})
+            return await self._chat(request, binding)
+        except ContractError as exc:
+            return _error(401 if exc.code == Refusal.AUTHENTICATION_FAILED else 403, exc.code)
+        except Exception:
+            return _error(503, Refusal.GATEWAY_UNAVAILABLE)
+
+    async def _chat(self, request: BaseRequest, binding: _Binding) -> web.Response:
+        grant = binding.grant
+        content_types = request.headers.getall("Content-Type", [])
+        if len(content_types) != 1 or not _JSON_TYPE.fullmatch(content_types[0]):
+            return _error(415, Refusal.INVALID_MESSAGE)
+        if (request.content_length or 0) > _MAX_BODY:
+            return _error(413, Refusal.INVALID_MESSAGE)
+        expectations = request.headers.getall("Expect", [])
+        if expectations:
+            if request.version != HttpVersion11 or [v.lower() for v in expectations] != ["100-continue"]:
+                return _error(417, Refusal.INVALID_MESSAGE)
+            await request.writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+        try:
+            raw = await request.clone(client_max_size=_MAX_BODY).read()
+            body = _chat_body(raw, grant)
+        except web.HTTPRequestEntityTooLarge:
+            return _error(413, Refusal.INVALID_MESSAGE)
+        except ContractError as exc:
+            return _error(400, exc.code)
+        except (ValueError, RecursionError):
+            return _error(400, Refusal.INVALID_MESSAGE)
+
+        # The grant or token could have been released while waiting for the body.
+        if self._authorize(request, "chat") is not binding:
+            return _error(403, Refusal.GRANT_CLOSED)
+        task = asyncio.current_task()
+        if self._infer is None or task is None:
+            return _error(503, Refusal.GATEWAY_UNAVAILABLE)
+        binding.pending.add(task)
+        try:
+            result = await self._infer(grant, body)
+            if binding.released:
+                return _error(403, Refusal.GRANT_CLOSED)
+            if not isinstance(result, dict) or "error" in result:
+                return _error(502, Refusal.GATEWAY_UNAVAILABLE)
+            if "model" in result:
+                result = {**result, "model": grant.plan.client_model}
+            return web.json_response(result)
+        except asyncio.CancelledError:
+            if binding.released:
+                return _error(403, Refusal.GRANT_CLOSED)
+            raise
+        except Exception:
+            return _error(502, Refusal.GATEWAY_UNAVAILABLE)
+        finally:
+            binding.pending.discard(task)

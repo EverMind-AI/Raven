@@ -1520,3 +1520,23 @@ def test_a_real_install_makes_a_node_that_reports_this_raven_s_code(registry, tm
     assert install.prune(p, run=run) == ("0.0.1-old",)
     # uv's cache stays beside the install, for the next one; nothing else does.
     assert sorted(path.name for path in nodes.iterdir()) == [".uv-cache", bundle.install_name()]
+
+
+def test_gateway_installs_separately_and_keeps_the_index_private():
+    index = "https://example:synthetic@mirror.invalid/simple"
+    p = _plan(present=True, index=index)
+    sent = []
+
+    def push(target, command, data):
+        sent.append((command, data))
+        return 1, f"index error: {index}"
+
+    with pytest.raises(install.InstallError, match="gateway") as error:
+        install.install_gateway(p, push=push)
+    [(command, data)] = sent
+    assert data == (index + "\n").encode()
+    assert "gateway_install" in command and "aiohttp==" in command and "httpx==" in command
+    assert "synthetic" not in str(error.value) + command
+    assert "litellm" not in command
+    assert not set(protocol.MODEL_GATEWAY_REQUIREMENTS).intersection(protocol.REQUIREMENTS)
+    assert "aiohttp" not in dict(install.steps(p))["packages"]

@@ -43,8 +43,9 @@ from __future__ import annotations
 #: disagree refuse each other at ``node/hello`` instead of misreading a reply.
 PROTOCOL = 6
 
-# Reserved for the coordinated protocol upgrade. Version 6 advertises and handles none of these.
+# Only an explicit component handshake uses v7. The six control methods remain reserved.
 MODEL_GATEWAY_PROTOCOL = 7
+MODEL_GATEWAY_REQUIREMENTS = ("aiohttp", "httpx")
 MODEL_GATEWAY_CAPABILITY = "modelGatewayV1"
 MODEL_CONFIG_APPLY = "model/config.apply"
 MODEL_GRANT_INSTALL = "model/grant.install"
@@ -172,6 +173,7 @@ __all__ = [
     "MODEL_CONFIG_APPLY",
     "MODEL_GATEWAY_CAPABILITY",
     "MODEL_GATEWAY_PROTOCOL",
+    "MODEL_GATEWAY_REQUIREMENTS",
     "MODEL_GRANT_INSTALL",
     "MODEL_GRANT_REVOKE",
     "NOT_FOUND",

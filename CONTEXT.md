@@ -768,7 +768,7 @@ entry already rules the bare word out for a computer); "node id" for the install
 name (a **Node id** is a delegated task's address); "agent" or "server" (it
 answers only the Raven that reaches it, only over ssh).
 
-**Model gateway** (reserved contract, `raven/node/model_gateway.py`):
+**Model gateway** (`raven/providers/model_gateway/`, `raven/node/model_gateway.py`):
 The execution machine's boundary between an Agent and a model provider. A
 **Route plan** (`RoutePlan`) fixes the Machine installation and Host authority,
 build, Model binding, endpoint, protocols, operations and revision without
@@ -779,6 +779,18 @@ to one dispatch (`dispatch_id`) and its exclusive Agent process (`task`).
 A **Usage event** (`UsageEvent`) records one request attempt for later reporting.
 [The control contract](docs/specs/model-gateway.md) is inactive on Raven node v6.
 _Avoid_: the runtime gateway (`raven/gateway/`), which serves a different protocol.
+
+**Route policy** (`RoutePolicy`, `agent/subagent/backends/model_routes.py`):
+The Host's authorization and verified capabilities for one Machine, revision
+and Agent build. A **Route binding** (`RouteBinding`, `providers/gateway_routes.py`)
+identifies the public upstream by provider, stored model, wire model, protocol
+and endpoint. The planner intersects the declared **Route capabilities**
+(`RouteCapabilities`) of the Agent, model, gateway and policy for that binding.
+
+**Provider key policy** (`ProviderKeyPolicy`, `providers/gateway_keys.py`):
+The Host's versioned alias for a provider credential source, scoped to one
+subject, specific device installations and stored models. Preparing a Model
+grant records an audit event. Only the receiving gateway can confirm delivery.
 
 **By address** (`remote.files_note`, `raven/ops/remote_path.py`):
 How a file crosses machines: it does not. A file that comes with a task is named to the

@@ -1260,3 +1260,27 @@ def test_add_refuses_a_pair_one_machine_s_alias_would_redirect_even_without_a_pr
     assert [r["id"] for r in json.loads(store.read_text())["connections"]] == [theirs["id"]]
     assert not (rhome / "keys" / "box.password").exists()
     assert not (tmp_path / ".ssh" / "config").exists()
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_install_node_gateway_is_opt_in_and_checks_the_worker(node, monkeypatch, present):
+    from raven.node import install
+    from raven.node.client import NodePool
+
+    node.present = present
+
+    async def available(pool, machine_id):
+        node.asked.append(("component", machine_id))
+        return True
+
+    monkeypatch.setattr(NodePool, "model_gateway_available", available)
+    monkeypatch.setattr(install, "install_gateway", lambda p: node.asked.append(("gateway", p.target.id)))
+    result = install_node("box", "--model-gateway", "--yes")
+    assert result.exit_code == 0, result.output
+    assert node.steps() == ["plan", *([] if present else ["install"]), "gateway", "hello", "component"]
+
+
+def test_install_node_can_decline_gateway_on_an_existing_install(node):
+    node.present = True
+    result = install_node("box", "--model-gateway", answer="n\n")
+    assert result.exit_code == 1 and node.steps() == ["plan"]

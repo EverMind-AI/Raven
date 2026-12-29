@@ -519,6 +519,31 @@ class NodePool:
         """The handshake of the node of ``machine_id``: its protocol, digest, Python and home."""
         return await self.call(machine_id, protocol.HELLO, {"protocol": protocol.PROTOCOL})
 
+    async def model_gateway_available(self, machine_id: str) -> bool:
+        """Check component readiness only. This never authorizes a dispatch."""
+        hello = await self.call(
+            machine_id,
+            protocol.HELLO,
+            {
+                "protocol": protocol.MODEL_GATEWAY_PROTOCOL,
+                "digest": bundle.digest(),
+                "capabilities": [protocol.MODEL_GATEWAY_CAPABILITY],
+            },
+        )
+        capabilities = hello.get("capabilities")
+        if (
+            type(hello.get("protocol")) is not int
+            or hello.get("protocol") != protocol.MODEL_GATEWAY_PROTOCOL
+            or hello.get("digest") != bundle.digest()
+            or not isinstance(capabilities, dict)
+        ):
+            raise NodeError("Model gateway handshake mismatch. Upgrade the Raven node.")
+        if protocol.MODEL_GATEWAY_CAPABILITY not in capabilities:
+            return False
+        if capabilities[protocol.MODEL_GATEWAY_CAPABILITY] != bundle.gateway_identity():
+            raise NodeError("Model gateway component mismatch. Upgrade the gateway installation.")
+        return True
+
     async def home(self, machine_id: str) -> str:
         """The login home on ``machine_id``, as its node reported it; starts the node if none is live."""
         node = await self._acquire(machine_id)

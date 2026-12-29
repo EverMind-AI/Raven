@@ -681,6 +681,32 @@ def install(p: Plan, *, run: Runner = _run, push: Pusher = _push) -> Installed:
     return Installed(p.node_dir, p.install_name, int(size) if size.isdigit() else None, rg=rg)
 
 
+def install_gateway(p: Plan, *, run: Runner = _run, push: Pusher = _push) -> None:
+    """Add the optional gateway after the base install succeeds, including on existing nodes."""
+    identity = bundle.gateway_identity()
+    if p.install_name != bundle.install_name() or any("==" not in pin for pin in identity["requirements"]):
+        raise InstallError("Install the matching Raven node and Host gateway dependencies first.")
+    indexes = _indexes(p)
+    if any("\n" in url or "\r" in url for url in indexes):
+        raise InstallError("Invalid gateway package index.")
+    uv = shlex.quote(p.uv) if p.uv_from == "machine" else '"$dir/.uv/uv"'
+    command = (
+        _vars(p.node_dir, p.install_name)
+        + 'UV_CACHE_DIR="$dir/.uv-cache" UV_PYTHON_INSTALL_DIR="$dir/.uv-python" '
+        + '"$node/bin/python" -I -m raven.node.gateway_install '
+        + f"{uv} {shlex.quote(json.dumps(identity))} {len(indexes)}"
+    )
+    if indexes:
+        rc, _ = push(p.target, command, "".join(f"{url}\n" for url in indexes).encode())
+    else:
+        rc, _ = run(p.target, command)
+    if rc:
+        raise InstallError(
+            f"Could not verify the optional model gateway on {p.target.label}. "
+            "Check uv, the package index and the node version. The base node is unchanged."
+        )
+
+
 def _shown_index(url: str) -> str:
     """``url`` as a sentence shows it: the host and the path, with any sign-in in it left out.
 
@@ -769,6 +795,7 @@ __all__ = [
     "Installed",
     "Plan",
     "install",
+    "install_gateway",
     "mirror_script",
     "plan",
     "probe_script",
