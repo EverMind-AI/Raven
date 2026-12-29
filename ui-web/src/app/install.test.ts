@@ -209,7 +209,7 @@ describe('the session-pointer reload (installActions)', () => {
   })
 
   /* The roster is read by the subagents page, which may never have opened:
-     the tail row asks for it once orbs need a mark, and repaints when it lands. */
+     the live row asks for it once orbs need a mark, and repaints when it lands. */
   it('repaints marks when the roster lands', async () => {
     const wiring = await harness()
     const { setSources } = await import('../state/sources')

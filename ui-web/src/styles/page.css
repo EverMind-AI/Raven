@@ -3463,8 +3463,8 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
    is starting, a command still running. Several vocabularies for one fact made
    them read as different kinds of event; they are the same fact, and the clock
    beside the glyph is what says how long it has been true. The turn's own row
-   at the transcript tail draws falling feathers instead (`.cp-feather` below):
-   it is the one place with room for more than a few pixels of glyph.
+   pinned above the composer draws falling feathers instead (`.cp-feather`
+   below): it is the one place with room for more than a few pixels of glyph.
 
    `currentColor`, not a fixed amber: the same three dots have to sit in an
    amber turn row and a muted panel row without a variant each.
@@ -3503,19 +3503,17 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
    word still rotates, because the text is information and only the motion is
    decoration.
 
-   It rides the tail of the transcript, so it sits where the answer's own footer
-   will sit once the turn lands -- same column, same size -- and the one reads as
-   the other settling. */
+   It is pinned above the composer card inside `.dock` (features/composer/mount.tsx),
+   on the same column as the transcript, so it stays in place while the
+   transcript scrolls under it. The live and waiting states share the row's box
+   and margins so switching between them does not move it. */
 @keyframes tvfade { from { opacity: 0; } to { opacity: 1; } }
 .turnlive {
-  display: flex; align-items: center; gap: 8px; margin: 9px 0 2px;
+  display: flex; align-items: center; gap: 8px; max-width: var(--col); margin: 0 auto 14px;
+  pointer-events: auto;
   font-family: var(--mono); font-size: 11px; color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-/* Waiting follows an answer that already landed, and that answer's footer takes
-   the turn's bottom. The column's 12px gap would then read as a blank line
-   between the two rows, so this state takes the footer's own 6px lead instead. */
-.turnlive[data-waiting] { margin-top: -6px; }
 /* The words sit in a slot as wide as their widest spelling -- the longest
    verb, the separator and the widest clock (`59m 59s`) -- so the orbs after it
    keep one x while the word rotates, the clock grows and the row turns into
@@ -9120,6 +9118,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
    listening whether or not it can be seen. ChatTop sets the attribute with the
    view; nothing else reads it. */
 html[data-traj] .chat > .dock > :not(#sheetRack) { display: none }
+/* The live row's host is `display: contents` inline, which outranks the rule
+   above, so the row itself is hidden with the rest of the dock. */
+html[data-traj] .chat > .dock > :not(#sheetRack) .turnlive { display: none }
 html[data-traj] #deskHost { display: none }
 /* Its chip goes with it, and the capsule closes up to the switch and the menu. */
 html[data-traj] .desk-follow-toggle { display: none }

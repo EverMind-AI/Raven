@@ -25,16 +25,14 @@ import type { Root } from 'react-dom/client'
 let roots: Root[] = []
 let liveHost: HTMLElement | null = null
 
-/* The tail row rides the end of #stage, which the transcript island owns a
- * lane host in and the session modules still wipe and park wholesale
- * (state/session/registry.ts, state/session/runtime.ts). So it gets a host of
- * its own, one `display: contents` element appended after the transcript's,
+/* The live row rides the dock directly above the composer card, so it stays
+ * pinned over the scrolling transcript instead of scrolling with it. It gets a
+ * host of its own, one `display: contents` element inserted before .dock-in,
  * and the host is only attached while the row has something to say: a live
- * host turn, or delegated work still running after that turn ended. The row
- * used to be appended and removed the same way.
+ * host turn, or delegated work still running after that turn ended.
  *
- * Moved only when something new landed after it: re-inserting a node restarts
- * its CSS animation, so an unconditional append would make the glyph stutter
+ * Moved only when it is missing or out of place: re-inserting a node restarts
+ * its CSS animation, so an unconditional move would make the glyph stutter
  * four times a second.
  */
 function syncLiveHost(): void {
@@ -44,9 +42,11 @@ function syncLiveHost(): void {
     host.remove()
     return
   }
-  const stage = document.getElementById('stage')
-  if (!stage) return
-  if (stage.lastElementChild !== host) stage.appendChild(host)
+  const dock = document.querySelector<HTMLElement>('.dock')
+  if (!dock) return
+  const card = dock.querySelector<HTMLElement>(':scope > .dock-in')
+  if (host.parentElement === dock && host.nextElementSibling === card) return
+  dock.insertBefore(host, card)
 }
 
 function ensure(): void {

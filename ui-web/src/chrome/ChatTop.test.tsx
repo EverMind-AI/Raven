@@ -670,20 +670,22 @@ describe('the chat column chrome when a language is applied', () => {
     expect(el('wsBdg').hidden).toBe(false)
   })
 
-  /* features/composer/mount.tsx moves its host only when something landed
-     after it (`stage.lastElementChild !== host`), so the order is the contract
-     and not just the membership. */
-  it('keeps the hosts the transcript and the composer appended to #stage, in order', () => {
+  /* #stage's host belongs to the transcript island; the composer mounts its
+     live-row host in the dock, inserted before .dock-in. A re-render of the
+     chat chrome must leave both where they were. */
+  it('keeps the transcript lane host in #stage and the live-row host in the dock', () => {
     render()
     const lane = document.createElement('div')
     lane.dataset.tsl = '1'
+    el('stage').appendChild(lane)
+    const dock = document.querySelector('.chat > .dock') as HTMLElement
+    const card = dock.querySelector(':scope > .dock-in') as HTMLElement
     const live = document.createElement('div')
     live.dataset.cvl = '1'
-    el('stage').appendChild(lane)
-    el('stage').appendChild(live)
+    dock.insertBefore(live, card)
     flip()
-    expect(Array.from(el('stage').children)).toEqual([lane, live])
-    expect(el('stage').lastElementChild).toBe(live)
+    expect(Array.from(el('stage').children)).toEqual([lane])
+    expect(Array.from(dock.children)).toEqual([el('sheetRack'), live, card])
   })
 })
 

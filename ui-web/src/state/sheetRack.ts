@@ -5,8 +5,8 @@
  * node appended to a host is a writer, a container plus a list is not -- and
  * the list is what is here: which conversation each sheet belongs to, what it
  * renders, and who is waiting on the reader. The rack it fills (`#sheetRack`)
- * sits inside `.dock`, one node above the composer card in the same markup, and
- * every mutation here still ends in `dockLift()`, which is the composer's.
+ * sits inside `.dock`, ahead of the composer card in the same markup, and every
+ * mutation here still ends in `dockLift()`, which is the composer's.
  *
  * A sheet's own element is the host its tenant hands over, not something React
  * renders: `.dock .sheets > *` styles that element as the flex item and

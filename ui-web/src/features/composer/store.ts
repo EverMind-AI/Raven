@@ -438,8 +438,10 @@ export function dockLift(): void {
      Every direct child counts, rather than a list of classes to keep in step.
      A strip docked above the card was not on the list, so the height it added
      went unmeasured: the chat reserved and faded for the card alone and the
-     strip covered the tail of the transcript instead of moving it up. */
-  const boxes = [...dock.children, ...dock.querySelectorAll('.dock-in > *, .sheets > *')]
+     strip covered the tail of the transcript instead of moving it up. The live
+     row sits inside a `display: contents` host (a direct child with no box of
+     its own), so it is matched by its own class as well. */
+  const boxes = [...dock.children, ...dock.querySelectorAll('.dock-in > *, .sheets > *, .turnlive')]
   boxes.forEach((n) => {
     const r = n.getBoundingClientRect()
     /* A closed popover stays in the layout so its close animation can start from
@@ -626,10 +628,10 @@ export function drawMeter(): void {
 }
 
 /* ONE row for the whole life of a turn: it appears the moment the message is
-   sent, rides the tail of the transcript under whatever is streaming, and gives
-   way to the answer's own footer when the turn lands. One glyph, one clock --
-   the clock is what proves the stream is alive, since an animation on its own
-   keeps dancing over a dead socket. */
+   sent, stays pinned above the composer while the transcript streams under it,
+   and leaves when the turn lands. One glyph, one clock -- the clock is what
+   proves the stream is alive, since an animation on its own keeps dancing over
+   a dead socket. */
 let liveT0 = 0
 let liveTick: ReturnType<typeof setInterval> | null = null
 
@@ -661,12 +663,12 @@ const orbsKey = (orbs: readonly SubagentOrb[]): string =>
 
 /* Whether delegated work is still running after the host's turn ended. The
    host has said everything it is going to say, but Raven is not done: the
-   transcript tail keeps one row saying what the reader is waiting on. Gated on
-   the turn being idle as well -- a host turn that is still streaming shows its
-   own row, never this one. */
+   composer keeps one row above the input saying what the reader is waiting on.
+   Gated on the turn being idle as well -- a host turn that is still streaming
+   shows its own row, never this one. */
 export const waitingForSubagents = (): boolean => !turn.busy() && get().subagentRuns > 0
 
-/* Whether the transcript-tail host draws anything at all: the live row while
+/* Whether the dock's live-row host draws anything at all: the live row while
    the host works, the waiting row once only its sub-agents are left. One
    predicate for both readers (the component and the host that mounts it), so
    the row can never be attached and empty or detached and alive. */
