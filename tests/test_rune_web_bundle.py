@@ -76,6 +76,7 @@ def test_the_bundle_gets_the_manifest_worker_and_pwa_icons(bundle: ModuleType, t
     assert "const CACHE = 'raven-rune-'" in worker
     assert "network-first" in worker
     assert "self.skipWaiting()" in worker
+    assert "waitUntil(self.skipWaiting())" not in worker
     assert "caches.delete(key)" in worker
 
 

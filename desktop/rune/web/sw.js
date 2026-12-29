@@ -12,8 +12,8 @@ const CACHE = 'raven-rune-' + VERSION
 const PAGE = '/'
 const PAGE_TIMEOUT_MS = 4000
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(self.skipWaiting())
+self.addEventListener('install', () => {
+  self.skipWaiting()
 })
 
 self.addEventListener('activate', (event) => {
