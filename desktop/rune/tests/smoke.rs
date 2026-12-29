@@ -39,7 +39,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
     ),
     (
         "0.52",
-        &["session-rail", "session-demo:plan"],
+        &["session-rail", "session-demo:plan", "notice-6", "fold-11"],
         &["session-delete-demo:plan", "session-menu-panel-demo:plan"],
     ),
     (
@@ -90,8 +90,6 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
             "artifact-4",
             "artifact-download-4",
             "runtime-chip-5",
-            "notice-6",
-            "fold-11",
         ],
         &[],
     ),
@@ -8020,21 +8018,32 @@ fn the_trajectory_scene_draws_every_renderer_and_a_loaded_page() {
     ));
     std::fs::create_dir_all(&dir).expect("create the trajectory scene directory");
     let tree = dir.join("tree.json");
+    let script = dir.join("trajectory.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.85, "type": "wheel", "key": "trajectory-blocks", "dy": -1100}]}"#,
+    )
+    .expect("write the trajectory script");
     App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "trajectory".to_owned(),
-            "--at".to_owned(),
-            "0.80".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80,1.70".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the trajectory scene run must finish");
-    let raw = std::fs::read_to_string(&tree).expect("read the trajectory scene tree");
-    let tree: serde_json::Value =
-        serde_json::from_str(&raw).expect("the trajectory tree is valid JSON");
-    let keys = tree_keys(&tree);
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .expect("read the trajectory scene tree");
+        serde_json::from_str(&raw).expect("the trajectory tree is valid JSON")
+    };
+    let top = read(0);
+    let keys = tree_keys(&top);
     for key in [
         "trajectory-page",
         "trajectory-entries",
@@ -8042,6 +8051,15 @@ fn the_trajectory_scene_draws_every_renderer_and_a_loaded_page() {
         "trajectory-block-body-block-1",
         "trajectory-block-body-block-3",
         "trajectory-block-body-block-4",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the trajectory scene has no {key} before scrolling: {keys:?}"
+        );
+    }
+    let tree = read(1);
+    let keys = tree_keys(&tree);
+    for key in [
         "trajectory-block-body-block-5",
         "trajectory-item-0",
         "trajectory-item-1",

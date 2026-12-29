@@ -11,8 +11,8 @@ crate-type = ["cdylib", "rlib"]
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend", "png", "tooling", "wayland-csd-frame", "wayland-csd-title", "x11"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["markdown", "syntax"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "68bbb641ccfa3d4f0539004b57fbacc8cc7c52cd", default-features = false, features = ["accessibility", "cpu-boot", "dx12-backend", "embedded-fonts", "macos-standard-menus", "metal-backend", "partial-damage", "png", "retained-paint", "text-edit", "tooling", "virtual-list", "web-browser", "x11"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "68bbb641ccfa3d4f0539004b57fbacc8cc7c52cd", default-features = false, features = ["markdown", "menu", "syntax", "zoom-pan"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -33,10 +33,3 @@ web-sys = { version = "0.3", features = ["Blob", "Document", "Element", "Event",
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"
-
-[patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }

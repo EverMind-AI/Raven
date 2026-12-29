@@ -10845,7 +10845,7 @@ impl State {
         self.prefs = Some(prefs);
     }
 
-    fn save_pref<T: serde::Serialize + ?Sized>(&mut self, key: &str, value: &T) {
+    fn save_pref<T: rune::prefs::ToPrefsValue + ?Sized>(&mut self, key: &str, value: &T) {
         if let Some(prefs) = self.prefs.as_mut() {
             let _ = prefs.set(key, value);
         }

@@ -9129,6 +9129,7 @@ fn desk_panes(state: &State) -> El {
 }
 
 pub fn build(state: &State, cx: &mut Cx<State>) -> El {
+    cx.labelled_buttons_keep_text();
     crate::i18n::set_language(&state.language);
     let light = match state.theme {
         Theme::Light => true,
