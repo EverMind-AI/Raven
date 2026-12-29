@@ -20913,7 +20913,7 @@ fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
         .padding(9.0)
         .gap(3.0)
         .radius(7.0)
-        .fill(color(PANEL))
+        .fill(color(if opened { WASH } else { PANEL }))
         .border_sides([1.0; 4], color(RULE))
         .child(
             row()
@@ -20929,12 +20929,14 @@ fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
                 .child(label(node.status.as_str(), 11.0, 600.0, ink))
                 .child(caption_button(
                     &format!("dag-node-open-{}", node.node),
-                    if opened { "Open" } else { "Read" },
+                    if opened { "Hide" } else { "Read" },
                     !state.dag_node_busy,
-                    {
-                        let name = name.clone();
-                        let run = run.clone();
-                        move |s: &mut State| s.open_dag_node(&run, &name)
+                    move |s: &mut State| {
+                        if opened {
+                            s.dag_node = None;
+                        } else {
+                            s.open_dag_node(&run, &name);
+                        }
                     },
                 )),
         );
@@ -21003,23 +21005,49 @@ fn dag_run_row(state: &State, run: &DagRunRow) -> El {
 /// One node of the graph, read in full: what it was asked, what it did
 /// and what it answered.
 fn dag_node_detail_view(state: &State) -> El {
+    let detail = col()
+        .key("dag-node-detail")
+        .grow(1.25)
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(6.0)
+        .padding(10.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE));
     let Some(node) = &state.dag_node else {
-        return col();
+        return detail.child(label("Loading...", 12.0, 450.0, MUTED));
     };
-    let mut panel = col().key("dag-node-detail").w_full().gap(6.0);
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(label(node.node.as_str(), 14.0, 600.0, TEXT).grow(1.0))
-            .child(label(
-                node.status.as_deref().unwrap_or(""),
-                11.0,
-                500.0,
-                MUTED,
-            )),
-    );
+    let heading = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(
+            label(node.node.as_str(), 14.0, 600.0, TEXT)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(label(
+            node.status.as_deref().unwrap_or(""),
+            11.0,
+            500.0,
+            MUTED,
+        ))
+        .child(icon_button(
+            "dag-node-close",
+            &icons::CLOSE,
+            "Hide details",
+            false,
+            true,
+            |s: &mut State| s.dag_node = None,
+        ));
+    let mut panel = col()
+        .key("dag-node-content")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(6.0);
     if let Some(error) = &node.error {
         panel = panel.child(
             label(error.as_str(), 11.5, 450.0, ERROR)
@@ -21071,7 +21099,7 @@ fn dag_node_detail_view(state: &State) -> El {
                 .child(label(message.text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere()),
         );
     }
-    panel
+    detail.child(heading).child(panel)
 }
 
 fn dag_summary(snapshot: &DagRunSnapshot) -> String {
@@ -21116,12 +21144,16 @@ fn dag_run_state(finalized: bool, status: Option<&str>) -> (&'static str, bool) 
 }
 
 fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
+    let (width, height) = cx.window_size();
+    let stacked = width < 920.0;
+    let compact = stacked || height < 620.0;
+    let rail_width = (width * 0.25).clamp(180.0, 340.0);
     let mut panel = col()
         .key("dag-page")
         .w_full()
         .h_full()
-        .padding(28.0)
-        .gap(14.0)
+        .padding(if compact { 16.0 } else { 28.0 })
+        .gap(if compact { 8.0 } else { 14.0 })
         .fill(color(BASE));
     panel = panel.child(
         row()
@@ -21139,7 +21171,11 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
             )),
     );
     if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+        panel = panel.child(
+            label(error, 13.0, 500.0, ERROR)
+                .wrap_anywhere()
+                .max_lines(2),
+        );
     }
     if state.selected.is_none() {
         return panel.child(label(
@@ -21169,7 +21205,7 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
     ));
     let mut list = col()
         .key("dag-runs")
-        .w(340.0)
+        .w(rail_width)
         .h_full()
         .scroll(ScrollSpec::default())
         .gap(4.0);
@@ -21186,24 +21222,20 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                 .find(|run| run.id == snapshot.run_id)
                 .map(|run| run.status.as_str());
             let (phase, running) = dag_run_state(snapshot.finalized, status);
-            let mut detail = col()
+            let mut heading = row()
                 .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
+                .center_y()
+                .gap(10.0)
                 .child(
                     label(
-                        snapshot
-                            .task_summary
-                            .as_deref()
-                            .unwrap_or(snapshot.run_id.as_str()),
+                        snapshot.task_summary.as_deref().unwrap_or(&snapshot.run_id),
                         15.0,
                         620.0,
                         TEXT,
                     )
-                    .wrap_anywhere(),
+                    .grow(1.0)
+                    .truncate(),
                 )
-                .child(label(dag_summary(snapshot), 11.5, 450.0, MUTED))
                 .child(label(
                     phase,
                     12.0,
@@ -21211,7 +21243,7 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                     if running { GOLD } else { MUTED },
                 ));
             if running {
-                detail = detail.child(button(
+                heading = heading.child(button(
                     "dag-interrupt",
                     "Interrupt",
                     false,
@@ -21219,12 +21251,19 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                     State::interrupt_dag,
                 ));
             }
+            let mut detail = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .gap(8.0)
+                .child(heading)
+                .child(label(dag_summary(snapshot), 11.5, 450.0, MUTED).wrap_anywhere());
             // The shape of the graph, before the nodes one by one. It is
             // read in a pane of its own, so a reader can pan it and go
             // closer to it, the way the web client does.
             let pane = cx.layout_size("dag-canvas").unwrap_or([620.0, 320.0]);
             detail = detail.child(
-                col().h(320.0).child(
+                col().grow(1.0).min_h(0.0).max_h(320.0).child(
                     rune_kit::Canvas::new(
                         |s: &mut State| &mut s.dag_zoom,
                         dag_graph_size(snapshot),
@@ -21235,9 +21274,9 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                     .build(&state.dag_zoom, pane),
                 ),
             );
-            detail = detail.child(dag_node_detail_view(state));
             let mut nodes = col()
-                .w_full()
+                .key("dag-nodes")
+                .min_w(0.0)
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
@@ -21245,9 +21284,18 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
             for node in &snapshot.files {
                 nodes = nodes.child(dag_node_row(state, snapshot.run_id.as_str(), node));
             }
-            detail = detail.child(nodes);
+            let mut inspector = if stacked { col() } else { row() }
+                .w_full()
+                .grow(if stacked { 2.0 } else { 1.6 })
+                .min_h(0.0)
+                .gap(10.0)
+                .child(nodes);
+            if state.dag_node.is_some() || state.dag_node_busy {
+                inspector = inspector.child(dag_node_detail_view(state));
+            }
+            detail = detail.child(inspector);
             if let Some(status) = &state.dag_status {
-                detail = detail.child(label(status.as_str(), 12.0, 450.0, MUTED));
+                detail = detail.child(label(status.as_str(), 12.0, 450.0, MUTED).truncate());
             }
             detail
         }

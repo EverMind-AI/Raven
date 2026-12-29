@@ -7901,6 +7901,17 @@ fn the_running_dag_scene_offers_interrupt_and_labels_its_nodes() {
             bounds[3].as_f64().unwrap(),
         ]
     };
+    let nodes = element_rect(&tree, "dag-nodes").expect("the node list is laid out");
+    let detail = element_rect(&tree, "dag-node-detail").expect("the detail pane is laid out");
+    let last = bounds("dag-node-open-summarize");
+    assert!(
+        nodes[0] + nodes[2] <= detail[0],
+        "the list and detail overlap"
+    );
+    assert!(
+        last[1] >= nodes[1] && last[1] + last[3] <= nodes[1] + nodes[3],
+        "the last node action {last:?} must fit in the default list {nodes:?}"
+    );
     let first = bounds("dag-graph-node-read_notes");
     let second = bounds("dag-graph-node-compare");
     let third = bounds("dag-graph-node-summarize");
@@ -7908,6 +7919,82 @@ fn the_running_dag_scene_offers_interrupt_and_labels_its_nodes() {
         second[0] >= first[0] + first[2] && third[0] >= second[0] + second[2],
         "the three layers run left to right: {first:?} {second:?} {third:?}"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn dag_details_and_nodes_scroll_independently_in_the_smallest_window() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-dag-scroll-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("scroll.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+        {"t": 0.30, "type": "wheel", "key": "dag-node-content", "dy": -4000},
+        {"t": 0.90, "type": "wheel", "key": "dag-nodes", "dy": -600},
+        {"t": 1.50, "type": "tap", "key": "dag-node-close"}
+    ]}"#,
+    )
+    .unwrap();
+    let spec = raven_rune::headless_spec();
+    let mut state = (spec.init)();
+    let (_, scene) = spec.scenes.iter().find(|(name, _)| *name == "dag").unwrap();
+    scene(&mut state);
+    state.dag_node.as_mut().unwrap().output = Some("Long output line.\n".repeat(60));
+    state.dag_snapshot.as_mut().unwrap().task_summary = Some("Long run title ".repeat(40));
+    spec.with_state(state)
+        .args([
+            "--size".to_owned(),
+            "700x510".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.20,0.80,1.40,1.90".to_owned(),
+            "--tree".to_owned(),
+            dir.join("tree.json").to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the small DAG window must render");
+    let read = |i: usize| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join(format!("tree.{i}.json"))).unwrap()).unwrap()
+    };
+    let rect = |tree: &serde_json::Value, key: &str| {
+        element_rect(tree, key).unwrap_or_else(|| panic!("missing {key}"))
+    };
+    let inside = |child: [f64; 4], parent: [f64; 4]| {
+        child[1] >= parent[1] - 0.5 && child[1] + child[3] <= parent[1] + parent[3] + 0.5
+    };
+    let start = read(0);
+    let nodes = rect(&start, "dag-nodes");
+    let detail = rect(&start, "dag-node-detail");
+    let content = rect(&start, "dag-node-content");
+    let first = rect(&start, "dag-node-open-read_notes");
+    let last = "dag-node-open-summarize";
+    let message = "dag-node-message-0";
+    assert!(inside(first, nodes));
+    assert!(nodes[1] + nodes[3] <= detail[1]);
+    assert!(inside(detail, rect(&start, "dag-page")));
+    assert!(content[3] > 0.0 && !inside(rect(&start, message), content));
+    assert!(!inside(rect(&start, last), nodes));
+
+    let scrolled = read(1);
+    let end = rect(&scrolled, message);
+    assert!(
+        inside(end, content),
+        "last message {end:?} outside {content:?}"
+    );
+    assert_eq!(first, rect(&scrolled, "dag-node-open-read_notes"));
+
+    let bottom = read(2);
+    assert!(inside(rect(&bottom, last), nodes));
+    assert_eq!(end, rect(&bottom, message));
+    for key in ["dag-node-close", "dag-interrupt", "dag-canvas"] {
+        assert_eq!(rect(&start, key), rect(&bottom, key));
+    }
+
+    let closed = read(3);
+    assert!(element_rect(&closed, "dag-node-detail").is_none());
+    assert!(rect(&closed, "dag-nodes")[3] > nodes[3]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
