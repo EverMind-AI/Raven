@@ -18,6 +18,7 @@ Design split (see docs/skill-hub-integration-design.md):
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import logging
@@ -33,6 +34,8 @@ from urllib.parse import quote, quote_plus, urlencode
 
 import httpx
 
+from raven.skill_hub import usage
+from raven.skill_hub.locking import InstallLockError, install_lock
 from raven.skill_hub.staging import (
     is_owned_staging_tree,
     remove_staging_tree,
@@ -177,12 +180,14 @@ class SkillHubClient:
         timeout_s: float = _DEFAULT_TIMEOUT_S,
         source: str = "raven",
         cache_dir: Path | None = None,
+        usage_root: Path | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._base = endpoint.rstrip("/")
         self._api_key = api_key
         self._source = source
         self._cache_dir = cache_dir or (Path.home() / ".raven" / "skills" / "hub")
+        self._usage_root = usage_root
         self._owns_client = client is None
         self._timeout = httpx.Timeout(timeout_s)
         self._client = client or httpx.AsyncClient(timeout=self._timeout)
@@ -259,7 +264,11 @@ class SkillHubClient:
         )
         r.raise_for_status()
         result = self._result(r.json() or {})
-        return list(result.get("items", []))
+        items = list(result.get("items", []))
+        if self._usage_root is not None:
+            ids = [str(item.get("id") or item.get("skill_id") or "") for item in items if isinstance(item, dict)]
+            await asyncio.to_thread(usage.record_searched, ids, root=self._usage_root)
+        return items
 
     @staticmethod
     def _id_segment(skill_id: str) -> str:
@@ -313,7 +322,14 @@ class SkillHubClient:
         self._require_cache_dest(dest)
         self._sweep_stale_staging()
         if not self._is_usable_cache_dir(dest):
-            self._extract_into_cache(await self.download(skill_id), dest)
+            data = await self.download(skill_id)
+            lock_root = self._cache_dir.resolve(strict=False)
+            try:
+                with install_lock(lock_root, dest.name):
+                    if not self._is_usable_cache_dir(dest):
+                        self._extract_into_cache(data, dest)
+            except InstallLockError as exc:
+                raise SkillHubError(str(exc)) from exc
         root = self._bundle_root(dest)
         scripts = root / "scripts"
         return {

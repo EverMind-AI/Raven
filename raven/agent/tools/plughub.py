@@ -86,7 +86,7 @@ def _same(query: str, *names: object) -> bool:
     return bool(want) and any(_norm(n) == want for n in names)
 
 
-def _elsewhere(query: str) -> str:
+async def _elsewhere(query: str) -> str:
     """Where a name that is not a plugin lives instead: a sub-agent preset or a chat channel.
 
     "Connect openclaw" reads the same whichever kind openclaw is, and a plugin
@@ -95,12 +95,17 @@ def _elsewhere(query: str) -> str:
     if not query:
         return ""
     try:
-        from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES
+        from raven.agent.subagent import mirasim_presets
         from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESET_ALIASES, third_party_subagent_presets
+        from raven.config.agent_names import is_mirasim_preset_name
 
-        for preset in third_party_subagent_presets():
+        await mirasim_presets.ensure_agents()
+        presets = third_party_subagent_presets()
+        if not any(is_mirasim_preset_name(preset.get("preset")) for preset in presets):
+            presets.extend(mirasim_presets.mirasim_fallback_rows().values())
+        for preset in presets:
             key = preset.get("preset")
-            legacy = MIRASIM_LEGACY_NAMES.get(key)
+            legacy = mirasim_presets.MIRASIM_LEGACY_NAMES.get(key)
             if _same(query, key, preset.get("name"), legacy, *THIRD_PARTY_SUBAGENT_PRESET_ALIASES.get(key, ())):
                 return (
                     f"{preset.get('name')} is an agent Raven can dispatch work to, not a plugin: connect it with "
@@ -272,7 +277,7 @@ class PluginTool(Tool):
             items = await self._lookup(query, _FIND_LIMIT)
         except HubTrustError as e:
             return f"Error: the plugin catalog is misconfigured and was refused: {e}"
-        elsewhere = _elsewhere(query)
+        elsewhere = await _elsewhere(query)
         own = _own_capability(query)
         if not items:
             if elsewhere:

@@ -152,7 +152,8 @@ function mountLive(afterPaint?: () => void): void {
   const host = document.createElement('div')
   host.dataset.cvl = '1'
   host.style.display = 'contents'
-  document.getElementById('stage')!.appendChild(host)
+  const dock = document.querySelector('.dock')!
+  dock.insertBefore(host, dock.querySelector(':scope > .dock-in'))
   render(<TurnLive afterPaint={afterPaint} />, { container: host })
 }
 
@@ -670,19 +671,16 @@ describe('the queue rows', () => {
 })
 
 describe('the live turn row', () => {
-  it('appears when the turn starts, carries one glyph and one clock, and lands last', () => {
+  it('appears when the turn starts, carries one glyph and one clock, and leaves when it lands', () => {
     wire()
-    const stage = document.getElementById('stage')!
-    /* The transcript island's lane host is already there; the row belongs
-       after it. */
-    const lane = document.createElement('div')
-    lane.dataset.tsl = '1'
-    stage.appendChild(lane)
+    const dock = document.querySelector('.dock')!
+    const card = dock.querySelector(':scope > .dock-in')!
     const host = document.createElement('div')
     host.dataset.cvl = '1'
+    host.style.display = 'contents'
     render(<TurnLive afterPaint={() => {
       if (!store.get().live) { host.remove(); return }
-      if (stage.lastElementChild !== host) stage.appendChild(host)
+      if (host.parentElement !== dock || host.nextElementSibling !== card) dock.insertBefore(host, card)
     }} />, { container: host })
 
     expect(document.querySelector('.turnlive')).toBeNull()
@@ -695,7 +693,8 @@ describe('the live turn row', () => {
     expect(row.querySelectorAll('.cp-tslot').length).toBe(1)
     expect(row.querySelectorAll('.lb').length).toBe(1)
     expect(row.getAttribute('aria-live')).toBe('off')
-    expect(stage.lastElementChild).toBe(host)
+    expect(host.nextElementSibling).toBe(card)
+    expect(document.getElementById('stage')!.querySelector('[data-cvl]')).toBeNull()
 
     /* Ticking must not re-insert anything: a new canvas would restart the
        feathers from the top. */

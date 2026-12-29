@@ -598,8 +598,8 @@ brought its own options, the sheet is a form the reader steps through -- back
 as well as forward, multi-select where the tool allows it -- and one Submit
 reports the lot. Filed under the session it was raised in and mounted only
 while that session is open -- see Sheet rack. A delegated graph used to
-dock here too and no longer does; its live state reads at the transcript
-tail -- see Delegated-work tail row.
+dock here too and no longer does; its live state reads on the row pinned
+above the composer -- see Delegated-work row.
 _Avoid_: "dialog" for this -- a dialog is the settings or channel one, which is
 not docked and is not about a turn.
 
@@ -755,17 +755,18 @@ the reader typed into one lives in `src/state/sheetDrafts.ts` rather than in the
 input; a sheet re-added with a new view keeps its id and its place, so a repaint
 is a repaint and not a remount.
 
-**Delegated-work tail row**:
+**Delegated-work row**:
 `TurnLive` in `src/features/composer/ComposerPage.tsx`, mounted by
-`src/features/composer/mount.tsx` at the tail of `#stage`. While the host turn
-runs it carries the falling-feather glyph (`FeatherGlyph`), the rotating verb
-and the clock; once the host has finished and a spawn or graph is still live
-it becomes one "Waiting" row with the same glyph. In both states the
-subagents running right now sit after a fixed-width text slot as overlapping
-orbs (`SubagentOrbs`): as many as the row has room for -- measured from the
-stack to the right edge of the nearest ancestor with a box, which is the
-transcript column the desk's width reserve narrows -- and the rest folded into
-a `+N` chip. The running-task count, which
+`src/features/composer/mount.tsx` in the dock directly above the composer
+card, so it stays pinned over the transcript as the transcript scrolls. While
+the host turn runs it carries the falling-feather glyph (`FeatherGlyph`), the
+rotating verb and the clock; once the host has finished and a spawn or graph
+is still live it becomes one "Waiting" row with the same glyph. In both
+states the subagents running right now sit after a fixed-width text slot as
+overlapping orbs (`SubagentOrbs`): as many as the row has room for --
+measured from the stack to the right edge of the nearest ancestor with a box,
+which is the row's own composer-width column -- and the rest folded into a
+`+N` chip. The running-task count, which
 decides whether the row shows, and the orbs, one per running spawn or graph
 node, are pushed into the composer store by `src/app/install.ts` from the tasks
 store and the subagents roster, so the domains keep their own graphs and no

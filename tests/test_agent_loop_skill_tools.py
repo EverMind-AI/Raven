@@ -161,6 +161,14 @@ def test_the_hub_client_is_built_while_switched_off(tmp_path: Path) -> None:
     asyncio.run(unset.aclose())
 
 
+def test_the_hub_client_records_usage_in_the_workspace(tmp_path: Path) -> None:
+    client = WiringMixin._build_skill_hub_client(tmp_path, SkillForgeRouterConfig())
+
+    assert client is not None
+    assert client._usage_root == tmp_path
+    asyncio.run(client.aclose())
+
+
 def test_the_hub_client_follows_the_env_override(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("RAVEN_SKILLHUB_URL", "https://staging.hub.test/")
 

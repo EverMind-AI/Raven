@@ -9,12 +9,12 @@ import pytest
 
 from raven.agent.subagent import adapter_install
 from raven.agent.subagent.installer import INSTALL_RECIPES, installation_status, matches_launch
-from raven.agent.subagent.mirasim_presets import MIRASIM_PRESETS
+from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES
 from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS, third_party_subagent_preset
 
 
 def test_recipes_cover_every_local_preset_and_no_other_agent() -> None:
-    local = set(THIRD_PARTY_SUBAGENT_PRESETS) - set(MIRASIM_PRESETS) - {"mirothinker"}
+    local = set(THIRD_PARTY_SUBAGENT_PRESETS) - {"mirothinker"}
     assert len(local) == 16
     assert set(INSTALL_RECIPES) == local
     for key, recipe in INSTALL_RECIPES.items():
@@ -472,7 +472,7 @@ def test_unapproved_recipe_never_claims_to_have_started_or_prepared_an_agent(pre
     assert status["operation"] is None
 
 
-@pytest.mark.parametrize("preset", [*MIRASIM_PRESETS, "mirothinker", "custom-agent", None])
+@pytest.mark.parametrize("preset", [*MIRASIM_LEGACY_NAMES, "mirothinker", "custom-agent", None])
 def test_excluded_agents_have_no_executable_installation_target(preset: str | None) -> None:
     status = installation_status(preset)
     assert status["availability"] == "excluded"

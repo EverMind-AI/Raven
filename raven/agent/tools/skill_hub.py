@@ -36,12 +36,14 @@ plus the ``scripts_dir`` line and the SKILL.md body when present.
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from raven.contracts.tool import Tool
+from raven.skill_hub import usage
 from raven.skill_hub.audit import record_install, write_install_meta
 from raven.skill_hub.policy import SkillPolicy, is_blocked, lint_external_paths, refuses_low_safety
 
@@ -363,12 +365,14 @@ class UseSkillTool(Tool):
         install_audit_path: "Path | None" = None,
         held_hit: "Callable[[str], Any] | None" = None,
         project: "ProjectSkills | None" = None,
+        usage_root: "Path | None" = None,
     ) -> None:
         self._client = client
         self._registry = registry
         self._enabled_reader = enabled_reader
         self._held_hit = held_hit
         self._project = project
+        self._usage_root = usage_root
         self._policy = SkillPolicy.create(
             min_safety=min_safety,
             blocklist=blocklist,
@@ -424,10 +428,16 @@ class UseSkillTool(Tool):
             return f"Error: skill {native!r} is on the operator blocklist (skillForge.blocklist) and cannot be used."
 
         if source == "project":
-            return await self._use_project(native)
-        if source == "hub":
-            return await self._use_hub(native)
-        return self._use_on_disk(skill_id, source, native)
+            answer = await self._use_project(native)
+        elif source == "hub":
+            answer = await self._use_hub(native)
+        else:
+            answer = self._use_on_disk(skill_id, source, native)
+        # The routing-box total is Skillhub-only; local, project, and held
+        # memory hits return a body too but must not raise that count.
+        if source == "hub" and answer.startswith("## ") and self._usage_root is not None:
+            await asyncio.to_thread(usage.record_used, native, root=self._usage_root)
+        return answer
 
     async def _use_project(self, native: str) -> str:
         """Resolve a ``project/<name>`` id against the turn's project index.
@@ -520,6 +530,8 @@ class UseSkillTool(Tool):
             version=str(info.get("version") or ""),
             trigger="use_skill",
             score_safety=score,
+            hub_id=str(meta.get("id") or native),
+            skill_id=str(meta.get("skill_id") or ""),
         )
         logger.warning(
             "installed hub skill %s@%s via use_skill (score_safety=%s)",

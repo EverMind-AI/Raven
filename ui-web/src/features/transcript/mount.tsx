@@ -15,9 +15,8 @@ import type { Root } from 'react-dom/client'
 /* The transcript island owns a lane host it appends INSIDE the container --
  * #stage for the conversation, a stage box for an agent pane -- instead of
  * the container itself. The container is shared ground other modules still
- * write to (the composer's .turnlive glyph, the `innerHTML = ''` session wipes
- * in state/session/, the session switch that takes a held host off the stage),
- * and a React root
+ * write to (the `innerHTML = ''` session wipes in state/session/, the session
+ * switch that takes a held host off the stage), and a React root
  * cannot share a container with foreign writers. The host is one
  * `display: contents` element, so layout, selectors on the segment classes
  * and the scroll math all read exactly as before; a wipe detaches the host

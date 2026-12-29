@@ -19,7 +19,7 @@ import shutil
 import tempfile
 import time
 import zipfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -29,8 +29,11 @@ from loguru import logger
 
 from raven.config.loader import load_config
 from raven.config.raven import SKILL_HUB_ENDPOINT
+from raven.skill_hub import usage
 from raven.skill_hub.audit import INSTALL_META, write_install_meta
 from raven.skill_hub.client import ALLOWED_SUFFIXES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES
+from raven.skill_hub.locking import InstallLockError, install_lock
+from raven.utils.paths import safe_path_segment
 
 
 class SkillHubError(Exception):
@@ -98,6 +101,79 @@ def _skills_dir() -> Path:
     return Path(load_config().workspace_path) / "skills"
 
 
+def _usage_root() -> Path:
+    """Where the cumulative searched/used counts live: beside the pool."""
+    return _skills_dir().parent
+
+
+def _assert_inside(path: Path, boundary: Path, *, what: str) -> None:
+    """Refuse a path that is a symbolic link or leaves the boundary it was built from.
+
+    A project can hold a link where a skill directory belongs, and following
+    one would write into -- or delete from -- a directory the caller never
+    named. Re-checked at the point of use, because the link can appear after
+    the first check.
+    """
+    if path.is_symlink():
+        raise SkillHubRequestError(
+            f"{what} is a symbolic link; project skills must be real directories inside the project",
+            data={"path": str(path), "boundary": str(boundary)},
+        )
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise SkillHubRequestError(f"{what} could not be resolved: {exc}", data={"path": str(path)}) from exc
+    if not real.is_relative_to(boundary):
+        raise SkillHubRequestError(
+            f"{what} points outside {boundary}",
+            data={"path": str(path), "boundary": str(boundary)},
+        )
+
+
+def _project_skills_root(project_dir: str) -> tuple[Path, Path]:
+    """The .agents/skills directory of a project the caller named, and its boundary.
+
+    Absolute and existing, for the reason fs.dirs requires it: a relative path
+    would resolve against the gateway's own working directory and pick a project
+    nobody chose. The user-level ~/.agents tree is refused because project
+    skills are never read from it -- an install there would look like it
+    worked and never load. Neither level under the project may be a symbolic
+    link or resolve outside it: an install unpacks beside this directory and a
+    removal deletes from it.
+    """
+    raw = (project_dir or "").strip()
+    if not raw:
+        raise SkillHubRequestError("project_dir is required to install into a project", data={"scope": "project"})
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        raise SkillHubRequestError(f"project_dir must be absolute, got {raw!r}", data={"scope": "project"})
+    try:
+        if not p.is_dir():
+            raise SkillHubRequestError(f"project_dir is not an existing directory: {raw}", data={"scope": "project"})
+        resolved = p.resolve()
+    except OSError as exc:
+        raise SkillHubRequestError(f"project_dir unreadable: {exc}", data={"scope": "project"}) from exc
+    if resolved == Path.home().resolve():
+        raise SkillHubRequestError(
+            "the user-level ~/.agents tree is not a project; name a repository directory instead",
+            data={"project_dir": str(resolved)},
+        )
+    agents = resolved / ".agents"
+    skills = agents / "skills"
+    _assert_inside(agents, resolved, what="the project's .agents directory")
+    _assert_inside(skills, resolved, what="the project's .agents/skills directory")
+    return skills, resolved
+
+
+def _install_root(scope: str, project_dir: str) -> tuple[Path, Path | None]:
+    """The directory one install lands in, and the boundary it may not leave."""
+    if scope == "project":
+        return _project_skills_root(project_dir)
+    if scope == "global":
+        return _skills_dir(), None
+    raise SkillHubRequestError(f"unknown install scope {scope!r}", data={"scope": scope})
+
+
 def _refresh_pool(agent_loop_factory) -> None:
     """Drop the running loop's skill cache so the new directory is visible now.
 
@@ -116,8 +192,87 @@ def _refresh_pool(agent_loop_factory) -> None:
         pass
 
 
+def _bundle_skill_dir(bundle: Path) -> Path | None:
+    """The stamped skill directory inside a cached ``<slug>@<version>`` bundle."""
+    if bundle.is_symlink():
+        return None
+    try:
+        if (bundle / INSTALL_META).is_file():
+            return bundle
+        entries = [p for p in bundle.iterdir() if not p.name.startswith(".")]
+    except OSError:
+        return None
+    if (
+        len(entries) == 1
+        and entries[0].is_dir()
+        and not entries[0].is_symlink()
+        and (entries[0] / INSTALL_META).is_file()
+    ):
+        return entries[0]
+    return None
+
+
+def _bundle_skill_name(skill_dir: Path) -> str | None:
+    """The catalog name a bundle's ``SKILL.md`` gives it, or None when it has none."""
+    try:
+        from raven.memory_engine import build_skill_meta
+
+        meta = build_skill_meta(skill_dir, "hub", always_enabled=False)
+    except Exception:
+        return None
+    return meta.name if meta is not None and meta.name else None
+
+
+def _index_bundles(root: Path, out: dict[str, dict]) -> None:
+    """Add use_skill's bundle cache to the installed index."""
+    hub_root = root / "hub"
+    try:
+        bundles = sorted(hub_root.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return
+    for bundle in bundles:
+        if bundle.name.startswith(".") or "@" not in bundle.name or not bundle.is_dir():
+            continue
+        skill_dir = _bundle_skill_dir(bundle)
+        if skill_dir is None:
+            continue
+        name = _bundle_skill_name(skill_dir)
+        if name is None:
+            continue
+        try:
+            data = json.loads((skill_dir / INSTALL_META).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        entry = {"name": name, "path": str(skill_dir)}
+        keys = [
+            data.get("hub_id"),
+            data.get("id"),
+            data.get("skill_id"),
+            data.get("slug"),
+            bundle.name.split("@", 1)[0],
+        ]
+        for value in keys:
+            if isinstance(value, str) and value:
+                out[value] = entry
+
+
+def _installed_hit(raw: dict, installed: dict[str, dict]) -> dict | None:
+    candidates: list[str] = []
+    for value in (raw.get("id"), raw.get("skill_id"), raw.get("slug")):
+        text = str(value or "").strip()
+        if text:
+            candidates.extend((text, safe_path_segment(text)))
+    for candidate in candidates:
+        hit = installed.get(candidate)
+        if hit is not None:
+            return hit
+    return None
+
+
 def _installed_index() -> dict[str, dict]:
-    """Map hub id and skill_id to the local directory that came from it."""
+    """Map hub id, skill_id and slug to the local directory that came from it."""
     out: dict[str, dict] = {}
     root = _skills_dir()
     if not root.is_dir():
@@ -138,6 +293,7 @@ def _installed_index() -> dict[str, dict]:
             value = data.get(key)
             if value:
                 out[str(value)] = entry
+    _index_bundles(root, out)
     return out
 
 
@@ -195,7 +351,7 @@ def _unwrap_body(status_code: int, raw: bytes) -> Any:
 
 
 def _item(raw: dict, installed: dict[str, dict]) -> dict:
-    hit = installed.get(str(raw.get("id"))) or installed.get(str(raw.get("skill_id")))
+    hit = _installed_hit(raw, installed)
     tags = raw.get("tags")
     return {
         "id": str(raw.get("id") or ""),
@@ -354,68 +510,14 @@ def _marker_owner(marker: Path) -> str:
         return ""
 
 
-def _take_lock(lock: Path) -> bool:
-    """Claim the lock directory, or report that somebody else holds it."""
-    try:
-        os.mkdir(lock)
-        return True
-    except FileExistsError:
-        return False
-
-
 @contextmanager
-def _install_lock(root: Path, name: str):
-    """Serialise installs of one skill name across processes.
-
-    Checking the target and swapping it are two steps, and between them another
-    install can move the directory away -- after which the second install's
-    "nothing here" reading is wrong and the first one's rollback deletes the
-    only remaining copy. ``mkdir`` is the atomic primitive available on every
-    filesystem raven runs on.
-    """
-    root.mkdir(parents=True, exist_ok=True)
-    lock = root / f".{name}.lock"
-    if not _take_lock(lock):
-        try:
-            age = time.time() - lock.stat().st_mtime
-        except OSError:
-            # The holder released it between the two attempts, so there is nothing
-            # to be blocked by -- reporting "already running" about an install that
-            # has finished would be a lie the caller cannot act on.
-            age = _LOCK_STALE_S + 1
-        if age < _LOCK_STALE_S and not _take_lock(lock):
-            raise SkillHubRequestError(
-                f"an install of {name} is already running; try again in a moment",
-                data={"name": name},
-            )
-        if age >= _LOCK_STALE_S:
-            # Older than any install could legitimately take, so the holder died
-            # mid-swap (a crash between the two renames leaves exactly this).
-            #
-            # The takeover has to be one atomic step. Removing the directory and
-            # then creating it lets every process that saw the same stale lock
-            # proceed together -- which is the interleaving the lock exists to
-            # prevent, and it stayed possible while the takeover was a log line
-            # and a fall-through. Only the process whose rename succeeds owns it.
-            logger.warning("skillhub: taking over a stale install lock for '{}' ({:.0f}s old)", name, age)
-            claimed = lock.with_name(f"{lock.name}.taken.{os.getpid()}")
-            try:
-                os.rename(lock, claimed)
-            except OSError:
-                raise SkillHubRequestError(
-                    f"an install of {name} is already running; try again in a moment",
-                    data={"name": name},
-                ) from None
-            shutil.rmtree(claimed, ignore_errors=True)
-            if not _take_lock(lock):
-                raise SkillHubRequestError(
-                    f"an install of {name} is already running; try again in a moment",
-                    data={"name": name},
-                )
+def _install_lock(root: Path, name: str, *, guard=None):
+    """Serialise installs and removals of one skill name across processes."""
     try:
-        yield
-    finally:
-        shutil.rmtree(lock, ignore_errors=True)
+        with install_lock(root, name, stale_s=_LOCK_STALE_S, guard=guard):
+            yield
+    except InstallLockError as exc:
+        raise SkillHubRequestError(str(exc), data={"name": name}) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -454,6 +556,7 @@ async def search(
     # order each page by score here; the stable sort keeps relevance as the
     # tiebreak.
     items.sort(key=lambda i: i.get("quality_score") or 0.0, reverse=True)
+    await asyncio.to_thread(usage.record_searched, [i["id"] or i["skill_id"] for i in items], root=_usage_root())
     return {
         "items": items,
         "total": int(result.get("total") or len(items)),
@@ -488,8 +591,22 @@ async def detail(skill_id: str) -> dict:
     return out
 
 
-async def install(skill_id: str, *, agent_loop_factory=None, if_absent: bool = False) -> dict:
-    """Download one hub skill and unpack it into the pool.
+async def install(
+    skill_id: str,
+    *,
+    scope: str = "global",
+    project_dir: str = "",
+    overwrite: bool = False,
+    agent_loop_factory=None,
+    if_absent: bool = False,
+) -> dict:
+    """Download one hub skill and unpack it into the pool the scope names.
+
+    ``scope`` picks the pool: ``global`` is the workspace pool every session
+    reads, ``project`` is ``<project_dir>/.agents/skills``. ``overwrite`` allows
+    replacing a directory this entry does not own -- a hand-written skill, or
+    another hub entry under the same name -- which the caller sets only when the
+    user asked for it.
 
     ``if_absent`` refuses when the directory already exists instead of upgrading
     it. The plugin transaction passes it: a rollback there deletes the skill
@@ -529,7 +646,7 @@ async def install(skill_id: str, *, agent_loop_factory=None, if_absent: bool = F
 
     entry_id = str(detail.get("id") or skill_id)
     name = _safe_name(str(detail.get("name")))
-    root = _skills_dir()
+    root, boundary = _install_root(scope, project_dir)
     target = root / name
     marker_text = json.dumps(
         {
@@ -553,27 +670,35 @@ async def install(skill_id: str, *, agent_loop_factory=None, if_absent: bool = F
         because a check the lock does not cover is a check another install can
         invalidate.
         """
-        with _install_lock(root, name):
+
+        def _check_boundary() -> None:
+            if boundary is None:
+                return
+            _assert_inside(root, boundary, what="the project skill directory")
+            _assert_inside(target, boundary, what=f"the skill directory {name}")
+
+        with _install_lock(root, name, guard=_check_boundary):
             replaced = target.exists()
             if replaced:
-                if not (target / MARKER).is_file():
-                    raise SkillHubRequestError(
-                        f"a local skill named {name} already exists; rename it first",
-                        data={"path": str(target)},
-                    )
                 if if_absent:
                     raise SkillHubRequestError(
                         f"a skill named {name} is already installed; remove it before installing this plugin",
                         data={"path": str(target)},
                     )
                 # The directory name comes from the hub's `name`, so two entries
-                # can claim it. Reinstalling the same entry is an upgrade; a
-                # different entry would be a silent replacement.
+                # can claim it, and either pool can already hold a hand-written
+                # skill under it. Reinstalling the same entry is an upgrade;
+                # anything else is a replacement only the caller may ask for.
                 owner = _marker_owner(target / MARKER)
-                if owner and owner != entry_id:
+                if owner != entry_id and not overwrite:
+                    if not owner:
+                        raise SkillHubRequestError(
+                            f"a local skill named {name} already exists; enable overwrite to replace it",
+                            data={"path": str(target), "name": name, "conflict": True},
+                        )
                     raise SkillHubRequestError(
-                        f"the skill directory {name} already holds hub entry {owner}; remove it first",
-                        data={"path": str(target), "owner": owner},
+                        f"the skill directory {name} already holds hub entry {owner}; enable overwrite to replace it",
+                        data={"path": str(target), "owner": owner, "conflict": True},
                     )
 
             staging = Path(tempfile.mkdtemp(prefix=f".{name}.new.", dir=root))
@@ -616,15 +741,25 @@ async def install(skill_id: str, *, agent_loop_factory=None, if_absent: bool = F
     except OSError as exc:
         raise SkillHubUnavailableError(f"the skill could not be written: {exc}", data={"path": str(target)}) from exc
     await asyncio.to_thread(_refresh_pool, agent_loop_factory)
-    write_install_meta(target, slug=entry_id, version=str(detail.get("version") or ""), trigger="rpc")
+    write_install_meta(
+        target,
+        slug=entry_id,
+        version=str(detail.get("version") or ""),
+        trigger="rpc",
+        hub_id=entry_id,
+        skill_id=str(detail.get("skill_id") or ""),
+    )
+    skill_name = _bundle_skill_name(target) or name
     return {
         "name": name,
+        "skill_name": skill_name,
         "path": str(target),
         "files": files[:200],
         "skipped": skipped[:200],
         "replaced": replaced,
         "size_bytes": len(data),
         "install_count": int(detail.get("install_count") or 0) + 1,
+        "scope": scope,
     }
 
 
@@ -684,12 +819,12 @@ def _bundle_for(root: Path, name: str, agent_loop_factory=None) -> Path | None:
     except Exception:
         return None
     for meta in metas:
-        if getattr(meta, "name", None) != name:
-            continue
         path = getattr(meta, "path", None)
         if not path:
             continue
         skill_dir = Path(path).parent.resolve()
+        if getattr(meta, "name", None) != name and skill_dir.name != name:
+            continue
         try:
             top = skill_dir.relative_to(hub_root).parts[0]
         except (ValueError, IndexError):
@@ -700,8 +835,70 @@ def _bundle_for(root: Path, name: str, agent_loop_factory=None) -> Path | None:
     return None
 
 
-async def remove(skill_name: str, *, agent_loop_factory=None) -> dict:
+def _read_json_dict(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _marker_ids(skill_dir: Path) -> set[str]:
+    data = _read_json_dict(skill_dir / MARKER)
+    values = {str(data.get(key) or "").strip() for key in ("id", "skill_id", "slug")}
+    return {value for value in values if value}
+
+
+def _bundle_ids(bundle: Path) -> set[str]:
+    skill_dir = _bundle_skill_dir(bundle)
+    if skill_dir is None:
+        return set()
+    data = _read_json_dict(skill_dir / INSTALL_META)
+    values = {str(data.get(key) or "").strip() for key in ("hub_id", "id", "skill_id", "slug")}
+    slug = bundle.name.split("@", 1)[0]
+    if slug:
+        values.add(slug)
+    return {value for value in values if value}
+
+
+def _owned_market_dirs(root: Path, ids: set[str]) -> list[Path]:
+    if not ids:
+        return []
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return []
+    owned: list[Path] = []
+    seen: set[Path] = set()
+    for child in children:
+        if child.name.startswith(".") or child.is_symlink() or not child.is_dir() or not (child / MARKER).is_file():
+            continue
+        try:
+            resolved = child.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved.parent != root or resolved in seen:
+            continue
+        if _marker_ids(resolved) & ids:
+            seen.add(resolved)
+            owned.append(resolved)
+    return owned
+
+
+async def remove(
+    skill_name: str,
+    *,
+    scope: str = "global",
+    project_dir: str = "",
+    agent_loop_factory=None,
+    include_bundles: bool = True,
+) -> dict:
     """Delete one hub-installed skill, whichever installer put it there.
+
+    ``scope`` names the pool the skill is removed from: the workspace pool,
+    or one project's ``.agents/skills``. ``include_bundles`` lets the plugin
+    rollback delete only the market directory it created, without also removing
+    a cached ``use_skill`` bundle that happens to declare the same name.
 
     A bundle is removed whole, not just its skill directory: the bundle *is*
     the install unit (one zip, one ``<slug>@<version>`` folder, one skill
@@ -716,23 +913,103 @@ async def remove(skill_name: str, *, agent_loop_factory=None) -> dict:
     # its directory, ``<slug>@<version>``, which the path sanitiser would strip
     # the ``@`` from and never match. That branch is asked with the name as sent.
     name = _safe_name(skill_name)
+    if scope == "project":
+        root, boundary = _project_skills_root(project_dir)
+        target = root / name
+
+        def _delete() -> None:
+            # Asked before the lock: taking it creates the pool directory, and a
+            # project that never had one must not gain an empty .agents/skills
+            # because somebody asked to remove a skill it does not hold.
+            if not target.is_dir():
+                raise SkillHubRequestError("no such installed skill", data={"name": skill_name, "scope": scope})
+
+            # The lock an install of this name takes, so a swap in flight cannot
+            # be deleted underneath it. Every check runs again inside it: the
+            # directory the checks above described may have been swapped for a
+            # link since, and a check the lock does not cover is a check another
+            # install can invalidate.
+            def _check_boundary() -> None:
+                _assert_inside(root, boundary, what="the project skill directory")
+                _assert_inside(target, boundary, what=f"the skill directory {name}")
+
+            with _install_lock(root, name, guard=_check_boundary):
+                if not target.is_dir():
+                    raise SkillHubRequestError("no such installed skill", data={"name": skill_name, "scope": scope})
+                if not (target / MARKER).is_file():
+                    raise SkillHubRequestError(
+                        "that skill was not installed from the hub, so it is not removed here",
+                        data={"name": name, "scope": scope},
+                    )
+                shutil.rmtree(target)
+
+        await asyncio.to_thread(_delete)
+        await asyncio.to_thread(_refresh_pool, agent_loop_factory)
+        return {"removed": True, "name": name, "scope": scope}
+    if scope != "global":
+        raise SkillHubRequestError(f"unknown remove scope {scope!r}", data={"scope": scope})
     root = _skills_dir().resolve()
     target = (root / name).resolve()
-    if target.parent == root and target.is_dir():
-        if not (target / MARKER).is_file():
+    target_is_dir = target.parent == root and target.is_dir()
+    bundle = _bundle_for(root, skill_name, agent_loop_factory) if include_bundles and (root / "hub").is_dir() else None
+    market_dirs: list[Path] = []
+    owner_ids: set[str] = set()
+    if bundle is not None:
+        owner_ids = _bundle_ids(bundle)
+        market_dirs = _owned_market_dirs(root, owner_ids)
+    elif target_is_dir and (target / MARKER).is_file():
+        market_dirs = [target]
+        owner_ids = _marker_ids(target)
+    if bundle is None and not market_dirs:
+        if target_is_dir:
             raise SkillHubRequestError(
                 "that skill was not installed from the hub, so it is not removed here",
                 data={"name": name},
             )
-        await asyncio.to_thread(shutil.rmtree, target)
-        await asyncio.to_thread(_refresh_pool, agent_loop_factory)
-        return {"removed": True, "name": name}
-    bundle = _bundle_for(root, skill_name, agent_loop_factory)
-    if bundle is None:
         raise SkillHubRequestError("no such installed skill", data={"name": skill_name})
-    await asyncio.to_thread(shutil.rmtree, bundle)
+
+    def _delete_bundle() -> None:
+        lock_entries: dict[str, tuple[Path, str]] = {}
+        for lock_root, lock_name in [(root, path.name) for path in market_dirs] + (
+            [(bundle.parent, bundle.name)] if bundle is not None else []
+        ):
+            lock_entries.setdefault(str(lock_root / f".{lock_name}.lock"), (lock_root, lock_name))
+        with ExitStack() as stack:
+            for lock_path in sorted(lock_entries):
+                lock_root, lock_name = lock_entries[lock_path]
+                stack.enter_context(_install_lock(lock_root, lock_name))
+            for path in market_dirs:
+                if not (path / MARKER).is_file():
+                    raise SkillHubRequestError(
+                        "that skill was not installed from the hub, so it is not removed here",
+                        data={"name": path.name},
+                    )
+                if owner_ids and not (_marker_ids(path) & owner_ids):
+                    raise SkillHubRequestError(
+                        "the skill directory was replaced by a different hub entry before removal",
+                        data={"name": path.name},
+                    )
+            if bundle is not None:
+                if not bundle.is_dir():
+                    raise SkillHubRequestError("no such installed skill", data={"name": skill_name})
+                if owner_ids and not (_bundle_ids(bundle) & owner_ids):
+                    raise SkillHubRequestError(
+                        "the skill bundle was replaced by a different hub entry before removal",
+                        data={"name": bundle.name},
+                    )
+            for path in market_dirs:
+                shutil.rmtree(path)
+            if bundle is not None:
+                shutil.rmtree(bundle)
+
+    await asyncio.to_thread(_delete_bundle)
     await asyncio.to_thread(_refresh_pool, agent_loop_factory)
-    return {"removed": True, "name": skill_name}
+    return {"removed": True, "name": skill_name if bundle is not None else name, "scope": scope}
+
+
+def stats() -> dict:
+    """How many distinct hub skills this machine has searched and used."""
+    return usage.counts(root=_usage_root())
 
 
 __all__ = [
@@ -744,4 +1021,5 @@ __all__ = [
     "install",
     "remove",
     "search",
+    "stats",
 ]

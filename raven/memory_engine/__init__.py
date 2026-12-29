@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from raven.memory_engine.skill_forge.types import RouterHit
     from raven.memory_engine.skill_local.registry import (
         SkillRegistry,
+        build_skill_meta,
         filter_by_required_tools,
     )
     from raven.memory_engine.skill_local.types import SkillMeta
@@ -93,6 +94,7 @@ __all__ = [
     "SkillMeta",
     "SkillRegistry",
     "StorePipeline",
+    "build_skill_meta",
     "filter_by_required_tools",
     "parse_attention",
     "parse_behaviors",
@@ -124,6 +126,7 @@ _FACE: dict[str, str] = {
     "SkillForgeRouter": "raven.memory_engine.skill_forge",
     "SkillMeta": "raven.memory_engine.skill_local.types",
     "SkillRegistry": "raven.memory_engine.skill_local.registry",
+    "build_skill_meta": "raven.memory_engine.skill_local.registry",
     "DrainOutcome": "raven.memory_engine.store_pipeline",
     "StorePipeline": "raven.memory_engine.store_pipeline",
     "filter_by_required_tools": "raven.memory_engine.skill_local.registry",

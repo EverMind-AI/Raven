@@ -176,7 +176,7 @@ async def _undo_skill_piece(piece: dict) -> None:
     from raven.skill_hub.hub import remove
 
     try:
-        await remove(name)
+        await remove(name, include_bundles=False)
     except Exception as e:  # noqa: BLE001 — best-effort rollback; report, don't mask the original error
         logger.warning("plughub: skill rollback for '{}' failed: {}", name, e)
 

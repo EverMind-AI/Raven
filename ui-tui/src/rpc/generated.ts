@@ -930,7 +930,7 @@ export interface ProjectSkillRow {
    */
   always?: boolean;
   /**
-   * Always false: a project skill is not hub-installed.
+   * Installed from the skill hub, so skillhub.remove can uninstall it.
    */
   hub?: boolean;
   hub_id?: string;
@@ -6159,6 +6159,18 @@ export interface SkillhubDetailResult {
  */
 export interface SkillhubInstallParams {
   id: string;
+  /**
+   * Which pool the skill lands in: the workspace pool, or a project.
+   */
+  scope?: 'global' | 'project';
+  /**
+   * Absolute project directory; required when scope is project.
+   */
+  project_dir?: string;
+  /**
+   * Replace a same-named skill already at the target.
+   */
+  overwrite?: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -6175,6 +6187,14 @@ export interface SkillhubInstallResult {
   replaced: boolean;
   size_bytes: number;
   install_count: number;
+  /**
+   * The pool the skill landed in.
+   */
+  scope: 'global' | 'project';
+  /**
+   * The name the registry and blocklist use: SKILL.md frontmatter, else the directory name.
+   */
+  skill_name?: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -6185,6 +6205,14 @@ export interface SkillhubRemoveParams {
    * Installed skill directory name.
    */
   name: string;
+  /**
+   * Which pool the skill is removed from.
+   */
+  scope?: 'global' | 'project';
+  /**
+   * Absolute project directory; required when scope is project.
+   */
+  project_dir?: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -6193,6 +6221,29 @@ export interface SkillhubRemoveParams {
 export interface SkillhubRemoveResult {
   removed: boolean;
   name: string;
+  /**
+   * The pool the skill was removed from.
+   */
+  scope: 'global' | 'project';
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SkillhubStatsParams".
+ */
+export interface SkillhubStatsParams {}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SkillhubStatsResult".
+ */
+export interface SkillhubStatsResult {
+  /**
+   * Distinct hub skills this machine has seen in search results.
+   */
+  searched: number;
+  /**
+   * Distinct skills the agent has actually used.
+   */
+  used: number;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

@@ -2418,7 +2418,7 @@ def _refresh_bundled_shim_interpreters(data: dict[str, Any]) -> bool:
     token is carried over untouched, so a flag its owner added rides along.
     Silently, and False, when it changes nothing.
     """
-    from raven.config.agent_names import BUNDLED_SHIM_PRESET_NAMES
+    from raven.config.agent_names import is_bundled_shim_preset_name
     from raven.utils.commands import command_quote, command_tokens
 
     # The vocabulary from ``agent_names`` and this interpreter from ``sys``, the
@@ -2429,7 +2429,7 @@ def _refresh_bundled_shim_interpreters(data: dict[str, Any]) -> bool:
     changed = False
     for _alias, rows in _subagent_alias_rows(data):
         for row in rows:
-            if not isinstance(row, dict) or str(row.get("preset") or "") not in BUNDLED_SHIM_PRESET_NAMES:
+            if not isinstance(row, dict) or not is_bundled_shim_preset_name(row.get("preset")):
                 continue
             command = row.get("command")
             if not isinstance(command, str) or not command.strip():

@@ -259,12 +259,15 @@ Kiro 和 Pi 也有预设。Antigravity 使用已安装 CLI 的 `agy acp`；需�
 
 ### Mira { #mira }
 
-`mirasim_*` 预设使用你在 Mira（原 Mirasim）中配置的账号和模型路由，运行 Claude Code、
-Codex、Kimi Code、Antigravity、Qwen Code、Grok Build、DSH、Pi 和 ZCode CLI。
-新接入的默认名称形如 `Claude Code-Mira`，已接入的条目保留配置中的名称。
-适配器随 Raven 发布（`raven/acp/mirasim/`），由 Raven 自己的 Python 解释器启动。
-打开桌面应用、运行 `mirasim serve`，或从安装远程 host 的 Mira 应用重新通过 SSH 连接。可从
-https://mira.pro/download 下载 Mira。
+`mirasim_*` 预设在 Mira（原 Mirasim）中你配置的账号和模型路由上运行你在 Mira 里配置的
+Agent。Raven 对运行中的 Mira host 执行 `mirasim ui-cli --port <port> clis` 读取这份列表，
+对仅通过 SSH Unix socket 暴露的 host 改经随附适配器（`--clis`）读取；仅当该 Unix socket
+读取失败时，回退到早期版本自带的九个 Agent。本地没有可读取的 Mira host 时，未配置的预设
+在 host 应答前不会出现，读取失败则保留上一次的列表并退避重试。`echo` 测试桩会被跳过；
+列表在后台刷新，因此在 Mira 中新增或隐藏的 Agent 无需更新 Raven 就会出现。新接入的默认名称形如
+`Claude Code-Mira`，已接入的条目保留配置中的名称。适配器随 Raven 发布（`raven/acp/mirasim/`），
+由 Raven 自己的 Python 解释器启动。打开桌面应用、运行 `mirasim serve`，或从安装远程 host 的
+Mira 应用重新通过 SSH 连接。可从 https://mira.pro/download 下载 Mira。
 
 Raven 将每个 Agent 的模型菜单按额度来源分组。Agent 名下使用你自己的账号，`Mira` 使用平台额度，
 `Own key` 使用你在 Mira 中添加的密钥。Claude Code、Codex、Kimi Code 和 ZCode CLI 的同一模型

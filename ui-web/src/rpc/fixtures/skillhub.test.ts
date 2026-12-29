@@ -21,14 +21,49 @@ const extWith = (skills: ExtFixture['skills']): ExtFixture => ({
   websearchOn: () => false,
 })
 
-const listFrom = async (ext: ExtFixture, params: Record<string, unknown> = {}) => {
-  const fixtureTransport = new FixtureTransport(
-    createSkillhub({ now: () => 0, emit: () => {}, schedule: () => {} }, ext).fixtures,
-  )
-  return fixtureTransport.call('skills.manage', { action: 'list', ...params })
-}
+const hubClient = (ext: ExtFixture) => new FixtureTransport(
+  createSkillhub({ now: () => 0, emit: () => {}, schedule: () => {} }, ext).fixtures,
+)
+
+const listFrom = async (ext: ExtFixture, params: Record<string, unknown> = {}) =>
+  hubClient(ext).call('skills.manage', { action: 'list', ...params })
 
 describe('the offline skills.manage list', () => {
+  it('keeps a same-named builtin intact across global installation and removal', async () => {
+    const name = 'commit-message-doctor'
+    const builtin = { name, description: '', source: 'builtin', always: false, hub: false, hub_id: '', blocked: false }
+    const ext = extWith([builtin])
+    const client = hubClient(ext)
+    await client.call('skillhub.install', { id: 'sh-commit-doctor', scope: 'global' })
+    expect(ext.skills.map((row) => row.source)).toEqual(['builtin', 'workspace'])
+    await client.call('skillhub.remove', { name, scope: 'global' })
+    expect(ext.skills).toEqual([builtin])
+  })
+
+  it('removes only the selected project copy from subsequent listings', async () => {
+    const client = hubClient(extWith([]))
+    const target = { scope: 'project', id: 'sh-commit-doctor' } as const
+    const installed = async (dir: string) => {
+      const result = await client.call('skills.manage', { action: 'project_list', project_dir: dir })
+      return result.project_skills?.some((row) => row.hub_id === target.id)
+    }
+    await client.call('skillhub.install', { ...target, project_dir: '/one' })
+    await client.call('skillhub.install', { ...target, project_dir: '/two' })
+    expect(await installed('/one')).toBe(true)
+    await client.call('skillhub.remove', { name: 'commit-message-doctor', scope: 'project', project_dir: '/one' })
+    expect(await installed('/one')).toBe(false)
+    expect(await installed('/two')).toBe(true)
+  })
+
+  it('lists global hub installs and upgrades under workspace', async () => {
+    const ext = extWith([])
+    const client = hubClient(ext)
+    for (const attempt of ['install', 'upgrade']) {
+      await client.call('skillhub.install', { id: 'sh-code-review', scope: 'global' })
+      expect(ext.skills, attempt).toMatchObject([{ source: 'workspace', hub_id: 'sh-code-review' }])
+    }
+  })
+
   it('groups each row into the bucket its own source names, sorted', async () => {
     /* The live listing pairs the bucket with the row's `source` and sorts
        both levels; the offline answer exercises the same contract, so a page

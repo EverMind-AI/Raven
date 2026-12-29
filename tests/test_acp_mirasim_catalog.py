@@ -18,7 +18,7 @@ from raven.acp.mirasim.catalog import (
     installed_ids,
     read_catalog,
 )
-from raven.agent.subagent.mirasim_presets import MIRASIM_AGENTS
+from raven.agent.subagent.mirasim_presets import mira_agents
 from tests.acp_schema import validate_def
 
 RUNGS = [{"id": "low", "label": "Low"}, {"id": "high", "label": "High"}, {"id": "max", "label": "Max"}]
@@ -214,7 +214,7 @@ def test_both_routes_of_a_model_take_its_rungs() -> None:
 
 def test_the_agents_the_platform_runs_are_four_of_the_presets() -> None:
     assert PLATFORM_ROUTE_AGENTS == {"claude", "codex", "kimi", "zcode"}
-    assert PLATFORM_ROUTE_AGENTS <= {agent for agent, _, _ in MIRASIM_AGENTS.values()}
+    assert PLATFORM_ROUTE_AGENTS <= {agent.id for agent in mira_agents()}
 
 
 def test_the_platform_heading_reads_as_the_family_does() -> None:
@@ -318,7 +318,7 @@ def test_routes_go_out_as_the_prompt_frame_spells_them() -> None:
 def test_steering_and_images_are_offered_where_they_were_measured() -> None:
     assert STEER_AGENTS == {"claude", "codex", "dsh", "pi", "zcode"}
     assert IMAGE_AGENTS <= STEER_AGENTS | {"kimi", "antigravity", "qwen", "grok"}
-    assert {agent for agent, _, _ in MIRASIM_AGENTS.values()} >= STEER_AGENTS | IMAGE_AGENTS
+    assert {agent.id for agent in mira_agents()} >= STEER_AGENTS | IMAGE_AGENTS
 
 
 def test_a_route_prefixed_id_that_collides_with_a_catalog_entry_is_reported() -> None:

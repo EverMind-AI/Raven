@@ -132,29 +132,31 @@ div.app[data-rail=on]
         div#turnNav
         div#wsGrip.grip
         div#brand
-          span.mk
-            svg
-              g
-                rect
-                rect
-                path
-                path
-                path
-                circle
-                circle
-                circle
-                circle
-                circle
-                path
-                rect
-                rect
-              defs
-                lineargradient#rvm_r_1_g
-                  stop
-                  stop
-                clippath#rvm_r_1_c
-                  rect
-          span.wl
+          div.chrome-greeting
+            div
+              em
+            p
+          div.chrome-flock
+            button
+              span.agent-mark
+                img
+              span
+            button
+              span.agent-mark
+                img
+              span
+            button
+              span.agent-mark
+                img
+              span
+            button
+              span.agent-mark
+                img
+              span
+            button
+              span.agent-mark
+                img
+              span
         div.dock
           div#sheetRack.sheets
           div.dock-in
@@ -214,6 +216,25 @@ div.app[data-rail=on]
               div.hd
                 span.lab
               div#slashList
+          div.chrome-quick-tasks
+            button
+              svg
+                path
+                path
+            button
+              svg
+                path
+                path
+                path
+            button
+              svg
+                path
+                path
+                path
+            button
+              svg
+                path
+                path
       aside#ws.ws
         div.ws-top
           div#wsTabs.wseg

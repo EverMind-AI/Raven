@@ -203,13 +203,13 @@ Raven's modular architecture is designed for harness self-evolution and subagent
 
 ## ❯❯ Connect Third-Party Agents
 
-Raven can connect to and orchestrate agents via ACP, CLI, or OpenAI-compatible APIs, with presets for 17 **third-party agents** and nine **Mira-routed** presets to simplify setup, task delegation, and coordination across shared workflows. Try these agents in Raven through a unified interface!
+Raven can connect to and orchestrate agents via ACP, CLI, or OpenAI-compatible APIs, with presets for 17 **third-party agents** and **Mira-routed** presets discovered from the running Mira host (falling back to the nine earlier presets for an SSH Unix-socket host) to simplify setup, task delegation, and coordination across shared workflows. Try these agents in Raven through a unified interface!
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/27c76750-7ad0-4e76-91ad-d5c985761021" width="80%" alt="Third-party agents in Raven's Agent Hub">
 </p>
 
-The roster also includes **MiniMax Code** over its native ACP server (`mcode acp`), **DSH** (DeepSeek Harness) over the ACP profile it ships (`dsh --profile acp`), and nine **Mira-routed** presets such as `Claude Code-Mira`, which run the same agents on Mira's accounts and model routes.
+The roster also includes **MiniMax Code** over its native ACP server (`mcode acp`), **DSH** (DeepSeek Harness) over the ACP profile it ships (`dsh --profile acp`), and **Mira-routed** presets such as `Claude Code-Mira`, discovered from the running Mira host (falling back to the nine earlier presets for an SSH Unix-socket host), which run the same agents on Mira's accounts and model routes.
 
 ## ❯❯ News
 
@@ -392,23 +392,23 @@ integrations into one open-source ecosystem.
 <td>Longitudinal evaluation of agent self-evolution, transfer efficiency, error avoidance, and skill use.</td>
 </tr>
 <tr>
-<th colspan="2"><a href="https://github.com/EverMind-AI/plugins">Integrations</a></th>
+<th colspan="2"><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins">Integrations</a></th>
 </tr>
 <tr>
 <td><strong><a href="https://docs.openclaw.ai">OpenClaw</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/openclaw">OpenClaw plugin</a> for automatic recall, capture, and session-memory lifecycle management.</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/openclaw">OpenClaw plugin</a> for automatic recall, capture, and session-memory lifecycle management.</td>
 </tr>
 <tr>
 <td><strong><a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/hermes">Hermes plugin</a> for persistent memory across Hermes sessions.</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/hermes">Hermes plugin</a> for persistent memory across Hermes sessions.</td>
 </tr>
 <tr>
 <td><strong><a href="https://github.com/deepseek-ai/DeepSeek-Harness">DeepSeek Harness</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/dsh">DSH plugin</a> for memory-aware DeepSeek Harness agents.</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dsh">DSH plugin</a> for memory-aware DeepSeek Harness agents.</td>
 </tr>
 <tr>
 <td><strong><a href="https://dify.ai">Dify</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/dify">Self-hosted</a> and <a href="https://github.com/EverMind-AI/plugins/tree/main/dify_cloud">cloud</a> tools for explicit memory search and storage in workflows and agents.</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dify">Self-hosted</a> and <a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dify_cloud">cloud</a> tools for explicit memory search and storage in workflows and agents.</td>
 </tr>
 </table>
 

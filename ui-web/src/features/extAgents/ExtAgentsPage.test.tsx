@@ -822,7 +822,7 @@ describe('a card', () => {
     install([row({ name: 'Raven-Code', preset: undefined, vendored: true, configured: false })])
     await mount()
     const mark = rowNamed('Raven-Code').querySelector('.extAgents-tile-own .agent-mark > img')!
-    expect(mark.getAttribute('src')).toBe('assets/agents/raven-code.svg')
+    expect(mark.getAttribute('src')).toBe('assets/avatars/raven-code-still.webp')
   })
 
   it('says which registered machine a card runs on, ahead of the line about it, and nothing on one that runs here', async () => {

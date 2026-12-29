@@ -2,7 +2,7 @@
 // Verifies persisted appearance settings and their document-level effects.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { get, load, set } from './look'
+import { avatars, get, load, set } from './look'
 
 const nativeCalls: unknown[] = []
 
@@ -74,6 +74,23 @@ describe('the appearance owner', () => {
     expect(document.documentElement.dataset.font).toBe('sf')
     expect(document.documentElement.dataset.motion).toBe('off')
     expect(JSON.parse(localStorage.getItem('raven.gui.look') || '{}')).toEqual(get())
+  })
+
+  it('restores avatar preferences without switching off other motion', () => {
+    set({ avatar: 'flat' })
+    load()
+    expect(get().motion).toBe('on')
+    expect(avatars.get()).toEqual({ flat: true, paused: false })
+  })
+
+  it('pauses avatars through the motion setting and restores that choice', () => {
+    set({ motion: 'off' })
+    expect(avatars.get()).toEqual({ flat: false, paused: true })
+    load()
+    expect(get().motion).toBe('off')
+    expect(avatars.get().paused).toBe(true)
+    set({ motion: 'on' })
+    expect(avatars.get().paused).toBe(false)
   })
 
   it('falls back to the full default after malformed storage', () => {

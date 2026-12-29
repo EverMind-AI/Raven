@@ -1,5 +1,10 @@
 /* Agent branding for the roster, on the same terms as ProviderMark.tsx. */
 
+import { useState, useSyncExternalStore } from 'react'
+
+import { assetStamp } from '../lib/assetStamp'
+import { avatars } from '../state/look'
+
 import type { JSX } from 'react'
 
 /* Keyed by preset, never by the row's name. What a row draws is a fact about
@@ -51,15 +56,6 @@ const MARKS: Record<string, { file: string; tone?: 'mono' | 'hybrid' }> = {
   kimi_code: { file: 'kimi', tone: 'mono' },
   kiro: { file: 'kiro' },
   minimax_code: { file: 'minimax-code' },
-  mirasim_antigravity: { file: 'antigravity-color' },
-  mirasim_claude: { file: 'claudecode-color' },
-  mirasim_codex: { file: 'codex-color' },
-  mirasim_dsh: { file: 'dsh' },
-  mirasim_grok: { file: 'grok', tone: 'mono' },
-  mirasim_kimi: { file: 'kimi', tone: 'mono' },
-  mirasim_pi: { file: 'pi', tone: 'mono' },
-  mirasim_qwen: { file: 'qwen-color' },
-  mirasim_zcode: { file: 'zai', tone: 'mono' },
   mirothinker: { file: 'miromind' },
   openclaw: { file: 'openclaw-color' },
   opencode: { file: 'opencode', tone: 'mono' },
@@ -87,15 +83,7 @@ const MARKS: Record<string, { file: string; tone?: 'mono' | 'hybrid' }> = {
    `Raven-PPT`, which is hidden from the roster. */
 const OWN_MARK: { file: string } = { file: 'raven' }
 
-/* The four shipped Raven agents, each wearing the mark the official site draws
-   for it (raven.evermind.ai, the orchestration figure). The site has no
-   Research or Code chip: its `Raven Search` mark is the research one, and its
-   `Raven PPT` mark was given to `Raven-Code` by the owner, while Design and
-   Oncall wear their own. The files were taken from that figure at full
-   opacity -- the site dims its two unselected chips to 53%, which is a state
-   of the figure rather than the icon.
-
-   Keyed by display name, unlike `MARKS`: the manifest under `agents/` supplies
+/* Keyed by display name, unlike `MARKS`: the manifest under `agents/` supplies
    that name, and it is what the roster and the waterfall carry. `own` has
    already established the row is one of raven's own, so this is a lookup inside
    that set, not the name-only test `MARKS` refuses. */
@@ -127,18 +115,38 @@ function ownMarkFor(agent?: string | null): { file: string } {
   return OWN_MARK
 }
 
-/* The group card's mark: one tile standing for the nine `mirasim_*` rows the
+/* The group card's mark: one tile standing for the `mirasim_*` rows the
    reader has not picked an agent out of yet.
 
    Outside `MARKS` on purpose, and parsed separately in the test that reads this
    file, for the reason `OWN_MARK` is: that table's contract is that it equals
-   the third-party presets one for one, and this stands for nine of them at
-   once. It is Mira's own file, from `https://mira.pro/icon.svg` -- the
-   handwritten "m" the vendor's own `marks.tsx` draws -- copied byte for byte
+   the static third-party presets one for one, and this stands for the Mira
+   family at once. It is Mira's own file, from `https://mira.pro/icon.svg` --
+   the handwritten "m" the vendor's own `marks.tsx` draws -- copied byte for byte
    except for the comment the site carries. It answers the theme from a
    `prefers-color-scheme` rule inside itself, the way raven.svg and
    miromind.svg do. */
 const GROUP_MARK: { file: string } = { file: 'mirasim' }
+
+/* Mira's preset keys are discovered from the host (`mirasim_<agent-id>`), so
+   their marks are keyed by agent id rather than spelled into `MARKS`. An agent
+   id the table does not know still wears Mira's own mark rather than a generic
+   glyph: it is a row Mira runs either way. */
+const MIRASIM_MARKS: Record<string, { file: string; tone?: 'mono' | 'hybrid' }> = {
+  antigravity: { file: 'antigravity-color' },
+  claude: { file: 'claudecode-color' },
+  codebuddy: { file: 'codebuddy-color' },
+  codex: { file: 'codex-color' },
+  dsh: { file: 'dsh' },
+  grok: { file: 'grok', tone: 'mono' },
+  kimi: { file: 'kimi', tone: 'mono' },
+  minimax: { file: 'minimax-code' },
+  opencode: { file: 'opencode', tone: 'mono' },
+  pi: { file: 'pi', tone: 'mono' },
+  qwen: { file: 'qwen-color' },
+  zcode: { file: 'zai', tone: 'mono' },
+  'acp-raven-code': { file: 'raven-code' },
+}
 
 /* The preset key the group card is drawn under. Not a preset: no row carries
    it, and `subagents.list` never sends one. It exists so the group card can
@@ -167,7 +175,60 @@ function markFor(
 ): { file: string; tone?: 'mono' | 'hybrid' } | undefined {
   if (own) return ownMarkFor(agent)
   if (preset === MIRASIM_GROUP) return GROUP_MARK
+  if (preset?.startsWith(`${MIRASIM_GROUP}_`)) {
+    const id = preset.slice(MIRASIM_GROUP.length + 1)
+    return Object.hasOwn(MIRASIM_MARKS, id) ? MIRASIM_MARKS[id]! : GROUP_MARK
+  }
   return preset && Object.hasOwn(MARKS, preset) ? MARKS[preset] : undefined
+}
+
+let calm: MediaQueryList | null | undefined
+
+function motionQuery(): MediaQueryList | null {
+  if (calm === undefined) {
+    calm = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null
+  }
+  return calm
+}
+
+function watchMotion(listener: () => void): () => void {
+  const query = motionQuery()
+  if (!query) return () => {}
+  query.addEventListener('change', listener)
+  return () => query.removeEventListener('change', listener)
+}
+
+function motionReduced(): boolean {
+  return !!motionQuery()?.matches
+}
+
+type Activity = 'live' | 'hover' | 'still'
+
+function Avatar({ file, activity }: { file: string; activity: Activity }): JSX.Element {
+  const { flat, paused } = useSyncExternalStore(avatars.subscribe, avatars.get)
+  const reduced = useSyncExternalStore(watchMotion, motionReduced)
+  const [hover, setHover] = useState(false)
+  const [stillLoaded, setStillLoaded] = useState<string | null>(null)
+  const moving = !paused && !reduced && (activity === 'live' || (activity === 'hover' && hover))
+  const stillPath = flat ? `assets/agents/${file}.svg` : `assets/avatars/${file}-still.webp`
+  const movingPath = flat ? `assets/avatars/${file}.svg` : `assets/avatars/${file}.webp`
+  /* Decode the small still first, so the welcome flock does not start five
+     animated WebPs at once; the animation replaces it once the still is up. */
+  const src = moving && stillLoaded === stillPath ? movingPath : stillPath
+  return (
+    <img
+      alt=""
+      draggable="false"
+      loading="lazy"
+      decoding="async"
+      src={src + assetStamp()}
+      onLoad={src === stillPath ? () => setStillLoaded(stillPath) : undefined}
+      onPointerEnter={activity === 'hover' ? () => setHover(true) : undefined}
+      onPointerLeave={activity === 'hover' ? () => setHover(false) : undefined}
+    />
+  )
 }
 
 export function agentMarkPath(preset?: string | null, own?: boolean, agent?: string | null): string | null {
@@ -196,8 +257,8 @@ function BotIcon(): JSX.Element {
    caller because those flags live on the row and their spelling is the
    server's, not this module's. */
 export function AgentMark({
-  preset, own, agent, badge,
-}: { preset?: string | null; own?: boolean; agent?: string | null; badge?: string | null }): JSX.Element {
+  preset, own, agent, badge, activity,
+}: { preset?: string | null; own?: boolean; agent?: string | null; badge?: string | null; activity?: Activity }): JSX.Element {
   const mark = markFor(preset, own, agent)
   /* The overlaid mark, for an agent that reaches the reader through another
      one: the plate keeps the route's mark and the badge names the agent. Both
@@ -207,9 +268,11 @@ export function AgentMark({
   const over = badge ? markFor(badge) : undefined
   return (
     <span className="agent-mark" aria-hidden="true">
-      {mark ? (
+      {activity && own && mark ? (
+        <Avatar file={mark.file} activity={activity} />
+      ) : mark ? (
         <img
-          src={`assets/agents/${mark.file}.svg`}
+          src={`assets/agents/${mark.file}.svg${assetStamp()}`}
           alt=""
           draggable="false"
           data-agent={preset}

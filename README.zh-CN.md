@@ -205,13 +205,13 @@ Raven 采用模块化架构，专为 harness 自进化与子 Agent 创建而设�
 
 ## ❯❯ 连接第三方 Agent
 
-Raven 可以通过 ACP、CLI 或兼容 OpenAI 的 API 接入并编排 Agent，并内置 17 个**第三方 Agent** 预设和 9 个经 **Mira** 路由的预设，简化接入配置、任务委派以及在共享工作流中的协作。欢迎在 Raven 的统一界面中体验这些 Agent！
+Raven 可以通过 ACP、CLI 或兼容 OpenAI 的 API 接入并编排 Agent，并内置 17 个**第三方 Agent** 预设以及从运行中的 Mira host 动态发现的经 **Mira** 路由的预设（对 SSH Unix socket host 回退到早期自带的 9 个预设），简化接入配置、任务委派以及在共享工作流中的协作。欢迎在 Raven 的统一界面中体验这些 Agent！
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/27c76750-7ad0-4e76-91ad-d5c985761021" width="80%" alt="Third-party agents in Raven's Agent Hub">
 </p>
 
-名册还包含通过原生 ACP server 接入的 **MiniMax Code**（`mcode acp`）、通过自带 ACP profile 接入的 **DSH**（DeepSeek Harness，`dsh --profile acp`），以及 9 个经 **Mira** 路由的预设（如 `Claude Code-Mira`），它们让同一个 Agent 跑在 Mira 的账号和模型路由上。
+名册还包含通过原生 ACP server 接入的 **MiniMax Code**（`mcode acp`）、通过自带 ACP profile 接入的 **DSH**（DeepSeek Harness，`dsh --profile acp`），以及经 **Mira** 路由的预设（如 `Claude Code-Mira`，从运行中的 Mira host 动态发现，SSH Unix socket host 读取失败时回退到早期自带的 9 个预设），它们让同一个 Agent 跑在 Mira 的账号和模型路由上。
 
 ## ❯❯ 新闻
 
@@ -375,23 +375,23 @@ raven web
 <td>从纵向维度评估 Agent 的自进化、迁移效率、错误规避与技能使用。</td>
 </tr>
 <tr>
-<th colspan="2"><a href="https://github.com/EverMind-AI/plugins">集成</a></th>
+<th colspan="2"><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins">集成</a></th>
 </tr>
 <tr>
 <td><strong><a href="https://docs.openclaw.ai">OpenClaw</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/openclaw">OpenClaw 插件</a>，支持自动召回、记忆采集与会话记忆的生命周期管理。</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/openclaw">OpenClaw 插件</a>，支持自动召回、记忆采集与会话记忆的生命周期管理。</td>
 </tr>
 <tr>
 <td><strong><a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/hermes">Hermes 插件</a>，为 Hermes 提供跨会话的持久化记忆。</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/hermes">Hermes 插件</a>，为 Hermes 提供跨会话的持久化记忆。</td>
 </tr>
 <tr>
 <td><strong><a href="https://github.com/deepseek-ai/DeepSeek-Harness">DeepSeek Harness</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/dsh">DSH 插件</a>，为 DeepSeek Harness Agent 提供记忆能力。</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dsh">DSH 插件</a>，为 DeepSeek Harness Agent 提供记忆能力。</td>
 </tr>
 <tr>
 <td><strong><a href="https://dify.ai">Dify</a></strong></td>
-<td>提供<a href="https://github.com/EverMind-AI/plugins/tree/main/dify">自托管</a>与<a href="https://github.com/EverMind-AI/plugins/tree/main/dify_cloud">云端</a>工具，在工作流和 Agent 中显式搜索与存储记忆。</td>
+<td>提供<a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dify">自托管</a>与<a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dify_cloud">云端</a>工具，在工作流和 Agent 中显式搜索与存储记忆。</td>
 </tr>
 </table>
 

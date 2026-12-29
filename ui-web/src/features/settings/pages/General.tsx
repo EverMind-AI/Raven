@@ -1,6 +1,4 @@
-/* General: language and theme. Language goes through the source (it is config
-   the agent reads too); theme is the browser's own preference and goes to the
-   module that already holds it.
+/* Language is shared with the agent. Theme, avatar style and motion stay in this browser.
 
    Desktop notifications are not offered here, because half of what the row
    promised does not exist. Its line read "when tasks finish or need your
@@ -14,9 +12,11 @@
    writer of the preference src/lib/notifications.ts reads, so with it gone the
    page announces nothing at all, and finishing the other half is putting this
    row back rather than writing the feature again. */
+import { useSyncExternalStore } from 'react'
+
 import { code as langCode, t } from '../../../i18n/t'
 import * as look from '../../../state/look'
-import { Seg } from '../Fields'
+import { Seg, Switch } from '../Fields'
 import * as store from '../store'
 
 import type { JSX, ReactNode } from 'react'
@@ -27,9 +27,6 @@ const THEMES: Theme[] = ['system', 'light', 'dark']
 
 const SHOT = { light: 'settings-shot', dark: 'settings-shot settings-shot-dark' }
 
-/* One setting: its name and a line about it on the left, the control on the
-   right, or -- for the theme cards -- under both. No card around the list: the
-   page is two settings, and the whitespace between them is the division. */
 function Setting({ title, sub, below, children }: {
   title: string
   sub: string
@@ -67,6 +64,7 @@ function Preview({ theme }: { theme: Theme }): JSX.Element {
 
 export function General(): JSX.Element {
   const theme = look.get().theme as Theme
+  const { flat, paused } = useSyncExternalStore(look.avatars.subscribe, look.avatars.get)
   return (
     <div className="settings-genlist">
       <Setting title={t('gui.settings.general.language')} sub={t('gui.settings.general.language_sub')}>
@@ -95,6 +93,23 @@ export function General(): JSX.Element {
             </button>
           ))}
         </div>
+      </Setting>
+      <Setting title={t('gui.settings.general.avatar')} sub={t('gui.settings.general.avatar_sub')}>
+        <Seg
+          opts={[
+            ['material', t('gui.settings.general.avatar_material')],
+            ['flat', t('gui.settings.general.avatar_flat')],
+          ]}
+          value={flat ? 'flat' : 'material'}
+          onPick={(v) => look.set({ avatar: v === 'flat' ? 'flat' : 'material' })}
+        />
+      </Setting>
+      <Setting title={t('gui.set.motion')} sub={t('gui.set.motion_hint')}>
+        <Switch
+          on={paused}
+          label={t('gui.set.motion')}
+          onChange={(on) => look.set({ motion: on ? 'off' : 'on' })}
+        />
       </Setting>
     </div>
   )

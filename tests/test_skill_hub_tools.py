@@ -732,13 +732,21 @@ class TestUseSkillSafetyPolicy:
         skill_dir = tmp_path / "foo@v2"
         skill_dir.mkdir()
         client = _FakeClient(
-            get_result={"score_safety": 0.9, "slug": "foo", "version": "v2"},
+            get_result={
+                "id": "uuid-foo",
+                "skill_id": "acme/foo",
+                "score_safety": 0.9,
+                "slug": "foo",
+                "version": "v2",
+            },
             install_result={"slug": "foo", "version": "v2", "skill_md": "ok", "dir": str(skill_dir)},
         )
         out = await UseSkillTool(client=client).execute(skill_id="hub/foo")
         assert not out.startswith("Error")
         rec = json.loads((skill_dir / ".install-meta.json").read_text(encoding="utf-8"))
         assert rec["slug"] == "foo"
+        assert rec["hub_id"] == "uuid-foo"
+        assert rec["skill_id"] == "acme/foo"
         assert rec["version"] == "v2"
         assert rec["source"] == "hub"
         assert rec["trigger"] == "use_skill"
@@ -839,3 +847,65 @@ class TestTheHubSwitch:
         out = await UseSkillTool(registry=reg, enabled_reader=lambda: False).execute(skill_id="local/x")
 
         assert "body" in out
+
+
+class TestUseSkillUsageCount:
+    """The routing box's "used" count is use_skill's own, once per skill."""
+
+    async def test_a_skill_the_agent_used_is_counted_once(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        client = _FakeClient(
+            get_result={"score_safety": 0.9, "slug": "foo", "version": "v2"},
+            install_result={"slug": "foo", "version": "v2", "skill_md": "ok", "dir": str(tmp_path / "foo@v2")},
+        )
+        tool = UseSkillTool(client=client, usage_root=tmp_path)
+
+        await tool.execute(skill_id="hub/foo")
+        await tool.execute(skill_id="hub/foo")
+
+        assert usage.counts(root=tmp_path) == {"searched": 0, "used": 1}
+
+    async def test_a_refused_use_is_not_counted(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        client = _FakeClient(get_result={"score_safety": 0.1, "slug": "risky"})
+        tool = UseSkillTool(client=client, min_safety=0.7, usage_root=tmp_path)
+
+        out = await tool.execute(skill_id="hub/risky")
+
+        assert out.startswith("Error")
+        assert usage.counts(root=tmp_path)["used"] == 0
+
+    async def test_local_and_project_uses_do_not_increment_the_skillhub_count(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        repo = _project_repo(tmp_path / "repo")
+        _project_skill(repo, "pdf-tools", "Extract text from PDF files.")
+        tool = UseSkillTool(
+            registry=_registry_with(tmp_path, workspace=["local-skill"]),
+            project=_project(tmp_path, repo),
+            usage_root=tmp_path,
+        )
+
+        local_out = await tool.execute(skill_id="local/local-skill")
+        project_out = await tool.execute(skill_id="project/pdf-tools")
+
+        assert local_out.startswith("## ")
+        assert project_out.startswith("## ")
+        assert usage.counts(root=tmp_path) == {"searched": 0, "used": 0}
+
+    async def test_a_held_memory_hit_does_not_increment_the_skillhub_count(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        held = RouterHit(qualified_id="everos/sk_42", name="pg-backup-rotation", content="rotate backups", score=1.0)
+        tool = UseSkillTool(
+            registry=_registry_with(tmp_path),
+            held_hit=lambda skill_id: held if skill_id == "everos/sk_42" else None,
+            usage_root=tmp_path,
+        )
+
+        out = await tool.execute(skill_id="everos/sk_42")
+
+        assert out.startswith("## ")
+        assert usage.counts(root=tmp_path) == {"searched": 0, "used": 0}

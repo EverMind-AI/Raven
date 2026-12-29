@@ -46,6 +46,10 @@
  *     The one that comes and goes, the Task Board's Move on bar, is inserted
  *     before .field as well, so the two only ever trade places with each
  *     other.
+ *   - the live turn row's host (features/composer/mount.tsx), inserted between
+ *     #sheetRack and .dock-in while a turn or delegated work is live and
+ *     removed when neither is. It is not in the markup so the served skeleton
+ *     and its goldens stay as they are.
  *   - the children of #sheetRack, #queued and #slashList. Each is shared
  *     ground: the sheet rack and the composer's own roots fill them, and
  *     page.css reads `.dock .sheets:has(>*)` off the rack, so it renders with
@@ -70,6 +74,7 @@ import { ModelChip } from './ModelChip'
 import { PermChip } from './PermChip'
 import { PermPopover } from './PermPopover'
 import { Plus } from './PlusMenu'
+import { QuickTasks } from './Welcome'
 
 import type { JSX } from 'react'
 
@@ -136,11 +141,13 @@ function DockIn(): JSX.Element {
   )
 }
 
-/* The band and its children, in the order page.html had them. It has to stay
-   one node: the composer watches it for every reason its height changes. The
-   rack is handed over empty, which is load-bearing: `.dock .sheets:has(> *)`
-   is what gives the stack its frost, so an empty rack has to be an element with
-   no children rather than a wrapper around none. */
+/* The band and its children: the empty sheet rack and the composer card keep
+   the order page.html had them, and QuickTasks is the welcome screen's starter
+   prompt row appended after the card. The band has to stay one node: the
+   composer watches it for every reason its height changes. The rack is handed
+   over empty, which is load-bearing: `.dock .sheets:has(> *)` is what gives
+   the stack its frost, so an empty rack has to be an element with no children
+   rather than a wrapper around none. */
 export function Dock(): JSX.Element {
   return (
     <div className="dock">
@@ -149,6 +156,7 @@ export function Dock(): JSX.Element {
            strip embedded in the box the user types in. */}
       <div className="sheets" id="sheetRack" />
       <DockIn />
+      <QuickTasks />
     </div>
   )
 }

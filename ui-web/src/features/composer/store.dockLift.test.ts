@@ -60,6 +60,25 @@ describe('the dock lift', () => {
     expect(lift()).toBe('200px')
   })
 
+  it('reaches over the live row in its contents host above the card', () => {
+    box(document.querySelector('.dockstrip')!, 0, 0)
+    box(document.querySelector('.sheets')!, 0, 0)
+    const dock = document.querySelector('.dock')!
+    const card = document.querySelector('.dock-in')!
+    const host = document.createElement('div')
+    host.dataset.cvl = '1'
+    host.style.display = 'contents'
+    const row = document.createElement('div')
+    row.className = 'turnlive'
+    host.appendChild(row)
+    dock.insertBefore(host, card)
+    box(host, 0, 0)
+    box(row, 470, 30)
+    dockLift()
+    expect(lift()).toBe('130px')
+    expect(restLift()).toBe('130px')
+  })
+
   it('writes nothing when nothing moved, since it also runs on every scroll event', () => {
     box(document.querySelector('.dockstrip')!, 0, 0)
     box(document.querySelector('.sheets')!, 0, 0)
