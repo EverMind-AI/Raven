@@ -632,7 +632,7 @@ def test_which_rows_get_ravens_interpreter_is_declared_not_inferred_from_the_com
     assert "{PYTHON}" not in expanded and expanded.endswith(" -P -m example")
 
 
-# -- the roster comes from Mira's ui-cli clis -------------------------------
+# -- the roster comes from Mira's ui-cli --port <port> clis ------------------
 
 
 def test_clis_output_becomes_the_mira_roster() -> None:
@@ -1068,7 +1068,9 @@ def test_a_refresh_worker_keeps_the_snapshot_when_the_read_raises(monkeypatch: p
     assert mp.refresh_agents(force=True) == old
 
 
-async def test_ensure_agents_waits_for_a_stale_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ensure_agents_serves_a_stale_roster_while_refreshing_in_background(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from raven.agent.subagent import mirasim_presets as mp
 
     old = (mp.MiraAgent("claude", "Claude Code"),)
@@ -1078,6 +1080,10 @@ async def test_ensure_agents_waits_for_a_stale_refresh(monkeypatch: pytest.Monke
     monkeypatch.setattr(mp, "_ATTEMPT_AT", 0.0)
     monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
     monkeypatch.setattr(mp, "_fetch_agents", lambda: new)
+    assert await mp.ensure_agents() == old
+    thread = mp._REFRESH_THREAD
+    assert thread is not None
+    thread.join(2)
     assert await mp.ensure_agents() == new
 
 
@@ -1109,7 +1115,9 @@ async def test_ensure_agents_returns_the_old_roster_while_a_failed_read_is_gated
     assert await mp.ensure_agents() == ()
 
 
-async def test_ensure_agents_bounds_a_hung_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ensure_agents_returns_a_stale_roster_without_waiting_for_a_hung_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from raven.agent.subagent import mirasim_presets as mp
 
     old = (mp.MiraAgent("claude", "Claude Code"),)
@@ -1128,16 +1136,89 @@ async def test_ensure_agents_bounds_a_hung_refresh(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(mp, "_ATTEMPT_AT", 0.0)
     monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
     monkeypatch.setattr(mp, "_fetch_agents", fake_fetch)
-    monkeypatch.setattr(mp, "REFRESH_JOIN_TIMEOUT_S", 0.05)
 
     try:
         assert await mp.ensure_agents() == old
+        assert started.wait(30)
+        assert mp._REFRESH_THREAD is not None and mp._REFRESH_THREAD.is_alive()
+    finally:
+        release.set()
+        if worker:
+            worker[0].join(5)
+
+
+async def test_ensure_agents_bounds_the_first_refresh_when_no_snapshot_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    started = threading.Event()
+    release = threading.Event()
+    worker: list[threading.Thread] = []
+
+    def fake_fetch() -> tuple[mp.MiraAgent, ...]:
+        worker.append(threading.current_thread())
+        started.set()
+        release.wait()
+        return (mp.MiraAgent("kimi", "Kimi Code"),)
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", None)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", 0.0)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", fake_fetch)
+    monkeypatch.setattr(mp, "ENSURE_JOIN_TIMEOUT_S", 0.05)
+
+    try:
+        assert await mp.ensure_agents() == ()
         assert mp._REFRESH_THREAD is None
         assert started.wait(30)
     finally:
         release.set()
         if worker:
             worker[0].join(5)
+
+
+def test_a_slow_failed_refresh_backs_off_from_when_it_ended(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    old = (mp.MiraAgent("claude", "Claude Code"),)
+    calls: list[int] = []
+    finished: list[float] = []
+
+    def slow_failure() -> None:
+        calls.append(1)
+        time.sleep(0.55)
+        finished.append(time.monotonic())
+        return None
+
+    monkeypatch.setattr(mp, "AGENTS_RETRY_S", 0.5)
+    monkeypatch.setattr(mp, "_SNAPSHOT", old)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", time.monotonic() - mp.AGENTS_TTL_S - 1)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", 0.0)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", slow_failure)
+
+    assert mp.mira_agents() == old
+    thread = mp._REFRESH_THREAD
+    assert thread is not None
+    thread.join(2)
+    assert calls == [1]
+    assert mp._ATTEMPT_AT >= finished[0]
+    assert mp.refresh_agents() == old
+    assert calls == [1]
+
+
+def test_ensure_agents_sync_reads_the_first_roster(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    new = (mp.MiraAgent("codex", "Codex"),)
+    monkeypatch.setattr(mp, "_SNAPSHOT", None)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", 0.0)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: new)
+    assert mp.ensure_agents_sync() == new
 
 
 def test_refresh_agents_bounds_a_hung_refresh(monkeypatch: pytest.MonkeyPatch) -> None:

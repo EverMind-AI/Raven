@@ -27,7 +27,7 @@ from pydantic import ValidationError
 from raven.agent.subagent.backends import acp_menus, acp_snapshot_for, agent_meta
 from raven.agent.subagent.backends.env import refresh_login_shell_env
 from raven.agent.subagent.installer import INSTALL_RECIPES, INSTALLATIONS, installation_status
-from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES, holds_legacy_name
+from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES, holds_legacy_name, mirasim_fallback_row
 from raven.agent.subagent.presets import (
     preset_key_for,
     preset_row_for,
@@ -45,7 +45,7 @@ from raven.agent.subagent.probe import (
     run_test,
 )
 from raven.agent.subagent.probe_state import TestStateStore
-from raven.config.agent_names import is_bundled_shim_preset_name, is_known_preset_name
+from raven.config.agent_names import is_bundled_shim_preset_name, is_known_preset_name, is_mirasim_preset_name
 from raven.config.loader import get_config_path
 from raven.config.schema import SubagentsConfig
 from raven.config.update_subagents import (
@@ -872,10 +872,11 @@ def _factory_description(name: str, preset_name: str | None) -> str:
     """The shipped text a cleared description reverts to.
 
     Tried in the order a row could actually own one: its own preset (the
-    add-time provenance field), or a discovered product's manifest (a vendored
-    row, which carries no preset). A hand-written entry matching neither has
-    nothing to fall back to, and blanking it is the honest answer -- the same
-    fallback ``add`` already uses.
+    add-time provenance field), the agents earlier releases shipped for a Mira
+    preset the current roster no longer reports, or a discovered product's
+    manifest (a vendored row, which carries no preset). A hand-written entry
+    matching none of them has nothing to fall back to, and blanking it is the
+    honest answer -- the same fallback ``add`` already uses.
 
     A built-in row is deliberately not looked up: its factory text is the
     package seed, and ``""`` is the schema's own way of saying "the seed's" --
@@ -883,7 +884,7 @@ def _factory_description(name: str, preset_name: str | None) -> str:
     today's seed text in would pin it, and the row would stop following the
     package from then on.
     """
-    if preset_name and (preset := preset_row_for(preset_name)) is not None:
+    if preset_name and (preset := preset_row_for(preset_name) or mirasim_fallback_row(preset_name)) is not None:
         return str(preset.get("description") or "")
     from raven.agent.subagent.vendored_agents import discover_product_rows
 
@@ -1238,11 +1239,14 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
         # text, same as add: a cleared description would otherwise strip the
         # agent's only description from the `spawn` roster the dispatching
         # model reads.
-        target["description"] = (
-            description
-            if description is not None and description.strip()
-            else _factory_description(name, target.get("preset"))
-        )
+        if description is not None and description.strip():
+            target["description"] = description
+        else:
+            factory = _factory_description(name, target.get("preset"))
+            if not factory and is_mirasim_preset_name(target.get("preset")):
+                # A dynamic Mira row hidden from the roster has no static text; keep what the row already says.
+                factory = str(target.get("description") or "")
+            target["description"] = factory
     # Blank/absent means keep the stored key: the caller is never shown it, so
     # an empty field is "unchanged", never "clear it".
     if (params.get("api_key") or "").strip():
@@ -2036,9 +2040,10 @@ async def subagents_test_cancel(params: dict) -> dict:
     process group; an acp run unwinds into the closes its handshake and its
     ping each hold, and each of those ends the child it launched, on this
     computer or through the machine's node. Neither leaves a process behind.
+    The tracked name is the one the Test started under, so a cancel never waits
+    on a roster refresh to answer.
     """
     name = params.get("name", "")
-    await _ensure_mirasim_roster()
     task = _RUNNING.get(name)
     if task is None or task.done():
         # The same key derivation the Test uses (`_preset_by_key`): a preset's run

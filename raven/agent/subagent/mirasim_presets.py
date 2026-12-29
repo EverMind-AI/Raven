@@ -16,12 +16,15 @@ the launch directory -- the caller's working directory, which may itself be a
 checkout of this repository -- off ``sys.path``, so the adapter that answers is the
 installed one.
 
-The roster comes from Mira's own ``ui-cli clis`` command, the list the user
-configures in Mira, cached and refreshed in the background. A host reached only
-over a unix socket, which that command cannot be pointed at, is listed through
-the adapter instead, falling back to the agents earlier releases shipped. Mira's
-``echo`` row is a test stub that repeats its prompt, not an agent to delegate to,
-and is left out.
+The roster comes from ``mirasim ui-cli --port <port> clis`` run against the
+running Mira host, the list the user configures in Mira, cached and refreshed in
+the background. A host reached only over a unix socket, which that command cannot
+be pointed at, is listed through the adapter instead, falling back to the agents
+earlier releases shipped when that read fails. A local host that is not running
+or cannot be read yields no new roster: the previous snapshot is kept, a failed
+read backs off before retrying, and unconfigured presets are omitted until a
+host answers. Mira's ``echo`` row is a test stub that repeats its prompt, not an
+agent to delegate to, and is left out.
 """
 
 from __future__ import annotations
@@ -51,20 +54,22 @@ from raven.utils.commands import command_argv, resolve_subagent_command
 
 PRESET_PREFIX = MIRASIM_PRESET_PREFIX
 CLIS_TIMEOUT_S = 60.0
-"""How long ``mirasim ui-cli clis`` may take for one refresh."""
+"""How long ``mirasim ui-cli --port <port> clis`` may take for one refresh."""
 AGENTS_TTL_S = 300.0
 """How long a read stands before the next roster read schedules a refresh."""
 AGENTS_RETRY_S = 30.0
-"""How long a failed read holds off the next attempt."""
+"""How long a failed read holds off the next attempt, counted from when the read ended."""
 
 _TASKKILL_TIMEOUT_S = 5.0
 REFRESH_JOIN_TIMEOUT_S = CLIS_TIMEOUT_S + _TASKKILL_TIMEOUT_S + 5.0
 """How long a caller waits for a refresh thread before serving the last snapshot."""
+ENSURE_JOIN_TIMEOUT_S = 10.0
+"""How long an ensure call waits for a roster refresh, when it waits at all."""
 
 
 @dataclass(frozen=True)
 class MiraAgent:
-    """One agent row as ``mirasim ui-cli clis`` reports it."""
+    """One agent row as ``mirasim ui-cli --port <port> clis`` reports it."""
 
     id: str
     label: str
@@ -101,7 +106,10 @@ MIRASIM_FALLBACK_AGENTS: tuple[MiraAgent, ...] = (
     MiraAgent("pi", "Pi", True),
     MiraAgent("zcode", "ZCode CLI", True),
 )
-"""The agents earlier releases shipped statically, kept for a unix-socket host whose roster cannot be read."""
+"""The agents earlier releases shipped statically, kept for a unix-socket host whose roster cannot be read.
+
+A local host that is not running or whose read fails returns no roster instead; callers
+that need a display name while Mira is offline read :func:`mirasim_fallback_row`."""
 
 MIRASIM_LEGACY_NAMES: dict[str, str] = {
     "mirasim_claude": "Claude Code-Mirasim",
@@ -351,14 +359,13 @@ def _fetch_agents() -> tuple[MiraAgent, ...] | None:
 
 
 def _start_refresh_locked(*, force: bool = False) -> threading.Thread | None:
-    global _ATTEMPT_AT, _REFRESH_THREAD
+    global _REFRESH_THREAD
     thread = _REFRESH_THREAD
     if thread is not None and thread.is_alive():
         return thread
     now = time.monotonic()
     if not force and now - _ATTEMPT_AT < AGENTS_RETRY_S:
         return None
-    _ATTEMPT_AT = now
     thread = threading.Thread(target=_refresh_worker, name="mira-agents", daemon=True)
     _REFRESH_THREAD = thread
     thread.start()
@@ -366,7 +373,7 @@ def _start_refresh_locked(*, force: bool = False) -> threading.Thread | None:
 
 
 def _refresh_worker() -> None:
-    global _SNAPSHOT, _SNAPSHOT_AT
+    global _SNAPSHOT, _SNAPSHOT_AT, _ATTEMPT_AT
     try:
         if not _FETCH_LOCK.acquire(blocking=False):
             return
@@ -374,23 +381,40 @@ def _refresh_worker() -> None:
             agents = _fetch_agents()
         finally:
             _FETCH_LOCK.release()
-        if agents is None:
-            return
         with _SNAPSHOT_LOCK:
-            _SNAPSHOT = agents
-            _SNAPSHOT_AT = time.monotonic()
+            if agents is not None:
+                _SNAPSHOT = agents
+                _SNAPSHOT_AT = time.monotonic()
     except Exception as exc:  # noqa: BLE001 - a background refresh must never escape its thread
         logger.debug("Mira did not say which agents it has: {}", exc)
+    finally:
+        with _SNAPSHOT_LOCK:
+            _ATTEMPT_AT = time.monotonic()
 
 
-def _settle_refresh(thread: threading.Thread, *, timed_out: bool) -> tuple[MiraAgent, ...]:
+def _settle_refresh(thread: threading.Thread, *, timed_out: bool, timeout: float) -> tuple[MiraAgent, ...]:
     global _REFRESH_THREAD
     if timed_out:
-        logger.warning("Mira roster refresh did not finish within {:.0f}s", REFRESH_JOIN_TIMEOUT_S)
+        logger.warning("Mira roster refresh did not finish within {:.0f}s", timeout)
     with _SNAPSHOT_LOCK:
         if timed_out and _REFRESH_THREAD is thread:
             _REFRESH_THREAD = None
         return _SNAPSHOT or ()
+
+
+def _prepare_ensure(*, force: bool) -> tuple[tuple[MiraAgent, ...] | None, threading.Thread | None]:
+    """Either the roster to serve now, or the refresh thread a caller should join."""
+    with _SNAPSHOT_LOCK:
+        now = time.monotonic()
+        snapshot = _SNAPSHOT
+        if not force and snapshot is not None:
+            if now - _SNAPSHOT_AT >= AGENTS_TTL_S:
+                _start_refresh_locked()
+            return snapshot, None
+        thread = _start_refresh_locked(force=force)
+        if thread is None:
+            return snapshot or (), None
+        return None, thread
 
 
 def mira_agents() -> tuple[MiraAgent, ...]:
@@ -414,21 +438,33 @@ def refresh_agents(*, force: bool = False) -> tuple[MiraAgent, ...]:
         if thread is None:
             return snapshot or ()
     thread.join(timeout=REFRESH_JOIN_TIMEOUT_S)
-    return _settle_refresh(thread, timed_out=thread.is_alive())
+    return _settle_refresh(thread, timed_out=thread.is_alive(), timeout=REFRESH_JOIN_TIMEOUT_S)
 
 
 async def ensure_agents(*, force: bool = False) -> tuple[MiraAgent, ...]:
-    """Wait for a stale or missing roster without blocking the event loop."""
-    with _SNAPSHOT_LOCK:
-        now = time.monotonic()
-        snapshot = _SNAPSHOT
-        if not force and snapshot is not None and now - _SNAPSHOT_AT < AGENTS_TTL_S:
-            return snapshot
-        thread = _start_refresh_locked(force=force)
-        if thread is None:
-            return snapshot or ()
-    await asyncio.to_thread(thread.join, REFRESH_JOIN_TIMEOUT_S)
-    return _settle_refresh(thread, timed_out=thread.is_alive())
+    """Return the roster, serving a stale snapshot while its refresh runs in the background.
+
+    Only a call with no snapshot at all (or an explicit ``force``) waits for the
+    read, bounded by :data:`ENSURE_JOIN_TIMEOUT_S`.
+    """
+    ready, thread = _prepare_ensure(force=force)
+    if ready is not None:
+        return ready
+    if thread is None:
+        return ()
+    await asyncio.to_thread(thread.join, ENSURE_JOIN_TIMEOUT_S)
+    return _settle_refresh(thread, timed_out=thread.is_alive(), timeout=ENSURE_JOIN_TIMEOUT_S)
+
+
+def ensure_agents_sync(*, force: bool = False) -> tuple[MiraAgent, ...]:
+    """Synchronous counterpart of :func:`ensure_agents` for tool-side readers."""
+    ready, thread = _prepare_ensure(force=force)
+    if ready is not None:
+        return ready
+    if thread is None:
+        return ()
+    thread.join(ENSURE_JOIN_TIMEOUT_S)
+    return _settle_refresh(thread, timed_out=thread.is_alive(), timeout=ENSURE_JOIN_TIMEOUT_S)
 
 
 def mirasim_rows() -> dict[str, dict[str, Any]]:
@@ -445,9 +481,26 @@ def mirasim_row(preset: str) -> dict[str, Any] | None:
     return _agent_row(agent) if agent is not None else None
 
 
+def mirasim_fallback_row(preset: object) -> dict[str, Any] | None:
+    """The shipped row for one of the nine earlier agents, or ``None`` for another key.
+
+    For a caller that still presents a stored row while no roster is available.
+    """
+    agent_id = mirasim_agent_id(preset)
+    if not agent_id:
+        return None
+    agent = next((candidate for candidate in MIRASIM_FALLBACK_AGENTS if candidate.id == agent_id), None)
+    return _agent_row(agent) if agent is not None else None
+
+
+def mirasim_fallback_rows() -> dict[str, dict[str, Any]]:
+    """The nine earlier shipped rows, keyed like :func:`mirasim_rows`."""
+    return {_agent_key(agent): _agent_row(agent) for agent in MIRASIM_FALLBACK_AGENTS}
+
+
 INSTALLED_QUERY = "{PYTHON} -P -m raven.acp.mirasim --installed"
 CLIS_QUERY = "{PYTHON} -P -m raven.acp.mirasim --clis"
-"""The adapter's read of the host's agent rows, for a host `mirasim ui-cli` cannot be pointed at."""
+"""The adapter's read of the host's agent rows, for a host `mirasim ui-cli --port <port> clis` cannot address."""
 
 INSTALLED_NO_HOST_EXIT = 3
 """The exit status of ``--installed`` when no Mira host could be reached to ask."""
@@ -718,6 +771,7 @@ __all__ = [
     "CLIS_QUERY",
     "CLIS_TIMEOUT_S",
     "DESKTOP_PORT",
+    "ENSURE_JOIN_TIMEOUT_S",
     "HOST_ENV",
     "HOST_ENV_KEYS",
     "INSTALLED_QUERY",
@@ -736,10 +790,13 @@ __all__ = [
     "SERVE_PORT",
     "TOKEN_FILE",
     "ensure_agents",
+    "ensure_agents_sync",
     "holds_legacy_name",
     "installed_agents",
     "launcher",
     "mira_agents",
+    "mirasim_fallback_row",
+    "mirasim_fallback_rows",
     "mirasim_home",
     "mirasim_row",
     "mirasim_rows",

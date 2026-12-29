@@ -54,6 +54,7 @@ def test_bundled_shim_names_match_the_preset_table() -> None:
     assert is_bundled_shim_preset_name("mirasim_acp-raven-code")
     assert not is_bundled_shim_preset_name("pi")
     assert not is_bundled_shim_preset_name("mirasim_")
+    assert not is_bundled_shim_preset_name("mirasim_claude\n")
 
 
 def test_mirasim_preset_keys_are_recognized_by_pattern() -> None:
@@ -63,8 +64,12 @@ def test_mirasim_preset_keys_are_recognized_by_pattern() -> None:
     assert not is_mirasim_preset_name("mirasim_Claude")
     assert not is_mirasim_preset_name("claude_code")
     assert not is_mirasim_preset_name(None)
+    assert not is_mirasim_preset_name("mirasim_claude\n")
+    assert not is_mirasim_preset_name("mirasim_echo\n")
+    assert not is_mirasim_preset_name("mirasim_claude\r")
     assert mirasim_agent_id("mirasim_acp-raven-code") == "acp-raven-code"
     assert mirasim_agent_id("claude_code") == ""
+    assert mirasim_agent_id("mirasim_claude\n") == ""
 
 
 def test_known_preset_names_accept_static_and_mira_presets() -> None:
@@ -72,6 +77,7 @@ def test_known_preset_names_accept_static_and_mira_presets() -> None:
     assert is_known_preset_name("mirasim_claude")
     assert not is_known_preset_name("mirasim_")
     assert not is_known_preset_name("not_a_preset")
+    assert not is_known_preset_name("mirasim_claude\n")
 
 
 def test_the_generic_agent_is_seeded() -> None:

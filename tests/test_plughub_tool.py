@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -220,6 +221,36 @@ async def test_find_names_each_mira_preset_by_its_own_legacy_name(preset: str, l
     found = await PluginTool().execute(action="find", query=legacy)
     assert f"{row_name} is an agent Raven can dispatch work to, not a plugin" in found, found
     assert f'raven_config add subagents {{"preset": "{preset}"}}' in found, found
+
+
+async def test_find_names_a_dynamic_mira_preset_before_any_snapshot_was_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", None)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", time.monotonic() - mp.AGENTS_RETRY_S - 1.0)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: (mp.MiraAgent("acme", "Acme Agent", True),))
+
+    found = await PluginTool().execute(action="find", query="Acme Agent-Mira")
+    assert 'raven_config add subagents {"preset": "mirasim_acme"}' in found, found
+
+
+async def test_find_names_a_mira_preset_from_the_shipped_fallbacks_when_the_roster_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", None)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", time.monotonic())
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: (_ for _ in ()).throw(AssertionError("must not fetch")))
+
+    found = await PluginTool().execute(action="find", query="Claude Code-Mirasim")
+    assert 'raven_config add subagents {"preset": "mirasim_claude"}' in found, found
 
 
 async def test_find_for_a_generation_tool_says_raven_has_its_own_and_hides_nothing() -> None:

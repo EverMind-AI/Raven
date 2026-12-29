@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+import time
 from pathlib import Path
 from typing import Any
 
@@ -735,6 +736,36 @@ def test_an_add_card_names_who_is_connected_and_what_is_lent(config_file):
         {"preset": "pi", "title": "Pi"},
     ]
     assert "sensitive" not in plain and "own quota" in plain["change"]
+
+
+def test_an_add_card_titles_a_dynamic_mira_preset_before_any_snapshot_was_read(
+    config_file, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", None)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", time.monotonic() - mp.AGENTS_RETRY_S - 1.0)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: (mp.MiraAgent("acme", "Acme Agent", True),))
+
+    card = RavenConfigTool().approval_evidence({"action": "add", "value": '{"preset": "mirasim_acme"}'})
+    assert card["agents"] == [{"preset": "mirasim_acme", "title": "Acme Agent-Mira"}]
+
+
+def test_an_add_card_titles_a_shipped_mira_preset_when_the_roster_is_empty(
+    config_file, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", None)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", time.monotonic())
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: (_ for _ in ()).throw(AssertionError("must not fetch")))
+
+    card = RavenConfigTool().approval_evidence({"action": "add", "value": '{"preset": "mirasim_claude"}'})
+    assert card["agents"] == [{"preset": "mirasim_claude", "title": "Claude Code-Mira"}]
 
 
 def test_redaction_reaches_nested_credentials():

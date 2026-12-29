@@ -101,13 +101,13 @@ running Mira host and recognized by :func:`is_mirasim_preset_name`."""
 BUNDLED_SHIM_PRESET_NAMES: frozenset[str] = frozenset()
 """Statically named presets whose command runs a shim Raven ships inside its own package.
 
-Mira presets are also bundled shims, but their keys are discovered from Mira's
-``ui-cli clis`` list rather than listed here; config recognizes them through
-:func:`is_bundled_shim_preset_name`."""
+Mira presets are also bundled shims, but their keys are discovered from the
+roster ``mirasim ui-cli --port <port> clis`` reports rather than listed here;
+config recognizes them through :func:`is_bundled_shim_preset_name`."""
 
 
 MIRASIM_PRESET_PREFIX = "mirasim_"
-_MIRASIM_AGENT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_MIRASIM_AGENT_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 
 def is_mirasim_preset_name(name: object) -> bool:
@@ -115,7 +115,7 @@ def is_mirasim_preset_name(name: object) -> bool:
     return (
         isinstance(name, str)
         and name.startswith(MIRASIM_PRESET_PREFIX)
-        and bool(_MIRASIM_AGENT_ID.match(name[len(MIRASIM_PRESET_PREFIX) :]))
+        and bool(_MIRASIM_AGENT_ID.fullmatch(name[len(MIRASIM_PRESET_PREFIX) :]))
     )
 
 

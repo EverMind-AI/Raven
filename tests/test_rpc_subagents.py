@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1791,6 +1792,57 @@ async def test_update_clearing_the_description_reverts_to_the_preset_default(con
     entry = next(e for e in _stored(config_path) if e["name"] == "Coder")
     assert entry["description"] == third_party_subagent_preset("claude_code")["description"]
     assert entry["description"]
+
+
+async def test_update_clearing_a_mira_description_uses_the_shipped_text_when_no_roster_is_available(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    row = third_party_subagent_preset("mirasim_claude")
+    row["description"] = "custom text"
+    doc = json.loads(config_path.read_text())
+    doc["subagents"]["agents"].append(row)
+    config_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", None)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", time.monotonic())
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: (_ for _ in ()).throw(AssertionError("must not fetch")))
+
+    await subagents_update({"name": "Claude Code-Mira", "description": "   "})
+    entry = next(e for e in _stored(config_path) if e["name"] == "Claude Code-Mira")
+    assert entry["description"] == "Anthropic's agentic coding tool, run through Mira."
+
+
+async def test_update_clearing_a_dynamic_mira_description_keeps_the_stored_text_offline(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    row = {
+        "name": "Acme-Mira",
+        "preset": "mirasim_acme",
+        "kind": "acp",
+        "command": f"{sys.executable} -P -m raven.acp.mirasim --agent acme",
+        "description": "Acme's agent, run through Mira.",
+        "enabled": True,
+    }
+    doc = json.loads(config_path.read_text())
+    doc["subagents"]["agents"].append(row)
+    config_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", None)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", time.monotonic())
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: (_ for _ in ()).throw(AssertionError("must not fetch")))
+
+    await subagents_update({"name": "Acme-Mira", "description": ""})
+    entry = next(e for e in _stored(config_path) if e["name"] == "Acme-Mira")
+    assert entry["description"] == "Acme's agent, run through Mira."
 
 
 async def test_update_clearing_the_description_with_no_preset_blanks_it(config_path: Path) -> None:
@@ -3941,6 +3993,14 @@ async def test_cancel_stops_a_running_test(config_path: Path, monkeypatch) -> No
 
 
 async def test_cancel_reports_false_when_nothing_is_running(config_path: Path) -> None:
+    assert await subagents_test_cancel({"name": "Coder"}) == {"cancelled": False}
+
+
+async def test_cancel_does_not_wait_for_a_roster_refresh(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_refresh(*args, **kwargs):
+        raise AssertionError("cancel must not refresh Mira's roster")
+
+    monkeypatch.setattr("raven.agent.subagent.mirasim_presets.ensure_agents", no_refresh)
     assert await subagents_test_cancel({"name": "Coder"}) == {"cancelled": False}
 
 

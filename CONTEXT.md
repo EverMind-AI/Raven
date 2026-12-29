@@ -3827,7 +3827,9 @@ unpinned `npx -y` would silently change which shim build a user runs. The **agen
 never fetched; its preset names the bare executable (`opencode acp`, `hermes acp`), so the
 build that answers is the one the user installed, at the version they chose, holding the login
 they already granted. `SHIM_LAUNCHED_PRESETS` declares that split per preset and a test holds
-every acp command to it. A **bundled shim** (`BUNDLED_SHIM_PRESETS`) is one Raven ships rather
+every acp command to it. A **bundled shim** (recognized by `is_bundled_shim_preset_name` in
+`raven.config.agent_names`: the static `BUNDLED_SHIM_PRESET_NAMES` set plus any
+`mirasim_<agent-id>` key of the dynamic Mira roster) is one Raven ships rather
 than fetches: `raven.acp.mirasim` serves an agent Mira runs, as one more client of the
 Mira host running on the machine (its WebSocket protocol), launched on Raven's own
 interpreter (`{PYTHON}`, expanded when the preset is read), so there is no pin; and its probe asks

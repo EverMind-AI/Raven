@@ -475,13 +475,19 @@ class RavenConfigTool(Tool):
             if row.get("setting") == "session.model" and (now := self._conversation_model()) is not None:
                 row["was"] = now
         if view.get("agents"):
+            from raven.agent.subagent import mirasim_presets
             from raven.agent.subagent.presets import preset_row_for
+            from raven.config.agent_names import is_mirasim_preset_name
+
+            if any(is_mirasim_preset_name(agent.get("preset")) for agent in view["agents"]):
+                mirasim_presets.ensure_agents_sync()
 
             # The name the agents page shows a preset under ("Pi", not "pi"),
             # where the call did not name the agent itself.
             for agent in view["agents"]:
-                preset = preset_row_for(agent.get("preset", "")) or {}
-                agent["title"] = agent.get("name") or str(preset.get("name") or agent.get("preset") or "")
+                preset_name = agent.get("preset", "")
+                preset = preset_row_for(preset_name) or mirasim_presets.mirasim_fallback_row(preset_name) or {}
+                agent["title"] = agent.get("name") or str(preset.get("name") or preset_name or "")
         return view
 
     @property
