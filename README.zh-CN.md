@@ -375,23 +375,23 @@ raven web
 <td>从纵向维度评估 Agent 的自进化、迁移效率、错误规避与技能使用。</td>
 </tr>
 <tr>
-<th colspan="2"><a href="https://github.com/EverMind-AI/plugins">集成</a></th>
+<th colspan="2"><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins">集成</a></th>
 </tr>
 <tr>
 <td><strong><a href="https://docs.openclaw.ai">OpenClaw</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/openclaw">OpenClaw 插件</a>，支持自动召回、记忆采集与会话记忆的生命周期管理。</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/openclaw">OpenClaw 插件</a>，支持自动召回、记忆采集与会话记忆的生命周期管理。</td>
 </tr>
 <tr>
 <td><strong><a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/hermes">Hermes 插件</a>，为 Hermes 提供跨会话的持久化记忆。</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/hermes">Hermes 插件</a>，为 Hermes 提供跨会话的持久化记忆。</td>
 </tr>
 <tr>
 <td><strong><a href="https://github.com/deepseek-ai/DeepSeek-Harness">DeepSeek Harness</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/dsh">DSH 插件</a>，为 DeepSeek Harness Agent 提供记忆能力。</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dsh">DSH 插件</a>，为 DeepSeek Harness Agent 提供记忆能力。</td>
 </tr>
 <tr>
 <td><strong><a href="https://dify.ai">Dify</a></strong></td>
-<td>提供<a href="https://github.com/EverMind-AI/plugins/tree/main/dify">自托管</a>与<a href="https://github.com/EverMind-AI/plugins/tree/main/dify_cloud">云端</a>工具，在工作流和 Agent 中显式搜索与存储记忆。</td>
+<td>提供<a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dify">自托管</a>与<a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dify_cloud">云端</a>工具，在工作流和 Agent 中显式搜索与存储记忆。</td>
 </tr>
 </table>
 
