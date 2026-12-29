@@ -1114,3 +1114,91 @@ async fn a_refused_permission_write_sends_no_first_turn() {
         assert!(subscription.is_none());
     }
 }
+
+#[tokio::test]
+async fn clarify_sends_one_aligned_response_and_scopes_the_ack_to_the_request() {
+    let updates = run_action(
+        Action::AnswerClarify {
+            request_id: "ask-2".into(),
+            answer: "Mac".into(),
+            answers: Some(vec!["".into(), "Mac".into(), "Ship".into()]),
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "clarify.respond",
+                    json!({
+                        "request_id": "ask-2", "answer": "Mac", "answers": ["", "Mac", "Ship"]
+                    }),
+                )
+                .await;
+            gateway.answer(id, json!({"ok": true}));
+        },
+    )
+    .await;
+    assert!(matches!(updates.as_slice(), [Update::ClarifyClosed(id)] if id == "ask-2"));
+}
+
+#[tokio::test]
+async fn clarify_legacy_payload_omits_answers_and_an_expired_id_is_closed() {
+    let updates = run_action(
+        Action::AnswerClarify {
+            request_id: "old".into(),
+            answer: "yes".into(),
+            answers: None,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "clarify.respond",
+                    json!({"request_id": "old", "answer": "yes"}),
+                )
+                .await;
+            gateway.answer(id, json!({"ok": false}));
+        },
+    )
+    .await;
+    assert!(matches!(updates.as_slice(), [Update::ClarifyClosed(id)] if id == "old"));
+}
+
+#[tokio::test]
+async fn clarify_rejection_names_only_the_failed_request() {
+    let updates = run_action(
+        Action::AnswerClarify {
+            request_id: "failed".into(),
+            answer: "yes".into(),
+            answers: None,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "clarify.respond",
+                    json!({"request_id": "failed", "answer": "yes"}),
+                )
+                .await;
+            gateway
+                .replies
+                .send(json!({"id": id, "error": {"code": -32602, "message": "refused"}}))
+                .unwrap();
+        },
+    )
+    .await;
+    assert!(
+        matches!(updates.as_slice(), [Update::ClarifyError { request_id, .. }] if request_id == "failed")
+    );
+}
+
+#[test]
+fn clarify_pushes_reach_background_sessions_between_foreground_subscriptions() {
+    let push = |method: &str, params: Value| {
+        let push = serde_json::from_value(json!({"method":method,"params":params})).unwrap();
+        route_push(push, None, None, &VecDeque::new())
+    };
+    let request = push(
+        "clarify.request",
+        json!({"request_id":"one","conversation_id":"a","question":"Build?","choices":[]}),
+    );
+    assert!(matches!(request, Some(Update::Clarify(req)) if req.conversation_id == "a"));
+    let close = push("clarify.closed", json!({"request_id":"one"}));
+    assert!(matches!(close, Some(Update::ClarifyClosed(id)) if id == "one"));
+}

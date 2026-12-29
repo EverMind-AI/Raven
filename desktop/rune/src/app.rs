@@ -1,6 +1,8 @@
 //! Conversation state shared by Rune's view and the Gateway event handler.
 
 mod agents;
+mod clarify;
+pub use clarify::ClarifyForm;
 mod demo;
 mod events;
 pub(crate) mod html;
@@ -73,7 +75,6 @@ pub const TRAJECTORY_JSON_OPEN_DEPTH: usize = 2;
 
 #[derive(Clone, Copy)]
 pub enum AskKind {
-    Clarify,
     Credential,
     Confirm,
 }
@@ -3754,6 +3755,7 @@ pub enum Action {
     AnswerClarify {
         request_id: String,
         answer: String,
+        answers: Option<Vec<String>>,
     },
     SubmitCredential {
         request_id: String,
@@ -4476,6 +4478,10 @@ pub enum Update {
     WorkspaceNotice(String),
     Clarify(Box<ClarifyRequest>),
     ClarifyClosed(String),
+    ClarifyError {
+        request_id: String,
+        message: String,
+    },
     Credential(Box<CredentialRequest>),
     CredentialClosed(String),
     Confirm(Box<ConfirmRequest>),
@@ -6296,12 +6302,7 @@ pub struct State {
     /// What became of that rule: taken back, or still on disk.
     pub rule_notice: Option<String>,
     pub answering: Option<String>,
-    pub clarify: Option<ClarifyRequest>,
-    /// The questions raised in another conversation: each waits in the
-    /// conversation that asked it, and comes up when the reader gets there.
-    pub clarify_queue: Vec<ClarifyRequest>,
-    pub clarify_answer: TextEdit,
-    pub clarify_selected: Vec<String>,
+    pub clarifications: BTreeMap<String, ClarifyForm>,
     pub credential: Option<CredentialRequest>,
     /// The credential requests behind the one on screen: a tool can ask for
     /// two keys in a row, and the second waits for the first to be answered.
@@ -7091,10 +7092,7 @@ impl Default for State {
             saved_rule: None,
             rule_notice: None,
             answering: None,
-            clarify: None,
-            clarify_queue: Vec::new(),
-            clarify_answer: TextEdit::new(""),
-            clarify_selected: Vec::new(),
+            clarifications: BTreeMap::new(),
             credential: None,
             credential_queue: Vec::new(),
             credential_value: TextEdit::new(""),
@@ -8030,7 +8028,6 @@ impl State {
         self.trajectory_export_notice = None;
         self.trajectory_export_busy = false;
         self.approvals.clear();
-        self.clarify = None;
         self.credential = None;
         self.confirm = None;
         self.saved_rule = None;
@@ -9321,68 +9318,6 @@ impl State {
         self.confirm_delete = false;
     }
 
-    pub fn toggle_clarify_choice(&mut self, choice: &str) {
-        let Some(request) = &self.clarify else {
-            return;
-        };
-        if !request.multi_select {
-            let request_id = request.request_id.clone();
-            self.submit_clarify_answer(request_id, choice.to_owned());
-            return;
-        }
-        if let Some(index) = self
-            .clarify_selected
-            .iter()
-            .position(|entry| entry == choice)
-        {
-            self.clarify_selected.remove(index);
-        } else {
-            self.clarify_selected.push(choice.to_owned());
-        }
-    }
-
-    /// The reader declines the question: the engine hears that it was
-    /// skipped and goes on with its best judgement.
-    pub fn skip_clarify(&mut self) {
-        let Some(request) = &self.clarify else {
-            return;
-        };
-        let request_id = request.request_id.clone();
-        let said = crate::i18n::localize(
-            "(the user skipped this question - use your best judgement and continue)".into(),
-        );
-        self.submit_clarify_answer(request_id, said);
-    }
-
-    pub fn submit_clarify(&mut self) {
-        let Some(request) = &self.clarify else {
-            return;
-        };
-        let request_id = request.request_id.clone();
-        let answer = if request.multi_select {
-            let mut answers = self.clarify_selected.clone();
-            let typed = self.clarify_answer.text.trim();
-            if !typed.is_empty() {
-                answers.push(typed.to_owned());
-            }
-            answers.join(", ")
-        } else {
-            self.clarify_answer.text.trim().to_owned()
-        };
-        if answer.is_empty() {
-            return;
-        }
-        self.submit_clarify_answer(request_id, answer);
-    }
-
-    fn submit_clarify_answer(&mut self, request_id: String, answer: String) {
-        if self.ask_busy {
-            return;
-        }
-        self.ask_error = None;
-        self.ask_busy = self.dispatch(Action::AnswerClarify { request_id, answer });
-    }
-
     /// Whether a credential request belongs to the conversation on screen: a
     /// card raised in one conversation waits there, the way the web client
     /// files a card under the conversation that asked for it.
@@ -9392,29 +9327,6 @@ impl State {
                 .selected
                 .as_ref()
                 .is_some_and(|session| session.id == request.conversation_id)
-    }
-
-    /// Whether a question belongs to the conversation on screen: a question
-    /// raised in one conversation waits there.
-    fn clarify_belongs_here(&self, request: &ClarifyRequest) -> bool {
-        request.conversation_id.is_empty()
-            || self
-                .selected
-                .as_ref()
-                .is_some_and(|session| session.id == request.conversation_id)
-    }
-
-    /// Bring up the question that waits for the conversation on screen.
-    fn promote_clarify(&mut self) {
-        let waiting = self
-            .clarify_queue
-            .iter()
-            .position(|request| self.clarify_belongs_here(request));
-        if let Some(index) = waiting {
-            self.clarify = Some(self.clarify_queue.remove(index));
-            self.clarify_answer = TextEdit::new("");
-            self.clarify_selected.clear();
-        }
     }
 
     /// Bring up the credential that waits for the conversation on screen.
@@ -9432,12 +9344,6 @@ impl State {
     /// Put away the questions of the conversation being left and bring up
     /// the ones that wait for the conversation now on screen.
     fn refile_questions(&mut self) {
-        if let Some(request) = self.clarify.take() {
-            self.clarify_queue.push(request);
-        }
-        self.clarify_answer = TextEdit::new("");
-        self.clarify_selected.clear();
-        self.promote_clarify();
         if let Some(request) = self.credential.take() {
             self.credential_queue.push(request);
         }
@@ -9470,14 +9376,7 @@ impl State {
                 .approvals
                 .values()
                 .any(|pending| pending.conversation_id.as_deref() == Some(session))
-            || self
-                .clarify
-                .as_ref()
-                .is_some_and(|request| request.conversation_id == session)
-            || self
-                .clarify_queue
-                .iter()
-                .any(|request| request.conversation_id == session)
+            || self.clarifications.contains_key(session)
             || self
                 .credential
                 .as_ref()
@@ -18959,35 +18858,22 @@ impl State {
                     ));
                 }
             }
-            Update::Clarify(request) => {
-                let request = *request;
-                if self.clarify.is_none() && self.clarify_belongs_here(&request) {
-                    self.clarify_answer = TextEdit::new("");
-                    self.clarify_selected.clear();
-                    self.ask_error = None;
-                    self.clarify = Some(request);
-                } else {
-                    // A question raised in another conversation waits there.
-                    self.clarify_queue.push(request);
-                }
-            }
+            Update::Clarify(request) => self.receive_clarify(*request),
             Update::ClarifyClosed(request_id) => {
-                if self
-                    .clarify
-                    .as_ref()
-                    .is_some_and(|request| request.request_id == request_id)
+                self.clarifications
+                    .retain(|_, form| form.request_id != request_id);
+            }
+            Update::ClarifyError {
+                request_id,
+                message,
+            } => {
+                if let Some(form) = self
+                    .clarifications
+                    .values_mut()
+                    .find(|f| f.request_id == request_id)
                 {
-                    self.clarify = None;
-                    self.clarify_answer = TextEdit::new("");
-                    self.clarify_selected.clear();
-                    self.ask_busy = false;
-                    self.promote_clarify();
-                } else if let Some(index) = self
-                    .clarify_queue
-                    .iter()
-                    .position(|request| request.request_id == request_id)
-                {
-                    self.clarify_queue.remove(index);
+                    form.sending = false;
+                    form.error = Some(message);
                 }
             }
             Update::Credential(request) => {
@@ -19023,12 +18909,6 @@ impl State {
             Update::Confirm(request) => self.receive_confirm(*request),
             Update::AskAnswered(kind) => {
                 match kind {
-                    AskKind::Clarify => {
-                        self.clarify = None;
-                        self.clarify_answer = TextEdit::new("");
-                        self.clarify_selected.clear();
-                        self.promote_clarify();
-                    }
                     AskKind::Credential => {
                         self.credential = None;
                         self.credential_value = TextEdit::new("");
@@ -19055,6 +18935,9 @@ impl State {
             self.close_knowledge_chunks();
         }
         self.background = sessions::Background::default();
+        for form in self.clarifications.values_mut() {
+            form.sending = false;
+        }
         self.confirm = None;
         self.reset_realtime();
         self.agent_busy = None;
@@ -27060,11 +26943,13 @@ mod waiting_tests {
         ClarifyRequest {
             conversation_id: conversation.into(),
             request_id: "ask-1".into(),
-            question: "Which file?".into(),
-            choices: vec!["a.rs".into()],
-            header: "Pick a file".into(),
-            recommended: String::new(),
-            multi_select: false,
+            current: crate::protocol::ClarifyQuestion {
+                question: "Which file?".into(),
+                choices: Some(vec!["a.rs".into()]),
+                header: "Pick a file".into(),
+                ..Default::default()
+            },
+            batch: Vec::new(),
             index: 0,
             total: 1,
         }
@@ -27101,8 +26986,8 @@ mod waiting_tests {
             Update::Clarify(Box::new(question("session-b"))),
             &mut Tx::default(),
         );
-        assert!(state.clarify.is_none());
-        assert_eq!(state.clarify_queue.len(), 1);
+        assert!(state.clarify().is_none());
+        assert!(state.waiting_in("session-b"));
         state.apply(
             Update::Opened {
                 session: Session::new("session-b".into(), "B"),
@@ -27112,10 +26997,7 @@ mod waiting_tests {
             &mut Tx::default(),
         );
         assert_eq!(
-            state
-                .clarify
-                .as_ref()
-                .map(|request| request.request_id.as_str()),
+            state.clarify().map(|request| request.request_id.as_str()),
             Some("ask-1")
         );
     }
@@ -28622,54 +28504,6 @@ mod failure_bar_tests {
         assert!(state.failure_bar.is_some());
         state.apply(Update::Connected, &mut Tx::default());
         assert!(state.failure_bar.is_none());
-    }
-}
-
-#[cfg(test)]
-mod clarify_tests {
-    use super::*;
-
-    fn question() -> ClarifyRequest {
-        ClarifyRequest {
-            conversation_id: "demo:notes".into(),
-            request_id: "clarify-1".into(),
-            question: "Which of these should be sorted first?".into(),
-            choices: vec!["The release notes".into(), "The setup guide".into()],
-            header: "Sort the project notes".into(),
-            recommended: "The release notes".into(),
-            multi_select: false,
-            index: 0,
-            total: 1,
-        }
-    }
-
-    #[test]
-    fn a_skipped_question_is_answered_with_the_words_of_a_skip() {
-        let mut state = State::default();
-        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
-        state.commands = Some(sender);
-        state.clarify = Some(question());
-        state.skip_clarify();
-        let action = actions.try_recv().expect("the skip is sent");
-        let Action::AnswerClarify { answer, .. } = action else {
-            panic!("the skip is not an answer");
-        };
-        assert!(
-            answer.contains("skipped this question"),
-            "the skip says nothing: {answer}"
-        );
-    }
-
-    #[test]
-    fn the_preview_waits_with_a_question_that_names_what_it_would_pick() {
-        let mut state = State::default();
-        state.demo();
-        let waiting = state
-            .clarify_queue
-            .iter()
-            .find(|request| request.conversation_id == "demo:notes")
-            .expect("the preview waits with a question");
-        assert_eq!(waiting.recommended, "The release notes");
     }
 }
 

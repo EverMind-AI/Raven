@@ -579,6 +579,10 @@ impl State {
         let Some(session) = &self.selected else {
             return;
         };
+        if let Some(form) = self.clarifications.get_mut(&session.id) {
+            // The old field will no longer receive the IME's commit or cancellation.
+            form.current_mut().text.cancel_composition();
+        }
         if let Some(request) = self.confirm.take() {
             self.background.confirms.insert(session.id.clone(), request);
         }
@@ -670,7 +674,7 @@ impl State {
         }
         self.approvals
             .retain(|_, a| a.conversation_id.as_deref() != Some(id));
-        self.clarify_queue.retain(|q| q.conversation_id != id);
+        self.clarifications.remove(id);
         self.credential_queue.retain(|q| q.conversation_id != id);
     }
 

@@ -13,6 +13,7 @@ use rune::{
 use rune_kit::{CodeFrame, Kit, Markdown};
 use serde_json::{Map, Value};
 
+use crate::app::ClarifyForm;
 use crate::app::knowledge::{BaseMark, BaseTab, PAGE_SIZE};
 use crate::app::trajectory;
 use crate::app::{
@@ -35,7 +36,7 @@ use crate::cron::Freq;
 use crate::icons;
 use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
-    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
+    ClarifyQuestion, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
     DagRunSnapshot, DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill,
     ExtTool, Grant, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit,
     MachineRow, McpServer, MemoryItem, MemoryStats, ModelCandidate, PresetChoice, ProviderModels,
@@ -3296,7 +3297,83 @@ fn confirm_card(state: &State, request: &ConfirmRequest) -> El {
         )
 }
 
-fn clarify_card(state: &State, request: &ClarifyRequest) -> El {
+fn question_number(index: usize, total: usize) -> String {
+    crate::i18n::fill(
+        "Question {index} of {total}",
+        &[
+            ("index", &index.saturating_add(1).to_string()),
+            ("total", &total.to_string()),
+        ],
+    )
+}
+
+fn clarify_progress(form: &ClarifyForm) -> El {
+    let mut progress = row()
+        .key("clarify-progress")
+        .w_full()
+        .flex_wrap()
+        .gap(5.0)
+        .center_y();
+    for index in 0..form.total {
+        let position = index.checked_sub(form.offset);
+        let step = position.and_then(|i| form.steps.get(i));
+        let current = position == Some(form.at);
+        let enabled = form.enabled() && position.is_some_and(|i| i <= form.reached);
+        let skipped = step.is_some_and(|s| s.skipped);
+        let answered = step.is_none_or(|s| s.filled());
+        let mut name = question_number(index, form.total);
+        let mut title = (index + 1).to_string();
+        if skipped {
+            let status = crate::i18n::tr("Skipped");
+            title.push_str(&format!(" {status}"));
+            name.push_str(&format!(", {status}"));
+        } else if answered {
+            name.push_str(&format!(", {}", crate::i18n::tr("Answered")));
+        }
+        let ink = if current {
+            BASE
+        } else if enabled {
+            TEXT
+        } else {
+            MUTED
+        };
+        let mut control = row()
+            .key(format!("clarify-step-{index}"))
+            .role("button")
+            .label(name)
+            .focusable(enabled)
+            .disabled(!enabled)
+            .center()
+            .h(28.0)
+            .min_w(28.0)
+            .px(7.0)
+            .gap(4.0)
+            .radius(7.0)
+            .fill(color(if current { GOLD } else { PANEL }))
+            .child(label(title, 12.0, 600.0, ink));
+        if current {
+            control = control.current(rune::Current::True);
+        }
+        if answered && !skipped {
+            control = control.child(glyph(&icons::TICK, 12.0, if current { BASE } else { GOLD }));
+        }
+        if enabled && let Some(to) = position {
+            control = control.on_press(move |s: &mut State| s.jump_clarify(to));
+        }
+        progress = progress.child(control);
+    }
+    progress
+}
+
+fn clarify_card(form: &ClarifyForm) -> El {
+    let step = form.current();
+    let question = &step.question;
+    let enabled = form.enabled();
+    let heading = if form.total > 1 {
+        question_number(form.offset + form.at, form.total)
+    } else {
+        crate::i18n::tr("Question")
+    };
     let mut card = col()
         .key("clarify-card")
         .w_full()
@@ -3305,110 +3382,132 @@ fn clarify_card(state: &State, request: &ClarifyRequest) -> El {
         .radius(9.0)
         .fill(color(WASH))
         .border_sides([1.0; 4], color("#71542b"))
-        .child(label("Question", 13.0, 650.0, GOLD));
-    if !request.header.is_empty() {
-        card = card.child(label(request.header.as_str(), 13.0, 600.0, TEXT).wrap_anywhere());
+        .child(label(heading, 13.0, 650.0, GOLD));
+    if form.steps.len() > 1 {
+        card = card.child(clarify_progress(form));
     }
-    if request.total > 1 {
-        card = card.child(label(
-            crate::i18n::fill(
-                "Question {index} of {total}",
-                &[
-                    ("index", &(request.index + 1).to_string()),
-                    ("total", &request.total.to_string()),
-                ],
-            ),
-            11.5,
-            500.0,
-            MUTED,
-        ));
+    if !question.header.is_empty() {
+        card = card.child(
+            label(question.header.as_str(), 13.0, 600.0, TEXT)
+                .key("clarify-header")
+                .wrap_anywhere(),
+        );
     }
-    card = card.child(label(request.question.as_str(), 13.0, 500.0, TEXT).wrap_anywhere());
-    if request.multi_select {
-        card = card.child(label("Select all that apply", 11.5, 500.0, MUTED));
+    card = card.child(
+        label(question.question.as_str(), 13.0, 500.0, TEXT)
+            .key("clarify-question")
+            .wrap_anywhere(),
+    );
+    if question.multi_select {
+        card = card
+            .child(label("Select all that apply", 11.5, 500.0, MUTED).key("clarify-multi-hint"));
     }
-    if !request.choices.is_empty() {
-        let mut choices = col().w_full().gap(6.0);
-        for (index, choice) in request.choices.iter().enumerate() {
-            let value = choice.clone();
-            let picked = state
-                .clarify_selected
-                .iter()
-                .any(|selected| selected == choice);
-            let mut control = clarify_choice(request, index, choice, picked, !state.ask_busy);
-            if !state.ask_busy {
-                control = control.on_press(move |s: &mut State| s.toggle_clarify_choice(&value));
+    if !question.choices().is_empty() {
+        let mut choices = col().key("clarify-choices").w_full().gap(6.0);
+        for (index, choice) in question.choices().iter().enumerate() {
+            let picked = step.selected.contains(&index);
+            let mut control = clarify_choice(question, index, choice, picked, enabled);
+            if enabled {
+                control = control.on_press(move |s: &mut State| s.toggle_clarify_choice(index));
             }
             choices = choices.child(control);
         }
         card = card.child(choices);
     }
-    let mut answer = text_input(&state.clarify_answer, TextStyle::new(13.0, 450.0).lh(19.0))
+    let request_id = form.request_id.clone();
+    let at = form.at;
+    let answer = text_input(&step.text, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("clarify-answer")
-        .label(crate::i18n::localize("Answer".into()))
+        .label(crate::i18n::tr("Answer"))
         .w_full()
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
         .placeholder(
-            if request.choices.is_empty() {
+            crate::i18n::tr(if question.choices().is_empty() {
                 "Type an answer"
             } else {
                 "Add your own answer"
-            },
+            }),
             color(MUTED),
         )
-        .on_edit(|s: &mut State| &mut s.clarify_answer)
+        .disabled(form.sending)
+        .on_edit_opt(move |s: &mut State| {
+            let form = s.clarify_mut()?;
+            (form.request_id == request_id && form.at == at && !form.sending)
+                .then(|| &mut form.current_mut().text)
+        })
+        .on_input_change(|s: &mut State, _| {
+            if let Some(form) = s.clarify_mut() {
+                form.current_mut().edited();
+            }
+        })
         .on_submit(|s: &mut State, _| s.submit_clarify());
-    if state.ask_busy {
-        answer = answer.disabled(true);
-    }
-    card = card
-        .child(
-            col()
-                .w_full()
-                .radius(6.0)
-                .fill(color(BASE))
-                .border_sides([1.0; 4], color(RULE))
-                .child(answer),
-        )
-        .child(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(button(
-                    "clarify-skip",
-                    "Skip",
-                    false,
-                    !state.ask_busy,
-                    State::skip_clarify,
-                ))
-                .child(button(
-                    "clarify-submit",
-                    if request.multi_select {
-                        "Submit answers"
-                    } else {
-                        "Answer"
-                    },
-                    true,
-                    !state.ask_busy,
-                    State::submit_clarify,
-                )),
+    card = card.child(
+        col()
+            .key("clarify-field")
+            .w_full()
+            .radius(6.0)
+            .fill(color(BASE))
+            .border_sides([1.0; 4], color(RULE))
+            .child(answer),
+    );
+    if let Some(message) = &form.error {
+        card = card.child(
+            label(message, 12.5, 500.0, ERROR)
+                .key("clarify-error")
+                .wrap_anywhere(),
         );
-    card
+    }
+    let mut actions = row()
+        .key("clarify-actions")
+        .w_full()
+        .flex_wrap()
+        .justify_end()
+        .gap(8.0);
+    if at > 0 {
+        actions = actions.child(button("clarify-back", "Back", false, enabled, move |s| {
+            s.jump_clarify(at - 1)
+        }));
+    }
+    let forward = if !form.last() {
+        "Next"
+    } else if form.steps.len() > 1 {
+        "Submit"
+    } else if question.multi_select {
+        "Submit answers"
+    } else {
+        "Answer"
+    };
+    card.child(
+        actions
+            .child(button(
+                "clarify-skip",
+                "Skip",
+                false,
+                enabled,
+                State::skip_clarify,
+            ))
+            .child(button(
+                "clarify-submit",
+                forward,
+                true,
+                form.can_forward(),
+                State::submit_clarify,
+            )),
+    )
 }
 
 /// Whether the tool would pick this choice itself: the engine names the
 /// one it would take, and the card says so beside it.
-fn clarify_recommended(request: &ClarifyRequest, choice: &str) -> bool {
+fn clarify_recommended(request: &ClarifyQuestion, choice: &str) -> bool {
     !request.recommended.is_empty() && request.recommended == choice
 }
 
 /// A choice on the clarify card: the answer itself, and the mark that says
 /// the tool would pick it itself.
 fn clarify_choice(
-    request: &ClarifyRequest,
+    request: &ClarifyQuestion,
     index: usize,
     choice: &str,
     picked: bool,
@@ -3422,7 +3521,12 @@ fn clarify_choice(
     };
     let mut control = row()
         .key(&format!("clarify-choice-{index}"))
-        .role("button")
+        .role(if request.multi_select {
+            "checkbox"
+        } else {
+            "radio"
+        })
+        .checked(picked)
         .label(choice)
         .focusable(enabled)
         .disabled(!enabled)
@@ -5856,19 +5960,12 @@ mod failure_bar_tests {
 #[cfg(test)]
 mod clarify_tests {
     use super::clarify_recommended;
-    use crate::protocol::ClarifyRequest;
+    use crate::protocol::ClarifyQuestion;
 
-    fn request(recommended: &str) -> ClarifyRequest {
-        ClarifyRequest {
-            conversation_id: "demo:notes".into(),
-            request_id: "clarify-1".into(),
-            question: "Which of these should be sorted first?".into(),
-            choices: vec!["The release notes".into(), "The setup guide".into()],
-            header: "Sort the project notes".into(),
+    fn request(recommended: &str) -> ClarifyQuestion {
+        ClarifyQuestion {
             recommended: recommended.into(),
-            multi_select: false,
-            index: 0,
-            total: 1,
+            ..Default::default()
         }
     }
 
@@ -6738,8 +6835,8 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         asks = asks.child(confirm_card(state, request));
         has_asks = true;
     }
-    if let Some(request) = &state.clarify {
-        asks = asks.child(clarify_card(state, request));
+    if let Some(form) = state.clarify() {
+        asks = asks.child(clarify_card(form));
         has_asks = true;
     }
     if let Some(request) = &state.credential {

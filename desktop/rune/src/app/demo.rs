@@ -611,18 +611,21 @@ impl State {
         });
         // A question waits in another conversation: the reader finds it
         // there, the way a question raised mid-turn waits for its turn.
-        self.clarify_queue.push(ClarifyRequest {
+        self.receive_clarify(ClarifyRequest {
             conversation_id: "demo:notes".into(),
             request_id: "clarify-1".into(),
-            question: "Which of these should be sorted first?".into(),
-            choices: vec![
-                "The release notes".into(),
-                "The setup guide".into(),
-                "The session transcripts".into(),
-            ],
-            header: "Sort the project notes".into(),
-            recommended: "The release notes".into(),
-            multi_select: false,
+            current: crate::protocol::ClarifyQuestion {
+                question: "Which of these should be sorted first?".into(),
+                choices: Some(vec![
+                    "The release notes".into(),
+                    "The setup guide".into(),
+                    "The session transcripts".into(),
+                ]),
+                header: "Sort the project notes".into(),
+                recommended: "The release notes".into(),
+                multi_select: false,
+            },
+            batch: Vec::new(),
             index: 0,
             total: 1,
         });

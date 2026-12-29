@@ -84,6 +84,27 @@ fn global_key(state: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> b
     state.global_key(event, tx)
 }
 
+fn clarify_batch_scene(state: &mut State) {
+    state.demo();
+    let request = serde_json::from_value(serde_json::json!({
+        "conversation_id": "demo:checks",
+        "request_id": "clarify-build",
+        "question": "Which build?",
+        "choices": ["Debug", "Release"],
+        "total": 3,
+        "batch": [
+            {"question": "Which build?", "choices": ["Debug", "Release"]},
+            {"question": "Which targets?", "choices": ["Linux", "Mac"], "multi_select": true},
+            {"question": "Any other notes?", "choices": []}
+        ]
+    }))
+    .expect("valid sample question");
+    state.apply(
+        app::Update::Clarify(Box::new(request)),
+        &mut rune::Tx::default(),
+    );
+}
+
 /// The preview scene with the memory page on the hosted store, waiting for
 /// its key: the panel a reader meets before the cloud backend answers.
 fn memory_cloud_scene(state: &mut State) {
@@ -1004,6 +1025,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
         min_size: Some((700.0, 510.0)),
         scenes: &[
             ("demo", State::demo),
+            ("clarify-batch", clarify_batch_scene),
             ("agent-hub", agent_hub_scene),
             ("memory-cloud", memory_cloud_scene),
             ("memory-everme", memory_everme_scene),

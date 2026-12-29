@@ -848,24 +848,47 @@ pub struct SessionExport {
     pub candidates: Vec<String>,
 }
 
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ClarifyQuestion {
+    pub question: String,
+    pub choices: Option<Vec<String>>,
+    pub header: String,
+    pub recommended: String,
+    pub multi_select: bool,
+}
+
+impl ClarifyQuestion {
+    pub fn choices(&self) -> &[String] {
+        self.choices.as_deref().unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Deserialize)]
 pub struct ClarifyRequest {
+    #[serde(default)]
     pub conversation_id: String,
     pub request_id: String,
+    #[serde(flatten)]
+    pub current: ClarifyQuestion,
     #[serde(default)]
-    pub question: String,
+    pub index: usize,
     #[serde(default)]
-    pub choices: Vec<String>,
-    #[serde(default)]
-    pub header: String,
-    #[serde(default)]
-    pub recommended: String,
-    #[serde(default)]
-    pub multi_select: bool,
-    #[serde(default)]
-    pub index: u64,
-    #[serde(default)]
-    pub total: u64,
+    pub total: usize,
+    #[serde(default, deserialize_with = "clarify_batch")]
+    pub batch: Vec<ClarifyQuestion>,
+}
+
+// An incomplete batch must not cost the gateway its current question.
+// Keep each position, including entries the reader has already answered.
+fn clarify_batch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ClarifyQuestion>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(entries) => entries
+            .into_iter()
+            .map(|entry| serde_json::from_value(entry).unwrap_or_default())
+            .collect(),
+        _ => Vec::new(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -3232,6 +3255,7 @@ pub enum Push {
     Clarify(ClarifyRequest),
     #[serde(rename = "clarify.closed")]
     ClarifyClosed {
+        #[serde(default)]
         conversation_id: String,
         request_id: String,
     },
@@ -3476,8 +3500,8 @@ mod tests {
         match push {
             Push::Clarify(request) => {
                 assert_eq!(request.request_id, "ask-1");
-                assert_eq!(request.choices, ["a.rs", "b.rs"]);
-                assert!(!request.multi_select);
+                assert_eq!(request.current.choices(), ["a.rs", "b.rs"]);
+                assert!(!request.current.multi_select);
             }
             _ => panic!("expected a clarify request"),
         }

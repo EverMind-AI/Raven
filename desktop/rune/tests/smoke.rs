@@ -9268,3 +9268,79 @@ fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn clarify_batch_keeps_picks_text_and_skips_across_navigation() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-clarify-batch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tree = dir.join("tree.json");
+    let script = dir.join("steps.json");
+    std::fs::write(
+        &script,
+        r#"{"events":[
+        {"t":0.30, "type":"tap", "key":"clarify-choice-0"},
+        {"t":0.70, "type":"tap", "key":"clarify-choice-1"},
+        {"t":1.00, "type":"tap", "key":"clarify-answer"},
+        {"t":1.20, "type":"type", "text":"BSD"},
+        {"t":1.60, "type":"tap", "key":"clarify-back"},
+        {"t":2.00, "type":"tap", "key":"clarify-choice-1"},
+        {"t":2.40, "type":"tap", "key":"clarify-skip"},
+        {"t":2.80, "type":"tap", "key":"clarify-answer"},
+        {"t":3.00, "type":"type", "text":"Ship"},
+        {"t":3.40, "type":"tap", "key":"clarify-step-0"},
+        {"t":3.80, "type":"tap", "key":"clarify-step-2"}
+    ]}"#,
+    )
+    .unwrap();
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "clarify-batch".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.10,1.85,2.25,2.65,3.65,4.10".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .unwrap();
+    let read = |index: usize| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join(format!("tree.{index}.json"))).unwrap())
+            .unwrap()
+    };
+    let checked = |tree: &serde_json::Value, key: &str| {
+        a11y_node(&tree["accessibility"], key).unwrap()["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "checked")
+    };
+    assert_eq!(
+        tree_name(&read(0), "clarify-submit").as_deref(),
+        Some("Next")
+    );
+    assert!(checked(&read(1), "clarify-choice-0"));
+    let targets = read(2);
+    assert!(checked(&targets, "clarify-choice-1"));
+    assert_eq!(
+        tree_value(&targets, "clarify-answer").as_deref(),
+        Some("BSD")
+    );
+    let notes = read(3);
+    assert_eq!(
+        tree_name(&notes, "clarify-submit").as_deref(),
+        Some("Submit")
+    );
+    assert!(
+        tree_name(&notes, "clarify-step-1")
+            .unwrap()
+            .contains("Skipped")
+    );
+    assert!(checked(&read(4), "clarify-choice-1"));
+    assert_eq!(
+        tree_value(&read(5), "clarify-answer").as_deref(),
+        Some("Ship")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

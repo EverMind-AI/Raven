@@ -419,11 +419,16 @@ fn route_push(
                 event,
             }
         }
+        Push::ClarifyClosed { request_id, .. } => Update::ClarifyClosed(request_id),
+        Push::Clarify(mut request) => {
+            if request.conversation_id.is_empty() {
+                request.conversation_id = session?.to_owned();
+            }
+            Update::Clarify(Box::new(request))
+        }
         _ if session.is_none() => return None,
         Push::Approval(approval) => Update::Approval(approval),
         Push::ApprovalClosed { approval_id } => Update::ApprovalClosed(approval_id),
-        Push::Clarify(request) => Update::Clarify(Box::new(request)),
-        Push::ClarifyClosed { request_id, .. } => Update::ClarifyClosed(request_id),
         Push::Credential(request) => Update::Credential(Box::new(request)),
         Push::CredentialClosed { request_id, .. } => Update::CredentialClosed(request_id),
         Push::Confirm(request) => Update::Confirm(Box::new(request)),
@@ -5155,18 +5160,23 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     ok: result.ok,
                 });
             }
-            Action::AnswerClarify { request_id, answer } => {
-                let reply: AskResult = self
-                    .rpc
-                    .call(
-                        "clarify.respond",
-                        json!({"request_id": request_id, "answer": answer}),
-                    )
-                    .await?;
-                if reply.ok {
-                    (self.notify)(Update::AskAnswered(AskKind::Clarify));
-                } else {
-                    (self.notify)(Update::AskError("This question is no longer open.".into()));
+            Action::AnswerClarify {
+                request_id,
+                answer,
+                answers,
+            } => {
+                let mut params = json!({"request_id": request_id, "answer": answer});
+                if let Some(answers) = answers {
+                    params["answers"] = json!(answers);
+                }
+                match self.rpc.call::<AskResult>("clarify.respond", params).await {
+                    // Both acceptance and an expired request (ok: false) are terminal.
+                    Ok(_) => (self.notify)(Update::ClarifyClosed(request_id)),
+                    Err(error @ Failure::Rejected { .. }) => (self.notify)(Update::ClarifyError {
+                        request_id,
+                        message: error.message(),
+                    }),
+                    Err(error) => return Err(error),
                 }
             }
             Action::SubmitCredential {
