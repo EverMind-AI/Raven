@@ -650,6 +650,7 @@ describe('SkillsToolsApp', () => {
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
 
     expect(screen.getByText('gui.skillsTools.hub.error_title')).toBeTruthy()
+    expect(screen.getByText('hub down')).toBeTruthy()
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.retry')) })
 
     expect(attempts).toBe(2)
@@ -852,5 +853,121 @@ describe('SkillsToolsApp', () => {
     await waitFor(() => {
       expect(calls).toContainEqual(['blockSkill', { name: 'code-review', blocked: true }])
     })
+  })
+
+  it('links the detail source only for http(s) URLs', async () => {
+    const unsafe = hubItem({
+      id: 'sh-unsafe-source',
+      skill_id: 'sh-unsafe-source',
+      name: 'unsafe-source',
+      source: 'caller',
+      source_url: 'javascript:alert(1)',
+    })
+    const safe = hubItem({
+      id: 'sh-safe-source',
+      skill_id: 'sh-safe-source',
+      name: 'safe-source',
+      source: 'website',
+      source_url: 'https://example.com/skill',
+    })
+    setup(snap(), {
+      hubSearch: async () => hubPage([unsafe, safe]),
+      hubDetail: async (id) => {
+        const row = id === unsafe.id ? unsafe : safe
+        return {
+          ...row,
+          files: ['SKILL.md'],
+          skill_md: '# ' + row.name,
+          body_tokens: 10,
+          subscores: { utility: 1, robustness: 1, safety: 1, flags: [] },
+        }
+      },
+    })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    await act(async () => { fireEvent.click(screen.getByText('unsafe-source')) })
+    await waitFor(() => expect(store.get().hubDetail?.name).toBe('unsafe-source'))
+    let dialog = openDialog()
+    expect(dialog.querySelector('a.skillsTools-link')).toBeNull()
+    expect(within(dialog).getByText('caller')).toBeTruthy()
+    await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }) })
+
+    await act(async () => { fireEvent.click(screen.getByText('safe-source')) })
+    await waitFor(() => expect(store.get().hubDetail?.name).toBe('safe-source'))
+    dialog = openDialog()
+    expect(dialog.querySelector<HTMLAnchorElement>('a.skillsTools-link')?.getAttribute('href'))
+      .toBe('https://example.com/skill')
+  })
+
+  it('previews the sanitised install directory and matches the conflict target', async () => {
+    const raw = hubItem({ id: 'sh-my-skill', skill_id: 'sh-my-skill', name: 'My Skill!' })
+    const base = snap()
+    const data = {
+      ...base,
+      skills: [
+        ...base.skills,
+        {
+          name: 'MySkill',
+          description: 'Existing workspace copy',
+          source: 'workspace',
+          always: false,
+          hub: false,
+          hub_id: '',
+          blocked: false,
+        },
+      ],
+    }
+    setup(data, { hubSearch: async () => hubPage([raw]) })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const dialog = openDialog()
+    expect(dialog.textContent).toContain('~/.raven/workspace/skills/MySkill')
+    expect(dialog.textContent).not.toContain('skills/My Skill!')
+    expect(dialog.querySelector('.skillsTools-callout[data-tone="bad"]')).toBeTruthy()
+    const go = dialog.querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn-primary')!
+    expect(go.disabled).toBe(true)
+    await act(async () => { fireEvent.click(dialog.querySelector<HTMLInputElement>('.skillsTools-check input')!) })
+    expect(go.disabled).toBe(false)
+
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+    await act(async () => { fireEvent.click(dialog.querySelector<HTMLInputElement>('input[value="project"]')!) })
+    expect(dialog.textContent).toContain('gui.skillsTools.hub.project_path {"dir":"/work/raven","name":"MySkill"}')
+  })
+
+  it('uninstalls an installed skill by its directory name rather than its declared name', async () => {
+    const { calls } = setup(snap(), {
+      inspectSkill: async (name) => ({
+        name,
+        description: 'Skill details',
+        path: '/skills/MySkill/SKILL.md',
+        body: '# Hi',
+        files: ['SKILL.md'],
+        always: false,
+        install: null,
+      }),
+    })
+    vi.spyOn(confirm, 'ask').mockImplementation((_t, _b, _l, onYes) => { onYes() })
+    await mountPage('skills')
+    const installed = within(document.getElementById('skillsTools-view-panel-all')!)
+    await act(async () => { fireEvent.click(installed.getByText('sql-style')) })
+    await waitFor(() => expect(store.get().skillDetail?.path).toBe('/skills/MySkill/SKILL.md'))
+
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.uninstall')) })
+
+    expect(calls).toContainEqual(['uninstallSkill', 'MySkill'])
+    expect(calls).not.toContainEqual(['uninstallSkill', 'sql-style'])
+  })
+
+  it('gives both skill search boxes an accessible name', async () => {
+    setup()
+    await mountPage('skills')
+    expect(document.querySelector<HTMLInputElement>('#skillsTools-skq')!.getAttribute('aria-label'))
+      .toBe('gui.skillsTools.skills.search')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    expect(document.querySelector<HTMLInputElement>('#skillsTools-hubq')!.getAttribute('aria-label'))
+      .toBe('gui.skillsTools.hub.search')
   })
 })

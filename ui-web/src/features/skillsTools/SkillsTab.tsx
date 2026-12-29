@@ -222,6 +222,7 @@ export function SkillsTab(): JSX.Element {
             id="skillsTools-skq"
             value={s.skq}
             placeholder={t('gui.skillsTools.skills.search')}
+            ariaLabel={t('gui.skillsTools.skills.search')}
             onChange={(v) => store.set({ skq: v })}
           />
           <button

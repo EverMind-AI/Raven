@@ -52,6 +52,7 @@ import {
   stripFrontmatter,
   toolTone,
 } from './helpers'
+import { skillDirName } from './hub'
 import { CopyCmd, IconTile, InlineErr, KeyLink, Pill, StatusDot, Switch } from './Parts'
 import {
   FETCH_KEYLESS,
@@ -454,12 +455,13 @@ function SkillModal({ name, projectDir }: { name: string; projectDir?: string })
   }
 
   const uninstall = (): void => {
+    const dirName = skillDirName(skillDir(d && d.path))
     confirm.ask(
       t('gui.skillsTools.skills.uninstall_title', { name }),
       t('gui.skillsTools.skills.uninstall_body', { path: skillDir(d && d.path) || name }),
       t('gui.skillsTools.skills.uninstall'),
       () => {
-        void store.uninstallSkill(name).then((ok) => {
+        void store.uninstallSkill(dirName || name).then((ok) => {
           if (ok) store.closeDetail()
         })
       },

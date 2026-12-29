@@ -23,7 +23,7 @@ import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import * as confirm from '../../state/confirm'
 import { stripFrontmatter } from './helpers'
-import { fmtCount, globalSkillNames, hubConflict, hubCopies, hubSorted, HUB_CATEGORIES, HUB_SORTS } from './hub'
+import { fmtCount, globalSkillNames, hubConflict, hubCopies, hubDirName, hubSorted, HUB_CATEGORIES, HUB_SORTS } from './hub'
 import { IconTile, InlineErr, Pill, SearchBox, Switch } from './Parts'
 import { PickerPopover } from './ProjectSection'
 import * as store from './store'
@@ -134,7 +134,7 @@ function HubSkeleton(): JSX.Element {
   )
 }
 
-function HubState({ kind }: { kind: 'empty' | 'error' }): JSX.Element {
+function HubState({ kind, detail = '' }: { kind: 'empty' | 'error'; detail?: string }): JSX.Element {
   const error = kind === 'error'
   return (
     <div className="skillsTools-hub-state">
@@ -147,6 +147,7 @@ function HubState({ kind }: { kind: 'empty' | 'error' }): JSX.Element {
       <div className="skillsTools-hub-state-s">
         {t(error ? 'gui.skillsTools.hub.error_sub' : 'gui.skillsTools.hub.empty_sub')}
       </div>
+      {error && detail ? <div className="skillsTools-err" role="alert">{detail}</div> : null}
       {error ? (
         <button
           type="button"
@@ -351,6 +352,7 @@ function Shelf(): JSX.Element {
           id="skillsTools-hubq"
           value={s.hubQ}
           placeholder={t('gui.skillsTools.hub.search')}
+          ariaLabel={t('gui.skillsTools.hub.search')}
           onChange={(v) => store.hubQuery(v)}
         />
         <div className="skillsTools-chips" role="group" aria-label={t('gui.skillsTools.hub.categories')}>
@@ -387,7 +389,7 @@ function Shelf(): JSX.Element {
       </div>
 
       {s.hubLoading && rows.length === 0 ? <HubSkeleton /> : null}
-      {!s.hubLoading && s.hubErr && rows.length === 0 ? <HubState kind="error" /> : null}
+      {!s.hubLoading && s.hubErr && rows.length === 0 ? <HubState kind="error" detail={s.hubErr} /> : null}
       {!s.hubLoading && !s.hubErr && s.hubLoaded && rows.length === 0 ? <HubState kind="empty" /> : null}
       {rows.length > 0 ? (
         <>
@@ -440,7 +442,7 @@ function InstallDialog(): JSX.Element {
   const otherScope: HubScope | null = scope === 'global' ? (copies.project ? 'project' : null) : (copies.global ? 'global' : null)
   const blocked = conflict && !s.hubOverwrite
   const installing = store.isBusy(`hub:install:${item.id}`)
-  const name = item.installed_name || item.name
+  const name = hubDirName(item.name)
 
   return (
     <Modal open={open} label={t('gui.skillsTools.hub.install_title', { name: item.name })} onClose={close}>
@@ -607,12 +609,12 @@ function DetailDialog(): JSX.Element {
               <h2 className="skillsTools-dlg-title">{d.name}</h2>
               <div className="skillsTools-dlg-sub">
                 {d.category ? <Pill tone="hub">{d.category}</Pill> : null}
-                {d.source_url ? (
+                {/^https?:\/\//i.test(d.source_url) ? (
                   <a className="skillsTools-link" href={d.source_url} target="_blank" rel="noopener noreferrer">
                     <span>{d.source}</span>
                     <Icon icon={ArrowUpRight01Icon} size={12} />
                   </a>
-                ) : d.source ? <span>{d.source}</span> : null}
+                ) : d.source ? <span>{d.source}</span> : d.source_url ? <span>{d.source_url}</span> : null}
                 {d.license ? <span>·</span> : null}
                 {d.license ? <span>{d.license}</span> : null}
               </div>

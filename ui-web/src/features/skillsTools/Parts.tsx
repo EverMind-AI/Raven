@@ -85,12 +85,13 @@ export function Pill({ tone = 'neutral', children }: {
   return <span className="skillsTools-pill" data-tone={tone}>{children}</span>
 }
 
-export function SearchBox({ id, value, placeholder, onChange, compact }: {
+export function SearchBox({ id, value, placeholder, onChange, compact, ariaLabel }: {
   id: string
   value: string
   placeholder: string
   onChange(v: string): void
   compact?: boolean
+  ariaLabel?: string
 }): JSX.Element {
   const cls = compact ? 'skillsTools-srch skillsTools-srch-compact' : 'skillsTools-srch'
   return (
@@ -100,6 +101,7 @@ export function SearchBox({ id, value, placeholder, onChange, compact }: {
         id={id}
         value={value}
         placeholder={placeholder}
+        aria-label={ariaLabel ?? placeholder}
         autoComplete="off"
         spellCheck={false}
         onChange={(e) => onChange(e.currentTarget.value)}
