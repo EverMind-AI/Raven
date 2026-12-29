@@ -14,6 +14,7 @@
 
 import { AgentMark, MIRASIM_GROUP } from '../../components/AgentMark'
 import { Glyph } from '../../components/Ico'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { agentKindLabel } from '../../lib/agentKind'
 import { ago } from '../../lib/ago'
@@ -296,13 +297,15 @@ export function InstallControl({ row, s, card = false }: {
   if (!view?.action || store.whereOf(row.name).machine) return null
   const label = view.busy ? view.label : view.failed ? t('gui.retry') : t('gui.plug.install')
   return (
-    <button aria-label={label} title={label} type="button"
-      className={card ? 'extAgents-cbtn' : 'mini go'}
-      disabled={view.busy || !!s.joining[row.name] || s.testing.includes(row.name)}
-      onClick={() => void store.installAgent(row)}>
-      {view.busy ? <Spin /> : card ? <Glyph d={view.failed ? RETRY : DOWNLOAD} /> : null}
-      {card ? null : label}
-    </button>
+    <TipWrap tip={label}>
+      <button aria-label={label} aria-description={label} type="button"
+        className={card ? 'extAgents-cbtn' : 'mini go'}
+        disabled={view.busy || !!s.joining[row.name] || s.testing.includes(row.name)}
+        onClick={() => void store.installAgent(row)}>
+        {view.busy ? <Spin /> : card ? <Glyph d={view.failed ? RETRY : DOWNLOAD} /> : null}
+        {card ? null : label}
+      </button>
+    </TipWrap>
   )
 }
 

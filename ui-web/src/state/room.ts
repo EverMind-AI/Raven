@@ -124,7 +124,8 @@ function column(anchor: Anchor | null | undefined, dom: Screen): 'chat' | 'page'
   const { chat, page, veil, ws } = dom
   if (!anchor || veil) return null
   if (page) {
-    return anchor.left >= page.getBoundingClientRect().left ? 'page' : null
+    const box = page.getBoundingClientRect()
+    return box.width > 0 && anchor.left >= box.left && anchor.right <= box.right + 1 ? 'page' : null
   }
   if (ws && shown(ws)) {
     const box = ws.getBoundingClientRect()

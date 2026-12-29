@@ -204,7 +204,7 @@ export function MarkdownDocument({ text, menuSlot }: {
     }
     const observer = typeof MutationObserver === 'function'
       ? new MutationObserver((records) => {
-        if (details.open && (records.some(opensCovering) || coveringOpen())) close()
+        if (details.open && records.some(opensCovering)) close()
       })
       : null
     observer?.observe(document.body, {

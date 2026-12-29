@@ -1441,6 +1441,7 @@ describe('the knowledge page', () => {
       el.getBoundingClientRect = (): DOMRect => rect
       el.getClientRects = () => [rect] as unknown as DOMRectList
     }
+    boxOf(document.querySelector('.page') as HTMLElement, 0, 0, 400, 160)
     boxOf(document.querySelector('.page > header') as HTMLElement, 0, 0, 400, 20)
     const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
     boxOf(wrap, 120, 100, 40, 60)
@@ -1485,6 +1486,7 @@ describe('the knowledge page', () => {
       el.getBoundingClientRect = (): DOMRect => rect
       el.getClientRects = () => [rect] as unknown as DOMRectList
     }
+    boxOf(document.querySelector('.page') as HTMLElement, 0, 0, 360, 140)
     boxOf(document.querySelector('.page > header') as HTMLElement, 0, 0, 360, 20)
     const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
     boxOf(wrap, 100, 100, 40, 60)

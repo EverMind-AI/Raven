@@ -442,6 +442,23 @@ describe('the onboarding wizard\'s agents step', () => {
     expect(rowNamed('Claude Code').querySelector('.extAgents-foot-r code')).toBeNull()
   })
 
+  it('keeps the install control label on the wrapper around its button', async () => {
+    const r = row({ name: 'preset_a', configured: false, enabled: false, installation: {
+      availability: 'auto', reason: '', method: 'npm', candidate_version: '0.30.5', prepared: false, operation: null,
+    } })
+    await mounted([r])
+    const holder = control(r.name)
+    const button = holder.querySelector('button')!
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.dataset.tip).toBe('gui.plug.install')
+    expect(holder.hasAttribute('disabled')).toBe(false)
+    expect(button.className).toBe('mini go')
+    expect(button.getAttribute('aria-label')).toBe('gui.plug.install')
+    expect(button.getAttribute('aria-description')).toBe('gui.plug.install')
+    expect(button.hasAttribute('title')).toBe(false)
+    expect(button.hasAttribute('data-tip')).toBe(false)
+  })
+
   it('disconnects a connected row through act(toggle, {enabled: false})', async () => {
     const { acts } = await mounted([row({ name: 'switched_on', configured: true, enabled: true })])
     await act(async () => {

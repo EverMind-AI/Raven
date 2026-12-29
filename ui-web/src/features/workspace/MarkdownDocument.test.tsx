@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 // @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
 import { readFileSync } from 'node:fs'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MarkdownDocument } from './MarkdownDocument'
 
@@ -466,6 +466,36 @@ describe('a markdown document outline', () => {
         el.remove()
       }
     } finally {
+      restore()
+      host.remove()
+    }
+  })
+
+  it('skips the page-wide covering scan for mutations that cannot open a layer', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    const query = vi.spyOn(document, 'querySelector')
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      act(() => { details.open = true })
+      expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+      query.mockClear()
+      const note = document.createElement('p')
+      const other = document.createElement('div')
+      await act(async () => {
+        document.body.appendChild(note)
+        document.body.appendChild(other)
+        other.dataset.open = 'true'
+        note.textContent = 'streamed text'
+        await Promise.resolve()
+      })
+      expect(details.open).toBe(true)
+      expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+      expect(query.mock.calls.filter(([selector]) => typeof selector === 'string' && selector.includes('.desk-palette'))).toEqual([])
+    } finally {
+      query.mockRestore()
       restore()
       host.remove()
     }

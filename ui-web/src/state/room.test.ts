@@ -112,6 +112,23 @@ describe('the overlay room', () => {
     expect(overlayRoom({ top: 10, left: 580, right: 612, bottom: 42 }).top).toBe(54 + OVERLAY_EDGE)
   })
 
+  it('measures a Box anchor against both edges of a module page', () => {
+    viewport(1000, 800)
+    document.body.innerHTML = '<div class="page" data-open="true"><header></header></div>'
+    const page = document.querySelector('.page') as HTMLElement
+    const head = page.querySelector('header') as HTMLElement
+    box(page, { top: 0, left: 200, width: 700, height: 800 })
+    box(head, { top: 0, left: 200, width: 700, height: 60 })
+    const windowRoom = {
+      top: OVERLAY_EDGE, left: OVERLAY_EDGE, right: 1000 - OVERLAY_EDGE, bottom: 800 - OVERLAY_EDGE,
+    }
+    expect(overlayRoom({ top: 120, left: 200, right: 232, bottom: 152 }).top).toBe(60 + OVERLAY_EDGE)
+    expect(overlayRoom({ top: 120, left: 869, right: 901, bottom: 152 }).top).toBe(60 + OVERLAY_EDGE)
+    expect(overlayRoom({ top: 120, left: 100, right: 132, bottom: 152 })).toEqual(windowRoom)
+    expect(overlayRoom({ top: 120, left: 880, right: 912, bottom: 152 })).toEqual(windowRoom)
+    expect(overlayRoom({ top: 120, left: 869, right: 902, bottom: 152 })).toEqual(windowRoom)
+  })
+
   it('keeps a rail control on the window bounds rather than the chat column', () => {
     viewport(1000, 800)
     document.body.innerHTML = '<div class="chat"><div class="top"></div></div><div class="rail"></div>'

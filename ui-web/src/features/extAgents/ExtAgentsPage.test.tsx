@@ -4674,6 +4674,29 @@ describe('one-click installation', () => {
     }
   })
 
+  it('puts the install control label on its wrapper while the button is busy', async () => {
+    const r = row({ name: 'claude_code', preset: 'claude_code', configured: false, enabled: false,
+      probe_status: 'missing', installation: metadata() })
+    const start = vi.fn(() => new Promise<never>(() => {}))
+    install([r], { install: start })
+    await mount()
+    const button = buttonOf(r.name)!
+    const holder = button.parentElement as HTMLElement
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.dataset.tip).toBe('gui.plug.install')
+    expect(holder.hasAttribute('disabled')).toBe(false)
+    expect(button.getAttribute('aria-label')).toBe('gui.plug.install')
+    expect(button.getAttribute('aria-description')).toBe('gui.plug.install')
+    expect(button.hasAttribute('title')).toBe(false)
+    expect(button.hasAttribute('data-tip')).toBe(false)
+    await click(button)
+    expect(button.disabled).toBe(true)
+    expect(holder.dataset.tip).toBe('gui.agent.installing')
+    expect(button.getAttribute('aria-label')).toBe('gui.agent.installing')
+    expect(button.getAttribute('aria-description')).toBe('gui.agent.installing')
+    expect(button.hasAttribute('title')).toBe(false)
+  })
+
   it('keeps the original Qoder login refusal, Retry, Raven handoff and Model after automatic installation', async () => {
     const r = row({ name: 'Qoder', preset: 'qoder', configured: false, enabled: false,
       probe_status: 'missing', model_source: 'agent', installation: metadata() })
