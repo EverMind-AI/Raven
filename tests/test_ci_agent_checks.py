@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,69 @@ def _git(root: Path, *args: str) -> str:
         text=True,
         stderr=subprocess.PIPE,
     ).strip()
+
+
+def _bash() -> str | None:
+    """Use Git's bundled Bash on Windows rather than the System32 WSL launcher."""
+    if sys.platform != "win32":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    if git is None:
+        return None
+    core = Path(subprocess.check_output([git, "--exec-path"], text=True).strip())
+    root = core.parents[2]
+    for relative in ("bin/bash.exe", "usr/bin/bash.exe"):
+        candidate = root / relative
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+@pytest.mark.parametrize("architecture", ["mingw64", "mingw32", "clangarm64"])
+@pytest.mark.parametrize("relative", ["bin/bash.exe", "usr/bin/bash.exe", None])
+def test_windows_bash_uses_the_git_installation_not_the_wsl_stub(tmp_path, monkeypatch, architecture, relative):
+    root = tmp_path / "Git for Windows"
+    git = root / "cmd/git.exe"
+    stub = tmp_path / "System32/bash.exe"
+    stub.parent.mkdir()
+    stub.touch()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", lambda name: str(git if name == "git" else stub))
+
+    def exec_path(argv, *, text):
+        assert argv == [str(git), "--exec-path"] and text
+        return str(root / architecture / "libexec/git-core") + "\n"
+
+    monkeypatch.setattr(subprocess, "check_output", exec_path)
+    if relative:
+        candidate = root / relative
+        candidate.parent.mkdir(parents=True)
+        candidate.touch()
+    assert _bash() == (str(root / relative) if relative else None)
+
+
+def test_windows_without_git_does_not_use_the_wsl_stub(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", lambda name: "bash.exe" if name == "bash" else None)
+    assert _bash() is None
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_other_platforms_keep_the_path_bash(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/bash" if name == "bash" else None)
+    assert _bash() == "/usr/bin/bash"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Exercise native Git Bash when PATH resolves the Windows WSL stub")
+def test_windows_selector_ignores_the_wsl_bash(tmp_path, monkeypatch):
+    if shutil.which("git") is None:
+        pytest.skip("Git for Windows is unavailable")
+    assert _bash() is not None, "Git for Windows must provide its native Bash"
+    which = shutil.which
+    stub = str(Path(os.environ["SystemRoot"]) / "System32/bash.exe")
+    monkeypatch.setattr(shutil, "which", lambda name: stub if name == "bash" else which(name))
+    _assert_selection(tmp_path, "README.md", "edit", set())
 
 
 @pytest.mark.parametrize(
@@ -52,7 +116,7 @@ def test_agent_check_selection_keeps_pushes_and_missing_bases_covered(tmp_path, 
 
 
 def _assert_selection(root, path, change, selected, *, base=None):
-    bash = shutil.which("bash")
+    bash = _bash()
     if bash is None or shutil.which("git") is None:
         pytest.skip("The workflow selector requires Bash and Git")
     _git(root, "init", "-q")
@@ -98,6 +162,7 @@ def test_windows_model_checks_use_the_model_selector_and_keep_main_scheduling():
     ]
     model_steps = [step for step in model_steps if step.get("shell") != "python"]
     assert len(model_steps) == 2
+    assert "tests/test_ci_agent_checks.py" in model_steps[0]["run"]
     assert all(step.get("if") == "steps.agent_checks.outputs.models == 'true'" for step in model_steps)
     assert jobs["unit"]["strategy"]["matrix"]["shard"] == [f"{index}/6" for index in range(1, 7)]
     unit_run = next(step["run"] for step in jobs["unit"]["steps"] if "make coverage-shard" in step.get("run", ""))
