@@ -22,6 +22,7 @@ import { act } from '@testing-library/react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import * as look from '../state/look'
 import { AgentMark, agentMarkPath, isOwnAgent } from './AgentMark'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -37,6 +38,8 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => { root.unmount() })
+  look._resetForTests()
+  localStorage.clear()
   document.body.innerHTML = ''
 })
 
@@ -246,5 +249,34 @@ describe('an agent row s brand mark', () => {
         expect(host.querySelector('img')?.getAttribute('src')).toBe('assets/agents/mirasim.svg')
       }
     })
+  })
+})
+
+describe('Raven avatars', () => {
+  it('reserves animation for own agents and keeps transcript marks static', () => {
+    act(() => root.render(<AgentMark activity="live" own agent="Raven-Code-2" />))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.webp')
+    act(() => look.set({ pauseAvatars: true }))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code-still.webp')
+    act(() => look.set({ avatar: 'flat' }))
+    expect(img()?.getAttribute('src')).toBe('assets/agents/raven-code.svg')
+    act(() => look.set({ pauseAvatars: false }))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-code.svg')
+    act(() => look.set({ motion: 'off' }))
+    expect(img()?.getAttribute('src')).toBe('assets/agents/raven-code.svg')
+    act(() => look.set({ motion: 'on' }))
+    draw(undefined, true, 'Raven-Code')
+    expect(img()?.getAttribute('src')).toBe('assets/agents/raven-code.svg')
+    act(() => root.render(<AgentMark activity="live" preset="codex" agent="Raven-Code" />))
+    expect(img()?.getAttribute('src')).toBe('assets/agents/codex-color.svg')
+  })
+
+  it('animates the Agent Hub preview only while pointed at', () => {
+    act(() => root.render(<AgentMark activity="hover" own agent="Raven-Design" />))
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-design-still.webp')
+    act(() => { img()?.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-design.webp')
+    act(() => { img()?.dispatchEvent(new PointerEvent('pointerout', { bubbles: true })) })
+    expect(img()?.getAttribute('src')).toBe('assets/avatars/raven-design-still.webp')
   })
 })

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512" role="img" aria-label="Research">
+ <title>Research</title>
+ <style>
+ @media (prefers-reduced-motion:no-preference){
+ .head{transform-origin:50px 55px;animation:float 5.4s ease-in-out infinite}
+ .eyes{transform-origin:50px 51px;animation:blink 5.4s ease-in-out infinite}
+ .face{animation:look 5.4s ease-in-out infinite}
+ }
+ @keyframes float{
+ 0%,100%{transform:translateY(0) rotate(0)}
+ 24%{transform:translateY(-1.6px) rotate(0)}
+ 42%,50%{transform:translateY(-.4px) rotate(7deg)}
+ 67%{transform:translateY(0.5px) rotate(0)}
+ 80%{transform:translateY(-.6px) rotate(0)}}
+ @keyframes blink{0%,30%,35%,100%{transform:scaleY(1)}
+ 32.5%{transform:scaleY(.16)}}
+ @keyframes look{0%,28%,72%,100%{transform:translate(0,0)}43%,56%{transform:translate(2.5px,-1.5px)}}
+ </style>
+ <g class="head">
+ <path fill="#3076F6" d="M45 22 C 50 21 52 15 62 13 C 67 12 70 12 73 11 C 76 10 77 11 75 14 Q 73 18 67 22 Q 74 22 80 19 C 83 18 84 19 82 22 Q 79 27 74 29 C82 36 86 44 86 54 C86 73 71 87 50 87 C29 87 14 73 14 54 C14 37 27 24 45 22Z"/>
+ <g transform="rotate(12 50 54)"><g class="face">
+ <g class="eyes" fill="white"><rect x="34" y="41" width="10" height="18" rx="5"/><rect x="57" y="45" width="8" height="12" rx="4"/></g>
+ <path fill="#202133" d="M44.6 60.7 Q50 59 55.4 60.7 Q57.5 61.4 56.1 63.9 L51.8 71 Q50 74 48.2 71 L43.9 63.9 Q42.5 61.4 44.6 60.7Z"/>
+ </g></g></g>
+</svg>

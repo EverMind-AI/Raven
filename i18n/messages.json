@@ -1469,9 +1469,77 @@
       "en": "Commands",
       "zh": "命令"
     },
-    "gui.brand.hi": {
-      "en": "Hi, I'm Raven Agent",
-      "zh": "Hi，我是 Raven Agent"
+    "gui.brand.hello": {
+      "en": "Hi, I'm ",
+      "zh": "你好，我是 "
+    },
+    "gui.brand.team": {
+      "en": "I can coordinate the team. Pick an assistant to see what it can do.",
+      "zh": "我来安排团队协作，你也可以点头像了解每位助手。"
+    },
+    "gui.brand.research": {
+      "en": "Raven can delegate research and reporting to {name}.",
+      "zh": "Raven 可以让 {name} 查找资料、核实来源，整理研究报告。"
+    },
+    "gui.brand.code": {
+      "en": "Raven can ask {name} to write, debug and test software.",
+      "zh": "Raven 可以让 {name} 编写代码、排查问题，运行测试。"
+    },
+    "gui.brand.design": {
+      "en": "Raven can ask {name} to create interfaces, illustrations and visual identities.",
+      "zh": "Raven 可以让 {name} 设计界面、插画和品牌视觉。"
+    },
+    "gui.brand.oncall": {
+      "en": "Raven can ask {name} to monitor services and investigate alerts.",
+      "zh": "Raven 可以让 {name} 巡检服务、追踪异常，安排定时任务。"
+    },
+    "gui.brand.material": {
+      "en": "Material",
+      "zh": "材质"
+    },
+    "gui.brand.flat": {
+      "en": "Flat",
+      "zh": "扁平"
+    },
+    "gui.brand.pause": {
+      "en": "Pause avatar animations",
+      "zh": "暂停头像动画"
+    },
+    "gui.brand.play": {
+      "en": "Play avatar animations",
+      "zh": "播放头像动画"
+    },
+    "gui.brand.compare": {
+      "en": "Compare products",
+      "zh": "调研竞品"
+    },
+    "gui.brand.compare_prompt": {
+      "en": "Compare how three AI assistants handle teamwork. List the strengths and weaknesses of each.",
+      "zh": "对比三款 AI 助手的团队协作体验，整理一份优缺点清单。"
+    },
+    "gui.brand.prototype": {
+      "en": "Build a prototype",
+      "zh": "开发原型"
+    },
+    "gui.brand.prototype_prompt": {
+      "en": "Build a prototype dashboard that shows the progress of each assistant.",
+      "zh": "帮我开发一个展示每个助手工作进度的看板原型。"
+    },
+    "gui.brand.design_page": {
+      "en": "Design a page",
+      "zh": "设计页面"
+    },
+    "gui.brand.design_prompt": {
+      "en": "Design a homepage for Raven that highlights collaboration between assistants.",
+      "zh": "为 Raven 设计一版产品首页，突出多助手协作的能力。"
+    },
+    "gui.brand.check": {
+      "en": "Check services",
+      "zh": "巡检服务"
+    },
+    "gui.brand.check_prompt": {
+      "en": "Check service health and list the issues to investigate first.",
+      "zh": "检查服务运行状态，列出需要优先排查的异常。"
     },
     "gui.composer_ph": {
       "en": "What can I help you with today?",

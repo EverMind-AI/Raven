@@ -43,7 +43,6 @@ import { MoreVerticalIcon } from '@hugeicons/core-free-icons'
 import { useEffect, useSyncExternalStore } from 'react'
 
 import { Icon } from '../components/Icon'
-import { RavenMark } from '../components/RavenMark'
 import { DeskFollowToggle } from '../features/desk/DeskSurface'
 import * as exportWizard from '../features/export/store'
 import { rename as renameSession } from '../features/rail/store'
@@ -54,6 +53,7 @@ import { servesBugReport } from '../rpc/capabilities'
 import * as lang from '../state/lang'
 import { toggleAnchored } from '../state/menu'
 import { Banner } from './Banner'
+import { AvatarControls, Welcome } from './Welcome'
 import { WorkdirTag } from './WorkdirTag'
 
 import type { JSX } from 'react'
@@ -80,6 +80,7 @@ function Header(): JSX.Element {
           (src/chrome/WorkdirTag.tsx). */}
       <WorkdirTag />
       <span className="spacer" />
+      <AvatarControls />
       {/* One capsule for the header's right side: which view is up, the desk's
           chip -- which also says how the session's work stands -- and the
           conversation menu. The desk hangs from the capsule's right edge
@@ -262,10 +263,7 @@ export function ChatTop(): JSX.Element {
         title={lang.attr('gui.resize_ws')}
         aria-label={lang.attr('gui.resize_ws')}
       />
-      <div id="brand" aria-hidden="true">
-        <span className="mk"><RavenMark size={52} /></span>
-        <span className="wl">{t('gui.brand.hi')}</span>
-      </div>
+      <Welcome />
     </>
   )
 }

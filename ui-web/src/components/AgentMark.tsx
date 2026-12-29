@@ -1,5 +1,10 @@
 /* Agent branding for the roster, on the same terms as ProviderMark.tsx. */
 
+import { useState, useSyncExternalStore } from 'react'
+
+import { assetStamp } from '../lib/assetStamp'
+import { avatars } from '../state/look'
+
 import type { JSX } from 'react'
 
 /* Keyed by preset, never by the row's name. What a row draws is a fact about
@@ -78,15 +83,7 @@ const MARKS: Record<string, { file: string; tone?: 'mono' | 'hybrid' }> = {
    `Raven-PPT`, which is hidden from the roster. */
 const OWN_MARK: { file: string } = { file: 'raven' }
 
-/* The four shipped Raven agents, each wearing the mark the official site draws
-   for it (raven.evermind.ai, the orchestration figure). The site has no
-   Research or Code chip: its `Raven Search` mark is the research one, and its
-   `Raven PPT` mark was given to `Raven-Code` by the owner, while Design and
-   Oncall wear their own. The files were taken from that figure at full
-   opacity -- the site dims its two unselected chips to 53%, which is a state
-   of the figure rather than the icon.
-
-   Keyed by display name, unlike `MARKS`: the manifest under `agents/` supplies
+/* Keyed by display name, unlike `MARKS`: the manifest under `agents/` supplies
    that name, and it is what the roster and the waterfall carry. `own` has
    already established the row is one of raven's own, so this is a lookup inside
    that set, not the name-only test `MARKS` refuses. */
@@ -185,6 +182,40 @@ function markFor(
   return preset && Object.hasOwn(MARKS, preset) ? MARKS[preset] : undefined
 }
 
+const calm = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')
+function watchMotion(listener: () => void): () => void {
+  if (!calm) return () => {}
+  calm.addEventListener('change', listener)
+  return () => calm.removeEventListener('change', listener)
+}
+
+export function useAvatarPreferences(): { flat: boolean; paused: boolean; reduced: boolean } {
+  const prefs = useSyncExternalStore(avatars.subscribe, avatars.get)
+  const reduced = useSyncExternalStore(watchMotion, () => !!calm && calm.matches)
+  return { ...prefs, reduced }
+}
+
+type Activity = 'live' | 'hover' | 'still'
+
+function Avatar({ file, activity }: { file: string; activity: Activity }): JSX.Element {
+  const { flat, paused, reduced } = useAvatarPreferences()
+  const [hover, setHover] = useState(false)
+  const animate = !paused && !reduced && (activity === 'live' || (activity === 'hover' && hover))
+  const path = flat
+    ? `assets/${animate ? 'avatars' : 'agents'}/${file}.svg`
+    : `assets/avatars/${file}${animate ? '' : '-still'}.webp`
+  return (
+    <img
+      alt=""
+      draggable="false"
+      loading="lazy"
+      src={path + assetStamp()}
+      onPointerEnter={activity === 'hover' ? () => setHover(true) : undefined}
+      onPointerLeave={activity === 'hover' ? () => setHover(false) : undefined}
+    />
+  )
+}
+
 export function agentMarkPath(preset?: string | null, own?: boolean, agent?: string | null): string | null {
   const mark = markFor(preset, own, agent)
   return mark ? `assets/agents/${mark.file}.svg` : null
@@ -211,8 +242,8 @@ function BotIcon(): JSX.Element {
    caller because those flags live on the row and their spelling is the
    server's, not this module's. */
 export function AgentMark({
-  preset, own, agent, badge,
-}: { preset?: string | null; own?: boolean; agent?: string | null; badge?: string | null }): JSX.Element {
+  preset, own, agent, badge, activity,
+}: { preset?: string | null; own?: boolean; agent?: string | null; badge?: string | null; activity?: Activity }): JSX.Element {
   const mark = markFor(preset, own, agent)
   /* The overlaid mark, for an agent that reaches the reader through another
      one: the plate keeps the route's mark and the badge names the agent. Both
@@ -222,9 +253,11 @@ export function AgentMark({
   const over = badge ? markFor(badge) : undefined
   return (
     <span className="agent-mark" aria-hidden="true">
-      {mark ? (
+      {activity && own && mark ? (
+        <Avatar file={mark.file} activity={activity} />
+      ) : mark ? (
         <img
-          src={`assets/agents/${mark.file}.svg`}
+          src={`assets/agents/${mark.file}.svg${assetStamp()}`}
           alt=""
           draggable="false"
           data-agent={preset}

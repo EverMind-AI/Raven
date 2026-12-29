@@ -1090,6 +1090,15 @@ export function parkDraftNow(): void {
   parkDraft()
 }
 
+export function appendPrompt(text: string): void {
+  const ta = field()
+  if (!ta || ta.disabled || ta.readOnly || readingImported()) return
+  const separator = ta.value && !ta.value.endsWith('\n') ? '\n' : ''
+  ta.setRangeText(separator + text, ta.value.length, ta.value.length, 'end')
+  fieldInput()
+  ta.focus()
+}
+
 export function fieldInput(): void {
   fitField()
   goPaint()

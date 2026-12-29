@@ -74,6 +74,7 @@ import { ModelChip } from './ModelChip'
 import { PermChip } from './PermChip'
 import { PermPopover } from './PermPopover'
 import { Plus } from './PlusMenu'
+import { QuickTasks } from './Welcome'
 
 import type { JSX } from 'react'
 
@@ -153,6 +154,7 @@ export function Dock(): JSX.Element {
            strip embedded in the box the user types in. */}
       <div className="sheets" id="sheetRack" />
       <DockIn />
+      <QuickTasks />
     </div>
   )
 }
