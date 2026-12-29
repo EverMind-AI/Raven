@@ -6620,6 +6620,8 @@ pub struct State {
     pub dag_node: Option<DagNodeDetail>,
     pub dag_node_busy: bool,
     pub memory_open: bool,
+    pub memory_figure: crate::memory_figure::FigureEngine,
+    pub memory_figure_open: bool,
     pub memory_stats: Option<MemoryStats>,
     pub memory_items: Option<Vec<MemoryItem>>,
     pub memory_note: Option<String>,
@@ -7332,6 +7334,8 @@ impl Default for State {
             dag_node: None,
             dag_node_busy: false,
             memory_open: false,
+            memory_figure: crate::memory_figure::FigureEngine::new("helix", true),
+            memory_figure_open: false,
             memory_stats: None,
             memory_items: None,
             memory_note: None,
@@ -8571,6 +8575,51 @@ impl State {
         match &self.code_copied {
             Some((on, index)) if on == surface => Some(*index),
             _ => None,
+        }
+    }
+
+    pub fn poll_memory_figure(&mut self, seconds: f64, tx: &mut Tx) -> bool {
+        let now = seconds * 1000.0;
+        if !crate::view::memory_figure_visible(self) {
+            self.memory_figure_open = false;
+            return false;
+        }
+        let shape = crate::view::memory_figure_shape(self);
+        let moving = crate::view::motion_allowed();
+        let mut changed = false;
+        if !self.memory_figure_open {
+            self.memory_figure = crate::memory_figure::FigureEngine::new(shape, !moving);
+            self.memory_figure.enter(now);
+            self.memory_figure_open = true;
+            changed = true;
+        } else {
+            if self.memory_figure.shape() != shape {
+                self.memory_figure.morph(shape, now);
+                changed = true;
+            }
+            let was_still = self.memory_figure.is_still();
+            self.memory_figure.set_still(!moving, now);
+            if was_still != !moving {
+                changed = true;
+            }
+        }
+        if moving {
+            self.memory_figure.frame(
+                now,
+                crate::memory_figure::FIGURE_WIDTH,
+                crate::memory_figure::FIGURE_HEIGHT,
+            );
+            tx.wake_after_key(rune::WakeKey::new(2), std::time::Duration::ZERO);
+            true
+        } else {
+            if changed {
+                self.memory_figure.frame(
+                    now,
+                    crate::memory_figure::FIGURE_WIDTH,
+                    crate::memory_figure::FIGURE_HEIGHT,
+                );
+            }
+            changed
         }
     }
 

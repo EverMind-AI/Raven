@@ -373,9 +373,14 @@ fn phone_nav_drawer(state: &State, layout: Layout) -> Vec<El> {
 }
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
+static MOTION: AtomicBool = AtomicBool::new(false);
 
 fn light_mode() -> bool {
     LIGHT.load(Ordering::Relaxed)
+}
+
+pub(crate) fn motion_allowed() -> bool {
+    MOTION.load(Ordering::Relaxed)
 }
 
 fn color(hex: &str) -> Color {
@@ -9654,6 +9659,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     let layout = Layout::new(width, height, safe_area, cx.keyboard_inset());
     let light = crate::app::theme_is_light(state.theme, cx.system_dark());
     LIGHT.store(light, Ordering::Relaxed);
+    MOTION.store(!cx.is_reduced_motion(), Ordering::Relaxed);
     let mut layer = notice_layer(state, light);
     // The upgrade stands over the page: the shade is the window's own.
     if let Some(shade) = upgrade_shade(state) {
@@ -22552,7 +22558,10 @@ impl MemoryPageLayout {
 
     fn figure_size(self, content_width: f32) -> (f32, f32) {
         if !self.compact {
-            (300.0, 200.0)
+            (
+                crate::memory_figure::FIGURE_WIDTH,
+                crate::memory_figure::FIGURE_HEIGHT,
+            )
         } else if self.phone {
             (
                 (content_width - 24.0).max(16.0),
@@ -22572,29 +22581,82 @@ struct MemoryHeroState {
     shape: &'static str,
 }
 
+fn hero_shape(kind: &str, pane: MemoryPane) -> &'static str {
+    if pane == MemoryPane::Store {
+        crate::memory_figure::kind_shape(kind)
+    } else {
+        "nebula"
+    }
+}
+
 fn memory_hero_state(stats: Option<&MemoryStats>, kind: &str, pane: MemoryPane) -> MemoryHeroState {
     let switchable = pane == MemoryPane::Store;
     MemoryHeroState {
         counts: switchable && stats.is_some_and(|stats| stats.ok),
         switchable,
         source: memory_backend_label(stats.and_then(|stats| stats.backend.as_deref())),
-        shape: if switchable {
-            crate::memory_figure::kind_shape(kind)
-        } else {
-            "nebula"
-        },
+        shape: hero_shape(kind, pane),
     }
 }
 
-fn memory_figure(shape: &str, width: f32, height: f32) -> El {
+pub(crate) fn memory_figure_shape(state: &State) -> &'static str {
+    let pane = memory_pane(
+        state.memory_stats.as_ref(),
+        state.memory_cloud_rejected,
+        state.memory_cloud_editing,
+        state.memory_switching,
+        state.memory_error.is_some(),
+    );
+    hero_shape(&state.memory_kind, pane)
+}
+
+pub(crate) fn memory_figure_visible(state: &State) -> bool {
+    state.memory_open
+        && state.preview_page.is_none()
+        && state.lightbox.is_none()
+        && !state.export_open
+        && !state.onboard_open
+        && !state.browser_open
+        && !state.trajectory_open
+        && !state.extagents_open
+        && !state.subagents_open
+        && !state.knowledge_open
+}
+
+fn memory_figure(state: &State, shape: &str, width: f32, height: f32) -> El {
+    use crate::memory_figure::{FIGURE_HEIGHT, FIGURE_WIDTH};
     let mut figure = col()
         .key("memory-figure")
         .w(width)
         .h(height)
         .min_w(0.0)
+        .clip_soft(0.0)
         .role("presentation")
-        .a11y_hidden();
-    for letter in crate::memory_figure::letters(shape, width, height) {
+        .a11y_hidden()
+        .on_pointer_move_local(|s: &mut State, p: rune::PointerEvent, tx: &mut rune::Tx| {
+            if p.w > 0.0 {
+                s.memory_figure.set_pointer((p.x / p.w) * 2.0 - 1.0);
+            }
+            tx.live_only();
+        })
+        .on_hover_change(|s: &mut State, inside: bool, tx: &mut rune::Tx| {
+            if !inside {
+                s.memory_figure.set_pointer(0.0);
+            }
+            tx.live_only();
+        });
+    let fallback;
+    let letters: &[crate::memory_figure::FigureLetter] =
+        if state.memory_figure.shape() == shape && !state.memory_figure.letters().is_empty() {
+            state.memory_figure.letters()
+        } else {
+            fallback = crate::memory_figure::letters(shape, FIGURE_WIDTH, FIGURE_HEIGHT);
+            &fallback
+        };
+    let scale = width.min(height) / FIGURE_WIDTH.min(FIGURE_HEIGHT);
+    let dx = (width - FIGURE_WIDTH * scale) * 0.5;
+    let dy = (height - FIGURE_HEIGHT * scale) * 0.5;
+    for letter in letters {
         let tone = match letter.tone {
             1 => "#FFE9A6",
             2 => "#A8E6CF",
@@ -22610,7 +22672,10 @@ fn memory_figure(shape: &str, width: f32, height: f32) -> El {
                 )
                 .color(color(tone))
                 .opacity(letter.alpha.clamp(0.05, 1.0))
-                .absolute(letter.x - letter.size * 0.32, letter.y - letter.size * 0.5),
+                .absolute(
+                    dx + letter.x * scale - letter.size * 0.32,
+                    dy + letter.y * scale - letter.size * 0.5,
+                ),
         );
     }
     figure
@@ -22786,7 +22851,12 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
                     .w_full()
                     .px(12.0)
                     .pb(if page.short { 8.0 } else { 10.0 })
-                    .child(memory_figure(hero.shape, figure_width, figure_height)),
+                    .child(memory_figure(
+                        state,
+                        hero.shape,
+                        figure_width,
+                        figure_height,
+                    )),
             );
         }
         hero_col
@@ -22807,7 +22877,12 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
                 ],
             )
             .child(text_col)
-            .child(memory_figure(hero.shape, figure_width, figure_height))
+            .child(memory_figure(
+                state,
+                hero.shape,
+                figure_width,
+                figure_height,
+            ))
     }
 }
 

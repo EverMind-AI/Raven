@@ -6750,6 +6750,113 @@ fn the_memory_hero_names_its_store_and_switches_kind() {
 }
 
 #[test]
+fn the_memory_figure_animates_and_holds_still_under_reduced_motion() {
+    fn figure_rects(tree: &serde_json::Value) -> Vec<[f64; 4]> {
+        tree.get("elements")
+            .and_then(serde_json::Value::as_array)
+            .map(|elements| {
+                elements
+                    .iter()
+                    .filter(|element| {
+                        element
+                            .get("path")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|path| path.contains("/memory-figure/"))
+                    })
+                    .filter_map(|element| {
+                        let rect = element.get("rect")?.as_array()?;
+                        Some([
+                            rect.first()?.as_f64()?,
+                            rect.get(1)?.as_f64()?,
+                            rect.get(2)?.as_f64()?,
+                            rect.get(3)?.as_f64()?,
+                        ])
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    fn read_pair(
+        dir: &std::path::Path,
+        label: &str,
+        reduced: bool,
+        size: &str,
+    ) -> (serde_json::Value, serde_json::Value) {
+        let script = dir.join("open-memory.json");
+        let tree = dir.join(format!("{label}.json"));
+        let mut args = vec![
+            "--scene".to_owned(),
+            "memory-store".to_owned(),
+            "--size".to_owned(),
+            size.to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.60,0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ];
+        if reduced {
+            args.push("--prefer".to_owned());
+            args.push("reduce-motion".to_owned());
+        }
+        App::new(raven_rune::headless_spec())
+            .args(args)
+            .try_run()
+            .unwrap_or_else(|err| panic!("the {label} memory run must finish: {err}"));
+        let read = |index: usize| -> serde_json::Value {
+            let raw = std::fs::read_to_string(dir.join(format!("{label}.{index}.json")))
+                .unwrap_or_else(|err| panic!("read {label}.{index}: {err}"));
+            serde_json::from_str(&raw).expect("the memory figure tree is valid JSON")
+        };
+        (read(0), read(1))
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-memory-figure-anim-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the memory figure directory");
+    for size in ["1060x730", "390x844"] {
+        if size == "390x844" {
+            std::fs::write(
+                dir.join("open-memory.json"),
+                r#"{"events": [{"t": 0.30, "type": "tap", "key": "phone-tab-memory"}]}"#,
+            )
+            .expect("write the phone memory script");
+        } else {
+            write_open_memory_script(&dir);
+        }
+
+        let (moving_early, moving_late) = read_pair(&dir, "moving", false, size);
+        let early = figure_rects(&moving_early);
+        let late = figure_rects(&moving_late);
+        assert_eq!(early.len(), 140);
+        assert_eq!(late.len(), 140);
+        assert_ne!(early, late, "the figure should animate between two times");
+
+        let (still_early, still_late) = read_pair(&dir, "still", true, size);
+        assert_eq!(still_early["reduced_motion"], serde_json::Value::Bool(true));
+        assert_eq!(still_late["reduced_motion"], serde_json::Value::Bool(true));
+        let still = figure_rects(&still_early);
+        assert_eq!(still.len(), 140);
+        assert_eq!(still, figure_rects(&still_late));
+        let [x, y, w, h] = element_rect(&still_early, "memory-figure").unwrap();
+        for [left, top, width, height] in still {
+            assert!(
+                (x..=x + w).contains(&(left + width * 0.5)),
+                "{size}: glyph outside figure width"
+            );
+            assert!(
+                (y..=y + h).contains(&(top + height * 0.5)),
+                "{size}: glyph outside figure height"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_everme_hero_marks_the_connection_and_hides_its_counts() {
     let dir = std::env::temp_dir().join(format!(
         "raven-rune-memory-everme-hero-{}",
