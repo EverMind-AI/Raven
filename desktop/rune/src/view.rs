@@ -9691,7 +9691,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.knowledge_open {
         knowledge_page(state)
     } else if state.memory_open {
-        memory_page(state)
+        memory_page(state, layout)
     } else if state.dag_open {
         dag_page(state, cx)
     } else if state.tasks_open {
@@ -22177,7 +22177,13 @@ fn memory_when(iso: &str) -> String {
 /// What the picked memory is: the scores it carries as percentages and
 /// bands, where it came from, and its text as prose.
 fn memory_detail(item: &MemoryItem) -> El {
-    let mut detail = col().w_full().grow(1.0).min_w(0.0).gap(10.0);
+    let mut detail = col()
+        .key("memory-detail")
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(10.0);
     if item.kind == "profile"
         && let Some(data) = &item.profile_data
         && !data.is_empty()
@@ -22198,12 +22204,15 @@ fn memory_detail(item: &MemoryItem) -> El {
         .child(label(meta.join(" \u{b7} ").as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
     if let Some(session) = item.session_id.as_deref().filter(|value| !value.is_empty()) {
         let caption = crate::i18n::localize("Session".into());
-        detail = detail.child(label(
-            format!("{caption} \u{b7} {session}").as_str(),
-            11.0,
-            450.0,
-            MUTED,
-        ));
+        detail = detail.child(
+            label(
+                format!("{caption} \u{b7} {session}").as_str(),
+                11.0,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
     }
     let scores: Vec<(&str, f64)> = [
         ("Confidence", item.confidence),
@@ -22214,7 +22223,7 @@ fn memory_detail(item: &MemoryItem) -> El {
     .filter_map(|(caption, value)| value.map(|value| (caption, value)))
     .collect();
     if !scores.is_empty() {
-        let mut strip = row().key("memory-scores").w_full().gap(18.0);
+        let mut strip = row().key("memory-scores").w_full().gap(18.0).flex_wrap();
         for (caption, value) in scores {
             strip = strip.child(memory_score(caption, value));
         }
@@ -22361,7 +22370,8 @@ fn memory_source_switch(state: &State) -> Option<El> {
         .key("memory-backends")
         .role("group")
         .label(crate::i18n::localize("Memory source".into()))
-        .gap(4.0);
+        .gap(4.0)
+        .flex_wrap();
     for (name, title) in [
         ("everos", "Local EverOS"),
         ("everos-cloud", "EverOS Cloud"),
@@ -22474,6 +22484,86 @@ fn memory_backend_label(backend: Option<&str>) -> Option<&'static str> {
     }
 }
 
+const MEMORY_COMPACT_WIDTH: f32 = 920.0;
+const MEMORY_PHONE_WIDTH: f32 = 640.0;
+const MEMORY_SHORT_HEIGHT: f32 = 620.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MemoryPageLayout {
+    compact: bool,
+    phone: bool,
+    short: bool,
+}
+
+fn memory_page_layout(width: f32, height: f32) -> MemoryPageLayout {
+    MemoryPageLayout {
+        compact: width < MEMORY_COMPACT_WIDTH,
+        phone: width < MEMORY_PHONE_WIDTH,
+        short: height < MEMORY_SHORT_HEIGHT,
+    }
+}
+
+impl MemoryPageLayout {
+    fn padding(self) -> f32 {
+        if self.compact { 16.0 } else { 28.0 }
+    }
+
+    fn gap(self) -> f32 {
+        if self.compact { 10.0 } else { 14.0 }
+    }
+
+    fn hero_padding(self) -> f32 {
+        if !self.compact {
+            18.0
+        } else if self.short {
+            8.0
+        } else {
+            12.0
+        }
+    }
+
+    fn hero_gap(self) -> f32 {
+        if self.compact { 2.0 } else { 3.0 }
+    }
+
+    fn hero_height(self) -> f32 {
+        if !self.compact {
+            200.0
+        } else if self.short {
+            120.0
+        } else {
+            176.0
+        }
+    }
+
+    fn hero_title_size(self) -> f32 {
+        if self.short {
+            22.0
+        } else if self.compact {
+            26.0
+        } else {
+            30.0
+        }
+    }
+
+    fn hero_shows_sub(self) -> bool {
+        !self.short
+    }
+
+    fn figure_size(self, content_width: f32) -> (f32, f32) {
+        if !self.compact {
+            (300.0, 200.0)
+        } else if self.phone {
+            (
+                (content_width - 24.0).max(16.0),
+                if self.short { 64.0 } else { 76.0 },
+            )
+        } else {
+            (180.0, self.hero_height())
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MemoryHeroState {
     counts: bool,
@@ -22496,17 +22586,15 @@ fn memory_hero_state(stats: Option<&MemoryStats>, kind: &str, pane: MemoryPane) 
     }
 }
 
-fn memory_figure(shape: &str) -> El {
-    const WIDTH: f32 = 300.0;
-    const HEIGHT: f32 = 200.0;
+fn memory_figure(shape: &str, width: f32, height: f32) -> El {
     let mut figure = col()
         .key("memory-figure")
-        .w(WIDTH)
-        .h_full()
+        .w(width)
+        .h(height)
         .min_w(0.0)
         .role("presentation")
         .a11y_hidden();
-    for letter in crate::memory_figure::letters(shape, WIDTH, HEIGHT) {
+    for letter in crate::memory_figure::letters(shape, width, height) {
         let tone = match letter.tone {
             1 => "#FFE9A6",
             2 => "#A8E6CF",
@@ -22528,7 +22616,7 @@ fn memory_figure(shape: &str) -> El {
     figure
 }
 
-fn memory_title() -> El {
+fn memory_title(size: f32, wrap: bool) -> El {
     let raw = crate::i18n::localize("What Raven {accent}".into());
     let (content, accent_span) = match raw.split_once("{accent}") {
         Some((before, after)) => {
@@ -22552,17 +22640,24 @@ fn memory_title() -> El {
     } else {
         text(content)
     };
-    title
+    let title = title
         .key("memory-hero-title")
-        .font(TextStyle::new(30.0, 500.0).lh(34.0))
-        .color(color("#FFFDF5"))
+        .font(TextStyle::new(size, 500.0).lh(size + 4.0))
+        .color(color("#FFFDF5"));
+    if wrap { title.wrap() } else { title }
 }
 
-fn memory_hero(state: &State, pane: MemoryPane) -> El {
+fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_width: f32) -> El {
     let stats = state.memory_stats.as_ref();
     let hero = memory_hero_state(stats, &state.memory_kind, pane);
     let everme = stats.is_some_and(|stats| stats.backend.as_deref() == Some("everme"));
-    let mut text_col = col().grow(1.0).min_w(0.0).h_full().padding(18.0).gap(3.0);
+    let mut text_col = if page.phone {
+        col().w_full().min_w(0.0)
+    } else {
+        col().grow(1.0).min_w(0.0).h_full()
+    }
+    .padding(page.hero_padding())
+    .gap(page.hero_gap());
     if everme {
         let connected = !state.memory_switching
             && stats.is_some_and(|stats| stats.everme_status.as_deref() == Some("ready"));
@@ -22587,19 +22682,23 @@ fn memory_hero(state: &State, pane: MemoryPane) -> El {
             "#FFE9A6",
         )));
     }
-    text_col = text_col.child(memory_title());
-    let sub = if everme {
-        "Search your memories, read your profile, or look up episodes and cases by session."
-    } else {
-        "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them."
-    };
-    text_col = text_col.child(
-        label(sub, 13.0, 450.0, "#FFFDF5")
-            .max_w(520.0)
-            .wrap_anywhere(),
-    );
-    text_col = text_col.child(rune::spacer());
-    let mut kpis = row().key("memory-kpis").w_full().max_w(540.0);
+    text_col = text_col.child(memory_title(page.hero_title_size(), page.compact));
+    if page.hero_shows_sub() {
+        let sub = if everme {
+            "Search your memories, read your profile, or look up episodes and cases by session."
+        } else {
+            "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them."
+        };
+        text_col = text_col.child(
+            label(sub, 13.0, 450.0, "#FFFDF5")
+                .max_w(520.0)
+                .wrap_anywhere(),
+        );
+    }
+    if !page.phone {
+        text_col = text_col.child(rune::spacer());
+    }
+    let mut kpi_items = Vec::with_capacity(4);
     for kind in ["episode", "profile", "agent_case", "agent_skill"] {
         let word = crate::i18n::localize(memory_kind_label(kind).to_owned());
         let pressed = hero.switchable && state.memory_kind == kind;
@@ -22628,7 +22727,7 @@ fn memory_hero(state: &State, pane: MemoryPane) -> El {
             .disabled(!hero.switchable)
             .grow(1.0)
             .min_w(0.0)
-            .px(14.0)
+            .px(if page.phone { 10.0 } else { 14.0 })
             .py(4.0)
             .radius(6.0)
             .child(inner);
@@ -22640,26 +22739,76 @@ fn memory_hero(state: &State, pane: MemoryPane) -> El {
                 .hover_fill(color("#9a7b36"))
                 .on_press(move |s: &mut State| s.set_memory_kind(kind));
         }
-        kpis = kpis.child(kpi);
+        kpi_items.push(kpi);
     }
+    let kpis = if page.phone {
+        let mut grid = col().key("memory-kpis").w_full().gap(6.0);
+        let mut items = kpi_items.into_iter();
+        for _ in 0..2 {
+            let mut line = row().w_full().gap(6.0);
+            if let Some(first) = items.next() {
+                line = line.child(first);
+            }
+            if let Some(second) = items.next() {
+                line = line.child(second);
+            }
+            grid = grid.child(line);
+        }
+        grid
+    } else {
+        let mut strip = row().key("memory-kpis").w_full().max_w(540.0);
+        for item in kpi_items {
+            strip = strip.child(item);
+        }
+        strip
+    };
     text_col = text_col.child(kpis);
-    row()
-        .key("memory-hero")
-        .w_full()
-        .h(200.0)
-        .radius(16.0)
-        .clip_rounded(16.0)
-        .fill(color("#7E6328"))
-        .linear_gradient(
-            100f32.to_radians(),
-            [
-                (0.0, color("#7E6328")),
-                (0.42, color("#7E6328")),
-                (1.0, color("#A3884A")),
-            ],
-        )
-        .child(text_col)
-        .child(memory_figure(hero.shape))
+    let (figure_width, figure_height) = page.figure_size(content_width);
+    if page.phone {
+        let mut hero_col = col()
+            .key("memory-hero")
+            .w_full()
+            .radius(16.0)
+            .clip_rounded(16.0)
+            .fill(color("#7E6328"))
+            .linear_gradient(
+                100f32.to_radians(),
+                [
+                    (0.0, color("#7E6328")),
+                    (0.42, color("#7E6328")),
+                    (1.0, color("#A3884A")),
+                ],
+            )
+            .child(text_col);
+        if figure_width >= 16.0 && figure_height >= 16.0 {
+            hero_col = hero_col.child(
+                row()
+                    .w_full()
+                    .px(12.0)
+                    .pb(if page.short { 8.0 } else { 10.0 })
+                    .child(memory_figure(hero.shape, figure_width, figure_height)),
+            );
+        }
+        hero_col
+    } else {
+        row()
+            .key("memory-hero")
+            .w_full()
+            .h(page.hero_height())
+            .radius(16.0)
+            .clip_rounded(16.0)
+            .fill(color("#7E6328"))
+            .linear_gradient(
+                100f32.to_radians(),
+                [
+                    (0.0, color("#7E6328")),
+                    (0.42, color("#7E6328")),
+                    (1.0, color("#A3884A")),
+                ],
+            )
+            .child(text_col)
+            .child(memory_figure(hero.shape, figure_width, figure_height))
+    }
 }
 
 /// A pane the memory page shows in place of the store: a title, the
@@ -22669,13 +22818,14 @@ fn memory_pane_shell(
     title: &str,
     detail: &str,
     action: Option<(&str, &str, fn(&mut State))>,
+    compact: bool,
 ) -> El {
     let mut inner = col()
         .key(key)
         .w_full()
         .max_w(460.0)
-        .padding(22.0)
-        .gap(10.0)
+        .padding(if compact { 16.0 } else { 22.0 })
+        .gap(if compact { 8.0 } else { 10.0 })
         .radius(12.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
@@ -22688,7 +22838,7 @@ fn memory_pane_shell(
 }
 
 /// The local backend with no server: the one action that brings it back.
-fn memory_local_panel(state: &State) -> El {
+fn memory_local_panel(state: &State, compact: bool) -> El {
     let theirs = state
         .memory_stats
         .as_ref()
@@ -22697,8 +22847,8 @@ fn memory_local_panel(state: &State) -> El {
         .key("memory-local-panel")
         .w_full()
         .max_w(460.0)
-        .padding(22.0)
-        .gap(10.0)
+        .padding(if compact { 16.0 } else { 22.0 })
+        .gap(if compact { 8.0 } else { 10.0 })
         .radius(12.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
@@ -22750,7 +22900,7 @@ fn memory_local_panel(state: &State) -> El {
 
 /// The hosted backend with no key on file, or with a key being replaced: one
 /// field and one save, the way the web client's panel does it.
-fn memory_cloud_panel(state: &State) -> El {
+fn memory_cloud_panel(state: &State, compact: bool) -> El {
     let editing = state
         .memory_stats
         .as_ref()
@@ -22772,6 +22922,7 @@ fn memory_cloud_panel(state: &State) -> El {
     .key("memory-cloud-key")
     .label(crate::i18n::localize("EverOS Cloud API key".into()))
     .grow(1.0)
+    .min_w(0.0)
     .h(34.0)
     .px(9.0)
     .color(color(TEXT))
@@ -22790,8 +22941,8 @@ fn memory_cloud_panel(state: &State) -> El {
         .key("memory-cloud-panel")
         .w_full()
         .max_w(460.0)
-        .padding(22.0)
-        .gap(10.0)
+        .padding(if compact { 16.0 } else { 22.0 })
+        .gap(if compact { 8.0 } else { 10.0 })
         .radius(12.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
@@ -22845,7 +22996,7 @@ fn memory_cloud_panel(state: &State) -> El {
 
 /// EverMe selected but not connected yet: what stands in for the store and
 /// the one check that reads it again.
-fn memory_everme_panel(state: &State) -> El {
+fn memory_everme_panel(state: &State, compact: bool) -> El {
     let status = state
         .memory_stats
         .as_ref()
@@ -22877,12 +23028,13 @@ fn memory_everme_panel(state: &State) -> El {
             "Check again",
             State::recheck_memory,
         )),
+        compact,
     )
 }
 
 /// The store was consulted but this page has nothing to read: the gateway's
 /// note says where the memories live instead.
-fn memory_note_panel(state: &State) -> El {
+fn memory_note_panel(state: &State, compact: bool) -> El {
     let note = state
         .memory_stats
         .as_ref()
@@ -22893,18 +23045,19 @@ fn memory_note_panel(state: &State) -> El {
         "Long-term memory is not connected",
         note,
         None,
+        compact,
     )
 }
 
 /// The memory store could not be read: the service's own sentence, and the
 /// one retry that reads it again.
-fn memory_error_panel(detail: &str) -> El {
+fn memory_error_panel(detail: &str, compact: bool) -> El {
     let inner = col()
         .key("memory-error-panel")
         .w_full()
         .max_w(460.0)
-        .padding(22.0)
-        .gap(10.0)
+        .padding(if compact { 16.0 } else { 22.0 })
+        .gap(if compact { 8.0 } else { 10.0 })
         .radius(12.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
@@ -22985,22 +23138,23 @@ fn memory_pager(state: &State) -> Option<El> {
     )
 }
 
-fn memory_side(state: &State) -> El {
+fn memory_side(state: &State, width: Option<f32>) -> El {
+    let narrow = width.is_none();
     let items = state.memory_items.as_deref().unwrap_or(&[]);
     let query = state.memory_query.text.trim();
     let loading = state.memory_busy || state.memory_items.is_none();
-    let mut side = col()
-        .key("memory-side")
-        .w(360.0)
-        .h_full()
-        .min_h(0.0)
-        .gap(6.0)
-        .child(label(
-            memory_kind_hint(&state.memory_kind),
-            11.5,
-            450.0,
-            MUTED,
-        ));
+    let mut side = col().key("memory-side").min_h(0.0).gap(6.0);
+    side = if let Some(width) = width {
+        side.w(width).h_full()
+    } else {
+        side.w_full().grow(1.0)
+    };
+    side = side.child(label(
+        memory_kind_hint(&state.memory_kind),
+        11.5,
+        450.0,
+        MUTED,
+    ));
     let can_read_session = state
         .memory_stats
         .as_ref()
@@ -23048,48 +23202,60 @@ fn memory_side(state: &State) -> El {
         search = search.disabled(true);
     }
     side = side.child(search);
-    let mut list = col()
-        .key("memory-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(3.0);
-    if items.is_empty() {
-        if loading {
-            let mut wait = col().key("memory-list-wait").w_full().gap(6.0);
-            for _ in 0..3 {
-                wait = wait.child(el().w_full().h(34.0).radius(6.0).fill(color(PANEL)));
-            }
-            list = list.child(wait);
-        } else if let Some(note) = state.memory_note.as_deref().filter(|note| !note.is_empty()) {
-            list = list.child(label(note, 12.0, 450.0, MUTED).wrap_anywhere());
-        } else if !query.is_empty() {
-            let said = crate::i18n::fill("No memories match \"{q}\"", &[("q", query)]);
-            list = list.child(label(said.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
-        }
-    }
-    for item in items {
-        list = list.child(memory_row(state, item));
-    }
-    side = side.child(list);
-    if let Some(pager) = memory_pager(state) {
-        side = side.child(pager);
-    }
-    if !state.memory_by_session && !items.is_empty() {
-        let total = state.memory_total.to_string();
-        let said = if !query.is_empty() {
-            crate::i18n::fill("{n} matches", &[("n", &total)])
-        } else {
-            crate::i18n::fill("{n} total", &[("n", &total)])
-        };
+    if narrow && !loading && items.is_empty() && query.is_empty() && state.memory_note.is_none() {
         side = side.child(
-            row()
-                .key("memory-count")
-                .role("status")
+            col()
+                .key("memory-list")
                 .w_full()
-                .child(label(said.as_str(), 11.0, 450.0, MUTED)),
+                .grow(1.0)
+                .min_h(0.0)
+                .child(memory_empty_none(state)),
         );
+    } else {
+        let mut list = col()
+            .key("memory-list")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .gap(3.0);
+        if items.is_empty() {
+            if loading {
+                let mut wait = col().key("memory-list-wait").w_full().gap(6.0);
+                for _ in 0..3 {
+                    wait = wait.child(el().w_full().h(34.0).radius(6.0).fill(color(PANEL)));
+                }
+                list = list.child(wait);
+            } else if let Some(note) = state.memory_note.as_deref().filter(|note| !note.is_empty())
+            {
+                list = list.child(label(note, 12.0, 450.0, MUTED).wrap_anywhere());
+            } else if !query.is_empty() {
+                let said = crate::i18n::fill("No memories match \"{q}\"", &[("q", query)]);
+                list = list.child(label(said.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+            }
+        }
+        for item in items {
+            list = list.child(memory_row(state, item));
+        }
+        side = side.child(list);
+        if let Some(pager) = memory_pager(state) {
+            side = side.child(pager);
+        }
+        if !state.memory_by_session && !items.is_empty() {
+            let total = state.memory_total.to_string();
+            let said = if !query.is_empty() {
+                crate::i18n::fill("{n} matches", &[("n", &total)])
+            } else {
+                crate::i18n::fill("{n} total", &[("n", &total)])
+            };
+            side = side.child(
+                row()
+                    .key("memory-count")
+                    .role("status")
+                    .w_full()
+                    .child(label(said.as_str(), 11.0, 450.0, MUTED)),
+            );
+        }
     }
     side
 }
@@ -23100,12 +23266,8 @@ fn memory_empty_none(state: &State) -> El {
         .as_ref()
         .is_some_and(|stats| stats.backend.as_deref() == Some("everme"));
     if everme && state.memory_kind != "profile" {
-        col()
-            .key("memory-empty")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .child(label(
+        col().key("memory-empty").w_full().grow(1.0).center().child(
+            label(
                 if state.memory_by_session {
                     "Enter the Raven session ID used to save the conversation."
                 } else {
@@ -23114,7 +23276,9 @@ fn memory_empty_none(state: &State) -> El {
                 13.0,
                 500.0,
                 MUTED,
-            ))
+            )
+            .wrap_anywhere(),
+        )
     } else {
         col()
             .key("memory-empty")
@@ -23123,12 +23287,9 @@ fn memory_empty_none(state: &State) -> El {
             .center()
             .gap(6.0)
             .child(label("No memories yet", 15.0, 620.0, TEXT))
-            .child(label(
-                "They build up as you work with Raven.",
-                12.0,
-                450.0,
-                MUTED,
-            ))
+            .child(
+                label("They build up as you work with Raven.", 12.0, 450.0, MUTED).wrap_anywhere(),
+            )
     }
 }
 
@@ -23172,7 +23333,38 @@ fn memory_main(state: &State, items: &[MemoryItem], query: &str) -> El {
         .child(label("Pick a memory on the left", 13.0, 500.0, MUTED))
 }
 
-fn memory_page(state: &State) -> El {
+fn memory_phone_body(state: &State, items: &[MemoryItem], query: &str) -> El {
+    if state.memory_kind == "profile" {
+        return memory_main(state, items, query);
+    }
+    if let Some(item) = state
+        .memory_selected
+        .as_deref()
+        .and_then(|id| items.iter().find(|item| item.id == id))
+    {
+        return col()
+            .key("memory-detail-pane")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(8.0)
+            .child(row().w_full().child(button(
+                "memory-back",
+                "Back",
+                false,
+                true,
+                State::clear_memory_selection,
+            )))
+            .child(memory_detail(item));
+    }
+    memory_side(state, None)
+}
+
+fn memory_page(state: &State, layout: Layout) -> El {
+    let usable_width = (layout.width - layout.safe_left - layout.safe_right).max(0.0);
+    let page = memory_page_layout(usable_width, layout.visible_height());
+    let padding = page.padding();
+    let content_width = (usable_width - 2.0 * padding).max(0.0);
     let pane = memory_pane(
         state.memory_stats.as_ref(),
         state.memory_cloud_rejected,
@@ -23184,66 +23376,95 @@ fn memory_page(state: &State) -> El {
         .key("memory-page")
         .w_full()
         .h_full()
-        .padding(28.0)
-        .gap(14.0)
+        .padding(padding)
+        .gap(page.gap())
         .fill(color(BASE));
-    let mut header = row()
-        .w_full()
-        .center_y()
-        .justify_between()
-        .child(label("Memory", 24.0, 650.0, TEXT));
-    let mut end = row().center_y().gap(10.0);
-    if let Some(switch) = memory_source_switch(state) {
-        end = end.child(switch);
-    }
-    end = end.child(icon_button(
+    let close = icon_button(
         "memory-close",
         &icons::CLOSE,
         "Close",
         false,
         true,
         State::close_memory,
-    ));
-    header = header.child(end);
-    panel = panel.child(header);
+    );
+    if page.phone {
+        let mut header = col().w_full().gap(6.0).child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(label("Memory", 24.0, 650.0, TEXT))
+                .child(close),
+        );
+        if let Some(switch) = memory_source_switch(state) {
+            header = header.child(switch);
+        }
+        panel = panel.child(header);
+    } else {
+        let mut header = row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Memory", 24.0, 650.0, TEXT));
+        let mut end = row().center_y().gap(10.0);
+        if let Some(switch) = memory_source_switch(state) {
+            end = end.child(switch);
+        }
+        end = end.child(close);
+        header = header.child(end);
+        panel = panel.child(header);
+    }
     if state.memory_switch_confirm.is_some() {
-        panel = panel.child(
+        let mut text_col = col()
+            .min_w(0.0)
+            .gap(2.0)
+            .child(label("A session is in progress", 13.0, 600.0, TEXT))
+            .child(
+                label(
+                    "Long-term memory switches when that turn finishes. Continue?",
+                    12.0,
+                    450.0,
+                    MUTED,
+                )
+                .wrap_anywhere(),
+            );
+        if page.phone {
+            text_col = text_col.w_full();
+        } else {
+            text_col = text_col.grow(1.0);
+        }
+        let go = button(
+            "memory-switch-go",
+            "Switch anyway",
+            true,
+            true,
+            State::confirm_memory_backend,
+        );
+        let cancel = button(
+            "memory-switch-cancel",
+            "Cancel",
+            false,
+            true,
+            State::cancel_memory_backend,
+        );
+        let confirm = if page.phone {
+            col()
+                .key("memory-switch-confirm")
+                .w_full()
+                .gap(8.0)
+                .child(text_col)
+                .child(row().w_full().gap(8.0).child(go).child(cancel))
+        } else {
             row()
                 .key("memory-switch-confirm")
                 .w_full()
                 .center_y()
                 .gap(10.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(label("A session is in progress", 13.0, 600.0, TEXT))
-                        .child(
-                            label(
-                                "Long-term memory switches when that turn finishes. Continue?",
-                                12.0,
-                                450.0,
-                                MUTED,
-                            )
-                            .wrap_anywhere(),
-                        ),
-                )
-                .child(button(
-                    "memory-switch-go",
-                    "Switch anyway",
-                    true,
-                    true,
-                    State::confirm_memory_backend,
-                ))
-                .child(button(
-                    "memory-switch-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::cancel_memory_backend,
-                )),
-        );
+                .child(text_col)
+                .child(go)
+                .child(cancel)
+        };
+        panel = panel.child(confirm);
     }
     if let Some(notice) = &state.memory_switch_notice {
         panel = panel.child(
@@ -23278,30 +23499,46 @@ fn memory_page(state: &State) -> El {
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
-    panel = panel.child(memory_hero(state, pane));
+    panel = panel.child(memory_hero(state, pane, page, content_width));
     match pane {
-        MemoryPane::LocalStart => return panel.child(memory_local_panel(state)),
-        MemoryPane::CloudKey => return panel.child(memory_cloud_panel(state)),
-        MemoryPane::EverMeSetup => return panel.child(memory_everme_panel(state)),
-        MemoryPane::Note => return panel.child(memory_note_panel(state)),
+        MemoryPane::LocalStart => return panel.child(memory_local_panel(state, page.compact)),
+        MemoryPane::CloudKey => return panel.child(memory_cloud_panel(state, page.compact)),
+        MemoryPane::EverMeSetup => return panel.child(memory_everme_panel(state, page.compact)),
+        MemoryPane::Note => return panel.child(memory_note_panel(state, page.compact)),
         MemoryPane::Error => {
             return panel.child(memory_error_panel(
                 state.memory_error.as_deref().unwrap_or(""),
+                page.compact,
             ));
         }
         MemoryPane::Switching | MemoryPane::Store => {}
     }
     let items = state.memory_items.as_deref().unwrap_or(&[]);
     let query = state.memory_query.text.trim();
+    if page.phone {
+        if pane == MemoryPane::Switching {
+            return panel.child(memory_switching_panel());
+        }
+        return panel.child(memory_phone_body(state, items, query));
+    }
     let main = if pane == MemoryPane::Switching {
         memory_switching_panel()
     } else {
         memory_main(state, items, query)
     };
-    let mut body = row().w_full().grow(1.0).min_h(0.0).gap(18.0);
+    let mut body = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(if page.compact { 12.0 } else { 18.0 });
     if state.memory_kind != "profile" {
+        let side_width = if page.compact {
+            (content_width * 0.34).clamp(200.0, 280.0)
+        } else {
+            360.0
+        };
         body = body
-            .child(memory_side(state))
+            .child(memory_side(state, Some(side_width)))
             .child(el().w(1.0).h_full().fill(color(RULE)));
     }
     panel.child(body.child(main))

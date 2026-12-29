@@ -12173,6 +12173,10 @@ impl State {
         self.memory_selected = Some(id.to_owned());
     }
 
+    pub fn clear_memory_selection(&mut self) {
+        self.memory_selected = None;
+    }
+
     pub fn open_knowledge(&mut self) {
         self.nav_drawer_open = false;
         self.knowledge_open = true;

@@ -47,6 +47,64 @@ fn phone() -> Runtime<State> {
     rt
 }
 
+fn memory_state(selected: Option<&str>) -> State {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.demo();
+    if let Some(stats) = state.memory_stats.as_mut() {
+        stats.local_running = true;
+    }
+    state.memory_items = Some(vec![
+        crate::protocol::MemoryItem {
+            id: "ep-1".into(),
+            kind: "episode".into(),
+            subject: "Shipped the release checks".into(),
+            summary: "The release checks ran on the tag.".into(),
+            body: "The checks ran on every tag and the notes stayed in step.".into(),
+            key_insight: String::new(),
+            timestamp: Some("2026-12-27 09:30".into()),
+            score: Some(0.912),
+            session_id: Some("demo:checks".into()),
+            profile_data: None,
+            quality_score: Some(0.6),
+            confidence: Some(0.85),
+            maturity_score: Some(0.42),
+        },
+        crate::protocol::MemoryItem {
+            id: "ac-1".into(),
+            kind: "agent_case".into(),
+            subject: "Cut the release".into(),
+            summary: "How the release was cut.".into(),
+            body: "Bump the version, then run the checks.".into(),
+            key_insight: "The notes ship with the tag.".into(),
+            timestamp: Some("2026-12-27 10:00".into()),
+            score: None,
+            session_id: Some("demo:checks".into()),
+            profile_data: None,
+            quality_score: None,
+            confidence: Some(0.9),
+            maturity_score: None,
+        },
+    ]);
+    state.memory_total = 45;
+    state.memory_selected = selected.map(str::to_owned);
+    state.memory_open = true;
+    state
+}
+
+fn memory_runtime(state: State, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = Runtime::new(state, crate::view::build, size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn inside(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    inner[0] >= outer[0] - 0.5
+        && inner[1] >= outer[1] - 0.5
+        && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+        && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
+}
+
 #[test]
 fn the_shell_folds_below_the_phone_width() {
     assert!(Layout::new(390.0, 844.0, [0.0; 4], 0.0).narrow());
@@ -284,5 +342,208 @@ fn the_phone_tabs_open_pages_and_return_to_the_same_session() {
             .as_ref()
             .map(|session| session.id.as_str()),
         Some("demo:docs")
+    );
+}
+
+#[test]
+fn the_memory_page_folds_into_the_phone_column() {
+    let mut rt = memory_runtime(memory_state(None), (390.0, 844.0));
+    let window = [0.0, 0.0, 390.0, 844.0];
+    let page = rect(&rt, "memory-page");
+    assert!(inside(window, page), "the page leaves the phone: {page:?}");
+    for key in [
+        "memory-hero",
+        "memory-figure",
+        "memory-side",
+        "memory-list",
+        "memory-search",
+        "memory-close",
+    ] {
+        assert!(has(&rt, key), "the phone memory page has no {key}");
+    }
+    let close = rect(&rt, "memory-close");
+    assert!(
+        inside(window, close),
+        "the close button leaves the phone: {close:?}"
+    );
+    let hero = rect(&rt, "memory-hero");
+    assert!(inside(page, hero), "the hero leaves the page: {hero:?}");
+    let figure = rect(&rt, "memory-figure");
+    assert!(
+        inside(hero, figure),
+        "the figure leaves the hero: hero {hero:?}, figure {figure:?}"
+    );
+    let episode = rect(&rt, "memory-kind-episode");
+    let profile = rect(&rt, "memory-kind-profile");
+    let cases = rect(&rt, "memory-kind-agent_case");
+    let skills = rect(&rt, "memory-kind-agent_skill");
+    for kpi in [episode, profile, cases, skills] {
+        assert!(
+            inside(hero, kpi),
+            "a kind tab leaves the hero: {kpi:?} in {hero:?}"
+        );
+    }
+    assert!(
+        (episode[1] - profile[1]).abs() < 1.0,
+        "the first two kinds share a row"
+    );
+    assert!(
+        (cases[1] - skills[1]).abs() < 1.0,
+        "the last two kinds share a row"
+    );
+    assert!(
+        cases[1] > episode[1] + episode[3] - 0.5,
+        "the last two kinds fold under the first two"
+    );
+    let side = rect(&rt, "memory-side");
+    assert!(inside(page, side), "the list leaves the page: {side:?}");
+    assert!(
+        side[2] >= 340.0,
+        "the list is squeezed on the phone: {side:?}"
+    );
+    assert!(
+        side[1] >= hero[1] + hero[3] - 0.5,
+        "the list overlaps the hero"
+    );
+
+    rt.click("memory-ep-1");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "memory-detail-pane"));
+    assert!(has(&rt, "memory-detail"));
+    assert!(has(&rt, "memory-back"));
+    assert!(
+        !has(&rt, "memory-side"),
+        "the detail stands in place of the list"
+    );
+    assert_eq!(rt.state.memory_selected.as_deref(), Some("ep-1"));
+    let back = rect(&rt, "memory-back");
+    assert!(
+        inside(window, back),
+        "the back button leaves the phone: {back:?}"
+    );
+    let detail = rect(&rt, "memory-detail");
+    assert!(
+        inside(page, detail),
+        "the detail leaves the page: {detail:?}"
+    );
+
+    rt.click("memory-back");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "memory-side"), "going back returns to the list");
+    assert!(!has(&rt, "memory-detail-pane"));
+    assert!(rt.state.memory_selected.is_none());
+}
+
+#[test]
+fn the_memory_page_fits_the_landscape_window() {
+    let rt = memory_runtime(memory_state(Some("ep-1")), (844.0, 390.0));
+    let window = [0.0, 0.0, 844.0, 390.0];
+    let page = rect(&rt, "memory-page");
+    assert!(inside(window, page), "the page leaves the window: {page:?}");
+    let close = rect(&rt, "memory-close");
+    assert!(
+        inside(window, close),
+        "the close button leaves the window: {close:?}"
+    );
+    let hero = rect(&rt, "memory-hero");
+    assert!(inside(page, hero), "the hero leaves the page: {hero:?}");
+    assert!(
+        hero[3] <= 121.0,
+        "the short window keeps a small hero: {hero:?}"
+    );
+    let figure = rect(&rt, "memory-figure");
+    assert!(
+        inside(hero, figure),
+        "the figure leaves the hero: hero {hero:?}, figure {figure:?}"
+    );
+    let side = rect(&rt, "memory-side");
+    let detail = rect(&rt, "memory-detail");
+    assert!(inside(page, side), "the list leaves the page: {side:?}");
+    assert!(
+        inside(page, detail),
+        "the detail leaves the page: {detail:?}"
+    );
+    let search = rect(&rt, "memory-search");
+    assert!(
+        inside(side, search),
+        "the search leaves the list: {search:?}"
+    );
+    assert!(
+        side[0] + side[2] <= detail[0] + 0.5,
+        "the list overlaps the detail: side {side:?}, detail {detail:?}"
+    );
+}
+
+#[test]
+fn the_desktop_memory_page_keeps_its_columns() {
+    let rt = memory_runtime(memory_state(Some("ep-1")), (1060.0, 730.0));
+    let hero = rect(&rt, "memory-hero");
+    assert!(
+        (hero[3] - 200.0).abs() < 0.5,
+        "the desktop hero changed: {hero:?}"
+    );
+    let figure = rect(&rt, "memory-figure");
+    assert!(
+        (figure[2] - 300.0).abs() < 0.5 && (figure[3] - 200.0).abs() < 0.5,
+        "the desktop figure changed: {figure:?}"
+    );
+    let side = rect(&rt, "memory-side");
+    assert!(
+        (side[2] - 360.0).abs() < 0.5,
+        "the desktop side changed: {side:?}"
+    );
+    let detail = rect(&rt, "memory-detail");
+    assert!(
+        side[0] + side[2] <= detail[0] + 0.5,
+        "the desktop columns overlap: side {side:?}, detail {detail:?}"
+    );
+}
+
+#[test]
+fn a_phone_memory_profile_fills_the_width_and_empty_or_switching_fit() {
+    let mut profile = memory_state(None);
+    profile.memory_kind = "profile".into();
+    let mut data = serde_json::Map::new();
+    data.insert("name".into(), serde_json::Value::String("Ada".into()));
+    if let Some(items) = profile.memory_items.as_mut() {
+        items.truncate(1);
+        items[0].kind = "profile".into();
+        items[0].profile_data = Some(data);
+    }
+    let rt = memory_runtime(profile, (390.0, 844.0));
+    let window = [0.0, 0.0, 390.0, 844.0];
+    assert!(!has(&rt, "memory-side"));
+    let pane = rect(&rt, "memory-profile-pane");
+    assert!(
+        inside(window, pane),
+        "the profile leaves the phone: {pane:?}"
+    );
+    assert!(pane[2] >= 340.0, "the profile is squeezed: {pane:?}");
+
+    let mut empty = memory_state(None);
+    empty.memory_items = Some(Vec::new());
+    empty.memory_total = 0;
+    let rt = memory_runtime(empty, (390.0, 844.0));
+    assert!(has(&rt, "memory-side"));
+    assert!(has(&rt, "memory-empty"));
+    let page = rect(&rt, "memory-page");
+    let blank = rect(&rt, "memory-empty");
+    assert!(
+        inside(page, blank),
+        "the empty state leaves the page: {blank:?}"
+    );
+
+    let mut switching = memory_state(None);
+    switching.memory_switching = true;
+    switching.memory_switch_busy = true;
+    switching.memory_items = None;
+    let rt = memory_runtime(switching, (390.0, 844.0));
+    assert!(has(&rt, "memory-switching"));
+    assert!(has(&rt, "memory-hero"));
+    assert!(!has(&rt, "memory-detail-pane"));
+    let wait = rect(&rt, "memory-switching");
+    assert!(
+        inside(window, wait),
+        "the switch wait leaves the phone: {wait:?}"
     );
 }

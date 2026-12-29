@@ -8720,6 +8720,260 @@ fn the_phone_keeps_the_conversation_and_navigation_inside_the_window() {
 }
 
 #[test]
+fn the_phone_memory_page_fits_its_rows_and_detail() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-phone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the phone memory directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-phone.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "phone-tab-memory"},
+            {"t": 0.70, "type": "tap", "key": "memory-back"},
+            {"t": 1.30, "type": "tap", "key": "memory-ac-1"}
+        ]}"#,
+    )
+    .expect("write the phone memory script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "memory-store".to_owned(),
+            "--size".to_owned(),
+            "390x844".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.55,1.15,1.75".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted phone memory run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the phone memory tree is valid JSON")
+    };
+    let inside = |outer: [f64; 4], inner: [f64; 4]| {
+        inner[0] >= outer[0] - 0.5
+            && inner[1] >= outer[1] - 0.5
+            && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+            && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
+    };
+    let detail = read(0);
+    let keys = tree_keys(&detail);
+    for key in [
+        "memory-page",
+        "memory-hero",
+        "memory-detail-pane",
+        "memory-detail",
+        "memory-back",
+        "memory-close",
+        "phone-tabs",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the phone memory detail has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "memory-side"),
+        "the phone detail stands in place of the list: {keys:?}"
+    );
+    let page = element_rect(&detail, "memory-page").expect("the memory page is laid out");
+    let window = [0.0, 0.0, 390.0, 844.0];
+    assert!(
+        inside(window, page),
+        "the memory page leaves the phone: {page:?}"
+    );
+    let close = element_rect(&detail, "memory-close").expect("the close button is laid out");
+    assert!(
+        inside(window, close),
+        "the close button leaves the phone: {close:?}"
+    );
+    let hero = element_rect(&detail, "memory-hero").expect("the hero is laid out");
+    assert!(inside(page, hero), "the hero leaves the page: {hero:?}");
+    let back = element_rect(&detail, "memory-back").expect("the back button is laid out");
+    let detail_pane =
+        element_rect(&detail, "memory-detail-pane").expect("the detail pane is laid out");
+    assert!(
+        inside(window, back),
+        "the back button leaves the phone: {back:?}"
+    );
+    assert!(
+        inside(page, detail_pane),
+        "the detail pane leaves the page: {detail_pane:?}"
+    );
+    assert!(
+        tree_has_name(&detail, "Shipped the release checks"),
+        "the phone detail shows its memory: {:?}",
+        tree_names(&detail)
+    );
+
+    let list = read(1);
+    let keys = tree_keys(&list);
+    for key in [
+        "memory-page",
+        "memory-hero",
+        "memory-side",
+        "memory-list",
+        "memory-search",
+        "memory-ep-1",
+        "memory-ac-1",
+        "memory-close",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the phone memory list has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "memory-detail-pane"),
+        "the phone list hides the detail: {keys:?}"
+    );
+    let page = element_rect(&list, "memory-page").expect("the list page is laid out");
+    let hero = element_rect(&list, "memory-hero").expect("the list hero is laid out");
+    let side = element_rect(&list, "memory-side").expect("the list column is laid out");
+    let search = element_rect(&list, "memory-search").expect("the search field is laid out");
+    assert!(
+        inside(window, page),
+        "the list page leaves the phone: {page:?}"
+    );
+    assert!(
+        inside(page, hero),
+        "the list hero leaves the page: {hero:?}"
+    );
+    assert!(
+        inside(page, side),
+        "the list column leaves the page: {side:?}"
+    );
+    assert!(side[2] >= 340.0, "the list column is squeezed: {side:?}");
+    assert!(
+        inside(side, search),
+        "the search leaves the list: {search:?}"
+    );
+    let tabs = element_rect(&list, "phone-tabs").expect("the tab bar is laid out");
+    assert!(
+        page[1] + page[3] <= tabs[1] + 0.5,
+        "the memory page stands under the tab bar: page {page:?}, tabs {tabs:?}"
+    );
+
+    let opened = read(2);
+    let keys = tree_keys(&opened);
+    for key in ["memory-detail-pane", "memory-back", "memory-detail"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the selected phone memory has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&opened, "Cut the release"),
+        "the phone detail opens the picked memory: {:?}",
+        tree_names(&opened)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_landscape_memory_page_fits_the_window() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-memory-landscape-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the landscape memory directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-landscape.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "wheel", "key": "session-rail", "dy": -900},
+            {"t": 0.50, "type": "tap", "key": "memory"}
+        ]}"#,
+    )
+    .expect("write the memory landscape script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "memory-store".to_owned(),
+            "--size".to_owned(),
+            "844x390".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted landscape memory run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the landscape memory tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the landscape memory tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "memory-page",
+        "memory-hero",
+        "memory-side",
+        "memory-detail",
+        "memory-search",
+        "memory-close",
+        "memory-ep-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the landscape memory page has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "phone-tabs"),
+        "the tab bar stands in the landscape memory page: {keys:?}"
+    );
+    let inside = |outer: [f64; 4], inner: [f64; 4]| {
+        inner[0] >= outer[0] - 0.5
+            && inner[1] >= outer[1] - 0.5
+            && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+            && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
+    };
+    let window = [0.0, 0.0, 844.0, 390.0];
+    let page = element_rect(&tree, "memory-page").expect("the memory page is laid out");
+    assert!(
+        inside(window, page),
+        "the memory page leaves the window: {page:?}"
+    );
+    let close = element_rect(&tree, "memory-close").expect("the close button is laid out");
+    assert!(
+        inside(window, close),
+        "the close button leaves the window: {close:?}"
+    );
+    let hero = element_rect(&tree, "memory-hero").expect("the hero is laid out");
+    assert!(inside(page, hero), "the hero leaves the page: {hero:?}");
+    assert!(
+        hero[3] <= 121.0,
+        "the short window keeps a small hero: {hero:?}"
+    );
+    let side = element_rect(&tree, "memory-side").expect("the list column is laid out");
+    let detail = element_rect(&tree, "memory-detail").expect("the detail is laid out");
+    let search = element_rect(&tree, "memory-search").expect("the search field is laid out");
+    assert!(
+        inside(page, side),
+        "the list column leaves the page: {side:?}"
+    );
+    assert!(
+        inside(page, detail),
+        "the detail leaves the page: {detail:?}"
+    );
+    assert!(
+        inside(side, search),
+        "the search leaves the list: {search:?}"
+    );
+    assert!(
+        side[0] + side[2] <= detail[0] + 0.5,
+        "the list overlaps the detail: side {side:?}, detail {detail:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_phone_landscape_fits_the_shell_and_the_composer() {
     let dir = std::env::temp_dir().join(format!("raven-rune-landscape-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the landscape directory");

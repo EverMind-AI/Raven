@@ -1,6 +1,6 @@
 //! Memory pane selection and availability.
 
-use super::{MemoryHeroState, MemoryPane, memory_hero_state, memory_pane};
+use super::{MemoryHeroState, MemoryPane, memory_hero_state, memory_page_layout, memory_pane};
 use crate::protocol::MemoryStats;
 
 fn stats(
@@ -187,4 +187,29 @@ fn the_hero_counts_answer_only_while_the_store_is_shown() {
         memory_hero_state(None, "episode", MemoryPane::Store).counts,
         false
     );
+}
+
+#[test]
+fn a_small_page_compacts_its_hero_and_figure() {
+    let phone = memory_page_layout(390.0, 844.0);
+    assert!(phone.compact && phone.phone && !phone.short);
+    assert_eq!(phone.padding(), 16.0);
+    assert_eq!(phone.hero_title_size(), 26.0);
+    assert!(phone.hero_shows_sub());
+    assert_eq!(phone.figure_size(358.0), (334.0, 76.0));
+
+    let landscape = memory_page_layout(844.0, 390.0);
+    assert!(landscape.compact && !landscape.phone && landscape.short);
+    assert_eq!(landscape.hero_height(), 120.0);
+    assert_eq!(landscape.hero_title_size(), 22.0);
+    assert!(!landscape.hero_shows_sub());
+    assert_eq!(landscape.figure_size(812.0), (180.0, 120.0));
+
+    let desktop = memory_page_layout(1060.0, 730.0);
+    assert!(!desktop.compact && !desktop.phone && !desktop.short);
+    assert_eq!(desktop.padding(), 28.0);
+    assert_eq!(desktop.hero_height(), 200.0);
+    assert_eq!(desktop.hero_title_size(), 30.0);
+    assert!(desktop.hero_shows_sub());
+    assert_eq!(desktop.figure_size(1004.0), (300.0, 200.0));
 }
