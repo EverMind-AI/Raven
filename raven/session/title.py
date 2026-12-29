@@ -24,6 +24,7 @@ from loguru import logger
 
 from raven.i18n import zh_lexicon
 from raven.observability.purpose import purpose as _llm_purpose
+from raven.utils.text import CJK_RE
 
 TITLE_BUDGET = 24
 """Codepoints a generated title is asked (and clamped) to fit."""
@@ -125,11 +126,8 @@ def title_tool_schema(budget: int = TITLE_BUDGET) -> list[dict[str, Any]]:
                         "title": {
                             "type": "string",
                             "description": (
-                                f"The conversation's title, at most {budget} characters "
-                                f"(about {budget // 2} Chinese characters). Name what the user "
-                                "wants done, in the user's own language: 'Fix the login redirect' / "
-                                f"'{zh_lexicon.TITLE_EXAMPLE}'. No quotes, no trailing punctuation, "
-                                "no 'Title:' prefix."
+                                f"At most {budget} characters in the language of the request. "
+                                "Name the specific task or question. No quotes, trailing punctuation or 'Title:' prefix."
                             ),
                         },
                     },
@@ -153,7 +151,9 @@ def build_title_prompt(first_message: str, *, budget: int = TITLE_BUDGET) -> lis
             "content": (
                 "You name conversations. Read the user's opening message and call "
                 f"{_TOOL_NAME} with a title of at most {budget} characters that says what "
-                "they want done. Write it in the language they used. Nothing else."
+                "they want done. Match the language of the request, not quoted material. "
+                "Do not translate. Preserve names and acronyms. Include the specific action, "
+                "issue or metric when given, not just the project name. Nothing else."
             ),
         },
         {"role": "user", "content": first_message},
@@ -184,6 +184,15 @@ def extract_title(response: Any) -> str | None:
     # this config steers people toward is exactly the one that skips the tool
     # call and adds preamble, so the mechanical title is the better answer here.
     return None
+
+
+def _matches_request(title: str, request: str) -> bool:
+    if CJK_RE.search(title):
+        return bool(CJK_RE.search(request))
+    if " " in title:
+        return True
+    words = re.findall(r"\w+(?:[.-]\w+)*", request.casefold())
+    return len(words) < 2 or title.casefold() not in words
 
 
 async def generate_title(
@@ -218,4 +227,5 @@ async def generate_title(
         # without this line there is nothing anywhere saying why.
         logger.debug("session title: the model answered without calling the tool; keeping fallback")
         return None
-    return clean_model_title(raw, budget=budget)
+    title = clean_model_title(raw, budget=budget)
+    return title if title and _matches_request(title, first_message) else None
