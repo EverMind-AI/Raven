@@ -3,7 +3,7 @@
 use rune::Pixels;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::app::{
     Action, AskKind, ChannelQrPhase, Command, DEFAULT_PERMISSION, DEFAULT_UPGRADE_COMMAND,
@@ -11,30 +11,31 @@ use crate::app::{
     role_name, role_stated_tags,
 };
 use crate::protocol::{
-    AgentInstallReply, AgentPluginList, AgentTest, AgentWrite, ApprovalList, ApprovalResult,
-    AskResult, BoardReply, BrowserFrameReply, BrowserReadReply, BrowserState, BrowserTabsReply,
-    BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart, BugReportStatus, Cancelled,
-    ChannelsConfigure, ChannelsQrReply, ChannelsStatus, ConfigGet, ConfigSet,
-    CredentialPendingReply, CronDeleted, CronEnabled, CronList, CronRun, CronRuns, CronSaved,
-    DagGet, DagNodeReply, DagRunList, Decision, DeckTemplatePagesReply, DeckTemplatePickReply,
-    DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply,
-    FsList, FsOkReply, FsPickDirReply, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus,
-    ImportStop, ImportedUploadReply, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
-    KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
-    KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
-    MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryApplyRuntime,
-    MemoryCloudProbe, MemoryList, MemoryLocalStart, MemoryStats, MemorySwitchStatus, ModelCheckKey,
-    ModelDisconnect, ModelFetchModelsReply, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
-    PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push, Sent, Session, SessionBranch,
-    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
-    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
-    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
-    SkillhubRemoveReply, SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
-    SubagentInstanceForgetReply, SubagentInstanceModeReply, SubagentInstanceModelReply,
-    SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, SubagentPresetsReply,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
-    TrajectoryBlockReply, TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob,
-    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
+    AgentBuild, AgentInstallReply, AgentMenu, AgentPluginList, AgentTest, AgentWrite, ApprovalList,
+    ApprovalResult, AskResult, BoardReply, BrowserFrameReply, BrowserReadReply, BrowserState,
+    BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart,
+    BugReportStatus, Cancelled, ChannelsConfigure, ChannelsQrReply, ChannelsStatus, ConfigGet,
+    ConfigSet, CredentialPendingReply, CronDeleted, CronEnabled, CronList, CronRun, CronRuns,
+    CronSaved, DagGet, DagNodeReply, DagRunList, Decision, DeckTemplatePagesReply,
+    DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows,
+    ExtList, FsDirsReply, FsList, FsOkReply, FsPickDirReply, FsRead, FsUpload, ImportRun,
+    ImportScan, ImportStatus, ImportStop, ImportedUploadReply, InputHistoryList,
+    KnowledgeBaseReply, KnowledgeBases, KnowledgeChunksReply, KnowledgeDocuments,
+    KnowledgeFolderReply, KnowledgeFolders, KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus,
+    MachineAdded, MachineInstallStarted, MachineProblems, MachineRemoved, MachineRows,
+    MachinesLocalKeysReply, MemoryApplyRuntime, MemoryCloudProbe, MemoryList, MemoryLocalStart,
+    MemoryStats, MemorySwitchStatus, ModelCheckKey, ModelDisconnect, ModelFetchModelsReply,
+    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
+    ProviderKeyReply, Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed,
+    SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge, SessionList,
+    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
+    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
+    SubagentInstanceCreateReply, SubagentInstanceForgetReply, SubagentInstanceModeReply,
+    SubagentInstanceModelReply, SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList,
+    SubagentPresetsReply, SubagentStopReply, Subscription, SystemUpgrade, SystemVersion,
+    TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply, TrajectoryChangesReply,
+    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
+    TrajectoryTurns, parse_board_reply,
 };
 
 /// What the host said about itself at the handshake.
@@ -459,46 +460,94 @@ impl<W: Wire> Rpc<W> {
         params: Value,
         seconds: u64,
     ) -> Result<T> {
+        with_timeout(seconds, async {
+            let id = self.send_request(method, params).await?;
+            self.wait_for(method, id).await
+        })
+        .await?
+    }
+
+    async fn send_request(&mut self, method: &'static str, params: Value) -> Result<u64> {
         self.request_id += 1;
         let id = self.request_id;
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        with_timeout(seconds, async {
-            self.wire.send_text(frame.to_string()).await?;
-            loop {
-                match self.receive().await? {
-                    Incoming::Message(mut reply) => {
-                        if reply["id"].as_u64() == Some(id) {
-                            if let Some(code) = reply["error"]["code"].as_i64() {
-                                // The server puts its own sentence about the
-                                // refusal in ``error.data.detail``; the web
-                                // client shows it, so this one keeps it too.
-                                let detail = reply["error"]["data"]["detail"]
-                                    .as_str()
-                                    .unwrap_or_default()
-                                    .to_owned();
-                                // A refusal may name the command that recovers
-                                // from it, and may say there is none.
-                                let command = refusal_command(&reply["error"]["data"]);
-                                return Err(Failure::Rejected {
-                                    method,
-                                    code,
-                                    detail,
-                                    command,
-                                });
-                            }
-                            return serde_json::from_value(reply["result"].take()).map_err(|_| {
-                                Failure::Protocol("The gateway returned an invalid RPC result.")
-                            });
-                        }
-                        if let Ok(push) = serde_json::from_value(reply) {
-                            self.buffered.push(push);
-                        }
-                    }
-                    Incoming::Frame(frame) => self.buffered_frames.push(frame),
+        self.wire.send_text(frame.to_string()).await?;
+        Ok(id)
+    }
+
+    async fn test_agent(
+        &mut self,
+        name: &str,
+        source: &str,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<AgentTest> {
+        if cancel.try_recv().is_ok() {
+            return Ok(AgentTest {
+                ok: false,
+                detail: String::new(),
+                cancelled: true,
+            });
+        }
+        with_timeout(180, async {
+            let id = self
+                .send_request("subagents.test", json!({"name": name, "source": source}))
+                .await?;
+            // The action queue is blocked on this test. Send Stop on the same
+            // socket and let the original verdict settle a race with completion.
+            tokio::select! {
+                biased;
+                reply = self.wait_for("subagents.test", id) => return reply,
+                Ok(()) = cancel => {
+                    self.send_request("subagents.test_cancel", json!({"name": name})).await?;
                 }
             }
+            self.wait_for("subagents.test", id).await
         })
         .await?
+    }
+
+    async fn wait_for<T: DeserializeOwned>(&mut self, method: &'static str, id: u64) -> Result<T> {
+        loop {
+            match self.receive().await? {
+                Incoming::Message(mut reply) => {
+                    if reply["id"].as_u64() == Some(id) {
+                        if let Some(code) = reply["error"]["code"].as_i64() {
+                            // The server puts its own sentence about the
+                            // refusal in ``error.data.detail``; the web
+                            // client shows it, so this one keeps it too.
+                            let detail = reply["error"]["data"]["detail"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned();
+                            // A refusal may name the command that recovers
+                            // from it, and may say there is none.
+                            let command = refusal_command(&reply["error"]["data"]);
+                            return Err(Failure::Rejected {
+                                method,
+                                code,
+                                detail,
+                                command,
+                            });
+                        }
+                        return serde_json::from_value(reply["result"].take()).map_err(|_| {
+                            Failure::Protocol("The gateway returned an invalid RPC result.")
+                        });
+                    }
+                    if let Ok(push) = serde_json::from_value(reply) {
+                        self.buffered.push(push);
+                    }
+                }
+                Incoming::Frame(frame) => self.buffered_frames.push(frame),
+            }
+        }
+    }
+}
+
+fn agent_result<T>(reply: Result<T>) -> Result<std::result::Result<T, String>> {
+    match reply {
+        Ok(value) => Ok(Ok(value)),
+        Err(error @ Failure::Rejected { .. }) => Ok(Err(error.message())),
+        Err(error) => Err(error),
     }
 }
 
@@ -824,6 +873,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Err(error) => return Err(error),
         }
         Ok(())
+    }
+
+    async fn interrupt(&mut self, session_key: &str, id: &str) -> Result<bool> {
+        let reply: SubagentStopReply = self
+            .rpc
+            .call(
+                "subagent.interrupt",
+                json!({"subagent_id": id, "session_key": session_key}),
+            )
+            .await?;
+        Ok(reply.found)
     }
 
     async fn load_dag_runs(&mut self) -> Result<()> {
@@ -2575,7 +2635,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 agent,
                 handle,
             } => {
-                let reply: SubagentCancelInstanceReply = self
+                let reply: SubagentStopReply = self
                     .rpc
                     .call(
                         "subagent.cancel_instance",
@@ -2675,13 +2735,22 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
-            Action::InterruptDag { run_id } => {
-                let _: Value = self
-                    .rpc
-                    .call("subagent.interrupt", json!({"subagent_id": run_id.clone()}))
-                    .await?;
-                (self.notify)(Update::DagStatus("Run interrupted.".into()));
-                self.load_dag(run_id).await?;
+            Action::InterruptDag {
+                session_key,
+                run_id,
+                task_epoch,
+            } if active == Some(session_key.as_str()) => {
+                let found = self.interrupt(&session_key, &run_id).await?;
+                if let Some(epoch) = task_epoch {
+                    (self.notify)(Update::TaskStopped { found });
+                    self.load_tasks(epoch).await?;
+                } else {
+                    (self.notify)(Update::DagStopped {
+                        run_id: run_id.clone(),
+                        found,
+                    });
+                    self.load_dag(run_id).await?;
+                }
             }
             Action::LoadMemoryStats => {
                 match self
@@ -3166,14 +3235,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
                 };
-                let _: Value = self
-                    .rpc
-                    .call(
-                        "subagent.interrupt",
-                        json!({"subagent_id": id.clone(), "session_key": session.clone()}),
-                    )
-                    .await?;
-                (self.notify)(Update::SubagentStatus("Subagent interrupted.".into()));
+                let found = self.interrupt(&session, &id).await?;
+                let message = if found {
+                    "Subagent interrupted."
+                } else {
+                    "That work was already done."
+                };
+                (self.notify)(Update::SubagentStatus(message.into()));
                 let reply: SubagentContext = self
                     .rpc
                     .call("subagent.context", json!({"id": id, "session_id": session}))
@@ -3646,13 +3714,49 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 self.load_ext_agents(false).await?;
             }
-            Action::TestAgent { name, source } => {
-                let params = json!({"name": name, "source": source});
-                match self
-                    .rpc
-                    .call_within::<AgentTest>("subagents.test", params, 180)
-                    .await
-                {
+            Action::RefreshAgentModels {
+                name,
+                source,
+                force,
+            } => {
+                let params = json!({"name": name, "source": source, "force": force});
+                let result = agent_result(
+                    self.rpc
+                        .call_within::<AgentMenu>("subagents.refresh_models", params, 75)
+                        .await,
+                )?;
+                (self.notify)(Update::AgentModels {
+                    name,
+                    source,
+                    result,
+                });
+            }
+            Action::BuildAgent { name } => {
+                let result = agent_result(
+                    self.rpc
+                        .call::<AgentBuild>("subagents.build", json!({"name": name}))
+                        .await,
+                )?;
+                (self.notify)(Update::AgentBuildChecked { name, result });
+            }
+            Action::CancelAgentTest { name } => {
+                let result = agent_result(
+                    self.rpc
+                        .call::<Cancelled>("subagents.test_cancel", json!({"name": name}))
+                        .await,
+                )?;
+                (self.notify)(Update::AgentTestCancelled {
+                    name,
+                    result: result.map(|reply| reply.cancelled),
+                });
+                self.load_ext_agents(false).await?;
+            }
+            Action::TestAgent {
+                name,
+                source,
+                cancel,
+            } => {
+                match self.rpc.test_agent(&name, &source, cancel).await {
                     Ok(reply) => (self.notify)(Update::AgentTested {
                         name,
                         ok: reply.ok,
@@ -4800,6 +4904,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         }
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod action_tests;
 
 #[cfg(test)]
 mod tests {

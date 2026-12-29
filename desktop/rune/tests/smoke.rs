@@ -487,6 +487,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
             "agent-detail",
             "agent-field-model",
             "agent-model-toggle",
+            "agent-model-refresh",
             "agent-model-clear",
         ],
         &["agent-model-list", "agent-install"],

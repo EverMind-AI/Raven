@@ -1401,6 +1401,8 @@ pub struct ExtAgentRow {
     pub stateful: bool,
     #[serde(default)]
     pub test_running: bool,
+    #[serde(default)]
+    pub building: bool,
     /// How this agent can be installed here, and the install in flight.
     #[serde(default)]
     pub installation: Option<AgentInstallation>,
@@ -1410,6 +1412,8 @@ pub struct ExtAgentRow {
     /// The models this agent may run on, as its own menu names them.
     #[serde(default)]
     pub model_choices: Vec<ModelChoice>,
+    #[serde(default)]
+    pub effort_choices: Vec<ModelChoice>,
     /// What a write of a model may set on this row: the agent's own menu, the
     /// host's catalogue, or nothing at all.
     #[serde(default)]
@@ -1639,6 +1643,24 @@ pub struct AgentWrite {
     pub removed: Option<bool>,
     #[serde(default)]
     pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct AgentMenu {
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub models: Vec<ModelChoice>,
+    #[serde(default)]
+    pub effort_choices: Vec<ModelChoice>,
+}
+
+#[derive(Deserialize)]
+pub struct AgentBuild {
+    pub building: bool,
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// The verdict of a test: did the agent answer, or did the run stop early.
@@ -2252,9 +2274,9 @@ pub struct KnowledgePagesReply {
     pub pages: Vec<KnowledgePageRow>,
 }
 
-/// What a stop of one instance answered.
+/// Whether a stop request reached running work in the given session.
 #[derive(Clone, Default, Deserialize)]
-pub struct SubagentCancelInstanceReply {
+pub struct SubagentStopReply {
     #[serde(default)]
     pub found: bool,
 }

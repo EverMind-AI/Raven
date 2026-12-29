@@ -1,0 +1,272 @@
+//! Exercise the Rune worker against a scripted Gateway on the wire.
+
+use super::*;
+use std::cell::RefCell;
+
+struct TestWire {
+    sent: mpsc::UnboundedSender<Value>,
+    replies: mpsc::UnboundedReceiver<Value>,
+}
+
+impl Wire for TestWire {
+    async fn send_text(&mut self, text: String) -> Result<()> {
+        self.sent
+            .send(serde_json::from_str(&text).unwrap())
+            .unwrap();
+        Ok(())
+    }
+
+    async fn recv_message(&mut self) -> Result<WireMessage> {
+        Ok(WireMessage::Text(
+            self.replies.recv().await.unwrap().to_string(),
+        ))
+    }
+}
+
+struct Gateway {
+    requests: mpsc::UnboundedReceiver<Value>,
+    replies: mpsc::UnboundedSender<Value>,
+}
+
+impl Gateway {
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let frame = self.requests.recv().await.expect("missing RPC");
+        assert_eq!(frame["method"], method);
+        assert_eq!(frame["params"], params);
+        frame["id"].clone()
+    }
+
+    fn answer(&self, id: Value, result: Value) {
+        self.replies
+            .send(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+            .unwrap();
+    }
+}
+
+async fn run_action(action: Action, script: impl AsyncFnOnce(Gateway)) -> Vec<Update> {
+    let (sent, requests) = mpsc::unbounded_channel();
+    let (replies, incoming) = mpsc::unbounded_channel();
+    let updates = RefCell::new(Vec::new());
+    let mut client = Client {
+        rpc: Rpc::new(TestWire {
+            sent,
+            replies: incoming,
+        }),
+        current: &mut Some(Session::new("s1".into(), "One")),
+        subscription: None,
+        notify: &|update| updates.borrow_mut().push(update),
+        ready: true,
+        last_import: None,
+        origin: String::new(),
+        include_completed: false,
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(client.act(action), script(Gateway { requests, replies }))
+            .0
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    updates.into_inner()
+}
+
+fn stop(session: &str, task_epoch: Option<u64>) -> Action {
+    Action::InterruptDag {
+        session_key: session.into(),
+        run_id: "run-1".into(),
+        task_epoch,
+    }
+}
+
+#[tokio::test]
+async fn stopping_a_task_refreshes_the_same_task_list() {
+    let updates = run_action(stop("s1", Some(7)), async |mut gateway| {
+        let id = gateway
+            .request(
+                "subagent.interrupt",
+                json!({"session_key":"s1","subagent_id":"run-1"}),
+            )
+            .await;
+        gateway.answer(id, json!({"found":true}));
+        let id = gateway
+            .request("tasks.list", json!({"session_key":"s1"}))
+            .await;
+        gateway.answer(id, json!({"tasks":[]}));
+    })
+    .await;
+    assert!(matches!(
+        updates.as_slice(),
+        [
+            Update::TaskStopped { found: true },
+            Update::Tasks { epoch: 7, .. }
+        ]
+    ));
+}
+
+#[tokio::test]
+async fn a_finished_run_is_not_reported_as_interrupted() {
+    let updates = run_action(stop("s1", None), async |mut gateway| {
+        let id = gateway
+            .request(
+                "subagent.interrupt",
+                json!({"session_key":"s1","subagent_id":"run-1"}),
+            )
+            .await;
+        gateway.answer(id, json!({"found":false}));
+        let id = gateway
+            .request("dag.get", json!({"session_key":"s1","run_id":"run-1"}))
+            .await;
+        gateway.answer(id, json!({"run":{"run_id":"run-1","finalized":true}}));
+    })
+    .await;
+    assert!(
+        matches!(updates.as_slice(), [Update::DagStopped { run_id, found: false }, Update::DagSnapshot(run)]
+        if run_id == "run-1" && run.finalized)
+    );
+}
+
+#[tokio::test]
+async fn a_session_switch_invalidates_a_queued_stop() {
+    let updates = run_action(stop("other", None), async |_| {}).await;
+    assert!(matches!(updates.as_slice(), [Update::Failed(_)]));
+}
+
+#[tokio::test]
+async fn stop_reaches_the_gateway_before_the_test_finishes() {
+    for verdict_first in [true, false] {
+        let (stop, cancel) = oneshot::channel();
+        let action = Action::TestAgent {
+            name: "agent".into(),
+            source: "preset".into(),
+            cancel,
+        };
+        let updates = run_action(action, async move |mut gateway| {
+            let test = gateway
+                .request("subagents.test", json!({"name":"agent","source":"preset"}))
+                .await;
+            stop.send(()).unwrap();
+            let stop = gateway
+                .request("subagents.test_cancel", json!({"name":"agent"}))
+                .await;
+            assert_ne!(test, stop);
+            let verdict = json!({"ok":false,"cancelled":true,"detail":"test cancelled"});
+            let ack = json!({"cancelled":true});
+            if verdict_first {
+                gateway.answer(test, verdict);
+                gateway.answer(stop, ack);
+            } else {
+                gateway.answer(stop, ack);
+                gateway.answer(test, verdict);
+            }
+            let list = gateway
+                .request("subagents.list", json!({"probe":false}))
+                .await;
+            gateway.answer(list, json!({"rows":[]}));
+        })
+        .await;
+        assert!(
+            matches!(updates.as_slice(), [Update::AgentTested { cancelled: true, detail, .. }, Update::ExtAgents(_)] if detail == "test cancelled")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_test_seen_on_the_roster_may_have_already_finished() {
+    let updates = run_action(
+        Action::CancelAgentTest {
+            name: "agent".into(),
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request("subagents.test_cancel", json!({"name":"agent"}))
+                .await;
+            gateway.answer(id, json!({"cancelled":false}));
+            let list = gateway
+                .request("subagents.list", json!({"probe":false}))
+                .await;
+            gateway.answer(list, json!({"rows":[]}));
+        },
+    )
+    .await;
+    assert!(matches!(
+        updates.as_slice(),
+        [
+            Update::AgentTestCancelled {
+                result: Ok(false),
+                ..
+            },
+            Update::ExtAgents(_)
+        ]
+    ));
+}
+
+#[tokio::test]
+async fn an_explicit_menu_refresh_sends_the_agent_source_and_reads_both_menus() {
+    let action = Action::RefreshAgentModels {
+        name: "agent".into(),
+        source: "config",
+        force: true,
+    };
+    let updates = run_action(action, async |mut gateway| {
+        let id = gateway
+            .request(
+                "subagents.refresh_models",
+                json!({"name":"agent","source":"config","force":true}),
+            )
+            .await;
+        gateway.answer(
+            id,
+            json!({"ok":true,"models":[{"value":"new"}],"effort_choices":[{"value":"high"}]}),
+        );
+    })
+    .await;
+    assert!(
+        matches!(updates.as_slice(), [Update::AgentModels { result: Ok(menu), .. }]
+        if menu.models[0].value == "new" && menu.effort_choices[0].value == "high")
+    );
+}
+
+#[tokio::test]
+async fn a_build_check_preserves_the_gateway_readiness_reason() {
+    let updates = run_action(
+        Action::BuildAgent {
+            name: "local".into(),
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request("subagents.build", json!({"name":"local"}))
+                .await;
+            gateway.answer(id, json!({"building":false,"detail":"missing wheel"}));
+        },
+    )
+    .await;
+    assert!(
+        matches!(updates.as_slice(), [Update::AgentBuildChecked { result: Ok(reply), .. }]
+        if !reply.building && reply.detail == "missing wheel")
+    );
+}
+
+#[tokio::test]
+async fn a_test_stopped_while_queued_never_spends_a_prompt() {
+    let (stop, cancel) = oneshot::channel();
+    stop.send(()).unwrap();
+    let action = Action::TestAgent {
+        name: "agent".into(),
+        source: "config".into(),
+        cancel,
+    };
+    let updates = run_action(action, async |mut gateway| {
+        let list = gateway
+            .request("subagents.list", json!({"probe":false}))
+            .await;
+        gateway.answer(list, json!({"rows":[]}));
+    })
+    .await;
+    assert!(matches!(
+        updates[0],
+        Update::AgentTested {
+            cancelled: true,
+            ..
+        }
+    ));
+}

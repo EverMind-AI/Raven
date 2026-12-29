@@ -24865,7 +24865,9 @@ fn agent_detail_view(state: &State) -> El {
             MUTED,
         ));
     };
-    let busy = state.agent_busy.as_deref() == Some(name.as_str());
+    let active = state.agent_busy.as_deref() == Some(name.as_str());
+    let testing = active && state.agent_test.is_some();
+    let busy = state.agent_busy.is_some() || agent.building || agent.test_running;
     let stage = crate::app::agent_stage(agent);
     let origin = if agent.builtin {
         "built-in"
@@ -24992,11 +24994,44 @@ fn agent_detail_view(state: &State) -> El {
                 State::toggle_agent_model_list,
             ));
         }
+        let mut heading = row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(label("Model", 11.0, 500.0, MUTED).grow(1.0));
+        if agent.model_source == "agent" && agent.kind == "acp" {
+            let pending = state.agent_menu_pending.contains(&name);
+            heading = heading.child(caption_button(
+                "agent-model-refresh",
+                if pending {
+                    "Refreshing..."
+                } else {
+                    "Refresh models"
+                },
+                !pending && !busy,
+                |s: &mut State| s.refresh_agent_models(true),
+            ));
+        }
         let mut model_box = col()
             .key("agent-field-model")
             .gap(4.0)
-            .child(label("Model", 11.0, 500.0, MUTED))
+            .child(heading)
             .child(line);
+        if let Some(detail) = state.agent_menu_error.get(&name) {
+            model_box = model_box.child(
+                label(
+                    if detail.is_empty() {
+                        "Could not refresh models."
+                    } else {
+                        detail
+                    },
+                    11.5,
+                    450.0,
+                    ERROR,
+                )
+                .wrap_anywhere(),
+            );
+        }
         if state.agent_model_open {
             let mut list = col()
                 .key("agent-model-list")
@@ -25208,11 +25243,24 @@ fn agent_detail_view(state: &State) -> El {
                 State::save_agent,
             ));
         }
-        let source = crate::app::agent_source(agent);
-        actions = actions.child(button("agent-test", "Test", false, !busy, {
-            let name = name.clone();
-            move |s: &mut State| s.test_agent(&name, source)
-        }));
+        if testing || agent.test_running {
+            let can_stop = state.agent_busy.is_none()
+                || (testing
+                    && matches!(
+                        state.agent_test,
+                        Some(crate::app::AgentTestControl::Running(_))
+                    ));
+            actions = actions.child(button("agent-test-stop", "Stop", false, can_stop, {
+                let name = name.clone();
+                move |s: &mut State| s.cancel_agent_test(&name)
+            }));
+        } else {
+            let source = crate::app::agent_source(agent);
+            actions = actions.child(button("agent-test", "Test", false, !busy, {
+                let name = name.clone();
+                move |s: &mut State| s.test_agent(&name, source)
+            }));
+        }
     }
     panel = panel.child(actions);
     if !agent.builtin {
@@ -25252,7 +25300,15 @@ fn agent_detail_view(state: &State) -> El {
             )));
         }
     }
-    if busy {
+    if agent.building {
+        panel = panel.child(label("Building...", 11.5, 500.0, GOLD));
+    } else if crate::app::agent_can_build(agent) {
+        panel = panel.child(caption_button("agent-build", "Check build", !busy, {
+            let name = name.clone();
+            move |s: &mut State| s.build_agent(&name)
+        }));
+    }
+    if active {
         panel = panel.child(
             label(
                 state.agent_busy_note.as_deref().unwrap_or("Working..."),

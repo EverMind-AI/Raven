@@ -8,29 +8,30 @@ use std::ops::Range;
 use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 use rune_kit::{ImageZoom, ZoomPan};
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use crate::clock::Moment;
 use crate::cron::{self, Freq};
 use crate::protocol::{
-    AgentInstallation, AgentPluginMcp, AgentPluginPathProblem, AgentPluginRow, AgentPluginServer,
-    Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
-    BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelField,
-    ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CronRunEntry,
-    CronSaved, CtxParts, DagDoneFile, DagNodeDetail, DagRunRow, DagRunSnapshot, DagSnapshotNode,
-    DagStartedNode, DagSummary, Decision, Deliverable, DirectTurn, EverosRoles, ExtAgentRow,
-    ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase, ImportScan, ImportStatus,
-    InstanceRow, InstanceToolCall, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
-    KnowledgeFolder, KnowledgeHit, KnowledgePageRow, KnowledgeStatus, MachineAdded,
-    MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem,
-    MemoryStats, ModelCandidate, ModelChoice, ModelOptions, PictureSearch, PlughubDetailReply,
-    PresetChoice, PresetOffEntry, ProjectSkillsReply, ProviderModels, SearchHit, Session,
-    SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall,
-    SubagentContext, SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentMessage,
-    SubagentModeOption, TaskBoardCard, TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards,
-    TaskGroupRow, TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor,
-    TrajectoryChangesReply, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus,
-    TrajectoryIndexState, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
+    AgentBuild, AgentInstallation, AgentMenu, AgentPluginMcp, AgentPluginPathProblem,
+    AgentPluginRow, AgentPluginServer, Approval, BrowserConsoleLine, BrowserRef, BrowserState,
+    BrowserTab, BugReportDecision, BugReportItemResult, BugReportProbe, BugReportProblem,
+    BugReportStatus, ChannelField, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest,
+    CronJob, CronRunEntry, CronSaved, CtxParts, DagDoneFile, DagNodeDetail, DagRunRow,
+    DagRunSnapshot, DagSnapshotNode, DagStartedNode, DagSummary, Decision, Deliverable, DirectTurn,
+    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase,
+    ImportScan, ImportStatus, InstanceRow, InstanceToolCall, KnowledgeBase, KnowledgeChunk,
+    KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgePageRow, KnowledgeStatus,
+    MachineAdded, MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer,
+    MemoryItem, MemoryStats, ModelCandidate, ModelChoice, ModelOptions, PictureSearch,
+    PlughubDetailReply, PresetChoice, PresetOffEntry, ProjectSkillsReply, ProviderModels,
+    SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail,
+    StoredMessage, SubagentCall, SubagentContext, SubagentInstanceModeReply,
+    SubagentInstanceModelReply, SubagentMessage, SubagentModeOption, TaskBoardCard, TaskBoardData,
+    TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow, TaskNode, TaskRow, TaskStepRow,
+    TrajectoryBlockDescriptor, TrajectoryChangesReply, TrajectoryDetail, TrajectoryEntry,
+    TrajectoryExportStatus, TrajectoryIndexState, TrajectoryState, TrajectoryTurn, TurnEvent,
+    WireToolCall,
 };
 
 /// What the pages read for one block: the renderer that drew them, whether
@@ -2832,6 +2833,11 @@ fn line_delta(before: &str, after: &str) -> (u64, u64) {
     (added, deleted)
 }
 
+pub enum AgentTestControl {
+    Running(oneshot::Sender<()>),
+    Stopping,
+}
+
 pub enum Action {
     Reconnect,
     DownloadFile {
@@ -3023,7 +3029,9 @@ pub enum Action {
         run_id: String,
     },
     InterruptDag {
+        session_key: String,
         run_id: String,
+        task_epoch: Option<u64>,
     },
     /// Read one node of a graph run in full: what it was asked and answered.
     LoadDagNode {
@@ -3266,6 +3274,18 @@ pub enum Action {
     TestAgent {
         name: String,
         source: String,
+        cancel: oneshot::Receiver<()>,
+    },
+    CancelAgentTest {
+        name: String,
+    },
+    RefreshAgentModels {
+        name: String,
+        source: &'static str,
+        force: bool,
+    },
+    BuildAgent {
+        name: String,
     },
     /// The model this agent runs on, or none for the agent's own default.
     SetAgentModel {
@@ -3830,7 +3850,10 @@ pub enum Update {
     DagNode(Box<DagNodeDetail>),
     /// The node could not be read.
     DagNodeFailed(String),
-    DagStatus(String),
+    DagStopped {
+        run_id: String,
+        found: bool,
+    },
     MemoryStats(MemoryStats),
     MemoryList {
         items: Vec<MemoryItem>,
@@ -3990,6 +4013,19 @@ pub enum Update {
         ok: bool,
         detail: String,
         cancelled: bool,
+    },
+    AgentModels {
+        name: String,
+        source: &'static str,
+        result: Result<AgentMenu, String>,
+    },
+    AgentBuildChecked {
+        name: String,
+        result: Result<AgentBuild, String>,
+    },
+    AgentTestCancelled {
+        name: String,
+        result: Result<bool, String>,
     },
     /// The installer took the request, or refused it.
     AgentInstall {
@@ -4366,6 +4402,13 @@ pub fn agent_can_install(agent: &ExtAgentRow) -> bool {
         return false;
     }
     !agent_install_running(agent)
+}
+
+pub fn agent_can_build(agent: &ExtAgentRow) -> bool {
+    agent.vendored
+        && !agent.builtin
+        && !agent.building
+        && matches!(agent.probe_status.as_str(), "attention" | "missing")
 }
 
 /// What one agent row is, as the one action it offers follows from: the
@@ -6330,6 +6373,9 @@ pub struct State {
     pub agent_busy: Option<String>,
     /// What that write is: the word the reader waits on.
     pub agent_busy_note: Option<String>,
+    pub agent_test: Option<AgentTestControl>,
+    pub agent_menu_pending: BTreeSet<String>,
+    pub agent_menu_error: BTreeMap<String, String>,
     /// The last refusal per agent, one sentence each.
     pub agent_failed: BTreeMap<String, String>,
     /// The agent whose removal is being asked about.
@@ -6965,6 +7011,9 @@ impl Default for State {
             agent_form: None,
             agent_busy: None,
             agent_busy_note: None,
+            agent_test: None,
+            agent_menu_pending: BTreeSet::new(),
+            agent_menu_error: BTreeMap::new(),
             agent_failed: BTreeMap::new(),
             agent_remove_ask: None,
             agent_filter: AgentFilter::All,
@@ -10906,16 +10955,18 @@ impl State {
         if self.commands.is_none() {
             return;
         }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
         if row.kind == "dag" {
             self.dispatch(Action::InterruptDag {
+                session_key: session,
                 run_id: row.id.clone(),
+                task_epoch: Some(self.task_epoch),
             });
             return;
         }
         let (Some(agent), Some(handle)) = (row.agent.clone(), row.handle.clone()) else {
-            return;
-        };
-        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
         self.dispatch(Action::CancelTask {
@@ -11147,6 +11198,17 @@ impl State {
         }
     }
 
+    fn reset_dag(&mut self) {
+        self.dag_runs = None;
+        self.dag_selected = None;
+        self.dag_snapshot = None;
+        self.dag_node = None;
+        self.dag_status = None;
+        self.dag_busy = false;
+        self.dag_snapshot_busy = false;
+        self.dag_node_busy = false;
+    }
+
     pub fn open_dag(&mut self) {
         self.dag_open = true;
         self.browser_open = false;
@@ -11193,6 +11255,7 @@ impl State {
 
     pub fn select_dag(&mut self, run_id: &str) {
         self.dag_selected = Some(run_id.to_owned());
+        self.dag_status = None;
         self.dag_snapshot = None;
         self.dag_node = None;
         self.dag_snapshot_busy = true;
@@ -11227,8 +11290,17 @@ impl State {
         if self.dag_busy {
             return;
         }
-        self.dag_status = Some("Interrupting run...".into());
-        self.dag_busy = self.dispatch(Action::InterruptDag { run_id });
+        let Some(session) = &self.selected else {
+            return;
+        };
+        self.dag_busy = self.dispatch(Action::InterruptDag {
+            session_key: session.id.clone(),
+            run_id,
+            task_epoch: None,
+        });
+        if self.dag_busy {
+            self.dag_status = Some("Interrupting run...".into());
+        }
     }
 
     pub fn open_memory(&mut self) {
@@ -12736,6 +12808,7 @@ impl State {
     /// Open an agent's sheet: the row's own words about itself, and the key
     /// it needs.
     pub fn open_agent(&mut self, name: &str) {
+        self.agent_model_open = false;
         self.agent_selected = Some(name.to_owned());
         self.agent_remove_ask = None;
         let Some(row) = self
@@ -12848,6 +12921,53 @@ impl State {
     /// Show or hide the model's own menu in the sheet.
     pub fn toggle_agent_model_list(&mut self) {
         self.agent_model_open = !self.agent_model_open;
+        if self.agent_model_open {
+            self.refresh_agent_models(false);
+        }
+    }
+
+    pub fn refresh_agent_models(&mut self, force: bool) {
+        let Some(name) = self.agent_selected.clone() else {
+            return;
+        };
+        let Some(row) = self
+            .extagents_rows
+            .as_ref()
+            .and_then(|rows| rows.iter().find(|row| row.name == name))
+        else {
+            return;
+        };
+        if row.model_source != "agent"
+            || row.kind != "acp"
+            || self.agent_menu_pending.contains(&name)
+        {
+            return;
+        }
+        let source = agent_source(row);
+        if self.dispatch(Action::RefreshAgentModels {
+            name: name.clone(),
+            source,
+            force,
+        }) {
+            self.agent_menu_error.remove(&name);
+            self.agent_menu_pending.insert(name);
+        }
+    }
+
+    pub fn build_agent(&mut self, name: &str) {
+        if self.agent_busy.is_some()
+            || !self.extagents_rows.as_ref().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.name == name && agent_can_build(row))
+            })
+        {
+            return;
+        }
+        if self.dispatch(Action::BuildAgent { name: name.into() }) {
+            self.agent_busy = Some(name.into());
+            self.agent_busy_note = Some("Checking...".into());
+            self.agent_failed.remove(name);
+        }
     }
 
     /// The model this agent runs on, or none for the agent's own default.
@@ -13004,16 +13124,33 @@ impl State {
         if self.agent_busy.is_some() {
             return;
         }
-        self.agent_busy = Some(name.to_owned());
-        self.agent_busy_note = Some("Testing.".into());
-        self.agent_failed.remove(name);
-        if !self.dispatch(Action::TestAgent {
+        let (stop, cancel) = oneshot::channel();
+        if self.dispatch(Action::TestAgent {
             name: name.to_owned(),
             source: source.to_owned(),
+            cancel,
         }) {
-            self.agent_busy = None;
-            self.agent_busy_note = None;
+            self.agent_busy = Some(name.to_owned());
+            self.agent_busy_note = Some("Testing.".into());
+            self.agent_failed.remove(name);
+            self.agent_test = Some(AgentTestControl::Running(stop));
         }
+    }
+
+    pub fn cancel_agent_test(&mut self, name: &str) {
+        if let Some(busy) = &self.agent_busy {
+            if busy != name || !matches!(self.agent_test, Some(AgentTestControl::Running(_))) {
+                return;
+            }
+            if let Some(AgentTestControl::Running(stop)) = self.agent_test.take() {
+                let _ = stop.send(());
+            }
+        } else if !self.dispatch(Action::CancelAgentTest { name: name.into() }) {
+            return;
+        }
+        self.agent_busy = Some(name.into());
+        self.agent_busy_note = Some("Stopping...".into());
+        self.agent_test = Some(AgentTestControl::Stopping);
     }
 
     /// The registered machines, with the state of each one's link and node.
@@ -15727,6 +15864,7 @@ impl State {
                     self.error = Some("Connection lost before send was confirmed. Check the conversation before retrying.".into());
                 }
                 self.reset_requests();
+                self.reset_gateway_actions();
                 self.approvals.clear();
             }
             Update::Origin(origin) => {
@@ -15759,6 +15897,7 @@ impl State {
             Update::Offline(message) => {
                 self.connection = Connection::Offline;
                 self.reset_requests();
+                self.reset_gateway_actions();
                 self.approvals.clear();
                 self.browser_watch_busy = false;
                 // The gateway's own word for the fault stands over the window.
@@ -15805,6 +15944,9 @@ impl State {
                 self.workspace_busy = false;
                 self.workspace_page_busy = false;
                 self.boards_busy = false;
+                if self.dag_busy {
+                    self.dag_status = None;
+                }
                 self.dag_busy = false;
                 self.dag_snapshot_busy = false;
                 self.memory_busy = false;
@@ -15818,6 +15960,7 @@ impl State {
                 self.subagent_instances_busy = false;
                 self.subagent_instance_turns_busy = false;
                 self.extagents_busy = false;
+                self.agent_test = None;
                 self.agent_busy = None;
                 self.agent_busy_note = None;
                 self.machines_busy = false;
@@ -15919,6 +16062,7 @@ impl State {
                         self.reset_transcript();
                         self.approvals.clear();
                         self.task_rows.clear();
+                        self.reset_dag();
                         self.task_epoch += 1;
                         self.live = None;
                         self.running = false;
@@ -16654,6 +16798,9 @@ impl State {
                 self.dag_busy = false;
             }
             Update::DagSnapshot(snapshot) => {
+                if self.dag_selected.as_deref() != Some(&snapshot.run_id) {
+                    return;
+                }
                 self.dag_snapshot = Some(*snapshot);
                 self.dag_snapshot_busy = false;
                 self.dag_busy = false;
@@ -16666,9 +16813,15 @@ impl State {
                 self.dag_node_busy = false;
                 self.dag_status = Some(detail);
             }
-            Update::DagStatus(message) => {
-                self.dag_status = Some(message);
+            Update::DagStopped { run_id, found } => {
                 self.dag_busy = false;
+                if self.dag_selected.as_deref() == Some(&run_id) {
+                    self.dag_status = Some(if found {
+                        "Run interrupted.".into()
+                    } else {
+                        "That work was already done.".into()
+                    });
+                }
             }
             Update::MemoryStats(stats) => {
                 let changed = self
@@ -17087,7 +17240,9 @@ impl State {
                 self.subagent_instance_status = Some(message);
             }
             Update::ExtAgents(rows) => {
-                self.agent_install_watching = rows.iter().any(agent_install_running);
+                self.agent_install_watching = rows
+                    .iter()
+                    .any(|row| agent_install_running(row) || row.building);
                 self.extagents_rows = Some(rows);
                 self.extagents_busy = false;
             }
@@ -17169,6 +17324,69 @@ impl State {
                     self.agent_failed.insert(name, detail);
                 }
             }
+            Update::AgentModels {
+                name,
+                source,
+                result,
+            } => {
+                self.agent_menu_pending.remove(&name);
+                let Some(row) = self.extagents_rows.as_mut().and_then(|rows| {
+                    rows.iter_mut().find(|row| {
+                        row.name == name
+                            && agent_source(row) == source
+                            && row.model_source == "agent"
+                    })
+                }) else {
+                    return;
+                };
+                match result {
+                    Ok(menu) if menu.ok => {
+                        row.model_choices = menu.models;
+                        row.effort_choices = menu.effort_choices;
+                        self.agent_menu_error.remove(&name);
+                    }
+                    Ok(menu) => {
+                        if !menu.models.is_empty() {
+                            row.model_choices = menu.models;
+                            row.effort_choices = menu.effort_choices;
+                        }
+                        self.agent_menu_error.insert(name, menu.detail);
+                    }
+                    Err(detail) => {
+                        self.agent_menu_error.insert(name, detail);
+                    }
+                }
+            }
+            Update::AgentBuildChecked { name, result } => {
+                self.agent_busy = None;
+                self.agent_busy_note = None;
+                match result {
+                    Ok(reply) => {
+                        if let Some(row) = self.extagents_rows.as_mut().and_then(|rows| {
+                            rows.iter_mut().find(|row| row.name == name && row.vendored)
+                        }) {
+                            row.building = reply.building;
+                            row.probe_detail = reply.detail;
+                            self.agent_install_watching |= reply.building;
+                        }
+                    }
+                    Err(detail) => {
+                        self.agent_failed.insert(name, detail);
+                    }
+                }
+            }
+            Update::AgentTestCancelled { name, result } => {
+                self.agent_busy = None;
+                self.agent_busy_note = None;
+                self.agent_test = None;
+                match result {
+                    Ok(true) => self.notify("Test stopped."),
+                    Ok(false) => self.notify("That work was already done."),
+                    Err(detail) => {
+                        self.agent_failed.insert(name, detail);
+                    }
+                }
+            }
             Update::AgentTested {
                 name,
                 ok,
@@ -17177,6 +17395,7 @@ impl State {
             } => {
                 self.agent_busy = None;
                 self.agent_busy_note = None;
+                self.agent_test = None;
                 if cancelled {
                     self.notify("Test stopped.");
                 } else if ok {
@@ -17689,6 +17908,10 @@ impl State {
                 self.task_epoch += 1;
                 if changed {
                     self.task_rows.clear();
+                    self.reset_dag();
+                    if self.dag_open {
+                        self.load_dag_runs();
+                    }
                     if self.subagent_roster.is_none() {
                         self.roster_requested = false;
                     }
@@ -18051,6 +18274,15 @@ impl State {
                 self.ask_busy = false;
             }
         }
+    }
+
+    fn reset_gateway_actions(&mut self) {
+        self.agent_busy = None;
+        self.agent_busy_note = None;
+        self.agent_test = None;
+        self.agent_menu_pending.clear();
+        self.dag_busy = false;
+        self.dag_status = None;
     }
 
     fn reset_requests(&mut self) {
@@ -19541,6 +19773,8 @@ mod agent_sheet_tests {
             has_api_key: false,
             stateful: false,
             test_running: false,
+            building: false,
+            effort_choices: Vec::new(),
             installation: None,
             model: None,
             model_choices: Vec::new(),
@@ -19801,12 +20035,124 @@ mod agent_sheet_tests {
         agent.configured = false;
         state.test_agent("gemini_cli", agent_source(&agent));
         match actions.try_recv() {
-            Ok(Action::TestAgent { name, source }) => {
+            Ok(Action::TestAgent { name, source, .. }) => {
                 assert_eq!(name, "gemini_cli");
                 assert_eq!(source, "preset");
             }
             _ => panic!("expected a TestAgent action"),
         }
+    }
+
+    #[test]
+    fn refreshing_an_agent_menu_preserves_the_sheet_and_old_choices_on_failure() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        let mut row = agent_row_for("acp");
+        row.kind = "acp".into();
+        row.model_source = "agent".into();
+        state.extagents_rows = Some(vec![row]);
+        state.open_agent("acp");
+        state.agent_form.as_mut().unwrap().description = TextEdit::new("Unsaved");
+        state.refresh_agent_models(true);
+        state.refresh_agent_models(true);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::RefreshAgentModels {
+                source: "config",
+                force: true,
+                ..
+            })
+        ));
+        assert!(actions.try_recv().is_err());
+        let menu = |data| Update::AgentModels {
+            name: "acp".into(),
+            source: "config",
+            result: Ok(serde_json::from_value(data).unwrap()),
+        };
+        state.apply(
+            menu(json!({"ok":true,"models":[{"value":"first"}]})),
+            &mut Tx::default(),
+        );
+        state.toggle_agent_model_list();
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::RefreshAgentModels { force: false, .. })
+        ));
+        state.apply(
+            menu(json!({"ok":false,"detail":"offline"})),
+            &mut Tx::default(),
+        );
+        assert!(state.agent_menu_pending.is_empty());
+        assert_eq!(state.agent_menu_error["acp"], "offline");
+        assert_eq!(
+            state.extagents_rows.as_ref().unwrap()[0].model_choices[0].value,
+            "first"
+        );
+        assert!(state.agent_model_open);
+        assert_eq!(
+            state.agent_form.as_ref().unwrap().description.text,
+            "Unsaved"
+        );
+    }
+
+    #[test]
+    fn a_test_stop_targets_only_its_own_in_flight_request() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.test_agent("first", "config");
+        let Action::TestAgent { mut cancel, .. } = actions.try_recv().unwrap() else {
+            panic!()
+        };
+        state.cancel_agent_test("other");
+        assert!(cancel.try_recv().is_err());
+        state.cancel_agent_test("first");
+        state.cancel_agent_test("first");
+        assert_eq!(cancel.try_recv(), Ok(()));
+        assert!(actions.try_recv().is_err());
+        state.apply(
+            Update::AgentTested {
+                name: "first".into(),
+                ok: false,
+                detail: "cancelled".into(),
+                cancelled: true,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.agent_busy.is_none());
+        assert!(state.agent_test.is_none());
+        assert!(state.agent_failed.is_empty());
+    }
+
+    #[test]
+    fn only_a_discovered_agent_needing_attention_offers_a_build_check() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        let mut row = agent_row_for("local");
+        row.probe_status = "attention".into();
+        assert!(!agent_can_build(&row));
+        row.vendored = true;
+        state.extagents_rows = Some(vec![row]);
+        state.build_agent("local");
+        assert!(matches!(actions.try_recv(), Ok(Action::BuildAgent { name }) if name == "local"));
+        state.apply(
+            Update::AgentBuildChecked {
+                name: "local".into(),
+                result: Ok(AgentBuild {
+                    building: false,
+                    detail: "missing wheel".into(),
+                }),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.extagents_rows.as_ref().unwrap()[0].probe_detail,
+            "missing wheel"
+        );
+        assert!(!state.agent_install_watching);
+        assert!(state.agent_busy.is_none());
     }
 
     #[test]
@@ -19961,6 +20307,8 @@ mod subagent_instance_tests {
             has_api_key: false,
             stateful: false,
             test_running: false,
+            building: false,
+            effort_choices: Vec::new(),
             installation: None,
             model: None,
             model_choices: Vec::new(),
@@ -20864,6 +21212,8 @@ mod orb_tests {
             has_api_key: false,
             stateful: false,
             test_running: false,
+            building: false,
+            effort_choices: Vec::new(),
             installation: None,
             model: None,
             model_choices: Vec::new(),
@@ -26555,11 +26905,45 @@ mod trajectory_live_tests {
             state.commands = Some(sender);
             let mut row = spawn_row("run-1", "handle-1");
             row.kind = "dag".into();
+            state.dag_selected = Some(row.id.clone());
             state.stop_task(&row);
-            assert!(matches!(
-                actions.try_recv(),
-                Ok(Action::InterruptDag { run_id }) if run_id == "run-1"
-            ));
+            state.interrupt_dag();
+            assert!(actions.try_recv().is_err());
+            assert!(!state.dag_busy);
+            state.selected = Some(Session::new("s1".into(), "One"));
+            state.stop_task(&row);
+            state.interrupt_dag();
+            for expected in [Some(state.task_epoch), None] {
+                assert!(matches!(
+                    actions.try_recv(),
+                    Ok(Action::InterruptDag { session_key, run_id, task_epoch })
+                        if session_key == "s1" && run_id == "run-1" && task_epoch == expected
+                ));
+            }
+        }
+
+        #[test]
+        fn opening_another_session_clears_the_previous_stop_target() {
+            let mut state = State::default();
+            state.selected = Some(Session::new("first".into(), "One"));
+            state.dag_selected = Some("old".into());
+            state.apply(
+                Update::Opened {
+                    session: Session::new("second".into(), "Two"),
+                    messages: Vec::new(),
+                    knowledge: Vec::new(),
+                },
+                &mut Tx::default(),
+            );
+            assert!(state.dag_selected.is_none());
+            state.apply(
+                Update::DagStopped {
+                    run_id: "old".into(),
+                    found: true,
+                },
+                &mut Tx::default(),
+            );
+            assert!(state.dag_status.is_none());
         }
 
         #[test]

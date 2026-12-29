@@ -8498,7 +8498,9 @@ async def test_cancelling_a_queued_spawn_does_not_wait_for_the_handle_holder(tmp
         task_id = match.group(1)
         task = mgr._running_tasks[task_id]
         await asyncio.wait_for(waiting.wait(), 5)
-        assert await asyncio.wait_for(mgr.cancel_by_id(task_id, reason="a test stopped it"), timeout=2)
+        assert await asyncio.wait_for(
+            mgr.cancel_by_id(task_id, session_key="s1", reason="a test stopped it"), timeout=2
+        )
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 2)
         row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
@@ -8850,7 +8852,7 @@ async def test_a_queued_spawn_cancelled_before_dispatch_keeps_a_completed_row(tm
     completed = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
     assert completed is not None and completed["status"] == "completed"
     try:
-        assert await mgr.cancel_by_id(second_id, reason="a test stopped the queued one")
+        assert await mgr.cancel_by_id(second_id, session_key="s1", reason="a test stopped the queued one")
         await asyncio.gather(second_task, return_exceptions=True)
         assert registry.spawn_entry("s1", GENERIC_AGENT, "h1") == completed
     finally:
@@ -8898,7 +8900,7 @@ async def test_a_queued_spawn_cancelled_before_dispatch_keeps_a_dag_binding_row(
         binding = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
         assert binding is not None and "status" not in binding
         assert binding.get("agentId") == "sid-dag-2"
-        assert await mgr.cancel_by_id(task_id, reason="a test stopped the queued one")
+        assert await mgr.cancel_by_id(task_id, session_key="s1", reason="a test stopped the queued one")
         await asyncio.gather(task, return_exceptions=True)
         assert registry.spawn_entry("s1", GENERIC_AGENT, "h1") == binding
     finally:
@@ -9003,7 +9005,7 @@ async def test_a_cancelled_spawn_keeps_another_pending_row_when_the_running_writ
         mgr._gate.release()
         released = True
         await asyncio.wait_for(started.wait(), 5)
-        assert await mgr.cancel_by_id(task_id, reason="a test stopped it")
+        assert await mgr.cancel_by_id(task_id, session_key="s1", reason="a test stopped it")
         await asyncio.gather(task, return_exceptions=True)
         row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
     finally:
@@ -9121,7 +9123,7 @@ async def test_two_spawns_pending_rows_in_one_millisecond_are_told_apart_by_owne
             k: v for k, v in second_row.items() if k != "spawnOwner"
         }
 
-        assert await mgr.cancel_by_id(first_id, reason="a test stopped the first one")
+        assert await mgr.cancel_by_id(first_id, session_key="s1", reason="a test stopped the first one")
         await asyncio.gather(first_task, return_exceptions=True)
         assert registry.spawn_entry("s1", GENERIC_AGENT, "h1") == second_row
     finally:
