@@ -545,6 +545,38 @@ def no_discovered_products(monkeypatch):
     monkeypatch.setattr("raven.agent.subagent.vendored_agents.agents_root", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _mirasim_roster(monkeypatch):
+    """Pin Mira's agent roster to a deterministic snapshot for the suite.
+
+    The production roster is read from the running Mira host, which a test
+    machine may or may not have. Seeding a fresh snapshot keeps the suite off
+    that host and keeps the preset table stable across machines.
+    """
+    from raven.agent.subagent import mirasim_presets as mp
+
+    agents = tuple(
+        mp.MiraAgent(id=agent_id, label=label, installed=True)
+        for agent_id, label in (
+            ("claude", "Claude Code"),
+            ("codex", "Codex"),
+            ("kimi", "Kimi Code"),
+            ("antigravity", "Antigravity"),
+            ("qwen", "Qwen Code"),
+            ("grok", "Grok Build"),
+            ("dsh", "DSH"),
+            ("pi", "Pi"),
+            ("zcode", "ZCode CLI"),
+        )
+    )
+    now = time.monotonic()
+    monkeypatch.setattr(mp, "_SNAPSHOT", agents)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", now)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", now)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    yield
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _console_socket_registered():
     """Register the real CLI into the rpc console socket, once per worker.

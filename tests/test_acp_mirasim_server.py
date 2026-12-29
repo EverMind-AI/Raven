@@ -1898,6 +1898,9 @@ def test_main_wires_the_logger_the_descriptor_claims_and_the_runner(monkeypatch:
     calls.clear()
     assert server_mod.main(["--installed"]) == 0
     assert calls == ["run"]
+    calls.clear()
+    assert server_mod.main(["--clis"]) == 0
+    assert calls == ["run"]
 
 
 async def test_the_entry_lists_the_agents_mirasim_has_installed(
@@ -1913,6 +1916,13 @@ async def test_the_entry_lists_the_agents_mirasim_has_installed(
     host.silent.add("listClis")
     assert await server_mod._print_installed(lambda: host.address) == 1
     assert "listed no agents" in capsys.readouterr().err
+
+
+async def test_the_entry_lists_the_agent_rows_mira_reports(host: FakeHost, capsys: pytest.CaptureFixture[str]) -> None:
+    assert await server_mod._print_clis(lambda: host.address) == 0
+    assert [row["id"] for row in json.loads(capsys.readouterr().out)] == ["claude", "codex", "zcode", "qwen"]
+    assert await server_mod._print_clis(lambda: None) == server_mod.NO_HOST_EXIT
+    assert "No Mira host is running" in capsys.readouterr().err
 
 
 async def test_the_entry_finds_a_host_on_whatever_port_its_token_file_names(
