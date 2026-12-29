@@ -75,6 +75,296 @@ const RING_CENTER: f64 = 10.0;
 const RING_RADIUS: f64 = 7.6;
 const RING_STROKE: f64 = 3.4;
 
+/// The width below which the shell folds to one column, the same fold the web
+/// client uses: the rail becomes a drawer and a bottom tab bar carries the
+/// main views.
+const NARROW_WIDTH: f32 = 640.0;
+/// How much of a narrow window the rail drawer may cover at most.
+const NARROW_RAIL_FRACTION: f32 = 0.86;
+/// The phone tab bar's height, its inset from the window edges, and the gap
+/// the composer keeps above it.
+const PHONE_TAB_BAR_HEIGHT: f32 = 56.0;
+const PHONE_TAB_BAR_MARGIN: f32 = 12.0;
+const PHONE_DOCK_GAP: f32 = 8.0;
+
+/// The window size and host insets a view is laid out in: the width that
+/// decides the phone fold, the safe-area edges, and the software keyboard's
+/// bottom overlap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layout {
+    width: f32,
+    height: f32,
+    safe_top: f32,
+    safe_right: f32,
+    safe_bottom: f32,
+    safe_left: f32,
+    keyboard: f32,
+}
+
+impl Layout {
+    fn new(width: f32, height: f32, safe: [f32; 4], keyboard: f32) -> Self {
+        Self {
+            width,
+            height,
+            safe_top: safe[0].max(0.0),
+            safe_right: safe[1].max(0.0),
+            safe_bottom: safe[2].max(0.0),
+            safe_left: safe[3].max(0.0),
+            keyboard: keyboard.max(0.0),
+        }
+    }
+
+    fn narrow(self) -> bool {
+        self.width < NARROW_WIDTH
+    }
+
+    fn visible_height(self) -> f32 {
+        (self.height - self.keyboard).max(0.0)
+    }
+
+    /// The space the conversation keeps under the composer: the phone tab bar
+    /// when it stands, else the keyboard when it is up, plus the safe bottom
+    /// edge.
+    fn bottom_inset(self) -> f32 {
+        if self.keyboard > 0.5 {
+            let gap = if self.narrow() { 6.0 } else { 0.0 };
+            return self.safe_bottom.max(self.keyboard) + gap;
+        }
+        if self.narrow() {
+            return self.safe_bottom + PHONE_TAB_BAR_MARGIN + PHONE_TAB_BAR_HEIGHT + PHONE_DOCK_GAP;
+        }
+        self.safe_bottom
+    }
+
+    fn tab_bar_bottom(self) -> f32 {
+        PHONE_TAB_BAR_MARGIN + self.safe_bottom
+    }
+
+    fn shows_tab_bar(self, state: &State) -> bool {
+        self.narrow() && self.keyboard <= 0.5 && !state.nav_drawer_open && phone_tabs_visible(state)
+    }
+}
+
+/// A rail drawer's width: the rail's own width, capped so a strip of the
+/// conversation stays visible beside it.
+fn rail_drawer_width(rail_width: f32, window_width: f32) -> f32 {
+    rail_width.clamp(0.0, (window_width * NARROW_RAIL_FRACTION).max(0.0))
+}
+
+/// Whether the composer dock folds its chips to marks: on a phone, and beside a
+/// standing rail in a window too small for the full row.
+fn compact_dock(layout: Layout, state: &State) -> bool {
+    if layout.narrow() {
+        return true;
+    }
+    let main = if state.rail_open {
+        layout.width - state.rail_width - 8.0
+    } else {
+        layout.width
+    };
+    main < 700.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PhoneTab {
+    Chat,
+    Agents,
+    Skills,
+    Memory,
+    Tasks,
+}
+
+const PHONE_TABS: [PhoneTab; 5] = [
+    PhoneTab::Chat,
+    PhoneTab::Agents,
+    PhoneTab::Skills,
+    PhoneTab::Memory,
+    PhoneTab::Tasks,
+];
+
+fn any_page_open(state: &State) -> bool {
+    state.export_open
+        || state.onboard_open
+        || state.browser_open
+        || state.trajectory_open
+        || state.extagents_open
+        || state.subagents_open
+        || state.knowledge_open
+        || state.memory_open
+        || state.dag_open
+        || state.tasks_open
+        || state.workspace_open
+        || state.skill_detail_open
+        || state.tool_detail_open
+        || state.plugin_detail_open
+        || state.mcp_detail_open
+        || state.skills_open
+        || state.settings_open
+}
+
+fn full_page_open(state: &State) -> bool {
+    any_page_open(state) || state.lightbox.is_some()
+}
+
+/// The tab the open page lights, or None on a page the strip does not carry.
+fn phone_active_tab(state: &State) -> Option<PhoneTab> {
+    if state.settings_open || state.onboard_open || state.export_open || state.lightbox.is_some() {
+        return None;
+    }
+    if state.browser_open
+        || state.trajectory_open
+        || state.subagents_open
+        || state.knowledge_open
+        || state.dag_open
+        || state.workspace_open
+    {
+        return None;
+    }
+    if state.extagents_open {
+        return Some(PhoneTab::Agents);
+    }
+    if state.skill_detail_open
+        || state.tool_detail_open
+        || state.plugin_detail_open
+        || state.mcp_detail_open
+        || state.skills_open
+    {
+        return Some(PhoneTab::Skills);
+    }
+    if state.memory_open {
+        return Some(PhoneTab::Memory);
+    }
+    if state.tasks_open {
+        return Some(PhoneTab::Tasks);
+    }
+    Some(PhoneTab::Chat)
+}
+
+fn phone_tabs_visible(state: &State) -> bool {
+    !(state.settings_open
+        || state.onboard_open
+        || state.export_open
+        || state.lightbox.is_some()
+        || state.upgrade_card.is_some())
+}
+
+fn phone_tab_parts(tab: PhoneTab) -> (&'static str, &'static str, &'static Icon) {
+    match tab {
+        PhoneTab::Chat => ("phone-tab-chat", "Chat", &icons::BUBBLE_CHAT),
+        PhoneTab::Agents => ("phone-tab-agents", "Agents", &icons::AGENTS_GLYPH),
+        PhoneTab::Skills => ("phone-tab-skills", "Skills & Tools", &icons::TOOLS),
+        PhoneTab::Memory => ("phone-tab-memory", "Memory", &icons::MEMORY),
+        PhoneTab::Tasks => ("phone-tab-tasks", "Tasks", &icons::TASKS),
+    }
+}
+
+fn phone_tabs(state: &State, layout: Layout) -> El {
+    let active = phone_active_tab(state);
+    let mut tabs = row().w_full().h_full().gap(2.0);
+    for tab in PHONE_TABS {
+        let (key, title, icon) = phone_tab_parts(tab);
+        let title = crate::i18n::localize(title.to_owned());
+        let current = active == Some(tab);
+        let ink = if current { GOLD } else { MUTED };
+        let mut control = col()
+            .key(key)
+            .role("button")
+            .label(title.as_str())
+            .focusable(true)
+            .grow(1.0)
+            .h_full()
+            .center()
+            .gap(2.0)
+            .radius(PHONE_TAB_BAR_HEIGHT / 2.0)
+            .fill(if current {
+                color(WASH)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(color(WASH))
+            .press_scale(0.97)
+            .cursor(rune::Cursor::Pointer)
+            .child(glyph(icon, 18.0, ink))
+            .child(
+                label(
+                    title.as_str(),
+                    10.5,
+                    if current { 650.0 } else { 500.0 },
+                    ink,
+                )
+                .truncate(),
+            );
+        if current {
+            control = control.current(rune::Current::True);
+        }
+        control = match tab {
+            PhoneTab::Chat => control.on_press(|s: &mut State, tx: &mut rune::Tx| {
+                let already = !any_page_open(s);
+                s.show_conversation();
+                if already {
+                    s.jump_to_latest(tx);
+                }
+            }),
+            PhoneTab::Agents => control.on_press(|s: &mut State| {
+                if !s.extagents_open {
+                    s.open_extagents();
+                }
+            }),
+            PhoneTab::Skills => control.on_press(|s: &mut State| {
+                if !s.skills_open {
+                    s.open_skills();
+                }
+            }),
+            PhoneTab::Memory => control.on_press(|s: &mut State| {
+                if !s.memory_open {
+                    s.open_memory();
+                }
+            }),
+            PhoneTab::Tasks => control.on_press(|s: &mut State| {
+                if !s.tasks_open {
+                    s.open_tasks();
+                }
+            }),
+        };
+        tabs = tabs.child(control);
+    }
+    col()
+        .key("phone-tabs")
+        .role("navigation")
+        .label(crate::i18n::localize("Views".into()))
+        .pin(
+            Some(PHONE_TAB_BAR_MARGIN + layout.safe_left),
+            None,
+            Some(PHONE_TAB_BAR_MARGIN + layout.safe_right),
+            Some(layout.tab_bar_bottom()),
+        )
+        .h(PHONE_TAB_BAR_HEIGHT)
+        .padding(4.0)
+        .radius(PHONE_TAB_BAR_HEIGHT / 2.0)
+        .fill(color(PANEL).alpha(0.96))
+        .border_sides([1.0; 4], color(RULE))
+        .child(tabs)
+}
+
+/// The rail drawer and the shade behind it, on a narrow window whose reader
+/// opened the navigation: the strip covers the page up to the rail's width.
+fn phone_nav_drawer(state: &State, layout: Layout) -> Vec<El> {
+    if !state.nav_drawer_open {
+        return Vec::new();
+    }
+    let width = rail_drawer_width(state.rail_width, layout.width);
+    vec![
+        rune_kit::scrim("phone-nav-scrim", |s: &mut State| s.close_navigation())
+            .fill(color("#000000").alpha(0.5)),
+        col()
+            .key("phone-nav-drawer")
+            .absolute(0.0, 0.0)
+            .w(width)
+            .h_full()
+            .child(rail(state, width, layout, true)),
+    ]
+}
+
 static LIGHT: AtomicBool = AtomicBool::new(false);
 
 fn light_mode() -> bool {
@@ -496,6 +786,7 @@ fn session_row(state: &State, entry: &Session) -> El {
             if s.rail_edit.as_deref() != Some(entry.id.as_str()) {
                 s.cancel_row_rename();
             }
+            s.close_navigation();
             s.open(Action::Open(entry.clone()));
         });
     }
@@ -808,7 +1099,10 @@ fn search_session_row(entry: &Session, messages: usize) -> El {
         block = block.child(label(entry.preview.as_str(), 11.0, 450.0, MUTED).truncate());
     }
     let opened = entry.clone();
-    block.on_press(move |s: &mut State| s.open(Action::Open(opened.clone())))
+    block.on_press(move |s: &mut State| {
+        s.close_navigation();
+        s.open(Action::Open(opened.clone()));
+    })
 }
 
 /// What the search says when it found nothing: the emptiness of the term,
@@ -1163,38 +1457,45 @@ fn update_note(state: &State) -> Option<El> {
     )
 }
 
-fn rail(state: &State) -> El {
+fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
     let (status, dot) = match state.connection {
         Connection::Connecting => ("Connecting to Raven", GOLD),
         Connection::Online => ("Local gateway connected", GREEN),
         Connection::Offline => ("Gateway disconnected", ERROR),
         Connection::Demo => ("Preview data", MUTED),
     };
+    let collapse = if drawer {
+        icon_button(
+            "phone-nav-close",
+            &icons::CLOSE,
+            "Close navigation",
+            false,
+            true,
+            State::close_navigation,
+        )
+    } else {
+        icon_button(
+            "rail-collapse",
+            &icons::SESSIONS,
+            "Collapse sidebar",
+            false,
+            true,
+            State::collapse_rail,
+        )
+    };
     let header = row()
         .w_full()
         .center_y()
         .justify_between()
         .child(label("Sessions", 13.0, 600.0, MUTED))
-        .child(
-            row()
-                .gap(4.0)
-                .child(icon_button(
-                    "rail-collapse",
-                    &icons::SESSIONS,
-                    "Collapse sidebar",
-                    false,
-                    true,
-                    State::collapse_rail,
-                ))
-                .child(button_with_icon(
-                    "refresh",
-                    &icons::RELOAD,
-                    "Refresh",
-                    false,
-                    state.can_switch(),
-                    |s| s.open(Action::Refresh),
-                )),
-        );
+        .child(row().gap(4.0).child(collapse).child(button_with_icon(
+            "refresh",
+            &icons::RELOAD,
+            "Refresh",
+            false,
+            state.can_switch(),
+            |s| s.open(Action::Refresh),
+        )));
     let mut search = text_input(&state.search, TextStyle::new(12.5, 450.0))
         .key("session-search")
         .label(crate::i18n::localize("Search messages".into()))
@@ -1298,9 +1599,11 @@ fn rail(state: &State) -> El {
         .key("session-rail")
         .role("navigation")
         .label(crate::i18n::localize("Sessions".into()))
-        .w(state.rail_width)
+        .w(width)
         .h_full()
         .padding(16.0)
+        .pt(16.0 + layout.safe_top)
+        .pb(16.0 + layout.safe_bottom)
         .gap(14.0)
         .fill(color(RAIL))
         .child(label("Raven", 26.0, 650.0, TEXT))
@@ -1956,7 +2259,7 @@ fn code_copy_frame(
 /// back to the newest message is offered.
 const JUMP_TAIL_GAP: f32 = 24.0;
 
-fn transcript(state: &State) -> El {
+fn transcript(state: &State, narrow: bool) -> El {
     let mut viewport = col()
         .key("conversation")
         .role("log")
@@ -1997,9 +2300,9 @@ fn transcript(state: &State) -> El {
                 .key("messages")
                 .w_full()
                 .max_w(750.0)
-                .px(34.0)
-                .py(22.0)
-                .gap(22.0)
+                .px(if narrow { 14.0 } else { 34.0 })
+                .py(if narrow { 14.0 } else { 22.0 })
+                .gap(if narrow { 16.0 } else { 22.0 })
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     state.entries.len(),
@@ -3726,7 +4029,7 @@ fn subagent_orbs(orbs: &[SubagentOrb]) -> Option<El> {
     Some(stack)
 }
 
-fn live_meter(state: &State) -> El {
+fn live_meter(state: &State, narrow: bool) -> El {
     let waiting = !state.running && state.waiting_for_subagents();
     let retry = state.transient_status();
     let (text, accessible) = if let Some(status) = retry {
@@ -3742,7 +4045,7 @@ fn live_meter(state: &State) -> El {
     let mut line = row()
         .w_full()
         .max_w(750.0)
-        .px(34.0)
+        .px(if narrow { 14.0 } else { 34.0 })
         .pb(4.0)
         .center_y()
         .gap(8.0)
@@ -3754,7 +4057,11 @@ fn live_meter(state: &State) -> El {
         )
         .child(
             label(text, 12.0, 500.0, MUTED)
-                .w(if retry.is_some() { 300.0 } else { 150.0 })
+                .w(if retry.is_some() {
+                    if narrow { 220.0 } else { 300.0 }
+                } else {
+                    150.0
+                })
                 .truncate(),
         );
     if let Some(orbs) = subagent_orbs(&state.subagent_orbs()) {
@@ -4038,7 +4345,7 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
     // it never came. The reader wants this without opening the detail.
     if let Some(outcome) = call.ask_user_outcome {
         if let Some(word) = crate::i18n::shared(&format!("gui.qa.{outcome}")) {
-            head = head.child(label(word.as_str(), 11.0, 600.0, MUTED));
+            head = head.child(label(word.as_str(), 11.0, 600.0, MUTED).truncate());
         }
     }
     // What the call said, which a reader may want to keep: the words it
@@ -5257,18 +5564,18 @@ fn permission_menu(state: &State) -> El {
 
 /// The chip that says which tier a conversation runs in. The name is on the
 /// chip, and the accessible name says what the name is about.
-fn permission_chip(state: &State) -> El {
+fn permission_chip(state: &State, compact: bool) -> El {
     let tier = state.permission_tier();
     let name = crate::i18n::tr(tier.name);
     let aria = crate::i18n::fill("Permission: {mode}", &[("mode", &name)]);
     let ink = if tier.risk { ERROR } else { TEXT };
-    row()
+    let mut control = row()
         .key("permission-chip")
         .role("button")
         .label(aria.as_str())
         .focusable(true)
         .h(36.0)
-        .px(13.0)
+        .px(if compact { 10.0 } else { 13.0 })
         .gap(7.0)
         .center()
         .radius(7.0)
@@ -5276,8 +5583,11 @@ fn permission_chip(state: &State) -> El {
         .hover_fill(color("#332b21"))
         .press_fill(color("#332b21"))
         .press_scale(0.97)
-        .child(glyph(perm_icon(tier.id), 15.0, ink))
-        .child(label(name.as_str(), 13.0, 600.0, ink).truncate())
+        .child(glyph(perm_icon(tier.id), 15.0, ink));
+    if !compact {
+        control = control.child(label(name.as_str(), 13.0, 600.0, ink).truncate());
+    }
+    control
         .help(crate::i18n::tr(tier.sub))
         .on_press(State::toggle_permission_menu)
 }
@@ -5285,7 +5595,7 @@ fn permission_chip(state: &State) -> El {
 /// The chip that names the model. The name is cut when the bar is tight: a
 /// name that runs over its neighbours is worth less than a shorter one, and
 /// the model can be read in full from the picker.
-fn model_chip(state: &State) -> El {
+fn model_chip(state: &State, compact: bool) -> El {
     let title = model_chip_label(state);
     let open = state.model_picker_open;
     let (bg, hover, ink) = if open {
@@ -5293,13 +5603,13 @@ fn model_chip(state: &State) -> El {
     } else {
         (PANEL, "#332b21", TEXT)
     };
-    row()
+    let mut control = row()
         .key("model-chip")
         .role("button")
         .label(title.as_str())
         .focusable(true)
         .h(36.0)
-        .px(13.0)
+        .px(if compact { 10.0 } else { 13.0 })
         .center()
         .radius(7.0)
         .fill(color(bg))
@@ -5307,7 +5617,12 @@ fn model_chip(state: &State) -> El {
         .press_fill(color(if open { "#d9a43a" } else { "#332b21" }))
         .press_scale(0.97)
         .shrink()
-        .child(label(title.as_str(), 13.0, 600.0, ink).truncate())
+        .min_w(0.0)
+        .child(label(title.as_str(), 13.0, 600.0, ink).truncate());
+    if compact {
+        control = control.max_w(150.0);
+    }
+    control
         .help(crate::i18n::localize(
             "Choose model, mode and reasoning effort".into(),
         ))
@@ -5418,7 +5733,7 @@ fn fmt_tokens(n: u64) -> String {
 /// the ring says it, because a ring alone reads as a loading spinner. The
 /// sentence the hover pill and the accessible name share is one string, so a
 /// mouse and a screen reader are told the same thing.
-fn context_chip(state: &State) -> Option<El> {
+fn context_chip(state: &State, compact: bool) -> Option<El> {
     let ring = context_ring(state)?;
     let pct = state.context_pct();
     let used = fmt_tokens(state.context_used);
@@ -5427,19 +5742,18 @@ fn context_chip(state: &State) -> Option<El> {
         "Context {used}/{max} {pct}%",
         &[("used", &used), ("max", &max), ("pct", &pct.to_string())],
     );
-    Some(
-        row()
-            .key("context-chip")
-            .role("button")
-            .label(tip.as_str())
-            .focusable(true)
-            .gap(5.0)
-            .center_y()
-            .child(ring)
-            .child(label(&format!("{pct}%"), 11.5, 600.0, context_ink(pct)))
-            .help(tip)
-            .on_press(State::toggle_context_menu),
-    )
+    let mut control = row()
+        .key("context-chip")
+        .role("button")
+        .label(tip.as_str())
+        .focusable(true)
+        .gap(if compact { 0.0 } else { 5.0 })
+        .center_y()
+        .child(ring);
+    if !compact {
+        control = control.child(label(&format!("{pct}%"), 11.5, 600.0, context_ink(pct)));
+    }
+    Some(control.help(tip).on_press(State::toggle_context_menu))
 }
 
 #[cfg(test)]
@@ -6353,14 +6667,23 @@ fn composer_working(state: &State, pending: usize) -> bool {
         || pending > 0
 }
 
-fn composer(state: &State, limit: f32) -> El {
+fn composer(state: &State, limit: f32, layout: Layout) -> El {
+    let narrow = layout.narrow();
+    let compact = compact_dock(layout, state);
+    let typing = layout.keyboard > 0.5;
     let mut footer = col()
         .key("composer-area")
         .w_full()
         .max_w(750.0)
-        .px(34.0)
-        .py(16.0)
-        .gap(9.0);
+        .px(if narrow { 10.0 } else { 34.0 })
+        .py(if typing {
+            6.0
+        } else if narrow {
+            10.0
+        } else {
+            16.0
+        })
+        .gap(if narrow { 6.0 } else { 9.0 });
     if let Some(held) = state.move_on_for() {
         footer = footer.child(move_on_bar(held));
     }
@@ -6762,91 +7085,124 @@ fn composer(state: &State, limit: f32) -> El {
                 .scroll(ScrollSpec::default())
                 .child(editor),
         )
-        .child(
-            row()
-                .w_full()
+        .child({
+            let left_actions = row()
                 .center_y()
-                .justify_between()
-                .px(3.0)
-                .gap(10.0)
+                .gap(8.0)
+                .min_w(0.0)
                 .child(
+                    button(
+                        "attach-pick",
+                        "Attach",
+                        false,
+                        true,
+                        State::pick_attachments,
+                    )
+                    .help(crate::i18n::localize("Pick local files to attach".into())),
+                )
+                .child(
+                    button(
+                        "attach-toggle",
+                        "Path",
+                        state.attach_open,
+                        true,
+                        State::toggle_attach,
+                    )
+                    .help(crate::i18n::localize(
+                        "Attach a file already on the gateway host".into(),
+                    )),
+                )
+                .child(
+                    button(
+                        "templates-toggle",
+                        "Templates",
+                        state.templates_open,
+                        true,
+                        State::toggle_templates,
+                    )
+                    .help(crate::i18n::localize("Choose a deck template".into())),
+                )
+                .child(
+                    button(
+                        "knowledge-toggle",
+                        "@",
+                        state.knowledge_menu_open,
+                        true,
+                        State::toggle_knowledge_menu,
+                    )
+                    .help(crate::i18n::localize(
+                        "Choose the knowledge bases this conversation may search".into(),
+                    )),
+                )
+                .child(if state.knowledge_pick.is_empty() {
+                    el().size(0.0, 0.0)
+                } else {
+                    label(state.knowledge_pick.len().to_string(), 11.5, 600.0, GOLD)
+                })
+                // What the composer is doing, said with the actions on
+                // the left: the web client's bar keeps its meter there
+                // and gives the right of the bar to the chips that say
+                // what runs the session.
+                .child(if working {
                     row()
                         .center_y()
-                        .gap(8.0)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(
-                            button(
-                                "attach-pick",
-                                "Attach",
-                                false,
-                                true,
-                                State::pick_attachments,
-                            )
-                            .help(crate::i18n::localize("Pick local files to attach".into())),
-                        )
-                        .child(
-                            button(
-                                "attach-toggle",
-                                "Path",
-                                state.attach_open,
-                                true,
-                                State::toggle_attach,
-                            )
-                            .help(crate::i18n::localize(
-                                "Attach a file already on the gateway host".into(),
-                            )),
-                        )
-                        .child(
-                            button(
-                                "templates-toggle",
-                                "Templates",
-                                state.templates_open,
-                                true,
-                                State::toggle_templates,
-                            )
-                            .help(crate::i18n::localize("Choose a deck template".into())),
-                        )
-                        .child(
-                            button(
-                                "knowledge-toggle",
-                                "@",
-                                state.knowledge_menu_open,
-                                true,
-                                State::toggle_knowledge_menu,
-                            )
-                            .help(crate::i18n::localize(
-                                "Choose the knowledge bases this conversation may search".into(),
-                            )),
-                        )
-                        .child(if state.knowledge_pick.is_empty() {
-                            el().size(0.0, 0.0)
-                        } else {
-                            label(state.knowledge_pick.len().to_string(), 11.5, 600.0, GOLD)
-                        })
-                        // What the composer is doing, said with the actions on
-                        // the left: the web client's bar keeps its meter there
-                        // and gives the right of the bar to the chips that say
-                        // what runs the session.
-                        .child(if working {
-                            row()
-                                .center_y()
-                                .gap(6.0)
-                                .child(spinner(12.0, GOLD))
-                                .child(note_el)
-                        } else {
-                            note_el
-                        }),
-                )
-                .child(permission_chip(state))
-                .child(model_chip(state))
-                .child(if let Some(chip) = context_chip(state) {
-                    chip
-                } else {
+                        .gap(6.0)
+                        .child(spinner(12.0, GOLD))
+                        .child(note_el)
+                } else if compact {
                     el().size(0.0, 0.0)
-                })
-                .child(primary),
-        );
+                } else {
+                    note_el
+                });
+            if narrow {
+                let chips = row()
+                    .center_y()
+                    .gap(6.0)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(permission_chip(state, true))
+                    .child(model_chip(state, true))
+                    .child(if let Some(chip) = context_chip(state, true) {
+                        chip
+                    } else {
+                        el().size(0.0, 0.0)
+                    });
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .px(3.0)
+                    .child(left_actions.w_full())
+                    .child(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .gap(8.0)
+                            .child(chips)
+                            .child(primary),
+                    )
+            } else {
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .px(3.0)
+                    .gap(10.0)
+                    .child(left_actions.grow(1.0))
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(8.0)
+                            .child(permission_chip(state, compact))
+                            .child(model_chip(state, compact))
+                            .child(if let Some(chip) = context_chip(state, compact) {
+                                chip
+                            } else {
+                                el().size(0.0, 0.0)
+                            })
+                            .child(primary),
+                    )
+            }
+        });
     footer.child(panel.key("composer-panel"))
 }
 
@@ -9167,6 +9523,9 @@ fn desk_panes(state: &State) -> El {
 pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     cx.labelled_buttons_keep_text();
     crate::i18n::set_language(&state.language);
+    let (width, height) = cx.window_size();
+    let safe_area = cx.safe_area();
+    let layout = Layout::new(width, height, safe_area, cx.keyboard_inset());
     let light = match state.theme {
         Theme::Light => true,
         Theme::Dark => false,
@@ -9182,7 +9541,20 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(bar) = failure_bar(state) {
         layer.push(bar);
     }
-    let page = if let Some(lightbox) = &state.lightbox {
+    if layout.narrow() {
+        let modal = state.settings_open
+            || state.onboard_open
+            || state.export_open
+            || state.lightbox.is_some()
+            || state.upgrade_card.is_some();
+        if !modal {
+            if layout.shows_tab_bar(state) {
+                layer.push(phone_tabs(state, layout));
+            }
+            layer.extend(phone_nav_drawer(state, layout));
+        }
+    }
+    let mut page = if let Some(lightbox) = &state.lightbox {
         // The picture is over everything else, the way the web client's is.
         lightbox_preview(state, lightbox, cx)
     } else if state.export_open {
@@ -9243,8 +9615,28 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
                 layer.push(pill);
             }
         }
-        main_window(state, cx)
+        main_window(state, cx, layout)
     };
+    if state.lightbox.is_none()
+        && full_page_open(state)
+        && (layout.narrow() || layout.keyboard > 0.5)
+    {
+        let bottom = if layout.keyboard > 0.5 {
+            layout.safe_bottom.max(layout.keyboard) + 8.0
+        } else if layout.shows_tab_bar(state) {
+            layout.safe_bottom + PHONE_TAB_BAR_MARGIN + PHONE_TAB_BAR_HEIGHT + PHONE_TAB_BAR_MARGIN
+        } else {
+            layout.safe_bottom
+        };
+        page = col()
+            .w_full()
+            .h_full()
+            .pt(layout.safe_top)
+            .pl(layout.safe_left)
+            .pr(layout.safe_right)
+            .pb(bottom)
+            .child(page);
+    }
     rune_kit::root(page, layer)
 }
 
@@ -9322,7 +9714,7 @@ fn session_title(state: &State, title: &str) -> El {
 /// The desk's button in the window's header: the mark, the caption, and a
 /// badge that counts what has arrived unread. The rest of what the desk is
 /// doing is in the button's name, the way the web client's chip says it.
-fn desk_button(state: &State) -> El {
+fn desk_button(state: &State, compact: bool) -> El {
     let caption = if state.desk_open {
         crate::i18n::localize("Hide desk".into())
     } else {
@@ -9341,8 +9733,8 @@ fn desk_button(state: &State) -> El {
         .label(name.as_str())
         .focusable(true)
         .h(36.0)
-        .px(13.0)
-        .gap(7.0)
+        .px(if compact { 10.0 } else { 13.0 })
+        .gap(if compact { 4.0 } else { 7.0 })
         .center()
         .radius(7.0)
         .fill(color(bg))
@@ -9353,8 +9745,10 @@ fn desk_button(state: &State) -> El {
             "#332b21"
         }))
         .press_scale(0.97)
-        .child(glyph(&icons::DESK, 15.0, ink))
-        .child(label(caption.as_str(), 13.0, 600.0, ink));
+        .child(glyph(&icons::DESK, 15.0, ink));
+    if !compact {
+        control = control.child(label(caption.as_str(), 13.0, 600.0, ink));
+    }
     if unseen > 0 {
         let count = format!("+{unseen}");
         control = control.child(
@@ -9371,18 +9765,37 @@ fn desk_button(state: &State) -> El {
     control.help(name).on_press(State::toggle_desk)
 }
 
-fn main_window(state: &State, cx: &mut Cx<State>) -> El {
-    let (_, height) = cx.window_size();
-    let composer_limit = (height * 0.5).max(crate::app::COMPOSER_HEIGHT);
+fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
+    let narrow = layout.narrow();
+    let composer_limit = (layout.visible_height() * 0.5).max(crate::app::COMPOSER_HEIGHT);
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
-    let mut heading = row().gap(10.0).center_y();
+    let mut heading = row()
+        .gap(if narrow { 6.0 } else { 10.0 })
+        .center_y()
+        .min_w(0.0);
+    if narrow {
+        heading = heading
+            .child(icon_button(
+                "phone-nav-open",
+                &icons::SESSIONS,
+                "Open navigation",
+                false,
+                true,
+                State::open_navigation,
+            ))
+            .grow(1.0);
+    }
     if state.renaming.is_some() {
         // The name is edited where the name is shown: the heading gives way
         // to a field, the way the web client's heading does.
         let rename = text_input(&state.rename, TextStyle::new(15.0, 600.0).lh(20.0))
             .key("title-rename")
             .label(crate::i18n::localize("Session title".into()))
-            .w(340.0)
+            .w(if narrow {
+                (layout.width - 132.0).max(120.0)
+            } else {
+                340.0
+            })
             .h(36.0)
             .px(9.0)
             .radius(7.0)
@@ -9402,20 +9815,35 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         heading = heading.child(session_title(state, title));
     }
-    if let Some(tag) = workdir_tag(state) {
+    if !narrow && let Some(tag) = workdir_tag(state) {
         heading = heading.child(tag);
     }
     let mut header = row()
         .key("chat-header")
         .w_full()
-        .h(63.0)
-        .px(24.0)
+        .h(if layout.keyboard > 0.5 {
+            48.0
+        } else if narrow {
+            56.0
+        } else {
+            63.0
+        } + layout.safe_top)
         .center_y()
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
         .child(heading);
-    let mut header_actions = row().gap(8.0).child(desk_button(state));
-    if !state.rail_open {
+    header = if narrow {
+        header
+            .pl(12.0 + layout.safe_left)
+            .pr(12.0 + layout.safe_right)
+            .pt(layout.safe_top)
+    } else {
+        header.px(24.0)
+    };
+    let mut header_actions = row()
+        .gap(if narrow { 6.0 } else { 8.0 })
+        .child(desk_button(state, narrow));
+    if !narrow && !state.rail_open {
         // The rail folded away leaves nothing behind it, so the button that
         // brings it back stands in the window's own header.
         header_actions = header_actions.child(icon_button(
@@ -9447,27 +9875,32 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
     }
     let mut main = col()
         .role("main")
-        .h_full()
+        .h(layout.height)
         .grow(1.0)
         .min_w(0.0)
         .items_center()
         .child(header)
         .child(
             conversation
-                .child(transcript(state))
+                .child(transcript(state, narrow))
                 .child(turn_nav(state, cx)),
         );
-    if state.running || state.waiting_for_subagents() {
-        main = main.child(live_meter(state));
+    if (state.running || state.waiting_for_subagents()) && layout.keyboard <= 0.5 {
+        main = main.child(live_meter(state, narrow));
     }
-    main = main.child(composer(state, composer_limit));
+    main = main.child(composer(state, composer_limit, layout));
+    if layout.bottom_inset() > 0.0 {
+        main = main.pb(layout.bottom_inset());
+    }
     let mut root = row()
         .key("raven-window")
         .w_full()
         .h_full()
         .fill(color(BASE));
-    if state.rail_open {
-        root = root.child(rail(state)).child(rail_grip(state));
+    if !narrow && state.rail_open {
+        root = root
+            .child(rail(state, state.rail_width, layout, false))
+            .child(rail_grip(state));
     }
     root = root
         .child(main)
@@ -29601,6 +30034,296 @@ mod task_board_view_tests {
         let counts = task_counts(&all);
         assert_eq!(counts.completed, 1);
         assert_eq!(counts.needs_you + counts.running + counts.idle, 3);
+    }
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::{
+        Layout, PHONE_TAB_BAR_HEIGHT, PHONE_TAB_BAR_MARGIN, PhoneTab, compact_dock,
+        phone_active_tab, phone_tabs_visible, rail_drawer_width,
+    };
+    use crate::app::State;
+    use rune::{Env, Runtime};
+
+    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|element| !element.exiting && element.key.as_deref() == Some(key))
+            .map(|element| element.rect)
+            .unwrap_or_else(|| panic!("the tree has no {key}"))
+    }
+
+    fn has(rt: &Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|element| !element.exiting && element.key.as_deref() == Some(key))
+    }
+
+    fn settle(rt: &mut Runtime<State>) {
+        let mut last = f32::NAN;
+        for _ in 0..120 {
+            rt.frame(1.0 / 60.0);
+            let send = rect(rt, "send");
+            if (send[1] - last).abs() < 0.01 {
+                break;
+            }
+            last = send[1];
+        }
+    }
+
+    fn phone() -> Runtime<State> {
+        crate::i18n::set_language("en");
+        let mut state = State::default();
+        state.demo();
+        let mut rt = Runtime::new(
+            state,
+            crate::view::build,
+            (390.0, 844.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn the_shell_folds_below_the_phone_width() {
+        assert!(Layout::new(390.0, 844.0, [0.0; 4], 0.0).narrow());
+        assert!(Layout::new(639.5, 844.0, [0.0; 4], 0.0).narrow());
+        assert!(!Layout::new(640.0, 844.0, [0.0; 4], 0.0).narrow());
+        assert!(!Layout::new(844.0, 390.0, [0.0; 4], 0.0).narrow());
+        assert!(!Layout::new(1060.0, 730.0, [0.0; 4], 0.0).narrow());
+    }
+
+    #[test]
+    fn the_bottom_inset_reserves_the_tab_bar_or_the_keyboard() {
+        let closed = Layout::new(390.0, 844.0, [0.0, 0.0, 20.0, 0.0], 0.0);
+        assert_eq!(
+            closed.bottom_inset(),
+            20.0 + PHONE_TAB_BAR_MARGIN + PHONE_TAB_BAR_HEIGHT + 8.0
+        );
+        let typing = Layout::new(390.0, 844.0, [0.0, 0.0, 20.0, 0.0], 300.0);
+        assert_eq!(typing.bottom_inset(), 306.0);
+        assert_eq!(typing.visible_height(), 544.0);
+        assert!(!typing.shows_tab_bar(&State::default()));
+        let desktop = Layout::new(1060.0, 730.0, [0.0; 4], 0.0);
+        assert_eq!(desktop.bottom_inset(), 0.0);
+        let landscape = Layout::new(844.0, 390.0, [0.0; 4], 180.0);
+        assert_eq!(landscape.bottom_inset(), 180.0);
+        assert_eq!(landscape.visible_height(), 210.0);
+    }
+
+    #[test]
+    fn the_rail_drawer_stays_narrower_than_the_window() {
+        assert_eq!(rail_drawer_width(264.0, 390.0), 264.0);
+        assert_eq!(rail_drawer_width(264.0, 280.0), 240.8);
+        assert_eq!(rail_drawer_width(340.0, 320.0), 275.2);
+    }
+
+    #[test]
+    fn the_dock_folds_when_the_conversation_column_is_small() {
+        let state = State::default();
+        assert!(compact_dock(
+            Layout::new(390.0, 844.0, [0.0; 4], 0.0),
+            &state
+        ));
+        assert!(compact_dock(
+            Layout::new(844.0, 390.0, [0.0; 4], 0.0),
+            &state
+        ));
+        assert!(!compact_dock(
+            Layout::new(1060.0, 730.0, [0.0; 4], 0.0),
+            &state
+        ));
+    }
+
+    #[test]
+    fn the_tab_bar_lights_the_open_page() {
+        let mut state = State::default();
+        assert_eq!(phone_active_tab(&state), Some(PhoneTab::Chat));
+        state.open_extagents();
+        assert_eq!(phone_active_tab(&state), Some(PhoneTab::Agents));
+        state.open_skills();
+        assert_eq!(phone_active_tab(&state), Some(PhoneTab::Skills));
+        state.open_memory();
+        assert_eq!(phone_active_tab(&state), Some(PhoneTab::Memory));
+        state.open_tasks();
+        assert_eq!(phone_active_tab(&state), Some(PhoneTab::Tasks));
+        state.open_knowledge();
+        assert_eq!(phone_active_tab(&state), None);
+        state.open_settings();
+        assert_eq!(phone_active_tab(&state), None);
+        assert!(!phone_tabs_visible(&state));
+        state.show_conversation();
+        assert!(phone_tabs_visible(&state));
+        assert_eq!(phone_active_tab(&state), Some(PhoneTab::Chat));
+    }
+
+    #[test]
+    fn a_narrow_window_folds_the_rail_and_keeps_the_send_button_inside() {
+        let rt = phone();
+        assert!(!has(&rt, "session-rail"));
+        assert!(has(&rt, "phone-tabs"));
+        for key in [
+            "phone-tab-chat",
+            "phone-tab-agents",
+            "phone-tab-skills",
+            "phone-tab-memory",
+            "phone-tab-tasks",
+        ] {
+            assert!(has(&rt, key), "the tab bar has no {key}");
+        }
+        let send = rect(&rt, "send");
+        assert!(
+            send[0] >= 0.0,
+            "the send button starts off the left: {send:?}"
+        );
+        assert!(
+            send[0] + send[2] <= 390.0,
+            "the send button runs off the right: {send:?}"
+        );
+        assert!(send[2] >= 36.0, "the send button collapsed: {send:?}");
+        let conversation = rect(&rt, "conversation");
+        assert!(
+            conversation[2] >= 340.0,
+            "the conversation is squeezed: {conversation:?}"
+        );
+        let tabs = rect(&rt, "phone-tabs");
+        assert!(tabs[2] >= 350.0, "the tab bar is clipped: {tabs:?}");
+        assert!(
+            send[1] + send[3] <= tabs[1],
+            "the send button stands under the tab bar: {send:?} {tabs:?}"
+        );
+        let composer = rect(&rt, "composer");
+        assert!(
+            composer[0] >= 0.0 && composer[0] + composer[2] <= 390.1,
+            "the composer field overflows: {composer:?}"
+        );
+    }
+
+    #[test]
+    fn the_keyboard_lifts_the_composer_and_keeps_the_caret_above_it() {
+        let mut rt = phone();
+        rt.click("composer");
+        rt.set_keyboard_inset(300.0);
+        settle(&mut rt);
+        assert!(!has(&rt, "phone-tabs"), "the tab bar stays up while typing");
+        let visible_bottom = 844.0 - 300.0;
+        let send = rect(&rt, "send");
+        assert!(
+            send[1] + send[3] <= visible_bottom + 0.5,
+            "the send button stands under the keyboard: {send:?}"
+        );
+        let composer = rect(&rt, "composer");
+        assert!(
+            composer[1] >= 0.0 && composer[1] + composer[3] <= visible_bottom,
+            "the composer field stands under the keyboard: {composer:?}"
+        );
+        let caret = rt
+            .input_caret("composer")
+            .expect("the focused field has a caret");
+        assert!(
+            caret[1] >= 0.0 && caret[1] + caret[3] <= visible_bottom,
+            "the caret stands under the keyboard: {caret:?}"
+        );
+    }
+
+    #[test]
+    fn a_landscape_window_with_a_keyboard_keeps_the_composer_above_it() {
+        crate::i18n::set_language("en");
+        let mut state = State::default();
+        state.demo();
+        let mut rt = Runtime::new(
+            state,
+            crate::view::build,
+            (844.0, 390.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(has(&rt, "session-rail"));
+        rt.click("composer");
+        rt.set_keyboard_inset(160.0);
+        settle(&mut rt);
+        let visible_bottom = 390.0 - 160.0;
+        let send = rect(&rt, "send");
+        assert!(
+            send[1] + send[3] <= visible_bottom + 0.5,
+            "the send button stands under the keyboard: {send:?}"
+        );
+        let caret = rt
+            .input_caret("composer")
+            .expect("the focused field has a caret");
+        assert!(
+            caret[1] + caret[3] <= visible_bottom + 0.5,
+            "the caret stands under the keyboard: {caret:?}"
+        );
+        let toggle = rect(&rt, "knowledge-toggle");
+        assert!(
+            toggle[0] >= 0.0 && toggle[0] + toggle[2] <= 844.0,
+            "the landscape composer's controls overflow: {toggle:?}"
+        );
+    }
+
+    #[test]
+    fn the_drawer_opens_over_the_phone_and_selecting_a_session_closes_it() {
+        let mut rt = phone();
+        rt.click("phone-nav-open");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "phone-nav-drawer"));
+        assert!(has(&rt, "phone-nav-scrim"));
+        assert!(has(&rt, "session-rail"));
+        assert!(!has(&rt, "phone-tabs"));
+        let rail = rect(&rt, "session-rail");
+        assert!(
+            rail[2] <= 390.0 * 0.86 + 0.5,
+            "the drawer covers the window: {rail:?}"
+        );
+        rt.click("session-demo:docs");
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "phone-nav-drawer"));
+        assert!(has(&rt, "phone-tabs"));
+        assert_eq!(
+            rt.state
+                .selected
+                .as_ref()
+                .map(|session| session.id.as_str()),
+            Some("demo:docs")
+        );
+    }
+
+    #[test]
+    fn the_phone_tabs_open_pages_and_return_to_the_same_session() {
+        let mut rt = phone();
+        rt.click("phone-tab-memory");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "memory-page"));
+        assert!(has(&rt, "phone-tabs"));
+        rt.click("phone-tab-chat");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "raven-window"));
+        assert!(!has(&rt, "memory-page"));
+        assert_eq!(
+            rt.state
+                .selected
+                .as_ref()
+                .map(|session| session.id.as_str()),
+            Some("demo:checks")
+        );
+        rt.click("phone-nav-open");
+        rt.frame(1.0 / 60.0);
+        rt.click("session-demo:docs");
+        rt.click("phone-tab-tasks");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "tasks-page"));
+        rt.click("phone-tab-chat");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state
+                .selected
+                .as_ref()
+                .map(|session| session.id.as_str()),
+            Some("demo:docs")
+        );
     }
 }
 

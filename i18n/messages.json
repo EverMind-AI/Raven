@@ -16644,6 +16644,9 @@
     "Could not attach the Raven WebKit view. Relaunch Raven Rune.": "无法挂载 Raven WebKit 视图。请重新启动 Raven Rune。",
     "Download started.": "已开始下载。",
     "Downloading export...": "正在下载导出包...",
-    "The memory plugin is not installed.": "记忆插件未安装。"
+    "The memory plugin is not installed.": "记忆插件未安装。",
+    "Views": "视图",
+    "Open navigation": "打开导航",
+    "Close navigation": "关闭导航"
   }
 }

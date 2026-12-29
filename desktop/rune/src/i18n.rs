@@ -190,6 +190,9 @@ mod tests {
             "Page {p}",
             "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them.",
             "Search your memories, read your profile, or look up episodes and cases by session.",
+            "Views",
+            "Open navigation",
+            "Close navigation",
         ] {
             let chinese = super::table()
                 .get(word)

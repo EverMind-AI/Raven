@@ -8199,3 +8199,308 @@ fn the_trajectory_scene_draws_every_renderer_and_a_loaded_page() {
     assert!(a11y_node(accessibility, "trajectory-ref-1").is_some());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_phone_keeps_the_conversation_and_navigation_inside_the_window() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-phone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the phone directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("phone.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "phone-tab-memory"},
+            {"t": 0.70, "type": "tap", "key": "phone-tab-chat"},
+            {"t": 1.30, "type": "tap", "key": "phone-nav-open"},
+            {"t": 1.90, "type": "tap", "key": "session-demo:docs"},
+            {"t": 2.50, "type": "tap", "key": "phone-tab-tasks"},
+            {"t": 3.10, "type": "tap", "key": "phone-tab-chat"}
+        ]}"#,
+    )
+    .expect("write the phone script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--size".to_owned(),
+            "390x844".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.55,1.15,1.75,2.35,2.95,3.55".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted phone run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .expect("read the phone tree");
+        serde_json::from_str(&raw).expect("the phone tree is valid JSON")
+    };
+    let memory = read(0);
+    let keys = tree_keys(&memory);
+    for key in [
+        "memory-page",
+        "phone-tabs",
+        "phone-tab-chat",
+        "phone-tab-memory",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the memory page has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "session-rail"),
+        "the rail still stands beside the phone page: {keys:?}"
+    );
+    let accessibility = memory
+        .get("accessibility")
+        .expect("the memory tree carries accessibility nodes");
+    let current = a11y_node(accessibility, "phone-tab-memory").expect("the memory tab is named");
+    assert_eq!(
+        current.get("current").and_then(serde_json::Value::as_str),
+        Some("true"),
+        "the memory tab is marked current"
+    );
+
+    let chat = read(1);
+    let keys = tree_keys(&chat);
+    for key in [
+        "raven-window",
+        "conversation",
+        "send",
+        "phone-tabs",
+        "phone-tab-chat",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the conversation has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "memory-page"),
+        "the memory page stayed after the chat tab: {keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|found| found == "session-rail"),
+        "the rail stands beside the phone conversation: {keys:?}"
+    );
+    assert_eq!(
+        tree_name(&chat, "session-title").as_deref(),
+        Some("Review the release checks"),
+        "the chat tab lost the open conversation"
+    );
+    let send = element_rect(&chat, "send").expect("the send button is laid out");
+    assert!(
+        send[0] >= 0.0 && send[0] + send[2] <= 390.0,
+        "the send button leaves the phone width: {send:?}"
+    );
+    let conversation = element_rect(&chat, "conversation").expect("the transcript is laid out");
+    assert!(
+        conversation[2] >= 340.0,
+        "the transcript is squeezed on the phone: {conversation:?}"
+    );
+    let tabs = element_rect(&chat, "phone-tabs").expect("the tab bar is laid out");
+    assert!(
+        send[1] + send[3] <= tabs[1] + 0.5,
+        "the send button stands under the tab bar: send {send:?}, tabs {tabs:?}"
+    );
+
+    let drawer = read(2);
+    let keys = tree_keys(&drawer);
+    for key in [
+        "phone-nav-drawer",
+        "session-rail",
+        "phone-nav-close",
+        "session-demo:docs",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the drawer has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "phone-tabs"),
+        "the tab bar stays behind the drawer: {keys:?}"
+    );
+    let scrim = element_rect(&drawer, "phone-nav-scrim").expect("the scrim is laid out");
+    assert!(
+        scrim[2] >= 390.0 && scrim[3] >= 844.0,
+        "the scrim does not cover the window: {scrim:?}"
+    );
+    let rail = element_rect(&drawer, "session-rail").expect("the drawer rail is laid out");
+    assert!(
+        rail[0].abs() < 0.5 && rail[2] <= 390.0 * 0.86 + 0.5,
+        "the drawer covers the phone: {rail:?}"
+    );
+
+    let switched = read(3);
+    assert_eq!(
+        tree_name(&switched, "session-title").as_deref(),
+        Some("Outline the setup guide"),
+        "the drawer row did not open its conversation"
+    );
+    let keys = tree_keys(&switched);
+    for key in ["raven-window", "conversation", "send", "phone-tabs"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the switched conversation has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "phone-nav-drawer"),
+        "the drawer stayed after a session was chosen: {keys:?}"
+    );
+
+    let tasks = read(4);
+    let keys = tree_keys(&tasks);
+    for key in ["tasks-page", "phone-tabs", "phone-tab-tasks"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the tasks page has no {key}: {keys:?}"
+        );
+    }
+    let tabs = element_rect(&tasks, "phone-tabs").expect("the tab bar stands over a page");
+    assert!(
+        tabs[0] >= 0.0 && tabs[0] + tabs[2] <= 390.0,
+        "the tab bar leaves the phone width: {tabs:?}"
+    );
+
+    let back = read(5);
+    assert_eq!(
+        tree_name(&back, "session-title").as_deref(),
+        Some("Outline the setup guide"),
+        "returning from a page lost the session"
+    );
+    let keys = tree_keys(&back);
+    for key in ["raven-window", "conversation", "send", "phone-tabs"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the conversation after the pages has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "tasks-page"),
+        "the tasks page stayed after the chat tab: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_phone_landscape_fits_the_shell_and_the_composer() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-landscape-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the landscape directory");
+    let tree = dir.join("tree.json");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--size".to_owned(),
+            "844x390".to_owned(),
+            "--at".to_owned(),
+            "0.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the landscape run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the landscape tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the landscape tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "raven-window",
+        "session-rail",
+        "conversation",
+        "composer",
+        "send",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the landscape window has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "phone-tabs"),
+        "the tab bar stands in the landscape desktop shell: {keys:?}"
+    );
+    let send = element_rect(&tree, "send").expect("the send button is laid out");
+    assert!(
+        send[0] >= 0.0 && send[0] + send[2] <= 844.0 && send[1] + send[3] <= 390.0,
+        "the send button leaves the landscape window: {send:?}"
+    );
+    let conversation = element_rect(&tree, "conversation").expect("the transcript is laid out");
+    assert!(
+        conversation[2] >= 400.0,
+        "the transcript is squeezed in the landscape window: {conversation:?}"
+    );
+    for key in [
+        "attach-pick",
+        "attach-toggle",
+        "templates-toggle",
+        "knowledge-toggle",
+        "permission-chip",
+        "model-chip",
+    ] {
+        let control = element_rect(&tree, key)
+            .unwrap_or_else(|| panic!("the landscape composer has no {key}"));
+        assert!(
+            control[0] >= 0.0 && control[0] + control[2] <= 844.0,
+            "the landscape composer's {key} leaves the window: {control:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_desktop_keeps_its_rail_and_has_no_phone_tab_bar() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-desktop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the desktop directory");
+    let tree = dir.join("tree.json");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--size".to_owned(),
+            "1060x730".to_owned(),
+            "--at".to_owned(),
+            "0.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the desktop run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the desktop tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the desktop tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "raven-window",
+        "session-rail",
+        "rail-grip",
+        "composer",
+        "send",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the desktop window has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "phone-tabs"),
+        "the phone tab bar stands on the desktop: {keys:?}"
+    );
+    let rail = element_rect(&tree, "session-rail").expect("the rail is laid out");
+    assert!(
+        rail[2] > 180.0 && rail[2] <= 340.0,
+        "the desktop rail lost its width: {rail:?}"
+    );
+    let send = element_rect(&tree, "send").expect("the send button is laid out");
+    assert!(
+        send[0] >= 0.0 && send[0] + send[2] <= 1060.0 && send[1] + send[3] <= 730.0,
+        "the desktop send button leaves the window: {send:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

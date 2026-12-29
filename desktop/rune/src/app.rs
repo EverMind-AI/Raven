@@ -6073,6 +6073,9 @@ pub struct State {
     pub rail_open: bool,
     /// How wide the rail stands, in points: the reader drags its edge.
     pub rail_width: f32,
+    /// Whether the navigation drawer is open on a narrow window, where the
+    /// session rail overlays the conversation instead of standing beside it.
+    pub nav_drawer_open: bool,
     pub rail_edit: Option<String>,
     pub rail_edit_text: TextEdit,
     pub rename: TextEdit,
@@ -6810,6 +6813,7 @@ impl Default for State {
             rail_edit: None,
             rail_open: true,
             rail_width: RAIL_WIDTH,
+            nav_drawer_open: false,
             rail_edit_text: TextEdit::new(""),
             rename: TextEdit::new(""),
             confirm_delete: false,
@@ -7600,6 +7604,7 @@ impl State {
     /// Start a conversation in the folder the reader picked.
     pub fn new_session_in(&mut self, workdir: Option<String>) {
         self.new_session_menu_open = false;
+        self.nav_drawer_open = false;
         self.open(Action::New { workdir });
     }
 
@@ -9015,6 +9020,7 @@ impl State {
     }
 
     pub fn open_settings(&mut self) {
+        self.nav_drawer_open = false;
         self.settings_open = true;
         self.settings_query = TextEdit::new("");
         self.browser_open = false;
@@ -10060,6 +10066,7 @@ impl State {
     }
 
     pub fn open_skills(&mut self) {
+        self.nav_drawer_open = false;
         self.skills_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -10725,6 +10732,7 @@ impl State {
     }
 
     pub fn open_workspace(&mut self) {
+        self.nav_drawer_open = false;
         self.workspace_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -10929,6 +10937,7 @@ impl State {
     }
 
     pub fn open_tasks(&mut self) {
+        self.nav_drawer_open = false;
         self.tasks_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -11118,6 +11127,21 @@ impl State {
     /// Fold the session rail away: the conversation takes the whole window.
     pub fn collapse_rail(&mut self) {
         self.rail_open = false;
+    }
+
+    /// Open the navigation drawer on a narrow window.
+    pub fn open_navigation(&mut self) {
+        self.nav_drawer_open = true;
+    }
+
+    /// Close the navigation drawer on a narrow window.
+    pub fn close_navigation(&mut self) {
+        self.nav_drawer_open = false;
+    }
+
+    /// Open or close the navigation drawer on a narrow window.
+    pub fn toggle_navigation(&mut self) {
+        self.nav_drawer_open = !self.nav_drawer_open;
     }
 
     /// Widen or narrow the rail by the reader's drag of its edge. A rail too
@@ -11323,6 +11347,7 @@ impl State {
     }
 
     pub fn open_dag(&mut self) {
+        self.nav_drawer_open = false;
         self.dag_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -11420,6 +11445,7 @@ impl State {
     }
 
     pub fn open_memory(&mut self) {
+        self.nav_drawer_open = false;
         self.memory_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -11634,6 +11660,7 @@ impl State {
     }
 
     pub fn open_knowledge(&mut self) {
+        self.nav_drawer_open = false;
         self.knowledge_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -12229,6 +12256,7 @@ impl State {
     }
 
     pub fn open_subagents(&mut self) {
+        self.nav_drawer_open = false;
         self.subagents_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -12752,6 +12780,7 @@ impl State {
     }
 
     pub fn open_extagents(&mut self) {
+        self.nav_drawer_open = false;
         self.extagents_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -13416,6 +13445,7 @@ impl State {
     }
 
     pub fn open_trajectory(&mut self) {
+        self.nav_drawer_open = false;
         self.trajectory_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -14829,6 +14859,7 @@ impl State {
     }
 
     pub fn open_browser(&mut self) {
+        self.nav_drawer_open = false;
         self.browser_open = true;
         self.browser_watch_supported = true;
         self.settings_open = false;
@@ -15160,7 +15191,8 @@ impl State {
     }
 
     /// Put away whatever page is open so the conversation and its rail show.
-    fn show_conversation(&mut self) {
+    pub fn show_conversation(&mut self) {
+        self.nav_drawer_open = false;
         if self.lightbox.is_some() {
             self.close_lightbox();
         }
@@ -18634,6 +18666,7 @@ impl State {
     /// Open the conversation a search hit was found in, at the message it
     /// matched.
     pub fn open_hit(&mut self, hit: &SearchHit, tx: &mut rune::Tx) {
+        self.nav_drawer_open = false;
         self.jump = hit.message_index.map(|message| JumpTarget {
             session: hit.session_id.clone(),
             message,
@@ -28567,6 +28600,62 @@ mod rail_tests {
         assert_eq!(state.rail_width, RAIL_MIN);
         state.resize_rail(RAIL_WIDTH, 900.0);
         assert_eq!(state.rail_width, RAIL_MAX);
+    }
+
+    #[test]
+    fn the_navigation_drawer_opens_and_closes() {
+        let mut state = State::default();
+        assert!(!state.nav_drawer_open);
+        state.open_navigation();
+        assert!(state.nav_drawer_open);
+        state.toggle_navigation();
+        assert!(!state.nav_drawer_open);
+        state.open_navigation();
+        state.close_navigation();
+        assert!(!state.nav_drawer_open);
+    }
+
+    #[test]
+    fn opening_a_page_closes_the_navigation_drawer() {
+        let mut state = State::default();
+        state.connection = Connection::Demo;
+        let pages: [fn(&mut State); 11] = [
+            State::open_memory,
+            State::open_tasks,
+            State::open_skills,
+            State::open_extagents,
+            State::open_settings,
+            State::open_workspace,
+            State::open_knowledge,
+            State::open_dag,
+            State::open_subagents,
+            State::open_trajectory,
+            State::open_browser,
+        ];
+        for open in pages {
+            state.open_navigation();
+            open(&mut state);
+            assert!(!state.nav_drawer_open);
+        }
+    }
+
+    #[test]
+    fn the_chat_tab_returns_to_the_conversation_with_its_session() {
+        let mut state = State::default();
+        state.connection = Connection::Demo;
+        let session = Session::new("s1".into(), "Review the release checks");
+        state.selected = Some(session.clone());
+        state.open_navigation();
+        state.open_memory();
+        assert!(state.memory_open);
+        state.open_navigation();
+        state.show_conversation();
+        assert!(!state.memory_open);
+        assert!(!state.nav_drawer_open);
+        assert_eq!(
+            state.selected.as_ref().map(|entry| entry.id.as_str()),
+            Some(session.id.as_str())
+        );
     }
 }
 
