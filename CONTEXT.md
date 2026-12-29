@@ -768,6 +768,18 @@ entry already rules the bare word out for a computer); "node id" for the install
 name (a **Node id** is a delegated task's address); "agent" or "server" (it
 answers only the Raven that reaches it, only over ssh).
 
+**Model gateway** (reserved contract, `raven/node/model_gateway.py`):
+The execution machine's boundary between an Agent and a model provider. A
+**Route plan** (`RoutePlan`) fixes the Machine installation and Host authority,
+build, Model binding, endpoint, protocols, operations and revision without
+credentials. A **Model grant** (`Grant`) binds that plan and one Host key version
+to one dispatch (`dispatch_id`) and its exclusive Agent process (`task`).
+`GrantInstall` carries the upstream key only to the gateway. A **Local token**
+(`LocalToken`) is the separate credential for that process to call the gateway.
+A **Usage event** (`UsageEvent`) records one request attempt for later reporting.
+[The control contract](docs/specs/model-gateway.md) is inactive on Raven node v6.
+_Avoid_: the runtime gateway (`raven/gateway/`), which serves a different protocol.
+
 **By address** (`remote.files_note`, `raven/ops/remote_path.py`):
 How a file crosses machines: it does not. A file that comes with a task is named to the
 agent on the **Machine** by its address on the computer that sent it, and the agent uses

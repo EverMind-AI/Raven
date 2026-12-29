@@ -43,6 +43,16 @@ from __future__ import annotations
 #: disagree refuse each other at ``node/hello`` instead of misreading a reply.
 PROTOCOL = 6
 
+# Reserved for the coordinated protocol upgrade. Version 6 advertises and handles none of these.
+MODEL_GATEWAY_PROTOCOL = 7
+MODEL_GATEWAY_CAPABILITY = "modelGatewayV1"
+MODEL_CONFIG_APPLY = "model/config.apply"
+MODEL_GRANT_INSTALL = "model/grant.install"
+MODEL_GRANT_REVOKE = "model/grant.revoke"
+DISPATCH_STATUS = "dispatch/status"
+USAGE_PULL = "usage/pull"
+USAGE_ACK = "usage/ack"
+
 HELLO = "node/hello"
 PING = "node/ping"
 SHUTDOWN = "node/shutdown"
@@ -152,12 +162,18 @@ __all__ = [
     "BUSY",
     "CHANGED",
     "CHUNK",
+    "DISPATCH_STATUS",
     "EDIT",
     "FIND",
     "GREP",
     "HELLO",
     "LIST",
     "MAX_AGENTS",
+    "MODEL_CONFIG_APPLY",
+    "MODEL_GATEWAY_CAPABILITY",
+    "MODEL_GATEWAY_PROTOCOL",
+    "MODEL_GRANT_INSTALL",
+    "MODEL_GRANT_REVOKE",
     "NOT_FOUND",
     "PING",
     "PROBE_AGENT",
@@ -174,6 +190,8 @@ __all__ = [
     "TASK_KEEP_S",
     "TASK_LIST",
     "UNKNOWN_TASK",
+    "USAGE_ACK",
+    "USAGE_PULL",
     "WRITE",
 ]
 

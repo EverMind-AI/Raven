@@ -5866,8 +5866,12 @@ async def test_a_raven_model_is_stored_as_a_reference_and_can_return_to_a_native
     assert selected["raven_model_choices"]
     assert "synthetic-model-reuse-key" not in json.dumps(selected)
 
+    direct = json.loads(config_path.read_text())
+    direct["subagents"]["agents"][0]["ravenModelTransport"] = "direct"
+    config_path.write_text(json.dumps(direct))
     await subagents_update({"name": cfg.name, "model": "native-model"})
     stored = json.loads(config_path.read_text())["subagents"]["agents"][0]
+    assert "ravenModelTransport" not in stored
     assert stored["model"] == "native-model"
     assert not stored.get("ravenModel")
 
@@ -6194,3 +6198,13 @@ async def test_duplicate_connector_name_is_rejected_before_profile_creation(conf
     with pytest.raises(ConfigValidationError, match="duplicate"):
         await subagents_add({"name": row["name"], "preset": "codebuddy", "raven_model": ref})
     render.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["add", "update", "toggle", "test", "refresh_models"])
+@pytest.mark.parametrize("field", ["raven_model_transport", "ravenModelTransport"])
+async def test_unimplemented_transport_overrides_cannot_silently_launch_direct(method, field):
+    from raven.rpc.methods import subagents
+
+    call = getattr(subagents, f"subagents_{method}")
+    with pytest.raises(ConfigValidationError, match="transport override"):
+        await call({"name": "OpenCode", "preset": "opencode", field: "gateway"})

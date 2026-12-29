@@ -2500,6 +2500,8 @@ class ThirdPartyAcpSubagentConfig(Base):
     model: str | None = None
     """The ``model`` sent with every ``session/new``, or ``None`` to let the agent pick its own default."""
     raven_model: RavenModelRef | None = None
+    raven_model_transport: Literal["direct"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Omitted on legacy rows. Reject gateway until it has its own launcher."""
     effort: str | None = None
     """The reasoning effort sent with every session, or ``None`` for the agent's own.
 
@@ -2509,6 +2511,13 @@ class ThirdPartyAcpSubagentConfig(Base):
     with the option's own id, separately from ``model``. An agent that packs
     effort into model ids instead (OpenCode 1.14.31's ``.../low``) advertises no
     such option and this field stays unset."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unambiguous_transport(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "ravenModelTransport" in data and "raven_model_transport" in data:
+            raise ValueError("specify ravenModelTransport only once")
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -2556,6 +2565,8 @@ class ThirdPartyAcpSubagentConfig(Base):
         (``update_subagents.reject_unsupported_acp_fields``).
         """
         self.machine = _settle_machine(self)
+        if self.raven_model_transport is not None and self.raven_model is None:
+            raise ValueError("ravenModelTransport requires ravenModel")
         if self.raven_model is not None and (self.model or self.machine):
             raise ValueError("ravenModel requires a local agent without a native model override")
         if self.machine and self.lend_keys:

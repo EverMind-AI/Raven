@@ -583,6 +583,14 @@ def _hot_apply(agent_loop_factory: "AgentLoopFactory | None") -> None:
     loop.apply_agents(_as_configs(entries))
 
 
+def _reject_transport_override(params: dict) -> None:
+    # These handlers read raw params. Ignoring a gateway request would launch the direct adapter.
+    if "raven_model_transport" in params or "ravenModelTransport" in params:
+        raise ConfigValidationError(
+            "This RPC does not support a Raven model transport override", data={"field": "raven_model_transport"}
+        )
+
+
 async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory | None" = None) -> dict:
     """Add a configured entry from a preset template.
 
@@ -604,6 +612,7 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     connected, and a row that could not be proved has to stay one Connect away
     rather than becoming a second thing to switch on.
     """
+    _reject_transport_override(params)
     await _ensure_mirasim_roster()
     preset_name = _preset_key(params.get("preset"))
     if preset_row_for(preset_name) is None:
@@ -1006,6 +1015,7 @@ def _apply_model_source(target: dict, params: dict) -> tuple[bool, bool]:
         _set_raven_model(target, params["raven_model"])
     elif native:
         target["ravenModel"] = None
+        target["ravenModelTransport"] = None
     return native, native or params.get("raven_model") is not None
 
 
@@ -1214,6 +1224,7 @@ def _effort_menu_unread(name: str, model: Any, detail: str) -> ConfigValidationE
 
 async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactory | None" = None) -> dict:
     """Change editable presentation, credential, MCP policy and model fields."""
+    _reject_transport_override(params)
     name = params.get("name")
     await _ensure_mirasim_roster()
     try:
@@ -1468,6 +1479,7 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
             target["model"] = selected_model[0]
             if selected_model[1] is None:
                 target.pop("ravenModel", None)
+                target.pop("ravenModelTransport", None)
             else:
                 target["ravenModel"] = selected_model[1]
         if move is not None:
@@ -1904,6 +1916,7 @@ async def subagents_toggle(params: dict, *, agent_loop_factory: "AgentLoopFactor
     `force: true`, the operator's override for an agent whose provider is
     briefly down. A refusal writes nothing.
     """
+    _reject_transport_override(params)
     name = params.get("name")
     requested = bool(params.get("enabled"))
     entries, enabled = _resolve_toggle(_read_agents(), name, requested)
@@ -2040,6 +2053,7 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
     request. Looked up by name against config or the presets - never by running a
     command supplied by the caller.
     """
+    _reject_transport_override(params)
     name = params.get("name", "")
     source = params.get("source", "config")
     await _ensure_mirasim_roster()
@@ -2339,6 +2353,7 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
     Only an acp row has a menu to read. Every other kind is refused rather than
     answered with an empty one, which would read as an agent that offers nothing.
     """
+    _reject_transport_override(params)
     name = params.get("name", "")
     source = params.get("source", "config")
     force = bool(params.get("force", False))
