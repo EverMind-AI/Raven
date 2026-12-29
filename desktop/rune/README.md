@@ -218,20 +218,21 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 ```
 
 `cargo test --locked --lib` runs the unit tests of the shared state machine,
-protocol and view helpers. `cargo test --locked` runs those and the scripted
-smoke suite below.
+protocol and view helpers. To include all 151 smoke tests and six virtualization
+tests in the same run, use `cargo test --locked -- --test-threads=1`.
 
 The snapshot uses built-in data and runs without a Gateway or a display
-server. Choose one of 30 preview scenes with `--scene`.
+server. Choose one of 36 preview scenes with `--scene`.
 
 | Area | Scenes |
 | --- | --- |
 | Main fixture and page previews | `demo`, `onboard`, `browser`, `dag`, `desk` |
-| Sessions and connections | `session-restore`, `draft`, `agent-hub` |
+| Sessions and connections | `session-restore`, `draft`, `clarify-batch`, `agent-hub` |
 | Browser routes | `web-connections`, `preview-window` |
 | Tasks | `tasks-sessions`, `tasks-no-questions` |
 | Memory | `memory-cloud`, `memory-everme`, `memory-note`, `memory-error`, `memory-store`, `memory-everme-ready`, `memory-everme-empty`, `memory-everme-session`, `memory-everme-session-page`, `memory-profile`, `memory-switching` |
 | Trajectory | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations`, `trajectory-waterfall`, `trajectory-waterfall-long` |
+| Benchmarks | `bench-transcript-600`, `bench-transcript-2400`, `bench-trajectory-1200`, `bench-block-400`, `bench-waterfall-1200` |
 
 In Trajectory, switch between List and Waterfall to follow the same entry.
 Expand an agent and a turn to compare calls on the shared time axis.
@@ -240,7 +241,7 @@ conversation when available. Pins last until the app closes or the browser
 page reloads. The two waterfall scenes show overlapping workers and a
 300-turn scroll test.
 
-The 147 smoke tests drive the window headlessly. Run them serially because
+The 151 smoke tests drive the window headlessly. Run them serially because
 each starts its own graphics context.
 
 ```sh
@@ -253,19 +254,115 @@ rail, walks every Settings section and visits Browser, Skills (including
 the detail page and four tabs), Workspace, Tasks, Memory, Knowledge, DAG,
 Subagents, Agents, Trajectory and Desk. It also edits a schedule and walks
 the agent and machine forms. The page tests in `tests/smoke.rs` cover
-onboarding, channel forms, file previews and fallbacks, the task board
-and list, memory backends and pagination, trajectory renderers and
-virtual scrolling, Desk panes, Browser and DAG.
+onboarding, channel forms, batch clarification, file previews and fallbacks,
+the task board and list, memory backends and pagination, narrow layouts,
+animated and reduced-motion memory figures, trajectory renderers and virtual
+scrolling, Desk panes, Browser and DAG.
 
-The desktop CI workflow runs unit tests and builds the wasm bundle on
-Linux. Linux and Windows both render the demo and run the smoke suite.
+On Linux, desktop CI runs unit tests, builds the wasm bundle, exercises it
+with the real Gateway and runs the virtualization tests and benchmarks.
+Linux and Windows both render the demo and run the smoke suite.
 The macOS job checks native targets, builds the app bundle and renders
 the demo from the packaged binary. The `--web-host-self-test` at the end
 of `sh build.sh` checks the legacy WebKit navigation policy. Interactive
 macOS menu and shortcut checks still need a Mac.
 
-There are no performance, GPU memory or large-transcript benchmarks yet, and
-CI does not measure them; the suite checks behaviour only. Planned work is to
-add benchmarks for large-transcript scrolling, long-list layout and window
-memory and first-frame cost, and to record their baselines before deciding
-which become CI gates.
+## Performance benchmarks
+
+The benchmark scenes in `src/lib.rs` drive the real headless view and measure
+startup, large-transcript and large-trajectory layout, scrolling, element-tree
+size and peak process memory (`wait4` RSS). Build the binary and run the
+report script from this directory:
+
+```sh
+cargo build --locked --bin raven-rune
+python3 scripts/bench_rune.py --binary target/debug/raven-rune
+# Median of three runs, with JSON and Markdown reports:
+python3 scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3 \
+  --json-out /tmp/rune-bench.json --markdown-out /tmp/rune-bench.md
+# Deterministic virtualization regression test (also run in CI):
+cargo test --locked --test bench -- --test-threads=1
+```
+
+The script exits non-zero when a structural bound breaks (for example a long
+list mounting every row) and prints a Markdown table. Timings and memory are
+reported for comparison, not gated, because CI runner speed varies.
+
+### What is covered
+
+| Case | Scene | Measures |
+| --- | --- | --- |
+| `startup-demo` | `demo` | Cold startup, first rendered frame (`--snap --first-pixels`), peak RSS, element tree |
+| `transcript-600-initial`, `transcript-2400-initial` | `bench-transcript-600`, `bench-transcript-2400` | 600-entry / 300-turn and 2400-entry / 1200-turn virtualized transcripts: first layout CPU, mount count, tree size, RSS |
+| `transcript-2400-rendered` | `bench-transcript-2400` | Cold first rendered frame of the 2400-entry transcript (first-pixel marker, RSS) |
+| `transcript-2400-scroll` | `bench-transcript-2400` | Six scroll checkpoints through the 2400-entry transcript (wheel events): mounted rows per checkpoint, per-frame CPU p50/p95/max, RSS |
+| `trajectory-1200-initial`, `trajectory-1200-scroll` | `bench-trajectory-1200` | 1200 entries, 240 blocks and 241 tabs: virtualized entry/block/tab lists and scrolling |
+| `block-400` | `bench-block-400` | One 400-message trajectory block, drawn in its first 200-message chunk with Load more |
+| `waterfall-1200` | `bench-waterfall-1200` | 1200-turn waterfall virtual rows |
+
+Structural bounds checked in both `tests/bench.rs` and the script: transcript
+mounted rows stay within 40 at 600 and 2400 entries and at every scroll
+checkpoint, and scrolling changes the mounted window; trajectory entries stay
+within 40, blocks within 24 and tabs within 24; the 400-message block draws
+200 messages and offers the rest; waterfall rows stay within 40. The script
+also checks that mounted transcript rows stay flat from 600 to 2400 entries.
+
+### Not covered
+
+- **GPU memory (VRAM)**: not measured. Rune's headless tooling exposes no
+  VRAM counters, wgpu has no portable per-process VRAM query, and CI runners
+  have no discrete GPU (the report names `cpu-painter` when Rune falls back
+  from wgpu). `startup-demo` and `transcript-2400-rendered` report which
+  renderer ran (`wgpu-headless` or `cpu-painter`). Real GPU VRAM needs
+  measurement on target hardware with vendor tools.
+- Real display-present pacing, vsync, compositor cost and interactive input
+  latency: the runs use Rune's virtual headless clock and offscreen frames.
+  Frame CPU times cover layout, commit and, for rendered cases, the first
+  frame raster, not a steady 60 fps GPU display loop.
+- The macOS and Windows native window paths, the WebAssembly bundle and
+  gateway / LLM / network latency.
+- Long-running memory growth over time: RSS is peak process memory for one
+  run.
+
+### Baseline
+
+Measured on 2026-12-29 on Linux x86_64 (Ubuntu 24.04.4, Intel Xeon Platinum
+8457C, 32 logical CPUs, rustc 1.99.1, Python 3.13.13) with a debug build
+(`cargo build --locked --bin raven-rune`), command `python3
+scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3` (median of
+three runs). The host was shared with other builds, so wall and CPU times
+vary between runs; element counts, mounted rows and RSS are stable. Rendered
+cases used the headless `wgpu-headless` adapter at 1060x730; layout-only cases
+skip GPU setup. The CI workflow runs the regression test and the script on
+ubuntu-latest and writes the Markdown report to the job summary.
+
+| Case | Scene | Renderer | Wall ms | CPU ms | Peak RSS MiB | First frame ms | Frame CPU p50/p95/max ms | Elements | Mounted | Tree KiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `startup-demo` | `demo` | wgpu-headless | 2203.7 | 2362.0 | 248.6 | 552.3 | 552.3 / 552.3 / 552.3 | 337 | 2 rows | 326.5 |
+| `transcript-600-initial` | `bench-transcript-600` | layout-only | 1062.0 | 1059.7 | 93.5 | 713.4 | 33.4 / 713.4 / 713.4 | 890 | 6 rows | 851.7 |
+| `transcript-2400-initial` | `bench-transcript-2400` | layout-only | 1851.5 | 1842.2 | 111.9 | 1072.3 | 80.2 / 1072.3 / 1072.3 | 2690 | 6 rows | 2536.5 |
+| `transcript-2400-rendered` | `bench-transcript-2400` | wgpu-headless | 2937.1 | 3078.2 | 265.7 | 1123.5 | 1123.5 / 1123.5 / 1123.5 | 2690 | 6 rows | 2536.5 |
+| `transcript-2400-scroll` | `bench-transcript-2400` | layout-only | 16530.6 | 16411.9 | 116.1 | 1139.8 | 83.7 / 187.4 / 1139.8 | 2690 | 6-7 rows / 6 checkpoints | 2536.5 |
+| `trajectory-1200-initial` | `bench-trajectory-1200` | layout-only | 505.6 | 501.9 | 71.2 | 320.4 | 0.3 / 320.4 / 320.4 | 280 | 21 entries / 12 blocks / 15 tabs | 305.6 |
+| `trajectory-1200-scroll` | `bench-trajectory-1200` | layout-only | 1533.7 | 1513.2 | 75.9 | 320.2 | 0.5 / 44.9 / 320.2 | 280 | 21-30 entries / 14 blocks / 15 tabs | 305.6 |
+| `block-400` | `bench-block-400` | layout-only | 557.5 | 552.2 | 71.4 | 389.2 | 0.4 / 389.2 / 389.2 | 694 | 7 entries / 1 block / 5 tabs | 920.8 |
+| `waterfall-1200` | `bench-waterfall-1200` | layout-only | 616.3 | 606.7 | 94.1 | 477.5 | 0.2 / 477.5 / 477.5 | 350 | 24 rows | 329.8 |
+
+### Findings
+
+- Transcript rows stay virtualized: 6 rows are mounted at both 600 and 2400
+  entries and 6-7 rows across the scroll checkpoints (entry ids 2395-2400 at
+  rest, 2262-2268 after five wheel events). Peak RSS rises from 93.5 MiB
+  (600 entries) to 111.9 MiB (2400 entries) in layout-only runs, and from
+  248.6 MiB (demo) to 265.7 MiB (2400 entries) for rendered first frames.
+- The remaining linear cost is the turn navigator (`turn_nav` in
+  `src/view.rs`): it mounts one mark and one bar per turn (600 elements at 300
+  turns, 2400 at 1200 turns). Total elements grow 890 -> 2690, tree JSON
+  852 -> 2537 KiB, and steady layout frame CPU p50 grows 33.4 -> 80.2 ms.
+  This is recorded as a known optimization target (virtualizing the turn
+  navigator) rather than changed in this benchmark change.
+- Trajectory, block and waterfall surfaces stay bounded: 21 entries / 12
+  blocks / 15 tabs mounted for 1200 entries / 240 blocks / 241 tabs (29-30
+  entries while scrolling), 200 of 400 messages in the large block with a
+  Load more button, and 24 of 1201 waterfall rows. Their steady layout frame
+  CPU p50 stays at 0.2-0.5 ms in the debug layout-only runs.

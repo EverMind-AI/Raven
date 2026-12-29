@@ -152,6 +152,25 @@ jobs:
           test -s raven-rune-smoke.png
           test -s raven-rune-smoke.json
 
+      # The large-transcript, trajectory, block and waterfall scenes assert
+      # deterministic mount bounds; the timing and RSS report goes to the job
+      # summary without a wall-clock gate.
+      - name: Run the virtualization regression test
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: desktop/rune
+        run: cargo test --locked --test bench -- --test-threads=1
+
+      - name: Run the performance benchmark
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: desktop/rune
+        shell: bash
+        run: |
+          python3 scripts/bench_rune.py \
+            --binary target/debug/raven-rune \
+            --json-out "$RUNNER_TEMP/rune-bench.json" \
+            --markdown-out "$RUNNER_TEMP/rune-bench.md"
+          cat "$RUNNER_TEMP/rune-bench.md" >> "$GITHUB_STEP_SUMMARY"
+
       # The window itself, driven: the script taps the real controls and each
       # checkpoint writes the element tree, so a page that stops opening, or a
       # navigation row that goes missing, fails the job on the platform that

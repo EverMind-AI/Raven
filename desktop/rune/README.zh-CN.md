@@ -78,7 +78,7 @@ rustup show active-toolchain
 cargo test --locked --lib
 ```
 
-`cargo test --locked --lib` 运行单元测试；交互冒烟测试见第 3 节。`cargo test --locked` 会同时运行两者。
+`cargo test --locked --lib` 运行单元测试。用 `cargo test --locked -- --test-threads=1` 可同时串行运行单元测试、151 个交互冒烟测试和 6 个虚拟化回归测试。
 
 把测试通过的版本打包并打开。首次构建会下载 Cargo 依赖并编译 Rune。
 
@@ -122,16 +122,17 @@ RAVEN_RUNE_WEB_HOST=1 "$rune_app/Contents/MacOS/raven-rune"
 "$rune_app/Contents/MacOS/raven-rune"
 ```
 
-可以用内置数据生成原生界面的截图和元素树，无需启动 Gateway 或显示服务器。`--scene` 可选择以下 30 个场景。
+可以用内置数据生成原生界面的截图和元素树，无需启动 Gateway 或显示服务器。`--scene` 可选择以下 36 个场景。
 
 | 页面 | 场景 |
 | --- | --- |
 | 主界面和页面预览 | `demo`, `onboard`, `browser`, `dag`, `desk` |
-| 会话与连接 | `session-restore`, `draft`, `agent-hub` |
+| 会话与连接 | `session-restore`, `draft`, `clarify-batch`, `agent-hub` |
 | 浏览器直达 | `web-connections`, `preview-window` |
 | 任务 | `tasks-sessions`, `tasks-no-questions` |
 | 记忆 | `memory-cloud`, `memory-everme`, `memory-note`, `memory-error`, `memory-store`, `memory-everme-ready`, `memory-everme-empty`, `memory-everme-session`, `memory-everme-session-page`, `memory-profile`, `memory-switching` |
 | 轨迹 | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations`, `trajectory-waterfall`, `trajectory-waterfall-long` |
+| 基准 | `bench-transcript-600`, `bench-transcript-2400`, `bench-trajectory-1200`, `bench-block-400`, `bench-waterfall-1200` |
 
 在轨迹页切换列表和瀑布图时，选中条目会同步定位。展开智能体和回合，可以在同一时间轴上比较各次调用。点按详情标签栏旁的图钉后，在同一会话中切换条目时会优先打开该标签。条目没有对应标签时仍会保留锁定设置，直到关闭应用或重新加载浏览器页面。两个瀑布图场景分别演示并行任务和 300 个回合的滚动。
 
@@ -140,17 +141,74 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 open /tmp/raven-rune.png
 ```
 
-`cargo test --locked --lib` 只运行共享状态机、协议和视图辅助函数的单元测试。147 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。
+`cargo test --locked --lib` 只运行共享状态机、协议和视图辅助函数的单元测试。151 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
 ```
 
-主脚本 `scripts/smoke.json` 会在 51 个检查点核对元素树。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情和四个分页）、Workspace、Tasks、Memory、Knowledge、DAG、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、文件预览和降级提示、任务看板和列表、记忆后端与分页、轨迹渲染与虚拟滚动、Desk 浮窗以及 Browser 和 DAG。
+主脚本 `scripts/smoke.json` 会在 51 个检查点核对元素树。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情和四个分页）、Workspace、Tasks、Memory、Knowledge、DAG、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、多题澄清、文件预览和降级提示、任务看板和列表、记忆后端与分页、窄屏布局、记忆图形动画与减少动态效果、轨迹渲染与虚拟滚动、Desk 浮窗以及 Browser 和 DAG。
 
-桌面 CI 在 Linux 上运行单元测试并构建 wasm 包，在 Linux 和 Windows 上渲染示例截图并运行冒烟测试。macOS 任务检查原生目标、构建应用包并用包内程序渲染示例截图。`sh build.sh` 最后的 `--web-host-self-test` 检查旧 WebKit 宿主的导航策略。macOS 菜单和快捷键的实际交互仍需在 Mac 上验证。
+桌面 CI 在 Linux 上运行单元测试、构建 wasm 包、用真实 Gateway 验证页面，并运行虚拟化回归测试和性能基准。Linux 和 Windows 都会渲染示例截图并运行冒烟测试。macOS 任务检查原生目标、构建应用包并用包内程序渲染示例截图。`sh build.sh` 最后的 `--web-host-self-test` 检查旧 WebKit 宿主的导航策略。macOS 菜单和快捷键的实际交互仍需在 Mac 上验证。
 
-目前还没有性能、显存或大转录基准，CI 也不运行这类测量，测试集只检查行为。后续计划是为大转录滚动、长列表布局、窗口显存与首帧耗时补充基准并记录基线，再决定哪些进入 CI 门禁。
+## 性能基准
+
+`src/lib.rs` 中的基准场景驱动真实的无头视图，测量启动、大转录与大轨迹的布局、滚动、元素树规模以及进程峰值内存（`wait4` 采集 RSS）。在本目录构建二进制并运行报告脚本：
+
+```sh
+cargo build --locked --bin raven-rune
+python3 scripts/bench_rune.py --binary target/debug/raven-rune
+# 运行三次取中位数，并输出 JSON 与 Markdown 报告：
+python3 scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3 \
+  --json-out /tmp/rune-bench.json --markdown-out /tmp/rune-bench.md
+# 确定性的虚拟化回归测试（CI 也会运行）：
+cargo test --locked --test bench -- --test-threads=1
+```
+
+结构性边界（例如长列表把每一行都挂载出来）被破坏时脚本以非零状态退出，并打印 Markdown 表格。耗时与内存只用于比较，不设门禁，因为 CI 运行机速度会波动。
+
+### 覆盖内容
+
+| 用例 | 场景 | 测量项 |
+| --- | --- | --- |
+| `startup-demo` | `demo` | 冷启动、首帧渲染（`--snap --first-pixels`）、峰值 RSS、元素树 |
+| `transcript-600-initial`, `transcript-2400-initial` | `bench-transcript-600`, `bench-transcript-2400` | 600 条 / 300 回合与 2400 条 / 1200 回合的虚拟化转录：首次布局 CPU、挂载数、元素树规模、RSS |
+| `transcript-2400-rendered` | `bench-transcript-2400` | 2400 条转录的冷启动首帧渲染（首像素标记、RSS） |
+| `transcript-2400-scroll` | `bench-transcript-2400` | 2400 条转录的六个滚动检查点（滚轮事件）：每个检查点的挂载行数、逐帧 CPU p50/p95/max、RSS |
+| `trajectory-1200-initial`, `trajectory-1200-scroll` | `bench-trajectory-1200` | 1200 条目、240 区块、241 标签页：虚拟化的条目、区块、标签页列表与滚动 |
+| `block-400` | `bench-block-400` | 单个 400 条消息的轨迹区块，首屏绘制 200 条消息块并提供加载更多 |
+| `waterfall-1200` | `bench-waterfall-1200` | 1200 回合瀑布图虚拟行 |
+
+`tests/bench.rs` 与脚本都会检查结构边界：转录在 600、2400 条及每个滚动检查点的挂载行数都不超过 40，且滚动会改变挂载窗口；轨迹条目不超过 40、区块不超过 24、标签页不超过 24；400 条消息区块绘制 200 条并提供加载更多；瀑布图行不超过 40。脚本还会检查从 600 到 2400 条时挂载转录行数保持平稳。
+
+### 未覆盖
+
+- **GPU 显存（VRAM）**：未测量。Rune 无头工具不提供显存计数器，wgpu 没有可移植的进程级显存查询，CI 运行机也没有独立 GPU（Rune 从 wgpu 回退时报告为 `cpu-painter`）。`startup-demo` 与 `transcript-2400-rendered` 会记录实际渲染器（`wgpu-headless` 或 `cpu-painter`）。真实 GPU 显存需在目标硬件上用厂商工具测量。
+- 真实显示提交节奏、垂直同步、合成器开销与交互输入延迟：所有运行使用 Rune 的虚拟无头时钟和离屏帧；帧 CPU 时间只覆盖布局、提交以及（对渲染用例）首帧光栅化，不包括稳定的 60 fps GPU 显示循环。
+- macOS 与 Windows 原生窗口路径、WebAssembly 包以及 Gateway / LLM / 网络延迟。
+- 长时间运行的内存增长：RSS 只记录单次运行的进程峰值内存。
+
+### 基线
+
+2026-12-29 在 Linux x86_64（Ubuntu 24.04.4，Intel Xeon Platinum 8457C，32 个逻辑 CPU，rustc 1.99.1，Python 3.13.13）上用 debug 构建（`cargo build --locked --bin raven-rune`）测得，命令为 `python3 scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3`（三次运行取中位数）。运行机同时有其他构建，墙钟与 CPU 时间会波动；元素数、挂载行数和 RSS 稳定。渲染用例使用无头 `wgpu-headless` 适配器，窗口 1060x730；layout-only 用例跳过 GPU 初始化。CI 工作流会在 ubuntu-latest 上运行回归测试和脚本，并把 Markdown 报告写入任务摘要。
+
+| 用例 | 场景 | 渲染器 | 墙钟 ms | CPU ms | 峰值 RSS MiB | 首帧 ms | 帧 CPU p50/p95/max ms | 元素数 | 挂载 | 元素树 KiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `startup-demo` | `demo` | wgpu-headless | 2203.7 | 2362.0 | 248.6 | 552.3 | 552.3 / 552.3 / 552.3 | 337 | 2 行 | 326.5 |
+| `transcript-600-initial` | `bench-transcript-600` | layout-only | 1062.0 | 1059.7 | 93.5 | 713.4 | 33.4 / 713.4 / 713.4 | 890 | 6 行 | 851.7 |
+| `transcript-2400-initial` | `bench-transcript-2400` | layout-only | 1851.5 | 1842.2 | 111.9 | 1072.3 | 80.2 / 1072.3 / 1072.3 | 2690 | 6 行 | 2536.5 |
+| `transcript-2400-rendered` | `bench-transcript-2400` | wgpu-headless | 2937.1 | 3078.2 | 265.7 | 1123.5 | 1123.5 / 1123.5 / 1123.5 | 2690 | 6 行 | 2536.5 |
+| `transcript-2400-scroll` | `bench-transcript-2400` | layout-only | 16530.6 | 16411.9 | 116.1 | 1139.8 | 83.7 / 187.4 / 1139.8 | 2690 | 6-7 行 / 6 个检查点 | 2536.5 |
+| `trajectory-1200-initial` | `bench-trajectory-1200` | layout-only | 505.6 | 501.9 | 71.2 | 320.4 | 0.3 / 320.4 / 320.4 | 280 | 21 条目 / 12 区块 / 15 标签页 | 305.6 |
+| `trajectory-1200-scroll` | `bench-trajectory-1200` | layout-only | 1533.7 | 1513.2 | 75.9 | 320.2 | 0.5 / 44.9 / 320.2 | 280 | 21-30 条目 / 14 区块 / 15 标签页 | 305.6 |
+| `block-400` | `bench-block-400` | layout-only | 557.5 | 552.2 | 71.4 | 389.2 | 0.4 / 389.2 / 389.2 | 694 | 7 条目 / 1 区块 / 5 标签页 | 920.8 |
+| `waterfall-1200` | `bench-waterfall-1200` | layout-only | 616.3 | 606.7 | 94.1 | 477.5 | 0.2 / 477.5 / 477.5 | 350 | 24 行 | 329.8 |
+
+### 发现
+
+- 转录行保持虚拟化：600 条与 2400 条都只挂载 6 行，六个滚动检查点为 6-7 行（静止时条目 id 2395-2400，五次滚轮后为 2262-2268）。layout-only 运行的峰值 RSS 从 93.5 MiB（600 条）升到 111.9 MiB（2400 条）；渲染首帧从 248.6 MiB（`demo`）升到 265.7 MiB（2400 条）。
+- 剩余的线性开销来自回合导航条（`src/view.rs` 的 `turn_nav`）：每个回合挂载一个标记和一条竖条（300 回合 600 个元素，1200 回合 2400 个元素）。元素总数从 890 增至 2690，元素树 JSON 从 852 KiB 增至 2537 KiB，稳态布局帧 CPU p50 从 33.4 ms 增至 80.2 ms。这里把它记录为已知优化目标（将回合导航条虚拟化），本次基准改动不修改该行为。
+- 轨迹、区块和瀑布图保持有界：1200 条目 / 240 区块 / 241 标签页只挂载 21 条目 / 12 区块 / 15 标签页（滚动时 29-30 条目）；400 条消息区块绘制 200 条并提供加载更多按钮；1201 行瀑布图只挂载 24 行。它们调试构建 layout-only 运行的稳态布局帧 CPU p50 保持 0.2-0.5 ms。
 
 ## 4. 浏览器构建（迁移验证）
 

@@ -1021,6 +1021,161 @@ fn agent_hub_scene(state: &mut State) {
     state.extagents_open = true;
 }
 
+/// The benchmark scene with a long transcript: 600 entries over 300 turns.
+fn bench_transcript_600_scene(state: &mut State) {
+    state.bench_transcript(300);
+}
+
+/// The benchmark scene with a long transcript: 2400 entries over 1200 turns.
+fn bench_transcript_2400_scene(state: &mut State) {
+    state.bench_transcript(1200);
+}
+
+/// The benchmark scene with many trajectory entries, blocks and tabs open on
+/// the list and the overview blocks.
+fn bench_trajectory_1200_scene(state: &mut State) {
+    state.demo();
+    let rows: Vec<crate::protocol::TrajectoryEntry> = (1..=1200)
+        .map(|n| crate::protocol::TrajectoryEntry {
+            entry_id: format!("entry-{n}"),
+            revision: n as u64,
+            sort_key: vec![
+                serde_json::json!(format!("2026-12-17T06:{:02}:00Z", n % 60)),
+                serde_json::json!(n),
+            ],
+            kind: "model_call".into(),
+            span_name: format!("model.turn.{n}"),
+            slot: "main".into(),
+            trace_id: "demo-trace".into(),
+            span_id: format!("span-{n}"),
+            turn_number: Some((n / 10 + 1) as u64),
+            origin: "assistant".into(),
+            event_time: "2026-12-17T06:00:00Z".into(),
+            operation_status: "ok".into(),
+            ..Default::default()
+        })
+        .collect();
+    state.trajectory_entries = Some(rows);
+    state.trajectory_entries_version += 1;
+    state.refresh_trajectory_waterfall_from_entries();
+    state.trajectory_selected = Some("entry-1".into());
+    let blocks: Vec<crate::protocol::TrajectoryBlockDescriptor> = (1..=240)
+        .map(|n| crate::protocol::TrajectoryBlockDescriptor {
+            id: format!("block-{n}"),
+            renderer: "text".into(),
+            availability: "available".into(),
+            preview: Some(serde_json::json!(format!("block {n} preview text"))),
+            total_items: Some(n as u64),
+            ..Default::default()
+        })
+        .collect();
+    if let Some(detail) = state.trajectory_detail.as_mut() {
+        detail.entry_id = "entry-1".into();
+        detail.entry_revision = 1;
+        detail.blocks = blocks;
+    }
+    state.trajectory_blocks.clear();
+    state.trajectory_block_cursors.clear();
+    state.trajectory_block_meta.clear();
+    state.trajectory_tabs.clear();
+    state.trajectory_json_folds.clear();
+    state.trajectory_json_shown.clear();
+    state.trajectory_detail_version += 1;
+    state.open_trajectory();
+}
+
+/// The benchmark scene with one large messages block: 400 recorded messages,
+/// of which the page draws the first chunk until the reader asks for more.
+fn bench_block_400_scene(state: &mut State) {
+    state.demo();
+    let messages: Vec<serde_json::Value> = (1..=400)
+        .map(|n| {
+            serde_json::json!({
+                "role": if n % 2 == 0 { "assistant" } else { "user" },
+                "name": if n % 2 == 0 { "raven" } else { "reader" },
+                "content": format!(
+                    "Message {n} in a large trajectory block: the release checklist item {n} was recorded so the reader can inspect its payload in full."
+                ),
+            })
+        })
+        .collect();
+    if let Some(detail) = state.trajectory_detail.as_mut() {
+        detail.entry_id = "entry-1".into();
+        detail.entry_revision = 3;
+        detail.blocks = vec![crate::protocol::TrajectoryBlockDescriptor {
+            id: "messages".into(),
+            renderer: "messages".into(),
+            availability: "available".into(),
+            preview: None,
+            total_items: Some(400),
+            ..Default::default()
+        }];
+    }
+    state.trajectory_blocks.clear();
+    state.trajectory_blocks.insert(
+        "messages".into(),
+        serde_json::json!({"items": messages, "offset": 0}),
+    );
+    state.trajectory_block_cursors.clear();
+    state.trajectory_block_meta.clear();
+    state.trajectory_tabs.clear();
+    state
+        .trajectory_tabs
+        .insert("entry-1".into(), "messages".into());
+    state.trajectory_json_folds.clear();
+    state.trajectory_json_shown.clear();
+    state.trajectory_detail_version += 1;
+    state.trajectory_selected = Some("entry-1".into());
+    state.open_trajectory();
+}
+
+/// The benchmark scene with a long single-agent waterfall of 1200 turns.
+fn bench_waterfall_1200_scene(state: &mut State) {
+    state.demo();
+    let time = |seconds: u64| -> String {
+        let total = 6 * 3600 + seconds;
+        format!(
+            "2026-12-17T{:02}:{:02}:{:02}Z",
+            total / 3600,
+            (total % 3600) / 60,
+            total % 60
+        )
+    };
+    let rows: Vec<crate::protocol::TrajectoryEntry> = (1..=1200)
+        .map(|n| {
+            let start = (n * 2) as u64;
+            crate::protocol::TrajectoryEntry {
+                entry_id: format!("entry-{n}"),
+                revision: n as u64,
+                sort_key: vec![serde_json::json!(time(start)), serde_json::json!(n)],
+                kind: "llm.output".into(),
+                span_name: "llm.call".into(),
+                slot: "llm.output".into(),
+                trace_id: "demo-trace".into(),
+                span_id: format!("span-{n}"),
+                turn_span_id: Some(format!("T{n}")),
+                turn_number: Some(n as u64),
+                origin: "main".into(),
+                event_time: time(start),
+                preview: Some(format!("Step {n}")),
+                operation_status: "ok".into(),
+                operation_start: Some(time(start)),
+                operation_end: Some(time(start + 1)),
+                ..Default::default()
+            }
+        })
+        .collect();
+    state.trajectory_entries = Some(rows);
+    state.trajectory_entries_version += 1;
+    state.trajectory_selected = Some("entry-1".into());
+    if let Some(detail) = state.trajectory_detail.as_mut() {
+        detail.entry_revision = 1;
+    }
+    state.trajectory_view = crate::app::TrajectoryView::Waterfall;
+    state.refresh_trajectory_waterfall_from_entries();
+    state.open_trajectory();
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -1059,6 +1214,11 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("preview-window", preview_window_scene),
             ("trajectory", trajectory_scene),
             ("draft", draft_scene),
+            ("bench-transcript-600", bench_transcript_600_scene),
+            ("bench-transcript-2400", bench_transcript_2400_scene),
+            ("bench-trajectory-1200", bench_trajectory_1200_scene),
+            ("bench-block-400", bench_block_400_scene),
+            ("bench-waterfall-1200", bench_waterfall_1200_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),

@@ -1877,4 +1877,69 @@ impl State {
             truncated: false,
         });
     }
+
+    /// Replaces the preview transcript with a long conversation for the
+    /// benchmarks: each turn is one question and one answer, and the answers
+    /// cycle through prose, lists, code and longer notes so row heights vary.
+    pub fn bench_transcript(&mut self, turns: usize) {
+        self.demo();
+        self.entries.clear();
+        self.tools.clear();
+        self.tool_open.clear();
+        self.delivery_open.clear();
+        self.ask_clip_open.clear();
+        self.ask_files_open.clear();
+        self.message_entries.clear();
+        self.revision = 0;
+        self.live = None;
+        self.copied = None;
+        self.copied_at = None;
+        self.entry_window = 0..0;
+        self.away_from_tail = false;
+        self.turn_nav_hover = None;
+        self.jump = None;
+        self.turn_reveal = None;
+        let moment = crate::clock::now();
+        for turn in 1..=turns {
+            let question = format!(
+                "Turn {turn}: review step {turn} of the release checklist and say what needs attention."
+            );
+            self.add_at(Role::User, question, Some(moment));
+            let answer = match turn % 4 {
+                0 => format!(
+                    "Turn {turn} checks the source tree.\n\n\
+                     - Formatting drifts in `src/view.rs` around the {turn}th row.\n\
+                     - The RPC contract test still passes.\n\
+                     - [The checklist](https://raven.evermind.ai/docs/checks) names the rest.\n\n\
+                     No blocking issue was found for turn {turn}."
+                ),
+                1 => format!(
+                    "Turn {turn} ran the session tests.\n\n\
+                     ```sh\n\
+                     cargo test --workspace -- turn_{turn}\n\
+                     ```\n\n\
+                     The streaming test finished cleanly and the reconnect case passed.\n\
+                     The bundle smoke test starts the signed app and opens a session."
+                ),
+                2 => format!(
+                    "Turn {turn} reviewed the release notes.\n\n\
+                     1. The version line matches the build.\n\
+                     2. The migration notes point at `/work/raven/notes.md`.\n\
+                     3. The download list names the right archives.\n\n\
+                     The notes are ready for turn {turn}."
+                ),
+                _ => format!(
+                    "Turn {turn} compared the notes with the build output.\n\n\
+                     The release carries three checks that matter. The first covers the code \
+                     and the contract, the second covers streaming, cancellation and reconnect, \
+                     and the third confirms the signed bundle can launch on a clean machine.\n\n\
+                     For turn {turn} the only follow-up is to rerun the failing archive check \
+                     after the next tag. The run log stays under `/work/raven/runs`.\n\n\
+                     Raise the next question when this turn is done."
+                ),
+            };
+            self.add_at(Role::Raven, answer, Some(moment));
+        }
+        self.entry_window = 0..0;
+    }
 }
