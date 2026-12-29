@@ -350,3 +350,46 @@ def test_explicit_inference_issues_once_for_the_selected_device(keys, dispatch, 
     with pytest.raises(ContractError, match=Refusal.DISPATCH_CONFLICT):
         prepare_grant(keys, **params)
     reader.assert_called_once()
+
+
+def test_readonly_shared_source_status_and_provider_side_disable(keys, tmp_path, dispatch):
+    peer = replace(DEVICE, installation_id="peer", machine="peer")
+    keys.add(POLICY)
+    keys.add(replace(POLICY, key_id="peer-key", subject="peer", devices=(peer,)))
+    reader = GatewayKeys.readonly(tmp_path / "keys.sqlite", authority_id=DEVICE.authority_id)
+    previous = (tmp_path / "keys.sqlite").stat().st_mtime_ns
+    assert reader.gateway_status(DEVICE)["shared_key"]
+    assert reader.gateway_status(peer)["shared_key"]
+    assert reader.select(PLAN, subject=POLICY.subject, device=DEVICE) == POLICY
+    assert previous == (tmp_path / "keys.sqlite").stat().st_mtime_ns
+    grant = keys.issue(**dispatch, workspace="/workspace").grant
+    keys.disable(POLICY.key_id)
+    assert reader.gateway_status(DEVICE)["issuance_stopped"]
+    assert not reader.gateway_status(peer)["issuance_stopped"]
+    assert not reader.gateway_status(DEVICE)["provider_disabled"]
+    keys.mark_provider_disabled(POLICY.key_id)
+    for device in (DEVICE, peer):
+        summary = reader.gateway_status(device)
+        assert summary["provider_disabled"] and summary["issuance_stopped"]
+        assert summary["revocation"] == "none"
+    assert reader.issued(DEVICE, grant.dispatch_id) == grant
+
+
+def test_revoke_validates_the_issued_identity_and_receipt_even_after_rotation(keys, dispatch):
+    from raven.node.model_gateway import GrantReceipt
+
+    keys.add(POLICY)
+    old = keys.issue(**dispatch, workspace="/workspace").grant
+    keys.rotate(old.key_id)
+    new = keys.issue(**dict(dispatch, dispatch_id="other", grant_id="new", task="task2"), workspace="/workspace").grant
+    assert new.key_version == 2 and old.key_version == 1
+    assert keys.issued(DEVICE, old.dispatch_id) == old
+    with pytest.raises(ContractError):
+        keys.request_revoke(replace(old.target, grant_id=new.grant_id))
+    assert keys.request_revoke(old.target) == old
+    with pytest.raises(ContractError):
+        keys.confirm_revoke(old.target, GrantReceipt(old.task, old.grant_id, new.key_version, "released"))
+    assert keys.pending_revocations(DEVICE) == (old,)
+    keys.confirm_revoke(old.target, GrantReceipt(old.task, old.grant_id, old.key_version, "released"))
+    assert not keys.pending_revocations(DEVICE)
+    assert keys.issued(DEVICE, new.dispatch_id) == new

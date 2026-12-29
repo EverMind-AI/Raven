@@ -2354,7 +2354,7 @@ describe('the model pill', () => {
     expect(pill()!.textContent).toContain('Configured model')
     expect(pill()!.querySelector('.extAgents-modelsource')!.textContent).toBe('Raven')
     expect(pill()!.querySelector('.extAgents-modelsource')!.getAttribute('title')).toBe('Raven · custom')
-    expect(sheet()!.querySelector('.extAgents-mhelp')).toBeNull()
+    expect(sheet()!.querySelector('.extAgents-mhelp')!.textContent).toContain('gui.agent.model_direct')
     expect(sheet()!.querySelector('.extAgents-mnote')).toBeNull()
     await click(pill())
     await click([...sheet()!.querySelectorAll('button')].find(b => b.textContent === 'gui.agent.model_restore_native'))
@@ -2416,10 +2416,59 @@ describe('the model pill', () => {
       where.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(store.get().pickedRaven[original.name]).toBeUndefined()
-    await click(pill())
+    expect(pill()).toBeNull()
     expect(modelButton('Configured model')).toBeUndefined()
     await act(async () => store.connectRow(original))
     expect(acts).toEqual([['connect', original.name, { machine: 'box' }]])
+  })
+
+  it('syncs the selected device without inference and drops a failed gateway retry on a machine change', async () => {
+    const original = row({ name: 'OpenCode', preset: 'opencode', configured: false, enabled: false,
+      model_source: 'agent', gateway_choices: [] })
+    const route = { provider: 'custom', model: 'custom/sample', agent_protocol: 'chat', upstream_protocol: 'chat',
+      key_id: 'demo', key_version: 2, binding_id: 'verified', revision: 4, capabilities: ['tools'] }
+    const gatewayMenu = vi.fn(async () => ({ gateway_choices: [route], gateway_status: {
+      key_id: '', key_version: null, connection: 'disconnected' as const, upstream: 'unreachable' as const,
+      last_sync_ms: 10, revocation: 'pending' as const, issuance_stopped: false, shared_key: true, provider_disabled: false,
+    } }))
+    const { acts } = install([original], { machines: [mrow()], gatewayMenu, refuse: () => 'unavailable' })
+    await mount()
+    await openSheet(original.name)
+    act(() => store.setWhere(original.name, 'box', ''))
+    await click([...sheet()!.querySelectorAll('button')].find(b => b.textContent === 'gui.agent.model_sync'))
+    expect(gatewayMenu).toHaveBeenCalledWith('OpenCode', false, 'box')
+    expect(sheet()!.textContent).toContain('gui.agent.model_pending')
+    expect(sheet()!.textContent).toContain('gui.agent.model_disconnected')
+    expect(sheet()!.textContent).toContain('gui.agent.model_unreachable')
+    const select = sheet()!.querySelector<HTMLSelectElement>('select[aria-label="gui.agent.model_gateway"]')!
+    act(() => {
+      select.value = 'verified'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(acts).toEqual([])
+    await act(async () => store.connectRow(original))
+    expect(acts).toEqual([['connect', 'OpenCode', { machine: 'box', raven_model_transport: 'gateway',
+      gateway_binding_id: 'verified', raven_model: { model: 'custom/sample', provider: 'custom' } }]])
+    expect(store.get().failed.OpenCode).toBeDefined()
+    act(() => store.setWhere(original.name, '', ''))
+    expect(store.get().pickedRaven.OpenCode).toBeUndefined()
+    expect(store.get().failed.OpenCode).toBeUndefined()
+    act(() => store.retry(original))
+    expect(acts).toHaveLength(1)
+  })
+
+  it('discards a delayed gateway menu from another device', async () => {
+    const original = row({ name: 'OpenCode', preset: 'opencode', configured: false, enabled: false,
+      model_source: 'agent', gateway_choices: [] })
+    let finish!: (menu: { gateway_unavailable: string }) => void
+    install([original], { machines: [mrow()], gatewayMenu: () => new Promise(resolve => { finish = resolve }) })
+    await mount()
+    await openSheet(original.name)
+    act(() => store.setWhere(original.name, 'box', ''))
+    await click([...sheet()!.querySelectorAll('button')].find(b => b.textContent === 'gui.agent.model_sync'))
+    act(() => store.setWhere(original.name, '', ''))
+    await act(async () => finish({ gateway_unavailable: 'stale remote error' }))
+    expect(sheet()!.textContent).not.toContain('stale remote error')
   })
 
   it('ignores a stale Raven pick after selecting a remote machine and permits it again locally', () => {
@@ -2433,11 +2482,11 @@ describe('the model pill', () => {
     expect(store.get().pickedRaven[original.name]).toEqual(reference)
   })
 
-  it('preserves an agent-native draft when Runs on changes', () => {
+  it('invalidates an agent-native draft when Runs on changes', () => {
     const original = row({ configured: false, enabled: false })
     store.pickModel(original, 'native-model')
     store.setWhere(original.name, 'box', '/workspace')
-    expect(store.get().picked[original.name]).toBe('native-model')
+    expect(store.get().picked[original.name]).toBeUndefined()
   })
 
   it.each(['raven', 'native', 'clear'])('discards native refresh errors after a draft %s selection', async selection => {
@@ -3635,6 +3684,31 @@ describe('the machines module', () => {
     expect(mcalls.filter(c => c[0] === 'list').length).toBeGreaterThan(1)
     expect(toasts).toEqual(['gui.machine.connected_said {"name":"claude_code@box"}'])
     expect(sheetName()).toBe('Lab box')
+  })
+
+  it('syncs a gateway preset from Machines without a local Agent row', async () => {
+    const preset: PresetChoice = { preset: 'opencode', name: 'OpenCode', kind: 'acp', description: '',
+      gateway_menu: true, connected_here: false, on_machines: [], off_on_machines: [] }
+    const gatewayMenu = vi.fn(async () => ({ gateway_choices: [{ provider: 'custom', model: 'custom/sample',
+      agent_protocol: 'chat', upstream_protocol: 'chat', key_id: 'demo', key_version: 2, binding_id: 'approved',
+      revision: 7, capabilities: ['streaming', 'tools'] }] }))
+    const connectOnMachine = vi.fn(async () => ({ name: 'opencode@box' }))
+    install([], { machines: [ready()], presets: async () => [preset], gatewayMenu, connectOnMachine })
+    await mount()
+    await openMachines()
+    await openSheet('Lab box')
+    await click(sheetAct('gui.machine.connect_here'))
+    await click([...sheet()!.querySelectorAll('button')].find(b => b.textContent === 'gui.agent.model_sync'))
+    expect(gatewayMenu).toHaveBeenCalledWith('opencode', false, 'box')
+    const control = field('gui.agent.model_gateway') as HTMLSelectElement
+    act(() => {
+      control.value = 'approved'
+      control.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await click(sheetAct('gui.machine.connect_do'))
+    expect(connectOnMachine).toHaveBeenCalledWith(preset, 'box', '', {
+      provider: 'custom', model: 'custom/sample', gateway_binding_id: 'approved',
+    })
   })
 
   it('keeps the agent s own refusal on the connect form, and says there is nothing to connect when the machine has them all', async () => {

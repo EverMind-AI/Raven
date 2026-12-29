@@ -777,8 +777,8 @@ to one dispatch (`dispatch_id`) and its exclusive Agent process (`task`).
 `GrantInstall` carries the upstream key only to the gateway. A **Local token**
 (`LocalToken`) is the separate credential for that process to call the gateway.
 A **Usage event** (`UsageEvent`) records one request attempt for later reporting.
-[The control contract](docs/specs/model-gateway.md) enables catalogue sync and
-grant delivery after a separate v7 handshake. The **Local model gateway**
+[The control contract](docs/specs/model-gateway.md) enables catalogue sync, grant delivery,
+managed dispatch and replay after a separate v7 handshake. The **Local model gateway**
 (`LocalModelGateway`, `acp_client/model_gateway.py`) owns the listener,
 transport, credentials and pooled OpenCode processes on one event loop.
 The **Credential store** (`CredentialStore`, `providers/model_gateway/credentials.py`)
@@ -788,6 +788,13 @@ persists public grant metadata per authority and device installation. The
 **Usage log** (`UsageLog`, `providers/model_gateway/usage.py`) orders terminal
 attempt observations for replay with a cursor independent of Agent results.
 _Avoid_: the runtime gateway (`raven/gateway/`), which serves a different protocol.
+
+**Managed dispatch** (`GatewayDispatch`, `acp_client/gateway_dispatch.py`):
+One Host dispatch bound to a single remote Agent process, verified workspace
+and grant. Its prompt is accepted separately from launch. The Node retains
+the result until the Host confirms receipt of both streams and the exit.
+The **Host policy** (`HostPolicy`, `agent/subagent/backends/gateway_host.py`)
+binds an operator subject to a device catalogue and permitted local tools.
 
 **Route policy** (`RoutePolicy`, `agent/subagent/backends/model_routes.py`):
 The Host's authorization and verified capabilities for one Machine, revision

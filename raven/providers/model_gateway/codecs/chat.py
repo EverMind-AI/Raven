@@ -6,7 +6,7 @@ import json
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import Any
 
-from raven.node.model_gateway import ContractError, Grant, Refusal, TokenUsage
+from raven.utils.model_gateway import ContractError, Grant, Refusal, TokenUsage
 
 type Body = dict[str, Any]
 

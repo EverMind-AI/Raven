@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -17,12 +18,25 @@ from pathlib import Path
 from typing import Literal
 
 from raven.config.schema import Config, RavenModelRef
-from raven.node.model_gateway import ContractError, Device, Grant, GrantInstall, Refusal, RoutePlan
 from raven.providers.auth import KIND_API_KEY, credential_status, key_refusal
 from raven.providers.endpoints import provider_endpoints_for_request
 from raven.providers.gateway_routes import RouteBinding, resolve_binding
 from raven.providers.registry import canonical_provider_name
 from raven.providers.wire import stored_model_id
+from raven.utils.model_gateway import (
+    ContractError,
+    Device,
+    Grant,
+    GrantInstall,
+    GrantReceipt,
+    GrantTarget,
+    Refusal,
+    RoutePlan,
+    UsageAck,
+    UsageBatch,
+    UsageEvent,
+    UsagePull,
+)
 
 
 def _name(value: str) -> bool:
@@ -116,11 +130,14 @@ def _prepare(config: Config, grant: Grant, policy: ProviderKeyPolicy) -> GrantIn
 class GatewayKeys:
     """Local administration and issuance for one Host authority in a private SQLite file."""
 
-    def __init__(self, path: Path, *, authority_id: str):
+    def __init__(self, path: Path, *, authority_id: str, _readonly: bool = False):
         if not _name(authority_id):
             raise ContractError()
         self._path = path
         self._authority = authority_id
+        self._readonly = _readonly
+        if _readonly:
+            return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.touch(mode=0o600)
         path.chmod(0o600)
@@ -142,11 +159,45 @@ class GatewayKeys:
                     binding TEXT NOT NULL, workspace TEXT NOT NULL,
                     PRIMARY KEY(authority_id, installation_id, dispatch_id)
                 );
+                CREATE TABLE IF NOT EXISTS delivery (
+                    authority_id TEXT NOT NULL, installation_id TEXT NOT NULL, dispatch_id TEXT NOT NULL,
+                    revoke TEXT NOT NULL DEFAULT 'none', frames INTEGER, stderr INTEGER, delivered INTEGER DEFAULT 0,
+                    acked INTEGER DEFAULT 0, PRIMARY KEY(authority_id, installation_id, dispatch_id)
+                );
+                CREATE TABLE IF NOT EXISTS usage_events (
+                    authority_id TEXT NOT NULL, installation_id TEXT NOT NULL, seq INTEGER NOT NULL,
+                    dispatch_id TEXT NOT NULL, request_id TEXT NOT NULL, attempt INTEGER NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY(authority_id, installation_id, seq),
+                    UNIQUE(authority_id, installation_id, dispatch_id, request_id, attempt)
+                );
+                CREATE TABLE IF NOT EXISTS usage_roots (
+                    authority_id TEXT NOT NULL, installation_id TEXT NOT NULL, dispatch_id TEXT NOT NULL,
+                    session_key TEXT NOT NULL, task_id TEXT NOT NULL,
+                    PRIMARY KEY(authority_id, installation_id, dispatch_id)
+                );
+                CREATE TABLE IF NOT EXISTS gateway_sync (
+                    authority_id TEXT NOT NULL, installation_id TEXT NOT NULL, synced INTEGER NOT NULL,
+                    PRIMARY KEY(authority_id, installation_id)
+                );
+                CREATE TABLE IF NOT EXISTS provider_disabled (
+                    authority_id TEXT NOT NULL, key_id TEXT NOT NULL, key_version INTEGER NOT NULL,
+                    PRIMARY KEY(authority_id, key_id, key_version)
+                );
             """)
+
+    @classmethod
+    def readonly(cls, path: Path, *, authority_id: str) -> GatewayKeys:
+        """Inspect public metadata without creating files or migrating a database."""
+        return cls(path, authority_id=authority_id, _readonly=True)
+
+    def _connect(self) -> sqlite3.Connection:
+        if self._readonly:
+            return sqlite3.connect(self._path.resolve().as_uri() + "?mode=ro", uri=True)
+        return sqlite3.connect(self._path)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self._path)) as db, db:
+        with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -155,11 +206,11 @@ class GatewayKeys:
         return tuple(ProviderKeyPolicy._decode(row[0]) for row in rows)
 
     def list_keys(self) -> tuple[ProviderKeyPolicy, ...]:
-        with closing(sqlite3.connect(self._path)) as db:
+        with closing(self._connect()) as db:
             return self._policies(db)
 
     def audit(self) -> tuple[KeyEvent, ...]:
-        with closing(sqlite3.connect(self._path)) as db:
+        with closing(self._connect()) as db:
             rows = db.execute("SELECT * FROM events WHERE authority_id = ? ORDER BY seq", (self._authority,))
             return tuple(KeyEvent(*row) for row in rows)
 
@@ -248,7 +299,7 @@ class GatewayKeys:
 
     def select(self, plan: RoutePlan, *, subject: str, device: Device) -> ProviderKeyPolicy:
         """Read the candidate key identity for connection lookup without opening the credential source."""
-        with closing(sqlite3.connect(self._path)) as db:
+        with closing(self._connect()) as db:
             return self._select(db, plan, subject, device)
 
     def issued(self, device: Device, dispatch_id: str, *, workspace: str | None = None) -> Grant | None:
@@ -257,7 +308,7 @@ class GatewayKeys:
             raise ContractError()
         if type(device) is not Device or device.authority_id != self._authority:
             raise ContractError(Refusal.DEVICE_MISMATCH)
-        with closing(sqlite3.connect(self._path)) as db:
+        with closing(self._connect()) as db:
             row = db.execute(
                 """SELECT binding, workspace FROM issued_grants
                    WHERE authority_id = ? AND installation_id = ? AND dispatch_id = ?""",
@@ -318,3 +369,243 @@ class GatewayKeys:
                     (self._authority, device.installation_id, dispatch_id, json.dumps(grant.to_wire()), workspace),
                 )
             return install
+
+    def _scope(self, device: Device) -> tuple[str, str]:
+        if type(device) is not Device or device.authority_id != self._authority:
+            raise ContractError(Refusal.DEVICE_MISMATCH)
+        return self._authority, device.installation_id
+
+    def _binding(self, db: sqlite3.Connection, device: Device, dispatch_id: str) -> Grant:
+        row = db.execute(
+            "SELECT binding FROM issued_grants WHERE authority_id=? AND installation_id=? AND dispatch_id=?",
+            (*self._scope(device), dispatch_id),
+        ).fetchone()
+        if row:
+            grant = Grant.from_wire(json.loads(row[0]))
+            if grant.plan.device == device and grant.dispatch_id == dispatch_id:
+                return grant
+        raise ContractError(Refusal.DISPATCH_CONFLICT)
+
+    def _delivery(self, db: sqlite3.Connection, target: GrantTarget) -> Grant:
+        grant = self._binding(db, target.device, target.dispatch_id)
+        if grant.target != target:
+            raise ContractError(Refusal.GRANT_CONFLICT)
+        db.execute(
+            "INSERT OR IGNORE INTO delivery(authority_id, installation_id, dispatch_id) VALUES(?,?,?)",
+            (*self._scope(target.device), target.dispatch_id),
+        )
+        return grant
+
+    def request_revoke(self, target: GrantTarget) -> Grant:
+        """Persist intent before attempting SSH, including when the Machine is offline."""
+        with self._transaction() as db:
+            grant = self._delivery(db, target)
+            db.execute(
+                """UPDATE delivery SET revoke='pending' WHERE authority_id=? AND installation_id=?
+                   AND dispatch_id=? AND revoke='none'""",
+                (*self._scope(target.device), target.dispatch_id),
+            )
+            return grant
+
+    def confirm_revoke(self, target: GrantTarget, receipt: GrantReceipt) -> None:
+        with self._transaction() as db:
+            grant = self._delivery(db, target)
+            if receipt != GrantReceipt(grant.task, grant.grant_id, grant.key_version, "released"):
+                raise ContractError(Refusal.GRANT_CONFLICT)
+            db.execute(
+                "UPDATE delivery SET revoke='revoked' WHERE authority_id=? AND installation_id=? AND dispatch_id=?",
+                (*self._scope(target.device), target.dispatch_id),
+            )
+
+    def pending_revocations(self, device: Device) -> tuple[Grant, ...]:
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT dispatch_id FROM delivery WHERE authority_id=? AND installation_id=? AND revoke='pending'",
+                self._scope(device),
+            )
+            return tuple(self._binding(db, device, row[0]) for row in rows)
+
+    def note_result(
+        self, grant: Grant, *, counts: tuple[int, int] | None = None, delivered: bool = False, acked: bool = False
+    ) -> None:
+        """Exit and delivery may arrive in either order. Both must precede a result ACK."""
+        with self._transaction() as db:
+            if grant != self._delivery(db, grant.target):
+                raise ContractError(Refusal.GRANT_CONFLICT)
+            frames, stderr = counts or (None, None)
+            db.execute(
+                """UPDATE delivery SET frames=coalesce(?,frames), stderr=coalesce(?,stderr),
+                   delivered=max(delivered,?), acked=max(acked,?)
+                   WHERE authority_id=? AND installation_id=? AND dispatch_id=?""",
+                (frames, stderr, delivered, acked, *self._scope(grant.plan.device), grant.dispatch_id),
+            )
+
+    def result_delivered(self, grant: Grant) -> bool:
+        with closing(self._connect()) as db:
+            if self._binding(db, grant.plan.device, grant.dispatch_id) != grant:
+                raise ContractError(Refusal.DISPATCH_CONFLICT)
+            return db.execute(
+                "SELECT delivered FROM delivery WHERE authority_id=? AND installation_id=? AND dispatch_id=?",
+                (*self._scope(grant.plan.device), grant.dispatch_id),
+            ).fetchone() == (1,)
+
+    def pending_results(self, device: Device) -> tuple[tuple[Grant, int, int], ...]:
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                """SELECT dispatch_id, frames, stderr FROM delivery WHERE authority_id=? AND installation_id=?
+                   AND delivered=1 AND frames IS NOT NULL AND stderr IS NOT NULL AND acked=0""",
+                self._scope(device),
+            )
+            return tuple((self._binding(db, device, row[0]), row[1], row[2]) for row in rows)
+
+    def note_session(self, grant: Grant, session_key: str, task_id: str) -> None:
+        """Remember where delegated attempts belong even after the run record is removed."""
+        with self._transaction() as db:
+            if grant != self._binding(db, grant.plan.device, grant.dispatch_id):
+                raise ContractError(Refusal.GRANT_CONFLICT)
+            db.execute(
+                "INSERT OR IGNORE INTO usage_roots VALUES(?,?,?,?,?)",
+                (*self._scope(grant.plan.device), grant.dispatch_id, session_key, task_id),
+            )
+
+    def usage(self, device: Device) -> tuple[UsageEvent, ...]:
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT payload FROM usage_events WHERE authority_id=? AND installation_id=? ORDER BY seq",
+                self._scope(device),
+            )
+            return tuple(UsageEvent.from_wire(json.loads(row[0])) for row in rows)
+
+    def _cursor(self, db: sqlite3.Connection, device: Device) -> int:
+        return db.execute(
+            "SELECT coalesce(max(seq),0) FROM usage_events WHERE authority_id=? AND installation_id=?",
+            self._scope(device),
+        ).fetchone()[0]
+
+    def usage_pull(self, device: Device) -> UsagePull:
+        with closing(self._connect()) as db:
+            return UsagePull(device, self._cursor(db, device))
+
+    def ingest(
+        self, pull: UsagePull, batch: UsageBatch, *, bookings: list[tuple[UsageEvent, str, str]] | None = None
+    ) -> UsageAck:
+        """Commit a contiguous batch before returning its ACK, accepting only identical replay."""
+        device = pull.device
+        through = batch.through(pull)
+        inserted: list[tuple[UsageEvent, str, str]] = []
+        scope = self._scope(device)
+        with self._transaction() as db:
+            cursor = self._cursor(db, device)
+            if pull.after > cursor:
+                raise ContractError()
+            for event in batch.events:
+                grant = self._binding(db, device, event.dispatch_id)
+                plan = grant.plan
+                if (
+                    (event.provider, event.wire_model, event.revision)
+                    != (plan.provider, plan.wire_model, plan.revision)
+                    or event.grant_id is not None
+                    and (event.grant_id, event.key_id, event.key_version)
+                    != (grant.grant_id, grant.key_id, grant.key_version)
+                ):
+                    raise ContractError(Refusal.GRANT_CONFLICT)
+                payload = json.dumps(event.to_wire())
+                if event.seq <= cursor:
+                    existing = db.execute(
+                        "SELECT payload FROM usage_events WHERE authority_id=? AND installation_id=? AND seq=?",
+                        (*scope, event.seq),
+                    ).fetchone()
+                    if existing != (payload,):
+                        raise ContractError()
+                    continue
+                try:
+                    db.execute(
+                        "INSERT INTO usage_events VALUES(?,?,?,?,?,?,?)",
+                        (*scope, event.seq, event.dispatch_id, event.request_id, event.attempt, payload),
+                    )
+                except sqlite3.IntegrityError:
+                    raise ContractError() from None
+                if bookings is not None:
+                    root = db.execute(
+                        "SELECT session_key, task_id FROM usage_roots WHERE authority_id=? AND installation_id=? AND dispatch_id=?",
+                        (*scope, event.dispatch_id),
+                    ).fetchone()
+                    if root:
+                        inserted.append((event, root[0], root[1]))
+            db.execute("INSERT OR REPLACE INTO gateway_sync VALUES(?,?,?)", (*scope, time.time_ns() // 1_000_000))
+        if bookings is not None:
+            bookings.extend(inserted)
+        return UsageAck(device, through)
+
+    def mark_provider_disabled(self, key_id: str) -> None:
+        """Record a confirmed provider-side disable across aliases using the same source."""
+        with self._transaction() as db:
+            policies = self._policies(db)
+            key = next((p for p in policies if p.key_id == key_id), None)
+            if key is None:
+                raise ContractError(Refusal.KEY_UNAVAILABLE)
+            for policy in policies:
+                if (policy.provider, policy.endpoint_label) != (key.provider, key.endpoint_label):
+                    continue
+                db.execute(
+                    "INSERT OR IGNORE INTO provider_disabled VALUES(?,?,?)",
+                    (self._authority, policy.key_id, policy.key_version),
+                )
+                if policy.enabled:
+                    db.execute(
+                        "UPDATE policies SET policy=? WHERE authority_id=? AND key_id=?",
+                        (json.dumps(asdict(replace(policy, enabled=False))), self._authority, policy.key_id),
+                    )
+                    self._record(db, "disable", policy)
+
+    def gateway_status(self, device: Device) -> dict[str, object]:
+        """Return only last-known observations and public policy state."""
+        scope = self._scope(device)
+        with closing(self._connect()) as db:
+            policies = self._policies(db)
+            selected = [p for p in policies if device in p.devices]
+            shared = any(
+                len(p.devices) > 1
+                or any(q != p and (q.provider, q.endpoint_label) == (p.provider, p.endpoint_label) for q in policies)
+                for p in selected
+            )
+            summary: dict[str, object] = {
+                "shared_key": shared,
+                "issuance_stopped": not any(p.enabled for p in selected),
+                "provider_disabled": False,
+                "last_sync_ms": None,
+                "revocation": "none",
+                "upstream": "unknown",
+            }
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery'").fetchone():
+                return summary
+            summary["provider_disabled"] = any(
+                db.execute(
+                    "SELECT 1 FROM provider_disabled WHERE authority_id=? AND key_id=? AND key_version=?",
+                    (self._authority, p.key_id, p.key_version),
+                ).fetchone()
+                for p in selected
+            )
+            revoked = db.execute(
+                """SELECT revoke FROM delivery WHERE authority_id=? AND installation_id=? AND revoke!='none'
+                   ORDER BY revoke='pending' DESC, rowid DESC LIMIT 1""",
+                scope,
+            ).fetchone()
+            if revoked:
+                summary["revocation"] = revoked[0]
+            sync = db.execute(
+                "SELECT synced FROM gateway_sync WHERE authority_id=? AND installation_id=?", scope
+            ).fetchone()
+            if sync:
+                summary["last_sync_ms"] = sync[0]
+            last = db.execute(
+                "SELECT payload FROM usage_events WHERE authority_id=? AND installation_id=? ORDER BY seq DESC LIMIT 1",
+                scope,
+            ).fetchone()
+            if last:
+                event = json.loads(last[0])
+                if event.get("upstream_unreachable"):
+                    summary["upstream"] = "unreachable"
+                elif event["status"] == "completed" and not summary["provider_disabled"]:
+                    summary["upstream"] = "reachable"
+            return summary

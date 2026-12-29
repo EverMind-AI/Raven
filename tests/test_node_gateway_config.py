@@ -18,8 +18,22 @@ from raven.acp_client.client import AcpClient
 from raven.acp_client.protocol import AcpConnectionError, AcpProtocolError
 from raven.config.schema import Config
 from raven.node import bundle, protocol
-from raven.node.client import NodeError, NodePool, _GatewayClient
-from raven.node.model_gateway import ConfigApplied, ConfigApply, ContractError, Device, Grant, GrantInstall, RoutePlan
+from raven.node.client import ChannelEndpoint, NodeError, NodePool, _GatewayClient
+from raven.node.model_gateway import (
+    ConfigApplied,
+    ConfigApply,
+    ContractError,
+    Device,
+    DispatchStatus,
+    Grant,
+    GrantInstall,
+    RoutePlan,
+    TokenUsage,
+    UsageAck,
+    UsageBatch,
+    UsageEvent,
+    UsagePull,
+)
 from raven.providers.gateway_keys import GatewayKeys, ProviderKeyPolicy
 from raven.providers.model_gateway.credentials import CredentialStore
 
@@ -126,12 +140,16 @@ async def test_requires_both_handshakes_on_the_same_persistent_link(daemon, node
     daemon.gateway.check_endpoint.assert_not_called()
 
 
-async def test_usage_transport_is_not_enabled(node):
+async def test_usage_transport_requires_a_verified_device_and_typed_request(node):
     for method in (
         protocol.USAGE_PULL,
         protocol.USAGE_ACK,
     ):
-        assert (await _call(node, method))["error"]["code"] == -32601
+        assert (await _call(node, method))["error"]["message"] == "invalid_message"
+        peer = replace(DEVICE, installation_id="new")
+        request = UsagePull(peer, 0) if method == protocol.USAGE_PULL else UsageAck(peer, 1)
+        assert (await _call(node, method, request.to_wire()))["error"]["message"] == "device_mismatch"
+        assert await _call(node, method, request.to_wire(), request_id=None) is None
 
 
 @pytest.mark.parametrize("issue", ["missing", "mode", "dir_mode", "link", "dir_link", "not_true", "no_id", "unknown"])
@@ -360,7 +378,9 @@ async def grants(node, daemon, tmp_path_factory, monkeypatch):
     workspace = tmp_path_factory.mktemp("workspace")
     pool = NodePool(strict_host_key=True)
     store = CredentialStore(DEVICE, verify=daemon.gateway_config.verify)
-    monkeypatch.setattr(daemon.gateway, "install", AsyncMock(side_effect=store.install))
+    monkeypatch.setattr(
+        daemon.gateway, "install", AsyncMock(side_effect=lambda delivery, **kwargs: store.install(delivery))
+    )
     monkeypatch.setattr(daemon.gateway, "status", AsyncMock(side_effect=store.status))
     monkeypatch.setattr(daemon.gateway, "revoke", AsyncMock(side_effect=store.release))
     assert "result" in await _call(node)
@@ -569,3 +589,150 @@ async def test_ordinary_launch_cannot_claim_a_reserved_task(node, daemon, monkey
     result = await _call(node, protocol.AGENT_LAUNCH, {"channel": 1, "task": "reserved"})
     assert result["error"]["message"] == "dispatch_conflict"
     assert not daemon.tasks and not daemon.record_dir("reserved").exists()
+
+
+def _usage(grant, seq, request_id):
+    return UsageEvent(
+        DEVICE,
+        seq,
+        grant.dispatch_id,
+        request_id,
+        1,
+        PLAN.revision,
+        PLAN.provider,
+        PLAN.wire_model,
+        "completed",
+        TokenUsage(100, 20) if seq == 1 else None,
+        grant.grant_id,
+        grant.key_id,
+        grant.key_version,
+    )
+
+
+async def test_offline_revoke_precedes_usage_and_ack_loss_never_rebooks(grants, daemon, monkeypatch):
+    pool, keys = grants.pool, grants.keys
+    await pool.install_model_grant("lab", PLAN, **grants.params)
+    grant = keys.issued(DEVICE, "dispatch")
+    keys.note_session(grant, "session", "task")
+    keys.disable(grant.key_id)
+    pool._acquire.side_effect = NodeError("offline")
+    with pytest.raises(NodeError):
+        await pool.revoke_model_grant("lab", grant.target, device=DEVICE, keys=keys)
+    assert keys.gateway_status(DEVICE)["revocation"] == "pending"
+    assert keys.gateway_status(DEVICE)["issuance_stopped"]
+    assert (await daemon.gateway.status(grant.target)).grant_status == "installed"
+    pool._acquire.side_effect = None
+    batch = UsageBatch((_usage(grant, 1, "first"), _usage(grant, 2, "second")))
+    daemon.gateway.pull = AsyncMock(side_effect=lambda request: UsageBatch(batch.events[request.after :]))
+    daemon.gateway.ack = AsyncMock(side_effect=[RuntimeError("lost"), UsageAck(DEVICE, 2), UsageAck(DEVICE, 2)])
+    ledger = AsyncMock()
+    monkeypatch.setattr("raven.token_wise.usage_tracker.record_delegated_usage", ledger)
+    reopened = GatewayKeys(grants.workspace / "host.db", authority_id=DEVICE.authority_id)
+    with pytest.raises(NodeError):
+        await pool.sync_model_gateway("lab", keys=reopened, device=DEVICE)
+    assert grants.methods.index(protocol.MODEL_GRANT_REVOKE) < grants.methods.index(protocol.USAGE_PULL)
+    assert reopened.gateway_status(DEVICE)["revocation"] == "revoked"
+    assert reopened.usage(DEVICE) == batch.events
+    assert (await daemon.gateway.status(grant.target)).grant_status == "released"
+    for _ in range(2):
+        assert await pool.sync_model_gateway("lab", keys=reopened, device=DEVICE) == UsageAck(DEVICE, 2)
+    assert [c.args[0] for c in daemon.gateway.ack.await_args_list] == [UsageAck(DEVICE, 2)] * 3
+    assert ledger.await_count == 2
+    assert [c.kwargs["counts_known"] for c in ledger.await_args_list] == [True, False]
+    assert all(c.kwargs["root"] == "session" for c in ledger.await_args_list)
+    assert grants.methods.count(protocol.MODEL_GRANT_INSTALL) == 1
+    assert grants.secret.encode() not in (grants.workspace / "host.db").read_bytes()
+
+
+async def test_reject_gaps_conflicts_and_failed_transactions_before_ack(grants, daemon):
+    pool, keys = grants.pool, grants.keys
+    await pool.install_model_grant("lab", PLAN, **grants.params)
+    grant = keys.issued(DEVICE, "dispatch")
+    first, second = _usage(grant, 1, "first"), _usage(grant, 2, "second")
+    daemon.gateway.ack = AsyncMock()
+    for events in (
+        (second,),
+        (first, replace(second, seq=3)),
+        (first, replace(second, key_version=99)),
+        (first, replace(second, request_id=first.request_id)),
+    ):
+        daemon.gateway.pull = AsyncMock(return_value=UsageBatch(events))
+        with pytest.raises(NodeError):
+            await pool.sync_model_gateway("lab", keys=keys, device=DEVICE)
+        assert not keys.usage(DEVICE)
+    daemon.gateway.ack.assert_not_called()
+    pull = UsagePull(DEVICE, 0)
+    for _ in range(2):
+        assert keys.ingest(pull, UsageBatch((first, second))) == UsageAck(DEVICE, 2)
+    with pytest.raises(ContractError):
+        keys.ingest(pull, UsageBatch((replace(first, status="failed"), second)))
+    assert keys.usage(DEVICE) == (first, second)
+
+
+async def test_terminal_counts_and_delivery_both_required_for_result_ack(grants, daemon):
+    pool, keys = grants.pool, grants.keys
+    await pool.install_model_grant("lab", PLAN, **grants.params)
+    grant = keys.issued(DEVICE, "dispatch")
+    daemon.gateway.pull = AsyncMock(return_value=UsageBatch(()))
+    daemon.ack_result = Mock(side_effect=[ContractError(), None])
+    keys.note_result(grant, counts=(5, 8))
+    await pool.sync_model_gateway("lab", keys=keys, device=DEVICE)
+    daemon.ack_result.assert_not_called()
+    keys.note_result(grant, delivered=True)
+    for _ in range(3):
+        await pool.sync_model_gateway("lab", keys=keys, device=DEVICE)
+    assert daemon.ack_result.call_count == 2
+    daemon.ack_result.assert_called_with(grant, after=5, stderr_after=8)
+    assert not keys.pending_results(DEVICE)
+
+
+async def test_managed_reconnect_reconciles_without_replaying_prompt(grants, monkeypatch):
+    pool, keys = grants.pool, grants.keys
+    await pool.install_model_grant("lab", PLAN, **grants.params)
+    grant = keys.issued(DEVICE, "dispatch")
+    node = pool._acquire.return_value
+    node.next_channel, node.channels = 1, {}
+    endpoint = ChannelEndpoint(node.client, 1, target=node.target, agent="test", task=grant.task)
+    endpoint.grant, endpoint.keys, endpoint._prompt_uncertain = grant, keys, True
+    endpoint.feed_frame("one", 1)
+    endpoint.feed_stderr("err", 1)
+    monkeypatch.setattr(pool, "schedule_gateway_sync", Mock())
+    pool._nodes["lab"] = node
+    status = DispatchStatus(grant.target, grant.task, "accepted", "installed")
+    called = []
+
+    async def request(method, params, **kwargs):
+        called.append(method)
+        if method == protocol.HELLO:
+            return {
+                **_hello(),
+                "capabilities": {"modelGatewayV1": bundle.gateway_identity()},
+                "grant_install": True,
+                "managed_launch": True,
+                "device": DEVICE.to_wire(),
+            }
+        if method == protocol.DISPATCH_STATUS:
+            return status.to_wire()
+        assert method == protocol.AGENT_ATTACH
+        assert params["target"] == grant.target.to_wire()
+        assert params["after"] == endpoint.received and params["stderr_after"] == 1
+        endpoint.feed_frame("one", 1)
+        endpoint.feed_stderr("err", 1)
+        endpoint.feed_frame("two", 2)
+        return {}
+
+    monkeypatch.setattr(node.client, "request", request)
+    for _ in range(2):
+        pool._parked["lab"] = [endpoint]
+        await pool._reattach("lab")
+    assert not endpoint._prompt_uncertain
+    assert called == [protocol.HELLO, protocol.DISPATCH_STATUS, protocol.AGENT_ATTACH] * 2
+    assert await endpoint.readline() == b"one\n"
+    assert await endpoint.readline() == b"two\n"
+    assert await endpoint.readerr() == b"err\n"
+    assert endpoint._frames.empty() and endpoint._stderr.empty()
+    endpoint._prompt_uncertain = True
+    status = replace(status, status="pending")
+    pool._parked["lab"] = [endpoint]
+    await pool._reattach("lab")
+    assert endpoint.ended() and called[-1] == protocol.DISPATCH_STATUS

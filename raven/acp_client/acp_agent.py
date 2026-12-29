@@ -115,7 +115,8 @@ from raven.utils.paths import safe_path_segment
 from raven.utils.pid import pid_alive
 
 if TYPE_CHECKING:
-    from raven.acp_client.model_gateway import OpenCodeBinding
+    from raven.acp_client.gateway_dispatch import GatewayDispatch
+    from raven.acp_client.gateway_runtime import OpenCodeBinding
     from raven.contracts.llm_provider import LLMProvider
 
 # A tool call ends whatever message was being written: an agent that says what
@@ -170,6 +171,7 @@ class _OnMachine:
     """The machine's node pool, for the files sent there and brought back."""
     launcher: Callable[[], Awaitable[Any]]
     """Starts the agent through the node; what the pool runs the connection over."""
+    managed: GatewayDispatch | None = None
 
 
 class AcpEmptyTurnError(RuntimeError):
@@ -2015,6 +2017,7 @@ class AcpAgentBackend:
         preset: str | None = None,
         raven_model: Any = None,
         gateway_binding: OpenCodeBinding | None = None,
+        gateway_config: Any = None,
     ) -> None:
         self.name = name
         self.command = command
@@ -2029,6 +2032,7 @@ class AcpAgentBackend:
         if gateway_binding is not None and (self.machine or raven_model or preset != "opencode" or env):
             raise ValueError("A managed OpenCode binding requires a dedicated local agent.")
         self._gateway_binding = gateway_binding
+        self._gateway_config = gateway_config
         self.env = env or {}
         self.ready_timeout_ms = ready_timeout_ms
         self.timeout = timeout
@@ -2543,6 +2547,15 @@ class AcpAgentBackend:
         # than on the host, and the deny set so a tool the host switched off is
         # unreachable through the relay too. Without them the endpoint has the
         # mechanism and no policy.
+        if launched is not None and launched.managed is not None:
+            if grant.granted or grant.withheld or grant.missing:
+                raise AcpConnectionError("A managed remote dispatch cannot depend on Host MCP servers.")
+            try:
+                yield []
+            except BaseException:
+                await launched.managed.failed()
+                raise
+            return
         provider = getattr(self.mcp_source, "executor_provider", None)
         endpoints = McpEndpoints(
             executor_provider=provider() if callable(provider) else None,
@@ -2649,11 +2662,13 @@ class AcpAgentBackend:
     def _gateway_sessions(self, client: Any) -> dict[tuple[str, str], str] | None:
         # Each managed process has a disposable private home. Its session IDs must never
         # replace native bindings or follow a handle across key and workspace changes.
-        if self._gateway_binding is not None:
+        if self._gateway_binding is not None or self._gateway_config is not None:
             return getattr(client.endpoint, "gateway_sessions", None)
         return None
 
     def _stateful_on(self, client: Any) -> bool:
+        if self.machine and self._gateway_config is not None:
+            return False
         return self._gateway_sessions(client) is not None or self.is_stateful
 
     async def _bind_session(self, client: Any, skey: str, handle: str, session_id: str | None) -> None:
@@ -2669,10 +2684,22 @@ class AcpAgentBackend:
             await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
 
     async def _model_options(
-        self, session_model: str | None, binding: dict[str, str], workspace: Path, cwd: str
+        self,
+        session_model: str | None,
+        binding: dict[str, str],
+        workspace: Path,
+        cwd: str,
+        launched: _OnMachine | None = None,
     ) -> tuple[Any, dict[str, Any]]:
-        if self._gateway_binding is not None and not session_model:
-            managed = await self._gateway_binding.prepare(binding, cwd)
+        gateway = self._gateway_binding
+        if self._gateway_config is not None and not session_model:
+            if launched is not None and launched.managed is not None:
+                return launched.managed.model(binding), {}
+            from raven.agent.subagent.backends.gateway_host import local_binding
+
+            gateway = await local_binding(self._gateway_config, self.pool)
+        if gateway is not None and not session_model:
+            managed = await gateway.prepare(binding, cwd)
             return managed.launch, {"launcher": managed.spawn}
         reuse = await self._model_launch(session_model, binding, workspace=workspace)
         return reuse, {"launch_command": reuse.command, "launch_env": reuse.env} if reuse is not None else {}
@@ -2756,7 +2783,7 @@ class AcpAgentBackend:
         # starts it in the entry's root there, and the session works in a
         # directory made under that root (`_on_machine`), never in this
         # computer's workspace, which does not exist there.
-        launched = await self._on_machine(handle) if self.machine else None
+        launched = await self._dispatch_machine(handle, task_id, session_model, mcps)
         if launched is not None:
             launch_cwd = launched.root
             session_cwd = launched.session_cwd
@@ -2817,7 +2844,9 @@ class AcpAgentBackend:
                 # parent's model is not one of its choices.
                 if not session_model and model and parent_provider and self._follows_parent:
                     session_model = model if model.startswith(f"{parent_provider}/") else f"{parent_provider}/{model}"
-                reuse, launch_options = await self._model_options(session_model, binding, workspace, launch_cwd)
+                reuse, launch_options = await self._model_options(
+                    session_model, binding, workspace, launch_cwd, launched
+                )
                 budget = max(budget, 60.0 if reuse is not None and self.preset in {"hermes", "openclaw"} else 0.0)
                 launcher = launched.launcher if launched is not None else launch_options.pop("launcher", None)
                 connection = await self.pool.acquire(
@@ -3132,6 +3161,12 @@ class AcpAgentBackend:
                                 client,
                                 tracker,
                                 keep=remote.leaving()
+                                or (
+                                    tracker.run.grant is not None
+                                    and not answered
+                                    and tracker.run.prompt_id > 0
+                                    and client.endpoint.offline
+                                )
                                 or (reported_by_caller and (answered or tracker.run.prompt_id > 0)),
                             )
                         activity.offer_steer(collector._run, None)
@@ -3439,6 +3474,24 @@ class AcpAgentBackend:
             logger.info("acp agent {!r}: session {} settle ended: {}", self.name, session_id, why)
             activity.note_settle(why, [] if why == "done" else settle.running_tasks())
 
+    async def _dispatch_machine(
+        self, handle: str, task_id: str, session_model: str | None, mcps: list[str] | None
+    ) -> _OnMachine | None:
+        if not self.machine:
+            return None
+        if self._gateway_config is None or session_model:
+            return await self._on_machine(handle)
+        from raven.acp_client.gateway_dispatch import GatewayDispatch
+        from raven.ops.remote_path import gateway_nodes
+
+        if self.mcps or mcps or self.allow_mcp_secrets or remote_path.nodes() is None:
+            raise AcpConnectionError("Managed remote execution requires a Node and cannot use Host MCP servers.")
+        target = await asyncio.to_thread(remote.machine, self.machine)
+        link = gateway_nodes()
+        cwd, since = await link.session_dir(target.id, remote.session_root(self.remote_cwd, handle))
+        managed = await GatewayDispatch.prepare(self._gateway_config, link, cwd, task_id)
+        return _OnMachine(target, remote.root_of(self.remote_cwd), cwd, since, link, managed.launch, managed)
+
     async def _on_machine(self, handle: str) -> _OnMachine:
         """This dispatch's place on its machine, or a connection error that says why not.
 
@@ -3507,7 +3560,8 @@ class AcpAgentBackend:
             launch_key=connection.launch_key,
             config_key=connection.config_key,
             session_cwd=session_cwd,
-            stateful=self.is_stateful,
+            stateful=self._stateful_on(client),
+            grant=getattr(endpoint, "grant", None),
             launch_cwd=launch_cwd,
             received=int(getattr(endpoint, "received", 0) or 0),
             stderr_received=int(getattr(endpoint, "stderr_received", 0) or 0),
@@ -3515,10 +3569,17 @@ class AcpAgentBackend:
         try:
             tracker = remote_runs.Tracker(run, stderr_count=lambda: getattr(endpoint, "stderr_received", 0))
         except OSError as exc:
+            if getattr(endpoint, "grant", None) is not None:
+                raise AcpConnectionError("Cannot record this managed dispatch before sending its prompt.") from None
             logger.warning(
                 "acp agent {!r}: the run on machine {} could not be recorded: {}", self.name, self.machine, exc
             )
             return None
+        if run.grant is not None:
+            try:
+                endpoint.keys.note_session(run.grant, run.session_key, run.task_id)
+            except Exception:
+                logger.warning("Managed usage attribution unavailable for {}", run.task)
         watchers.append(tracker.received)
         return tracker
 
@@ -3584,6 +3645,8 @@ class AcpAgentBackend:
         well would count it twice.
         """
         if agent_info(initialize).get("name") == "raven":
+            return
+        if self.machine and getattr(getattr(client, "endpoint", None), "grant", None) is not None:
             return
         before = self._session_spend.get(_spend_slot(client, session_id), None if resumed else 0.0)
         cost, spent = _turn_cost(collector.usage, before)

@@ -10,7 +10,7 @@ import { canInstall, installationRunning, localInstallation } from './installati
 import * as machines from './machines'
 import { hasInstallationService, isFound, remedyOf, remeasures, runsAgent, sectionOf, stageOf } from './source'
 
-import type { RavenModelRef, ExtAgentActArgs, ExtAgentOp, ExtAgentRow, ExtAgentsSource, PresetChoice, Remedy } from './types'
+import type { RavenModelPick, ExtAgentActArgs, ExtAgentOp, ExtAgentRow, ExtAgentsSource, PresetChoice, Remedy } from './types'
 
 /* Page state, outside React on purpose: two of the callers that drive this page
  * are not React. The rail opens it (chrome/Rail.tsx) and Esc closes it
@@ -124,7 +124,7 @@ export interface ExtAgentsState {
      model one write. Here rather than in the row's component, which a reload
      would reset to the agent's default without the reader touching it. */
   picked: Record<string, string>
-  pickedRaven: Record<string, RavenModelRef>
+  pickedRaven: Record<string, RavenModelPick>
   /* The machine whose "connect an agent on this machine" form is open in the
      drawer, by registry id, or null: the fourth thing the one drawer draws,
      exclusive with the other three. */
@@ -313,7 +313,7 @@ const menuRequests = new Map<string, { source: ExtAgentsSource; session: number 
 
 function modelIdentity(row: ExtAgentRow): string {
   return JSON.stringify([row.preset, row.machine, row.model_source, row.model ?? null,
-    row.raven_model?.provider, row.raven_model?.model])
+    row.raven_model?.provider, row.raven_model?.model, row.raven_model_transport, row.gateway_choices?.map(c => c.binding_id)])
 }
 
 function invalidateMenus(name: string): void {
@@ -388,6 +388,14 @@ function mergeListing(rows: ExtAgentRow[], seq: number, writes: Map<string, numb
   let staleProbe = false
   const installed = menus.map(row => {
     const prev = current.get(row.name)
+    if (prev && (prev.preset !== row.preset || prev.machine !== row.machine || prev.configured !== row.configured)) {
+      clearPicked(row.name)
+      set({
+        failed: without(get().failed, row.name),
+        joining: without(get().joining, row.name),
+        wheres: without(get().wheres, row.name),
+      })
+    }
     let merged = row
     if (prev && prev.preset === row.preset && prev.machine === row.machine &&
       installationEvidence.has(row.name) &&
@@ -429,6 +437,11 @@ const publishedProbes = new Map<string, number>()
 
 function acceptInstallationSession(src: ExtAgentsSource, session: number | undefined): void {
   if (installationSource === src && installationSession === session) return
+  if (installationSource) {
+    freshMenus.clear()
+    menuRequests.clear()
+    set({ picked: {}, pickedRaven: {}, failed: {}, wheres: {}, menusBusy: [], menusFailed: {} })
+  }
   installationSource = src
   installationSession = session
   installationEvidence.clear()
@@ -637,6 +650,7 @@ export async function run(
   opts: { quiet?: boolean } = {},
 ): Promise<Refused | null> {
   let rows = get().rows
+  const pending = row && get().joining[row.name]
   /* This write's listing is newer than anything a read started before it can
      answer with, and it is a probe, so those reads are stale the moment it
      lands. The same mark orders the menus this page read itself (see
@@ -690,7 +704,7 @@ export async function run(
   /* The row now holds the model, so the waiting pick has done its job. Left
      behind, it came back when the member was disconnected and folded into the
      card again, long after the row had moved off that model. */
-  if (!failedWith && op === 'connect' && row) {
+  if (!failedWith && op === 'connect' && row && get().joining[row.name] === pending) {
     next.picked = without(get().picked, row.name)
     next.pickedRaven = without(get().pickedRaven, row.name)
   }
@@ -725,17 +739,21 @@ const without = <T>(map: Record<string, T>, name: string): Record<string, T> => 
    nothing was written and nothing failed, so the row goes back to what it
    was, with no refusal to retry. */
 export async function attempt(row: ExtAgentRow, op: ExtAgentOp, args: ExtAgentActArgs = {}): Promise<Refused | null> {
-  set({ joining: { ...get().joining, [row.name]: { op, args } }, failed: without(get().failed, row.name) })
+  const pending = { op, args }
+  const src = source()
+  const session = src.installationSession?.()
+  set({ joining: { ...get().joining, [row.name]: pending }, failed: without(get().failed, row.name) })
   try {
     const refused = await run(op, row, args, { quiet: true })
-    if (refused !== null && !refused.cancelled) {
+    if (refused !== null && !refused.cancelled && get().joining[row.name] === pending &&
+        src === source() && src.installationSession?.() === session) {
       const kept: Failure = { op, args, detail: refused.detail }
       if (refused.remedy) kept.remedy = refused.remedy
       set({ failed: { ...get().failed, [row.name]: kept } })
     }
     return refused
   } finally {
-    set({ joining: without(get().joining, row.name) })
+    if (get().joining[row.name] === pending) set({ joining: without(get().joining, row.name) })
   }
 }
 
@@ -771,8 +789,9 @@ export function connectRow(row: ExtAgentRow): Promise<void> {
     /* A pick outlives a menu that has since dropped it -- the handshake is
        re-measured behind the page -- and the add refuses a model the agent no
        longer offers. The agent's own default is the better answer. */
-    const raven = get().pickedRaven[row.name]
-    if (raven) return act(row, 'connect', { raven_model: raven, ...(description ? { description } : {}), ...whereArgs(row.name) })
+    if (selected) return act(row, 'connect', {
+      ...ravenSelection(selected), ...(description ? { description } : {}), ...whereArgs(row.name),
+    })
     const model = held && (row.model_choices || []).some(choice => choice.value === held) ? held : ''
     return act(row, 'connect', { ...(description ? { description } : {}), ...(model ? { model } : {}), ...whereArgs(row.name) })
   }
@@ -810,7 +829,10 @@ export const whereOf = (name: string): { machine: string; remote_cwd: string } =
   get().wheres[name] || { machine: '', remote_cwd: '' }
 
 export function setWhere(name: string, machine: string, remote_cwd: string): void {
-  if (machine && get().pickedRaven[name]) clearPicked(name)
+  if (whereOf(name).machine !== machine) {
+    clearPicked(name)
+    set({ failed: without(get().failed, name), joining: without(get().joining, name) })
+  }
   set({ wheres: { ...get().wheres, [name]: { machine, remote_cwd } } })
 }
 
@@ -835,9 +857,18 @@ export function setModel(row: ExtAgentRow, model: string, provider?: string): Pr
   return act(row, 'model', provider ? { model, provider } : { model })
 }
 
-export function setRavenModel(row: ExtAgentRow, ref: RavenModelRef): Promise<void> {
+function ravenSelection(ref: RavenModelPick): ExtAgentActArgs {
+  return {
+    raven_model: { provider: ref.provider, model: ref.model },
+    ...(ref.gateway_binding_id ? { raven_model_transport: 'gateway', gateway_binding_id: ref.gateway_binding_id } : {}),
+  }
+}
+
+export function setRavenModel(row: ExtAgentRow, ref: RavenModelPick): Promise<void> {
   invalidateMenus(row.name)
-  return act(row, 'model', { raven_model: { provider: ref.provider, model: ref.model } })
+  const args = ravenSelection(ref)
+  if (!ref.gateway_binding_id && row.raven_model_transport === 'gateway') args.raven_model_transport = 'direct'
+  return act(row, 'model', args)
 }
 
 export function clearModel(row: ExtAgentRow): Promise<void> {
@@ -1191,7 +1222,8 @@ function landedLate(name: string, machine: string): void {
 export async function connectOnMachine(
   choice: PresetChoice,
   machine: string,
-  remoteCwd: string
+  remoteCwd: string,
+  model?: RavenModelPick
 ): Promise<{ landed: boolean; current: boolean; name: string }> {
   const gen = get().mconnectGen
   /* Still the form it was pressed in, and that form still on screen: the
@@ -1213,7 +1245,7 @@ export async function connectOnMachine(
   })
   type Answer = { name: string } | { refused: string; cancelled?: boolean }
   const write: Promise<Answer> = source()
-    .connectOnMachine(choice, machine, remoteCwd)
+    .connectOnMachine(choice, machine, remoteCwd, model)
     .catch((e): Answer => (cancelledFrom(e) ? { refused: failure(e), cancelled: true } : { refused: failure(e) }))
   const outcome = await awaitRun(gen, pending, write)
   if (get().mconnectBusy === gen) set({ mconnectBusy: null, mconnectCancelling: false, mconnectLate: false })
@@ -1331,10 +1363,12 @@ export function pickModel(row: ExtAgentRow, model: string): void {
 /* That pick, put back to the agent's own default. There is no row to clear it
    from -- the agent is not on the roster yet -- so what is dropped is the pick
    itself, and the add that follows runs the agent on its own default. */
-export function pickRavenModel(row: ExtAgentRow, ref: RavenModelRef): void {
-  if (row.machine || whereOf(row.name).machine) return
+export function pickRavenModel(row: ExtAgentRow, ref: RavenModelPick): void {
+  if ((row.machine || whereOf(row.name).machine) && !ref.gateway_binding_id) return
   invalidateDraftRequest(row.name)
-  set({ pickedRaven: { ...get().pickedRaven, [row.name]: { provider: ref.provider, model: ref.model } }, picked: without(get().picked, row.name) })
+  const pick: RavenModelPick = { provider: ref.provider, model: ref.model }
+  if (ref.gateway_binding_id) pick.gateway_binding_id = ref.gateway_binding_id
+  set({ pickedRaven: { ...get().pickedRaven, [row.name]: pick }, picked: without(get().picked, row.name) })
 }
 
 export function clearPicked(name: string): void {

@@ -12,10 +12,10 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from raven.node.model_gateway import ContractError, Grant, Refusal, TokenUsage
 from raven.providers.model_gateway.codecs.chat import Body, ChatDecoder
 from raven.providers.model_gateway.outbound import approve_endpoint
 from raven.providers.model_gateway.usage import Terminal
+from raven.utils.model_gateway import ContractError, Grant, Refusal, TokenUsage
 
 
 class UpstreamError(Exception):
@@ -62,10 +62,12 @@ class ChatTransport:
         credential: Callable[[Grant], str],
         *,
         observe: Callable[[Grant, str, Terminal, TokenUsage | None], None] | None = None,
+        observe_unreachable: Callable[[Grant, str, Terminal, TokenUsage | None], None] | None = None,
         local_endpoints: frozenset[str] = frozenset(),
     ):
         self._credential = credential
         self._observe = observe
+        self._observe_unreachable = observe_unreachable or observe
         self._local_endpoints = frozenset(local_endpoints)
         self._client: aiohttp.ClientSession | None = None
 
@@ -90,6 +92,7 @@ class ChatTransport:
         return ChatAttempt(request_id, self._send(grant, body, request_id))
 
     async def _send(self, grant: Grant, body: Body, request_id: str) -> AsyncGenerator[bytes]:
+        observer = self._observe
         status: Terminal = "failed"
         usage = None
         try:
@@ -137,12 +140,14 @@ class ChatTransport:
                 raise UpstreamError(502, "invalid_upstream_response") from None
             raise UpstreamError(503 if exc.code == Refusal.KEY_UNAVAILABLE else 403, exc.code.value) from None
         except TimeoutError:
+            observer = self._observe_unreachable
             raise UpstreamError(504, "upstream_timeout") from None
         except (aiohttp.ClientConnectionError, OSError):
+            observer = self._observe_unreachable
             raise UpstreamError(503, "upstream_unavailable") from None
         except Exception:
             raise UpstreamError(502, "invalid_upstream_response") from None
         finally:
-            if self._observe is not None:
+            if observer is not None:
                 with suppress(Exception):
-                    self._observe(grant, request_id, status, usage)
+                    observer(grant, request_id, status, usage)

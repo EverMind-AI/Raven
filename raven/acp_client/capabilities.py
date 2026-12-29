@@ -561,7 +561,9 @@ def snapshot_fingerprint(cfg: Any, *, include_model: bool = True) -> str:
     # Only when the command names a file -- see `_executable_identity`. Absent
     # for npx rows and rows this computer cannot read, so their digests stay as
     # they were.
-    if (identity := _executable_identity(cfg)) is not None:
+    if getattr(cfg, "raven_model_transport", None) == "gateway":
+        payload["raven_model_transport"] = "gateway"
+    elif (identity := _executable_identity(cfg)) is not None:
         payload["executable"] = identity
     # Only when set, so every snapshot measured before the field existed holds.
     if include_model and getattr(cfg, "raven_model", None) is not None:

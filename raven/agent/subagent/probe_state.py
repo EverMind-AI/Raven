@@ -196,6 +196,8 @@ def fingerprint(cfg: Any) -> str:
         if kind == "acp":
             if reference := getattr(cfg, "raven_model", None):
                 payload["raven_model"] = reference.model_dump()
+                if getattr(cfg, "raven_model_transport", None) == "gateway":
+                    payload["raven_model_transport"] = "gateway"
             elif model := getattr(cfg, "model", None):
                 payload["model"] = model
         # A key lent or withdrawn changes what the agent can reach; only when

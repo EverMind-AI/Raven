@@ -737,6 +737,7 @@ class AcpConnectionPool:
     """Process-wide registry of live ACP connections, one per agent name, binding, cwd and loop."""
 
     def __init__(self) -> None:
+        self.model_gateways: dict[tuple, Any] = {}
         self._connections: dict[str, dict[tuple[str, str, str], _Connection]] = {}
         self._loop_slots: dict[str, set[tuple[str, str, str]]] = {}
         """The slots registered under each loop token, so their records can be
@@ -1322,9 +1323,14 @@ class AcpConnectionPool:
             journal = open_journal(name)
             answering = request_dispatcher(name, router.dispatch, elicitors=elicitors)
             notifying = notification_dispatcher(name, router.dispatch, responders=responders)
-            client = AcpClient.over(
-                endpoint, name=name, on_request=answering, on_notification=notifying, journal=journal
-            )
+            managed = getattr(endpoint, "grant", None) is not None
+            if managed:
+                # Register the pending prompt before reading even a fully buffered terminal replay.
+                client = AcpClient(endpoint=endpoint, name=name, on_notification=notifying, journal=journal)
+            else:
+                client = AcpClient.over(
+                    endpoint, name=name, on_request=answering, on_notification=notifying, journal=journal
+                )
             client.continue_ids_from(next_id)
             connection = _Connection(
                 client,
@@ -1336,6 +1342,8 @@ class AcpConnectionPool:
                 handshake_bytes=journal.offset if journal is not None else 0,
                 config=config,
             )
+            if managed:
+                return connection, False
             slot = (bkey, ckey, token)
             # The slot this connection fills, as a launched one records it: the
             # next dispatch of a machine's agent acquires with no binding, so it
@@ -1615,9 +1623,11 @@ class AcpConnectionPool:
                 # Another thread's loop: its task is cancelled from that loop.
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(task.cancel)
-        if not names:
-            return
         await asyncio.gather(*(self._drop_bounded(name) for name in names))
+        for key, gateway in list(self.model_gateways.items()):
+            if key[0] is running:
+                self.model_gateways.pop(key, None)
+                await gateway.close()
 
     async def _drop_bounded(self, name: str) -> None:
         """`drop` that gives up rather than raising or waiting out a stuck close."""

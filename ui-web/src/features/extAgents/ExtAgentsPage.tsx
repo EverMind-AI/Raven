@@ -13,6 +13,7 @@ import * as lang from '../../state/lang'
 import { defaultProviders as hostProviders, loadDefaultProviders } from '../model/source'
 import { offered, withCurrent } from '../model/types'
 import { byOf, familyOf, installOf, isOwnRow, signInNoteOf } from './catalogue'
+import { GatewayField } from './GatewayField'
 import { badOf, healthOf, kindOf, ledClass, pendingLabel, refusedWrite, shownOf } from './health'
 import { installationView } from './installation'
 import { MachineConnectSheet, MachineSheet, MachinesGrid, RegisterSheet, WhereField } from './MachineCards'
@@ -224,7 +225,7 @@ function pickerProvidersFor(row: ExtAgentRow): PickerProvider[] {
   }
   for (const c of row.raven_model_choices || []) {
     const id = ravenProviderId(c.provider)
-    const group: PickerProvider = groups.get(id) ?? { id, icon: c.provider, name: `Raven · ${ravenProviderName(c.provider)}`, section: t('gui.agent.model_group_raven'), detail: ravenProviderName(c.provider), models: [], labels: {} }
+    const group: PickerProvider = groups.get(id) ?? { id, icon: c.provider, name: `Raven · ${ravenProviderName(c.provider)}`, section: t(row.gateway_choices ? 'gui.agent.model_direct' : 'gui.agent.model_group_raven'), detail: ravenProviderName(c.provider), models: [], labels: {} }
     group.models.push(c.model)
     if (c.name) group.labels![c.model] = { label: c.name }
     groups.set(id, group)
@@ -287,7 +288,7 @@ function asAsked(row: ExtAgentRow, s: ExtAgentsState): ExtAgentRow {
   }
   if (write.op !== 'model') return row
   if (write.args.clear_model) return { ...row, model: null, raven_model: null }
-  if (write.args.raven_model) return { ...row, model: null, raven_model: write.args.raven_model }
+  if (write.args.raven_model) return { ...row, model: null, raven_model: write.args.raven_model, raven_model_transport: write.args.raven_model_transport }
   return write.args.model ? { ...row, model: write.args.model, raven_model: null } : row
 }
 
@@ -385,6 +386,7 @@ function ModelPill({
      somewhere to land. */
   const draftRaven = pending ? s.pickedRaven[row.name] : undefined
   const selectedRow = draftRaven ? { ...row, raven_model: draftRaven } : pending && held ? { ...row, model: held, raven_model: null } : row
+  const usingGateway = !!draftRaven?.gateway_binding_id || row.raven_model_transport === 'gateway'
   const shown = fixed ? null : shownModel(selectedRow)
   const noMenu = menuless && !(grouped && shown)
   const value = pending ? (held ?? '') : (row.model ?? '')
@@ -417,7 +419,7 @@ function ModelPill({
        reader's provider profiles is the one that was reported. Opening the menu
        is the reader looking at it, so read it again; the cached list stays on
        screen and fills in when the answer lands. */
-    if (row.model_source === 'agent' && !(pending && draftRaven)) void store.refreshMenus(row)
+    if (row.model_source === 'agent' && !(pending && (draftRaven || remote)) && row.raven_model_transport !== 'gateway') void store.refreshMenus(row)
   }
   return (
     <>
@@ -475,7 +477,10 @@ function ModelPill({
           {refreshing ? <Spin /> : <RefreshGlyph />}
         </button>
       ) : null}
-      {row.raven_model_unavailable ? <div className={selectedRow.raven_model ? 'extAgents-mnote' : 'extAgents-mhelp'} role={selectedRow.raven_model ? 'status' : undefined}>{row.raven_model_unavailable}</div> : null}
+      {selectedRow.raven_model && !remote && !usingGateway ? (
+        <div className="extAgents-mhelp">{t('gui.agent.model_direct')}</div>
+      ) : null}
+      {!remote && row.raven_model_transport !== 'gateway' && row.raven_model_unavailable ? <div className={selectedRow.raven_model ? 'extAgents-mnote' : 'extAgents-mhelp'} role={selectedRow.raven_model ? 'status' : undefined}>{row.raven_model_unavailable}</div> : null}
       {refreshFailed && refreshFailed !== row.raven_model_unavailable ? <div className="extAgents-mnote" role="status">{t('gui.agent.model_refresh_failed', { detail: refreshFailed })}</div> : null}
       {selectedRow.raven_model && !grouped ? <div className="extAgents-mhelp">
         {!row.raven_model_unavailable && <span>{t('gui.agent.model_raven_profile')} </span>}
@@ -496,7 +501,7 @@ function ModelPill({
               {refreshing ? <Spin /> : <RefreshGlyph />}
             </button>
           </> : undefined}
-          current={shown ? { model: row.model_source === 'agent' ? (selectedRow.raven_model?.model || value) : shown.id, provider: shown.provider } : null}
+          current={shown && !usingGateway ? { model: row.model_source === 'agent' ? (selectedRow.raven_model?.model || value) : shown.id, provider: shown.provider } : null}
           emptyNote={t(row.model_source === 'raven' ? 'gui.agent.model_no_provider' : 'gui.agent.model_managed')}
           onClose={() => setOpen(false)}
           onPick={(model, provider) => {
@@ -945,6 +950,24 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
      that exists connects by toggle, which takes no machine, so offering one
      here would press a button that did another thing. */
   const machinePicked = ms.rows.find(m => m.id === store.whereOf(row.name).machine)
+  const device = row.machine || store.whereOf(row.name).machine
+  const draft = s.pickedRaven[row.name]
+  const gateway = row.preset === 'opencode' && row.gateway_choices && !row.vendored ? (
+    <GatewayField
+      key={JSON.stringify([row.name, device, row.gateway_choices.map(c => c.binding_id), store.source().installationSession?.()])}
+      configured={row.configured}
+      disabled={!!s.joining[row.name] || testing}
+      initial={device && !row.configured ? undefined : row}
+      machine={device}
+      name={row.name}
+      selection={draft?.gateway_binding_id ? draft : row.raven_model_transport === 'gateway' ? row.raven_model ?? undefined : undefined}
+      onPick={model => {
+        if (row.configured) void (model ? store.setRavenModel(row, model) : store.clearModel(row))
+        else if (model) store.pickRavenModel(row, model)
+        else store.clearPicked(row.name)
+      }}
+    />
+  ) : null
   const offersMachines = ms.rows.some(m => m.transport === 'ssh') && !row.configured && !row.builtin && !row.vendored
   let actions: JSX.Element | null
   const installation = installationView(row, s)
@@ -1039,10 +1062,12 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
             {s.stillMissing.includes(row.name) && !s.loading ? (
               <div className="extAgents-probe extAgents-probe-bad">{t('gui.agent.still_missing')}</div>
             ) : null}
+            {row.configured && gateway}
             {offersMachines ? (
               <>
                 <div className="extAgents-about">{t('gui.machine.missing_but_machine')}</div>
                 <WhereField ms={ms} row={row} />
+                {machinePicked && gateway}
               </>
             ) : null}
           </>
@@ -1060,12 +1085,13 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
                 predates the model field, on a row with nothing else to set --
                 the group draws nothing (`:empty` in the sheet). */}
             <div className="extAgents-grp">
-              <ModelPill busy={shown === 'pending'} held={s.picked[row.name]} row={asAsked(menuRow, s)} s={s} testing={testing} />
+              {!row.configured && device ? null : <ModelPill busy={shown === 'pending'} held={s.picked[row.name]} row={asAsked(menuRow, s)} s={s} testing={testing} />}
               {/* Only a preset not yet on the roster picks where it runs -- at
                   the add stage, or at the key stage an openai preset waits in
                   until its key is typed: the machine is written with the add,
                   and a row that exists has its machine on its card. */}
               {!row.configured && !row.builtin && !row.vendored ? <WhereField ms={ms} row={row} /> : null}
+              {gateway}
               {keyField ? (
                 <label className="extAgents-fld">
                   <span className="extAgents-k">{t('gui.agent.key')}</span>
@@ -1339,7 +1365,7 @@ export function ExtAgentsApp(): JSX.Element {
       {connectOn ? (
         /* Not remounted per `epoch`, like the picker: the form holds a choice
            in progress, and its own write reloads the roster. */
-        <MachineConnectSheet key={`connect:${connectOn.id}`} row={connectOn} s={s} />
+        <MachineConnectSheet key={`connect:${connectOn.id}:${s.mconnectGen}:${store.source().installationSession?.()}`} row={connectOn} s={s} />
       ) : s.msheet === 'new' ? (
         <RegisterSheet key={`new:${s.epoch}`} ms={ms} />
       ) : machineRow ? (

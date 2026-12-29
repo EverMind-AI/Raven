@@ -10,7 +10,7 @@ import sqlite3
 import stat
 from pathlib import Path
 
-from raven.node.model_gateway import ContractError, Device, DispatchStatus, Grant, GrantReceipt, GrantTarget, Refusal
+from raven.utils.model_gateway import ContractError, Device, DispatchStatus, Grant, GrantReceipt, GrantTarget, Refusal
 
 _LOG = logging.getLogger(__name__)
 _STORAGE_ERRORS = (OSError, sqlite3.Error, OverflowError)

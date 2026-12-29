@@ -39,24 +39,35 @@ daemon relays and keeps nothing.
 
 from __future__ import annotations
 
+from raven.utils.model_gateway import MODEL_GRANT_INSTALL
+
 #: Bumped when a method or a field changes meaning. A daemon and a host that
 #: disagree refuse each other at ``node/hello`` instead of misreading a reply.
 PROTOCOL = 6
 
-# Only an explicit component handshake uses v7. Managed launch remains unavailable.
+# Only an explicit component handshake uses v7. The ordinary protocol stays unchanged.
 MODEL_GATEWAY_PROTOCOL = 7
 MODEL_GATEWAY_REQUIREMENTS = ("aiohttp", "httpx")
 MODEL_GATEWAY_CAPABILITY = "modelGatewayV1"
 MODEL_CONFIG_APPLY = "model/config.apply"
 MODEL_GRANT_PREFLIGHT = "model/grant.preflight"
-MODEL_GRANT_INSTALL = "model/grant.install"
 MODEL_GRANT_REVOKE = "model/grant.revoke"
 DISPATCH_STATUS = "dispatch/status"
-MODEL_CONTROL = frozenset(
-    {MODEL_CONFIG_APPLY, MODEL_GRANT_PREFLIGHT, MODEL_GRANT_INSTALL, MODEL_GRANT_REVOKE, DISPATCH_STATUS}
-)
 USAGE_PULL = "usage/pull"
 USAGE_ACK = "usage/ack"
+RESULT_ACK = "agent/result.ack"
+MODEL_CONTROL = frozenset(
+    {
+        MODEL_CONFIG_APPLY,
+        MODEL_GRANT_PREFLIGHT,
+        MODEL_GRANT_INSTALL,
+        MODEL_GRANT_REVOKE,
+        DISPATCH_STATUS,
+        USAGE_PULL,
+        USAGE_ACK,
+        RESULT_ACK,
+    }
+)
 
 HELLO = "node/hello"
 PING = "node/ping"
@@ -191,6 +202,7 @@ __all__ = [
     "PULL",
     "READ",
     "REQUIREMENTS",
+    "RESULT_ACK",
     "SEARCH_REQUIREMENT",
     "SESSION_DIR",
     "SHUTDOWN",

@@ -550,7 +550,7 @@ def test_only_the_auth_module_decides_configuredness_from_a_key() -> None:
         "raven/providers/gateway_keys.py",
         # The dedicated decoder reads the sensitive install message. It has
         # no access to Host provider configuration.
-        "raven/node/model_gateway.py",
+        "raven/utils/model_gateway.py",
         "raven/providers/factory.py",
         # The router reads the OpenRouter key in order to call OpenRouter with it;
         # the read moved here from the assembly root with the vendor knowledge,

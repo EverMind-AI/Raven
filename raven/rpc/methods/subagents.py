@@ -495,6 +495,7 @@ async def _rows(*, probe: bool = True) -> list[dict]:
                 "test_running": task is not None and not task.done(),
                 "model": getattr(cfg, "model", None),
                 "raven_model": cfg.raven_model.model_dump() if getattr(cfg, "raven_model", None) else None,
+                "raven_model_transport": getattr(cfg, "raven_model_transport", None),
                 **await asyncio.to_thread(_raven_model_menu, cfg, host),
                 "model_choices": [{"value": c.value, "name": c.name, "group": c.group} for c in meta.model_choices],
                 "effort": getattr(cfg, "effort", None),
@@ -591,6 +592,23 @@ def _reject_transport_override(params: dict) -> None:
         )
 
 
+def _check_transport_selection(params: dict) -> None:
+    transport = params.get("raven_model_transport")
+    binding = params.get("gateway_binding_id")
+    if (
+        "ravenModelTransport" in params
+        or transport not in (None, "gateway", "direct")
+        or (transport is not None and params.get("raven_model") is None)
+        or (transport == "gateway" and (not isinstance(binding, str) or not binding.strip()))
+        or (transport == "gateway" and (params.get("api_key") or params.get("lend_key") or params.get("lend_keys")))
+        or (transport != "gateway" and binding is not None)
+    ):
+        raise ConfigValidationError(
+            "Invalid transport override. Select a current model on this device.",
+            data={"field": "raven_model_transport"},
+        )
+
+
 async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory | None" = None) -> dict:
     """Add a configured entry from a preset template.
 
@@ -612,7 +630,7 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     connected, and a row that could not be proved has to stay one Connect away
     rather than becoming a second thing to switch on.
     """
-    _reject_transport_override(params)
+    _check_transport_selection(params)
     await _ensure_mirasim_roster()
     preset_name = _preset_key(params.get("preset"))
     if preset_row_for(preset_name) is None:
@@ -681,7 +699,7 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     except (ValueError, ValidationError) as exc:
         _raise_config_error(exc)
     if params.get("raven_model") is not None:
-        _set_raven_model(entry, params["raven_model"])
+        _set_raven_model(entry, params)
     elif entry.get("model") and entry.get("kind") == "acp":
         await _refuse_a_model_it_does_not_offer(entry)
     # `force is not True` for the same reason the switch reads it that way: it is
@@ -699,6 +717,8 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     _refuse_mira_name_collision(existing, preset_name, legacy_name)
     if not name:
         _refuse_a_second_entry_there(existing, preset_name, machine or "")
+    if entry.get("ravenModelTransport") == "gateway":
+        _set_raven_model(entry, params)
     entries = [*existing, entry]
     try:
         set_agents(entries, config_path=get_config_path())
@@ -1001,9 +1021,22 @@ def _raven_model_menu(cfg: Any, host: Any = None) -> dict[str, Any]:
         host = host if host is not None else load_config(get_config_path())
     except Exception:
         return {"raven_model_choices": [], "raven_model_unavailable": "Raven provider configuration could not be read."}
+    menu = {}
+    if cfg.preset == "opencode" and cfg.kind == "acp":
+        from raven.agent.subagent.backends.gateway_host import gateway_menu
+
+        menu = gateway_menu(cfg, host)
+    if getattr(cfg, "machine", None):
+        return {"raven_model_choices": [], **menu}
+    direct = (
+        cfg.model_copy(update={"raven_model": None, "raven_model_transport": None})
+        if getattr(cfg, "raven_model_transport", None) == "gateway"
+        else cfg
+    )
     return {
-        "raven_model_choices": model_choices(cfg, host),
-        "raven_model_unavailable": model_unavailable_reason(cfg, host),
+        "raven_model_choices": model_choices(direct, host),
+        "raven_model_unavailable": model_unavailable_reason(direct, host),
+        **menu,
     }
 
 
@@ -1012,39 +1045,64 @@ def _apply_model_source(target: dict, params: dict) -> tuple[bool, bool]:
     if params.get("raven_model") is not None:
         if native:
             raise ConfigValidationError("Choose an agent model or a Raven model, not both", data={"field": "model"})
-        _set_raven_model(target, params["raven_model"])
+        _set_raven_model(target, params)
     elif native:
         target["ravenModel"] = None
         target["ravenModelTransport"] = None
     return native, native or params.get("raven_model") is not None
 
 
-def _reapply_model_source(target: dict, selection: tuple[str | None, dict | None] | None) -> None:
+def _reapply_model_source(
+    target: dict, selection: tuple[str | None, dict | None, str | None] | None, before: dict, params: dict
+) -> None:
     """Keep the caller's model choice when merging edits made during the probe."""
     if selection is None:
         return
-    target["model"], reference = selection
+    if any(target.get(k) != before.get(k) for k in ("machine", "preset", "command")):
+        raise ConfigValidationError("The Agent or device changed. Select a model again.", data={"field": "model"})
+    target["model"], reference, transport = selection
     if reference is None:
         target.pop("ravenModel", None)
         target.pop("ravenModelTransport", None)
     else:
         target["ravenModel"] = reference
+        if transport == "gateway":
+            _set_raven_model(target, params)
+        elif transport:
+            target["ravenModelTransport"] = transport
+        else:
+            target.pop("ravenModelTransport", None)
 
 
-def _set_raven_model(target: dict, requested: Any) -> None:
-    from raven.agent.subagent.backends.model_reuse import ModelReuseError, prepare_launch
+def _set_raven_model(target: dict, params: dict) -> None:
+    from raven.agent.subagent.backends.model_reuse import ModelReuseError, model_unavailable_reason
     from raven.config.loader import load_config
     from raven.config.schema import RavenModelRef
 
     if target.get("kind") != "acp":
         raise ConfigValidationError(
-            "Only a local third-party ACP agent can reuse Raven models", data={"field": "raven_model"}
+            "Only a third-party ACP agent can reuse Raven models", data={"field": "raven_model"}
         )
     try:
-        reference = RavenModelRef.model_validate(requested)
-        selected = {**target, "model": None, "ravenModel": reference.model_dump()}
+        reference = RavenModelRef.model_validate(params["raven_model"])
+        transport = params.get("raven_model_transport")
+        if transport is None:
+            transport = target.get("ravenModelTransport")
+            if transport == "gateway":
+                raise ModelReuseError("Choose a transport explicitly to replace a gateway binding.")
+        selected = {**target, "model": None, "ravenModel": reference.model_dump(), "ravenModelTransport": transport}
         cfg = _as_configs([selected])[0]
-        prepare_launch(cfg, reference, load_config(get_config_path()))
+        config = load_config(get_config_path())
+        if transport == "gateway":
+            from raven.agent.subagent.backends.gateway_host import validate_gateway
+            from raven.node.model_gateway import ContractError
+
+            try:
+                validate_gateway(cfg, reference, config, binding_id=params["gateway_binding_id"])
+            except ContractError as exc:
+                raise ModelReuseError(str(exc)) from exc
+        elif reason := model_unavailable_reason(cfg, config):
+            raise ModelReuseError(reason)
     except ModelReuseError as exc:
         raise ConfigValidationError(str(exc), data={"field": "raven_model"}) from exc
     except (ValueError, OSError) as exc:
@@ -1052,6 +1110,7 @@ def _set_raven_model(target: dict, requested: Any) -> None:
             "The Raven model connection could not be validated safely.", data={"field": "raven_model"}
         ) from exc
     target["ravenModel"] = reference.model_dump()
+    target["ravenModelTransport"] = transport
     target["model"] = None
 
 
@@ -1234,9 +1293,30 @@ def _effort_menu_unread(name: str, model: Any, detail: str) -> ConfigValidationE
     )
 
 
+def _update_agent_access(target: dict, params: dict, name: str) -> None:
+    # Blank/absent means keep the stored key: the caller is never shown it, so
+    # an empty field is "unchanged", never "clear it".
+    if (params.get("api_key") or "").strip():
+        if target.get("ravenModelTransport") == "gateway":
+            raise ConfigValidationError("Gateway credentials are managed on the Host.", data={"field": "api_key"})
+        target["apiKey"] = params["api_key"]
+    if params.get("mcps") is not None:
+        target["mcps"] = list(params["mcps"])
+    if params.get("allow_mcp_secrets") is not None:
+        target["allowMcpSecrets"] = params["allow_mcp_secrets"]
+    # Before the model: a key lent in the same call is what lets the agent list
+    # that provider's models, and the pick below is judged on that list.
+    if params.get("lend_keys") is not None:
+        if target.get("kind") != "acp":
+            raise ConfigFieldReadonlyError(
+                "only an acp agent can be started with Raven's keys", data={"field": "lend_keys", "name": name}
+            )
+        target["lendKeys"] = _lend_keys(target.get("preset"), list(params["lend_keys"]))
+
+
 async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactory | None" = None) -> dict:
     """Change editable presentation, credential, MCP policy and model fields."""
-    _reject_transport_override(params)
+    _check_transport_selection(params)
     name = params.get("name")
     await _ensure_mirasim_roster()
     try:
@@ -1299,6 +1379,7 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
     key_before = target.get("apiKey")
     model_before = target.get("model")
     raven_model_before = target.get("ravenModel")
+    transport_before = target.get("ravenModelTransport")
     name_before = target.get("name")
     row_before = dict(target)
     new_name = _clean_name(params.get("new_name"), field="new_name")
@@ -1333,22 +1414,7 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
                 # A dynamic Mira row hidden from the roster has no static text; keep what the row already says.
                 factory = str(target.get("description") or "")
             target["description"] = factory
-    # Blank/absent means keep the stored key: the caller is never shown it, so
-    # an empty field is "unchanged", never "clear it".
-    if (params.get("api_key") or "").strip():
-        target["apiKey"] = params["api_key"]
-    if params.get("mcps") is not None:
-        target["mcps"] = list(params["mcps"])
-    if params.get("allow_mcp_secrets") is not None:
-        target["allowMcpSecrets"] = params["allow_mcp_secrets"]
-    # Before the model: a key lent in the same call is what lets the agent list
-    # that provider's models, and the pick below is judged on that list.
-    if params.get("lend_keys") is not None:
-        if target.get("kind") != "acp":
-            raise ConfigFieldReadonlyError(
-                "only an acp agent can be started with Raven's keys", data={"field": "lend_keys", "name": name}
-            )
-        target["lendKeys"] = _lend_keys(target.get("preset"), list(params["lend_keys"]))
+    _update_agent_access(target, params, name)
     native_model_moved, model_moved = _apply_model_source(target, params)
     if native_model_moved:
         cfg_for_meta = _as_configs([target])[0]
@@ -1432,10 +1498,16 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
     moved_the_row = bool(
         model_moved
         and target.get("kind") == "acp"
-        and (target.get("model") != model_before or target.get("ravenModel") != raven_model_before)
+        and (
+            target.get("model") != model_before
+            or target.get("ravenModel") != raven_model_before
+            or target.get("ravenModelTransport") != transport_before
+        )
     )
     picks_effort = params.get("effort") is not None and not params.get("clear_effort")
-    selected_model = (target.get("model"), target.get("ravenModel")) if model_moved else None
+    selected_model = (
+        (target.get("model"), target.get("ravenModel"), target.get("ravenModelTransport")) if model_moved else None
+    )
     move: _MenuMove | None = None
 
     async def measure_move() -> None:
@@ -1467,6 +1539,7 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
             target.get("apiKey") != key_before
             or target.get("model") != model_before
             or target.get("ravenModel") != raven_model_before
+            or target.get("ravenModelTransport") != transport_before
         ):
             # Keep the bound measurement cancellable and save the pre-move snapshot for rollback.
             await _refuse_unless_it_answers(
@@ -1487,7 +1560,7 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
             shipped=shipped,
             switch_row=switch is not None,
         )
-        _reapply_model_source(target, selected_model)
+        _reapply_model_source(target, selected_model, row_before, params)
         if move is not None:
             _drop_an_effort_the_move_lacks(target, move)
         try:
@@ -2374,6 +2447,31 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
             data={"field": "model", "name": name},
         )
 
+    gateway_only = params.get("gateway_only") is True
+    machine = _clean_name(params.get("machine"), field="machine")
+    if machine and (not gateway_only or source != "preset"):
+        raise ConfigValidationError("Only a gateway preset draft accepts a device.", data={"field": "machine"})
+    if gateway_only or getattr(cfg, "raven_model_transport", None) == "gateway":
+        from raven.agent.subagent.backends.gateway_host import refresh_gateway_menu
+        from raven.config.loader import load_config
+
+        if cfg.preset != "opencode":
+            raise ConfigValidationError("This Agent does not support the gateway.", data={"field": "name"})
+        draft = cfg
+        if machine:
+            entry = cfg.model_dump(by_alias=True)
+            _refuse_unless_it_can_run_there(entry, machine)
+            draft = _as_configs([{**entry, "machine": machine, "name": f"{cfg.preset}@{machine}"}])[0]
+        menu = await refresh_gateway_menu(draft, load_config(get_config_path()))
+        if _find(name, source) != cfg:
+            return {"ok": False, "detail": "The Agent changed. Refresh again.", "models": [], "gateway_choices": []}
+        return {
+            "ok": bool(menu.get("gateway_choices")),
+            "detail": menu.get("gateway_unavailable", ""),
+            **({"models": []} if machine else _recorded_menu(cfg)),
+            **menu,
+        }
+
     if getattr(cfg, "raven_model", None) is not None:
         before = acp_snapshot_for(cfg)
         menu = await asyncio.to_thread(_raven_model_menu, cfg)
@@ -2509,6 +2607,7 @@ async def subagents_presets(params: dict) -> dict:
                 "name": name,
                 "kind": kind,
                 "description": str(preset.get("description") or ""),
+                "gateway_menu": key == "opencode" and kind == "acp",
                 "connected_here": any(not where for where, _on, _name in wheres),
                 "on_machines": sorted({where for where, on, _name in wheres if where and on}),
                 "off_on_machines": sorted(

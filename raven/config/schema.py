@@ -2298,7 +2298,7 @@ class SubagentRouteConfig(Base):
 
 
 class RavenModelRef(Base):
-    """A local agent's explicit reference to an existing Raven provider and model."""
+    """An ACP agent's explicit reference to an existing Raven provider and model."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -2500,8 +2500,10 @@ class ThirdPartyAcpSubagentConfig(Base):
     model: str | None = None
     """The ``model`` sent with every ``session/new``, or ``None`` to let the agent pick its own default."""
     raven_model: RavenModelRef | None = None
-    raven_model_transport: Literal["direct"] | None = Field(default=None, exclude_if=lambda value: value is None)
-    """Omitted on legacy rows. Reject gateway until it has its own launcher."""
+    raven_model_transport: Literal["direct", "gateway"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """Legacy local rows use direct. Remote Raven models require an explicit gateway."""
     effort: str | None = None
     """The reasoning effort sent with every session, or ``None`` for the agent's own.
 
@@ -2567,8 +2569,13 @@ class ThirdPartyAcpSubagentConfig(Base):
         self.machine = _settle_machine(self)
         if self.raven_model_transport is not None and self.raven_model is None:
             raise ValueError("ravenModelTransport requires ravenModel")
-        if self.raven_model is not None and (self.model or self.machine):
-            raise ValueError("ravenModel requires a local agent without a native model override")
+        if self.raven_model is not None and self.model:
+            raise ValueError("ravenModel requires an agent without a native model override")
+        if self.raven_model_transport == "gateway":
+            if self.lend_keys:
+                raise ValueError("gateway cannot be combined with lendKeys")
+        elif self.raven_model is not None and self.machine:
+            raise ValueError("direct ravenModel requires a local agent. Remote agents require gateway")
         if self.machine and self.lend_keys:
             logger.warning(
                 "sub-agent {!r} runs on machine {!r}, so Raven's keys {} are not lent to it; "

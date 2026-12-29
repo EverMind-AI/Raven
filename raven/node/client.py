@@ -41,8 +41,10 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import json
 import os
 import secrets
+import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -72,6 +74,9 @@ from raven.node.model_gateway import (
     GrantTarget,
     Refusal,
     RoutePlan,
+    UsageAck,
+    UsageBatch,
+    UsageEvent,
 )
 from raven.ops import remote_path
 from raven.utils import mirrors
@@ -201,6 +206,8 @@ class ChannelEndpoint:
         self.target = target
         self.agent = agent
         self.task = task or task_id(agent)
+        self.grant: Grant | None = None
+        self.keys: GatewayKeys | None = None
         self.pid: int | None = None
         self.received = 0
         """How many of the agent's frames reached here: where an attach goes on from."""
@@ -220,6 +227,8 @@ class ChannelEndpoint:
         self._pending: list[tuple[str, dict[str, Any]]] = []
         """What was written while the link was down, by method, to go out on the next link in order."""
         self._cancel_wanted = False
+        self._prompt_uncertain = False
+        self._grant_pool: NodePool | None = None
         self._done = asyncio.Event()
         try:
             self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
@@ -259,7 +268,43 @@ class ChannelEndpoint:
         if self.returncode is not None:
             raise BrokenPipeError(f"the agent on {self.describe()} has ended")
         line = data.decode("utf-8", "replace").rstrip("\r\n")
+        if self._grant_pool is not None and json.loads(line).get("method") == "session/prompt":
+            await self._send_prompt(line)
+            return
         await self._send(protocol.AGENT_FRAME, {"line": line})
+
+    def confirm_prompt(self, status: DispatchStatus) -> None:
+        if (
+            self.grant is None
+            or status.target != self.grant.target
+            or status.task != self.task
+            or status.status not in ("accepted", "completed", "failed", "cancelled")
+        ):
+            raise BrokenPipeError("The Node did not confirm dispatch acceptance. Do not resend the prompt.")
+        self._prompt_uncertain = False
+
+    async def _send_prompt(self, line: str) -> None:
+        if self.offline or self.grant is None or self._grant_pool is None:
+            raise BrokenPipeError("The managed Agent disconnected before accepting the prompt.")
+        self._prompt_uncertain = True
+        try:
+            result = await self._link.request(
+                protocol.AGENT_FRAME, {"channel": self.channel, "line": line}, timeout=_CALL_TIMEOUT_S
+            )
+            self.confirm_prompt(DispatchStatus.from_wire(result))
+        except (AcpRemoteError, ContractError):
+            raise BrokenPipeError("Invalid managed prompt acknowledgement.") from None
+        except (AcpTimeoutError, AcpConnectionError):
+            # Never put a possibly committed prompt on the replay queue.
+            try:
+                status = await self._grant_pool.dispatch_status(
+                    self.target.id, self.grant.target, device=self.grant.plan.device
+                )
+            except NodeError:
+                if self.offline or self.returncode is not None:
+                    return
+                raise BrokenPipeError("Unable to confirm the managed dispatch.") from None
+            self.confirm_prompt(status)
 
     async def send_input(self, text: str, *, eof: bool = False) -> None:
         """``text`` to the agent's stdin as it is, and the end of its stdin when ``eof``.
@@ -369,11 +414,23 @@ class ChannelEndpoint:
 
     def feed_frame(self, line: Any, n: Any = None) -> None:
         if isinstance(line, str) and not self._done.is_set():
+            if self.grant is not None:
+                if type(n) is int and n <= self.received:
+                    return
+                if type(n) is not int or n != self.received + 1:
+                    self.lost("Incomplete managed output replay")
+                    return
             self.received = n if isinstance(n, int) and not isinstance(n, bool) else self.received + 1
             self._frames.put_nowait((self.received, line.encode("utf-8") + b"\n"))
 
     def feed_stderr(self, text: Any, n: Any = None) -> None:
         if isinstance(text, str) and not self._done.is_set():
+            if self.grant is not None:
+                if type(n) is int and n <= self.stderr_received:
+                    return
+                if type(n) is not int or n != self.stderr_received + 1:
+                    self.lost("Incomplete managed stderr replay")
+                    return
             self.stderr_received = n if isinstance(n, int) and not isinstance(n, bool) else self.stderr_received + 1
             self._stderr.put_nowait(text.encode("utf-8") + b"\n")
 
@@ -536,6 +593,9 @@ class NodePool:
     ) -> None:
         self._strict_host_key = strict_host_key is True
         self._grant_locks: dict[str, asyncio.Lock] = {}
+        self._sync_locks: dict[Device, asyncio.Lock] = {}
+        self._sync_tasks: set[asyncio.Task[None]] = set()
+        self._sync_retry: dict[str, tuple[Device, GatewayKeys]] = {}
         self._nodes: dict[str, _Node] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._errors: dict[str, str] = {}
@@ -558,7 +618,7 @@ class NodePool:
         self, machine_id: str, method: str, params: dict[str, Any], *, timeout: float = _CALL_TIMEOUT_S
     ) -> dict[str, Any]:
         """``method`` on the node of ``machine_id``, starting one if none is live."""
-        if method == protocol.MODEL_GRANT_INSTALL:
+        if method in (protocol.MODEL_GRANT_INSTALL, protocol.USAGE_ACK, protocol.RESULT_ACK):
             raise NodeError(Refusal.OPERATION_DENIED.value)
         node = await self._acquire(machine_id)
         return await self._call_node(machine_id, node, method, params, timeout=timeout)
@@ -596,6 +656,9 @@ class NodePool:
     async def hello(self, machine_id: str) -> dict[str, Any]:
         """The handshake of the node of ``machine_id``: its protocol, digest, Python and home."""
         return await self.call(machine_id, protocol.HELLO, {"protocol": protocol.PROTOCOL})
+
+    def gateway_pool(self) -> NodePool:
+        return self if self._strict_host_key else get_gateway_pool()
 
     async def model_gateway_available(self, machine_id: str) -> bool:
         """Check component readiness only. This never authorizes a dispatch."""
@@ -642,12 +705,23 @@ class NodePool:
             raise NodeError(Refusal.INVALID_MESSAGE.value)
         return receipt
 
-    async def _gateway_node(self, machine_id: str, device: Device, *, grants: bool = True) -> _Node:
+    async def require_managed_gateway(self, device: Device) -> None:
+        await self._gateway_node(device.machine, device, managed=True)
+
+    async def _gateway_node(
+        self,
+        machine_id: str,
+        device: Device,
+        *,
+        grants: bool = True,
+        managed: bool = False,
+        existing: _Node | None = None,
+    ) -> _Node:
         if type(device) is not Device or device.machine != machine_id or machine_id == "local":
             raise NodeError(Refusal.DEVICE_MISMATCH.value)
         if grants and not self._strict_host_key:
             raise NodeError(Refusal.DEVICE_UNAUTHORIZED.value)
-        node = await self._acquire(machine_id)
+        node = existing or await self._acquire(machine_id)
         params = {**self._gateway_hello(), "component": bundle.gateway_identity()}
         hello = await self._call_node(machine_id, node, protocol.HELLO, params)
         if not self._gateway_ready(hello):
@@ -656,6 +730,8 @@ class NodePool:
             raise NodeError(Refusal.DEVICE_UNAUTHORIZED.value)
         if hello["device"] != device.to_wire():
             raise NodeError(Refusal.DEVICE_MISMATCH.value)
+        if managed and hello.get("managed_launch") is not True:
+            raise NodeError(Refusal.UNSUPPORTED_CAPABILITY.value)
         if grants and hello.get("grant_install") is not True:
             raise NodeError(Refusal.UNSUPPORTED_CAPABILITY.value)
         return node
@@ -674,19 +750,128 @@ class NodePool:
             raise NodeError(Refusal.DISPATCH_CONFLICT.value)
         return status
 
-    async def revoke_model_grant(self, machine_id: str, target: GrantTarget, *, device: Device) -> GrantReceipt:
-        """Release the grant explicitly. A lost link leaves revocation unconfirmed."""
-        if type(target) is not GrantTarget or target.device != device:
+    async def revoke_model_grant(
+        self, machine_id: str, target: GrantTarget, *, device: Device, keys: GatewayKeys | None = None
+    ) -> GrantReceipt:
+        """Retain a pending revocation across link loss when the issuance registry is supplied."""
+        if type(target) is not GrantTarget or target.device != device or device.machine != machine_id:
             raise NodeError(Refusal.DEVICE_MISMATCH.value)
-        node = await self._gateway_node(machine_id, device)
-        result = await self._call_node(machine_id, node, protocol.MODEL_GRANT_REVOKE, target.to_wire())
+        if keys is not None:
+            await asyncio.to_thread(keys.request_revoke, target)
+        try:
+            node = await self._gateway_node(machine_id, device)
+            return await self._release_grant(node, target, keys)
+        except NodeError:
+            if keys is not None:
+                self._sync_retry[machine_id] = (device, keys)
+            raise
+
+    async def _release_grant(self, node: _Node, target: GrantTarget, keys: GatewayKeys | None) -> GrantReceipt:
+        result = await self._call_node(target.device.machine, node, protocol.MODEL_GRANT_REVOKE, target.to_wire())
         try:
             receipt = GrantReceipt.from_wire(result)
-        except ContractError:
-            raise NodeError(Refusal.INVALID_MESSAGE.value) from None
-        if receipt.grant_id != target.grant_id or receipt.status != "released":
-            raise NodeError(Refusal.GRANT_CONFLICT.value)
-        return receipt
+            if receipt.grant_id != target.grant_id or receipt.status != "released":
+                raise ContractError(Refusal.GRANT_CONFLICT)
+            if keys is not None:
+                await asyncio.to_thread(keys.confirm_revoke, target, receipt)
+            return receipt
+        except ContractError as exc:
+            raise NodeError(exc.code.value) from None
+
+    async def _send_revocations(self, node: _Node, device: Device, keys: GatewayKeys) -> None:
+        for grant in await asyncio.to_thread(keys.pending_revocations, device):
+            await self._release_grant(node, grant.target, keys)
+
+    async def _recover_gateway(self, machine_id: str, endpoint: ChannelEndpoint, node: _Node) -> None:
+        grant, keys = endpoint.grant, endpoint.keys
+        if grant is None or keys is None or endpoint.task != grant.task:
+            raise NodeError(Refusal.DISPATCH_CONFLICT.value)
+        device = grant.plan.device
+        if await asyncio.to_thread(keys.issued, device, grant.dispatch_id) != grant:
+            raise NodeError(Refusal.DISPATCH_CONFLICT.value)
+        await self._gateway_node(machine_id, device, existing=node, managed=True)
+        result = await self._call_node(machine_id, node, protocol.DISPATCH_STATUS, grant.target.to_wire())
+        status = DispatchStatus.from_wire(result)
+        if status.target != grant.target or status.task != endpoint.task or status.status == "unknown":
+            raise NodeError(Refusal.DISPATCH_CONFLICT.value)
+        await self._send_revocations(node, device, keys)
+        if endpoint._prompt_uncertain and status.status != "interrupted":
+            endpoint.confirm_prompt(status)
+        self.schedule_gateway_sync(device, keys)
+
+    def schedule_gateway_sync(
+        self, device: Device, keys: GatewayKeys, *, exited: ChannelEndpoint | None = None
+    ) -> None:
+        """Keep accounting off the Agent reader and inference paths."""
+        if self._closing:
+            return
+
+        async def sync() -> None:
+            try:
+                if exited is not None and exited.grant is not None:
+                    counts = (exited.received, exited.stderr_received)
+                    await asyncio.to_thread(keys.note_result, exited.grant, counts=counts)
+                await self.sync_model_gateway(device.machine, keys=keys, device=device)
+            except Exception:
+                logger.warning("Model gateway synchronization pending for {}", device.machine)
+
+        task = asyncio.create_task(sync(), name=f"gateway-sync-{device.machine}")
+        self._sync_tasks.add(task)
+        task.add_done_callback(self._sync_tasks.discard)
+
+    async def sync_model_gateway(self, machine_id: str, *, keys: GatewayKeys, device: Device) -> UsageAck:
+        """Deliver outstanding releases before replay. Never advance the Node past a committed Host cursor."""
+        async with self._sync_locks.setdefault(device, asyncio.Lock()):
+            node = await self._gateway_node(machine_id, device)
+            self._sync_retry[machine_id] = (device, keys)
+            try:
+                await self._send_revocations(node, device, keys)
+                results_pending = False
+                for grant, after, stderr_after in await asyncio.to_thread(keys.pending_results, device):
+                    params = {"grant": grant.to_wire(), "after": after, "stderr_after": stderr_after}
+                    try:
+                        result = await self._call_node(machine_id, node, protocol.RESULT_ACK, params)
+                        if result != params:
+                            raise NodeError(Refusal.INVALID_MESSAGE.value)
+                        await asyncio.to_thread(keys.note_result, grant, acked=True)
+                    except NodeError:
+                        results_pending = True
+                        logger.warning("Model gateway result acknowledgement pending for {}", machine_id)
+                acknowledged = False
+                while True:
+                    pull = await asyncio.to_thread(keys.usage_pull, device)
+                    result = await self._call_node(machine_id, node, protocol.USAGE_PULL, pull.to_wire())
+                    batch = UsageBatch.from_wire(result)
+                    bookings: list[tuple[UsageEvent, str, str]] = []
+                    ack = await asyncio.to_thread(keys.ingest, pull, batch, bookings=bookings)
+                    if bookings:
+                        from raven.token_wise.usage_tracker import record_delegated_usage
+
+                        for event, root, task_id in bookings:
+                            try:
+                                await record_delegated_usage(
+                                    event.usage.to_wire() if event.usage else None,
+                                    model=event.wire_model,
+                                    root=root,
+                                    task_id=task_id,
+                                    counts_known=event.usage is not None,
+                                    finish_reason=event.status,
+                                )
+                            except Exception:
+                                logger.warning("Model gateway telemetry unavailable for {}", machine_id)
+                    if ack.through and (batch.events or not acknowledged):
+                        result = await self._call_node(machine_id, node, protocol.USAGE_ACK, ack.to_wire())
+                        acknowledged = True
+                        if UsageAck.from_wire(result) != ack:
+                            raise ContractError()
+                    if not batch.events:
+                        if not results_pending:
+                            self._sync_retry.pop(machine_id, None)
+                        return ack
+            except ContractError as exc:
+                raise NodeError(exc.code.value, reason=exc.code.value) from None
+            except (OSError, sqlite3.Error, OverflowError):
+                raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value) from None
 
     async def _confirm_install(self, machine_id: str, grant: Grant) -> GrantReceipt:
         status = await self.dispatch_status(machine_id, grant.target, device=grant.plan.device)
@@ -710,6 +895,8 @@ class NodePool:
         workspace: str,
         dispatch_id: str,
         task: str,
+        local_tools: tuple[str, ...] = (),
+        new_dispatch: bool = False,
     ) -> GrantReceipt:
         """Prepare one actual dispatch after preflight. Repeated calls can only reconcile."""
         if type(plan) is not RoutePlan or plan.device != device or type(workspace) is not str:
@@ -727,13 +914,16 @@ class NodePool:
                     policy.key_version,
                 )
                 if previous is not None:
-                    if previous != grant:
+                    if new_dispatch or previous != grant:
                         raise ContractError(Refusal.DISPATCH_CONFLICT)
                     return await self._confirm_install(machine_id, grant)
                 node = await self._gateway_node(machine_id, device)
+                await self._send_revocations(node, device, keys)
                 if not isinstance(node.client, _GatewayClient) or node.client.journal is not None:
                     raise ContractError(Refusal.OPERATION_DENIED)
                 params = {"grant": grant.to_wire(), "workspace": workspace}
+                if local_tools:
+                    params["local_tools"] = list(local_tools)
                 result = await self._call_node(machine_id, node, protocol.MODEL_GRANT_PREFLIGHT, params)
                 if Grant.from_wire(result) != grant:
                     raise ContractError(Refusal.DISPATCH_CONFLICT)
@@ -844,7 +1034,17 @@ class NodePool:
         return offset
 
     async def open_channel(
-        self, machine_id: str, *, name: str, command: str, cwd: str, env: Mapping[str, str], task: str | None = None
+        self,
+        machine_id: str,
+        *,
+        name: str,
+        command: str,
+        cwd: str,
+        env: Mapping[str, str],
+        task: str | None = None,
+        grant: Grant | None = None,
+        keys: GatewayKeys | None = None,
+        local_tools: tuple[str, ...] = (),
     ) -> ChannelEndpoint:
         """Start ``command`` on the machine, in ``cwd`` with ``env`` over its login environment.
 
@@ -854,7 +1054,12 @@ class NodePool:
         machine, where its record outlives this link; one is made up from
         ``name`` when the caller has none.
         """
-        node = await self._acquire(machine_id)
+        if grant is not None:
+            if not keys or command or env or task != grant.task or grant.plan.device.machine != machine_id:
+                raise NodeError(Refusal.OPERATION_DENIED.value)
+            node = await self._gateway_node(machine_id, grant.plan.device, managed=True)
+        else:
+            node = await self._acquire(machine_id)
         channel = node.next_channel
         node.next_channel += 1
         task = task or task_id(name)
@@ -866,7 +1071,17 @@ class NodePool:
         # the mirror on the machine it runs on, and it cannot read the host's
         # environment. The launch's own environment keeps its own value, which
         # the daemon reads as well.
-        if mirrors.opt_out():
+        if grant is not None:
+            endpoint.grant, endpoint.keys = grant, keys
+            endpoint._grant_pool = self
+            params = {
+                "channel": channel,
+                "task": task,
+                "cwd": cwd,
+                "target": grant.target.to_wire(),
+                "local_tools": list(local_tools),
+            }
+        elif mirrors.opt_out():
             params["no_mirror"] = True
         launch = asyncio.ensure_future(self._launch_agent(machine_id, node, channel, endpoint, name, params))
         try:
@@ -944,7 +1159,15 @@ class NodePool:
             self._retry_later(machine_id)
 
     async def attach(
-        self, machine_id: str, task: str, *, name: str, after: int = 0, stderr_after: int = 0
+        self,
+        machine_id: str,
+        task: str,
+        *,
+        name: str,
+        after: int = 0,
+        stderr_after: int = 0,
+        grant: Grant | None = None,
+        keys: GatewayKeys | None = None,
     ) -> tuple[ChannelEndpoint, dict[str, Any]]:
         """``task`` on the machine, onto a channel of its link, from the frame past the ``after``-th and the
         stderr line past the ``stderr_after``-th.
@@ -966,10 +1189,17 @@ class NodePool:
         channel = node.next_channel
         node.next_channel += 1
         endpoint = ChannelEndpoint(node.client, channel, target=node.target, agent=name, task=task)
+        if grant is not None:
+            endpoint.grant, endpoint.keys = grant, keys
+            endpoint._grant_pool = self
+            endpoint._prompt_uncertain = True
+            await self._recover_gateway(machine_id, endpoint, node)
         endpoint.received = after
         endpoint.stderr_received = stderr_after
         node.channels[channel] = endpoint
-        params = {"channel": channel, "task": task, "after": after, "stderr_after": stderr_after}
+        params: dict[str, Any] = {"channel": channel, "task": task, "after": after, "stderr_after": stderr_after}
+        if grant is not None:
+            params["target"] = grant.target.to_wire()
         try:
             answer = await node.client.request(protocol.AGENT_ATTACH, params, timeout=_ATTACH_TIMEOUT_S)
         except AcpRemoteError as exc:
@@ -1174,6 +1404,12 @@ class NodePool:
         """Close every link. The agents on the machines run on under their daemons."""
         self._closing = True
         try:
+            if self._sync_tasks:
+                await asyncio.wait(self._sync_tasks, timeout=1)
+            for task in self._sync_tasks:
+                task.cancel()
+            if self._sync_tasks:
+                await asyncio.gather(*self._sync_tasks, return_exceptions=True)
             for machine_id in list(self._reconnects):
                 self._stop_reconnect(machine_id)
             for machine_id in list(self._nodes):
@@ -1207,6 +1443,8 @@ class NodePool:
                 raise
             self._nodes[machine_id] = node
             self._errors.pop(machine_id, None)
+            if pending := self._sync_retry.get(machine_id):
+                self.schedule_gateway_sync(*pending)
             node.heartbeat = asyncio.create_task(self._heartbeat(machine_id, node), name=f"node-heartbeat-{machine_id}")
             if self._parked.get(machine_id):
                 # Whichever path made this link, the agents parked for the
@@ -1317,6 +1555,8 @@ class NodePool:
             endpoint.feed_stderr(params.get("text"), params.get("n"))
         elif method == protocol.AGENT_EXIT:
             channels.pop(channel, None)
+            if endpoint.grant is not None and endpoint.keys is not None and endpoint.returncode is None:
+                self.schedule_gateway_sync(endpoint.grant.plan.device, endpoint.keys, exited=endpoint)
             endpoint.exited(params.get("rc"), params.get("reason"))
 
     async def _heartbeat(self, machine_id: str, node: _Node) -> None:
@@ -1404,16 +1644,26 @@ class NodePool:
             channel = node.next_channel
             node.next_channel += 1
             node.channels[channel] = endpoint
-            params = {
+            params: dict[str, Any] = {
                 "channel": channel,
                 "task": endpoint.task,
                 "after": endpoint.received,
                 "stderr_after": endpoint.stderr_received,
             }
             try:
+                if endpoint.grant is not None:
+                    await self._recover_gateway(machine_id, endpoint, node)
+                    params["target"] = endpoint.grant.target.to_wire()
                 await node.client.request(protocol.AGENT_ATTACH, params, timeout=_ATTACH_TIMEOUT_S)
                 if endpoint.returncode is None:
                     await endpoint.reattach(node.client, channel)
+            except (NodeError, ContractError, BrokenPipeError, sqlite3.Error) as exc:
+                node.channels.pop(channel, None)
+                if self._nodes.get(machine_id) is not node:
+                    self._parked.setdefault(machine_id, []).extend(waiting[i + 1 :])
+                    return
+                endpoint.lost(f"Managed dispatch recovery refused: {exc}")
+                continue
             except AcpRemoteError as exc:
                 node.channels.pop(channel, None)
                 endpoint.lost(
@@ -1501,6 +1751,15 @@ class NodePool:
 
 
 _POOL: NodePool | None = None
+_GATEWAY_POOL: NodePool | None = None
+
+
+def get_gateway_pool() -> NodePool:
+    """Keep authenticated gateway connections separate from first-contact links."""
+    global _GATEWAY_POOL
+    if _GATEWAY_POOL is None:
+        _GATEWAY_POOL = NodePool(strict_host_key=True)
+    return _GATEWAY_POOL
 
 
 def get_node_pool() -> NodePool:
@@ -1513,10 +1772,10 @@ def get_node_pool() -> NodePool:
 
 async def close_node_pool() -> None:
     """Close every node this process started, and forget the pool."""
-    global _POOL
-    pool, _POOL = _POOL, None
-    if pool is not None:
-        await pool.close_all()
+    global _POOL, _GATEWAY_POOL
+    pools = (_POOL, _GATEWAY_POOL)
+    _POOL = _GATEWAY_POOL = None
+    await asyncio.gather(*(pool.close_all() for pool in pools if pool is not None))
 
 
 __all__ = [
@@ -1531,6 +1790,7 @@ __all__ = [
     "NodeError",
     "NodePool",
     "close_node_pool",
+    "get_gateway_pool",
     "get_node_pool",
     "install_hint",
     "node_dir",

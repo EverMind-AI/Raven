@@ -251,7 +251,8 @@ async def test_managed_result_survives_sweep_and_reuse_until_both_streams_acknow
         "cwd": str(directory),
         "task": grant.task,
     }
-    task = await daemon.launch(node, 1, params, grant=grant)
+    task = await daemon.launch(node, 1, params)
+    task.target = grant.target
     await task._exit_task
     later = server.Daemon(directory)
     monkeypatch.setattr(protocol, "TASK_KEEP_S", -1)

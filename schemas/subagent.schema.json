@@ -3,7 +3,7 @@
   "$defs": {
     "RavenModelRef": {
       "additionalProperties": false,
-      "description": "A local agent's explicit reference to an existing Raven provider and model.",
+      "description": "An ACP agent's explicit reference to an existing Raven provider and model.",
       "properties": {
         "model": {
           "minLength": 1,
@@ -293,7 +293,10 @@
         "ravenModelTransport": {
           "anyOf": [
             {
-              "const": "direct",
+              "enum": [
+                "direct",
+                "gateway"
+              ],
               "type": "string"
             },
             {

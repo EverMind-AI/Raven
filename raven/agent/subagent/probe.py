@@ -1455,6 +1455,10 @@ async def measure_capabilities(cfg: Any) -> Any:
         verify_agent,
     )
 
+    if getattr(cfg, "raven_model_transport", None) == "gateway":
+        from raven.agent.subagent.backends.gateway_host import measure_gateway
+
+        return await measure_gateway(cfg)
     if getattr(cfg, "raven_model", None) is None:
         return await verify_agent(cfg, **_launch_kw(cfg))
     from raven.agent.subagent.backends.model_reuse import ModelReuseError, model_session_meta, prepare_launch

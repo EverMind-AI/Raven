@@ -37,6 +37,7 @@ class _Policy:
     device: Device
     opencode_sha256: str
     endpoints: frozenset[str]
+    local_tools: tuple[str, ...]
 
 
 def _read(path: Path) -> Any:
@@ -46,7 +47,7 @@ def _read(path: Path) -> Any:
     return json.loads(path.read_bytes())
 
 
-def _check_build(path: str, policy: _Policy) -> None:
+def _check_build(path: str, policy: _Policy) -> str:
     try:
         executable = shutil.which("opencode", path=path)
         if not executable or not os.path.isabs(executable):
@@ -72,6 +73,7 @@ def _check_build(path: str, policy: _Policy) -> None:
         raise ContractError(Refusal.UNSUPPORTED_BUILD) from None
     if version.strip() != OPENCODE_BUILD.encode():
         raise ContractError(Refusal.UNSUPPORTED_BUILD)
+    return executable
 
 
 def _check_routes(request: ConfigApply, policy: _Policy) -> None:
@@ -81,9 +83,13 @@ def _check_routes(request: ConfigApply, policy: _Policy) -> None:
             raise ContractError(Refusal.UNSUPPORTED_BUILD)
         if plan.agent_protocol != "chat" or plan.upstream_protocol != "chat":
             raise ContractError(Refusal.UNSUPPORTED_PROTOCOL)
-        if plan.client_model != plan.wire_model:
+        if plan.client_model != plan.wire_model or any(c in plan.client_model for c in "{}"):
             raise ContractError(Refusal.MODEL_UNAVAILABLE)
-        if "tools" not in plan.capabilities or not plan.context_window_tokens or not plan.max_output_tokens:
+        if (
+            not {"tools", "streaming"}.issubset(plan.capabilities)
+            or not plan.context_window_tokens
+            or not plan.max_output_tokens
+        ):
             raise ContractError(Refusal.UNSUPPORTED_CAPABILITY)
         if plan.endpoint not in policy.endpoints or endpoints.setdefault(plan.provider, plan.endpoint) != plan.endpoint:
             raise ContractError(Refusal.ENDPOINT_DENIED)
@@ -106,7 +112,8 @@ class GatewayConfig:
             data = _read(self.directory / "policy.json")
             if (
                 type(data) is not dict
-                or data.keys() != {"device", "authorized", "opencode_sha256", "endpoints"}
+                or data.keys() - {"local_tools"} != {"device", "authorized", "opencode_sha256", "endpoints"}
+                or data.get("local_tools", []) not in ([], ["read"])
                 or data["authorized"] is not True
                 or not isinstance(data["opencode_sha256"], str)
                 or not re.fullmatch("[0-9a-f]{64}", data["opencode_sha256"])
@@ -117,7 +124,9 @@ class GatewayConfig:
             device = Device.from_wire(data["device"])
             if device.machine == "local":
                 raise ValueError
-            return _Policy(device, data["opencode_sha256"], frozenset(data["endpoints"]))
+            return _Policy(
+                device, data["opencode_sha256"], frozenset(data["endpoints"]), tuple(data.get("local_tools", []))
+            )
         except (OSError, ValueError, RecursionError):
             raise ContractError(Refusal.DEVICE_UNAUTHORIZED) from None
 
@@ -168,22 +177,28 @@ class GatewayConfig:
         except (OSError, RuntimeError, ValueError):
             raise ContractError(Refusal.OPERATION_DENIED) from None
 
+    def tools(self, requested: object) -> tuple[str, ...]:
+        if not isinstance(requested, list) or requested not in ([], list(self._policy().local_tools)):
+            raise ContractError(Refusal.OPERATION_DENIED)
+        return tuple(requested)
+
     async def preflight(
         self,
         plan: RoutePlan,
         workspace: str,
         gateway: GatewayProcess,
         env: Callable[[], Awaitable[dict[str, str]]],
-    ) -> None:
+    ) -> str:
         self.verify(plan)
         policy = self._policy()
         self.check_workspace(workspace)
-        await asyncio.to_thread(_check_build, (await env()).get("PATH", ""), policy)
+        executable = await asyncio.to_thread(_check_build, (await env()).get("PATH", ""), policy)
         if not await gateway.check_endpoint(plan.endpoint):
             raise ContractError(Refusal.ENDPOINT_DENIED)
         if self._policy() != policy:
             raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
         self.verify(plan)
+        return executable
 
     def _repeated(self, request: ConfigApply) -> bool:
         current = self._current(request.device)

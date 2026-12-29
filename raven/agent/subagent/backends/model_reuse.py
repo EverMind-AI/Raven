@@ -227,6 +227,8 @@ def unsupported_reason(cfg: Any) -> str:
     from raven.agent.subagent.presets import third_party_subagent_preset
 
     preset = getattr(cfg, "preset", None)
+    if getattr(cfg, "raven_model_transport", None) == "gateway":
+        return "A managed model requires the verified gateway launcher."
     if getattr(cfg, "kind", None) != "acp" or getattr(cfg, "machine", None):
         return "Only a third-party ACP agent on this computer can reuse Raven models."
     if preset == "openclaw" and not _OPENCLAW_HOST_SUPPORTED:

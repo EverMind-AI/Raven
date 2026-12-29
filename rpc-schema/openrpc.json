@@ -2455,6 +2455,10 @@
                       }
                     },
                     "description": "The machines where an entry of this preset exists but is switched off, with that entry's name: it still holds the machine for the add, and is what the form offers to switch back on."
+                  },
+                  "gateway_menu": {
+                    "type": "boolean",
+                    "description": "This server supports gateway catalogue sync for this preset. The selected device must still verify its routes."
                   }
                 }
               }
@@ -2575,6 +2579,32 @@
                 "minLength": 1
               }
             }
+          }
+        },
+        {
+          "name": "raven_model_transport",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "direct",
+              "gateway",
+              null
+            ]
+          }
+        },
+        {
+          "name": "gateway_binding_id",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required when selecting a gateway route. Copy binding_id from a current choice on this device."
           }
         }
       ],
@@ -2732,6 +2762,32 @@
                 "minLength": 1
               }
             }
+          }
+        },
+        {
+          "name": "raven_model_transport",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "direct",
+              "gateway",
+              null
+            ]
+          }
+        },
+        {
+          "name": "gateway_binding_id",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required when selecting a gateway route. Copy binding_id from a current choice on this device."
           }
         }
       ],
@@ -3043,6 +3099,25 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "gateway_only",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "description": "Sync only the public gateway catalogue without starting the Agent."
+          }
+        },
+        {
+          "name": "machine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Execution device for a gateway preset draft."
+          }
         }
       ],
       "result": {
@@ -3114,6 +3189,25 @@
               "items": {
                 "$ref": "#/components/schemas/SubagentRavenModelChoice"
               }
+            },
+            "gateway_choices": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/SubagentGatewayChoice"
+              }
+            },
+            "gateway_status": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SubagentGatewayStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "gateway_unavailable": {
+              "type": "string"
             }
           }
         }
@@ -15623,6 +15717,36 @@
           },
           "raven_model_unavailable": {
             "type": "string"
+          },
+          "gateway_choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubagentGatewayChoice"
+            }
+          },
+          "gateway_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentGatewayStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gateway_unavailable": {
+            "type": "string"
+          },
+          "raven_model_transport": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "direct",
+              "gateway",
+              null
+            ]
           }
         }
       },
@@ -21088,6 +21212,150 @@
             "type": "string"
           }
         }
+      },
+      "SubagentGatewayChoice": {
+        "additionalProperties": false,
+        "description": "A verified device route with a public selection identifier and Host key alias.",
+        "properties": {
+          "provider": {
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "binding_id": {
+            "title": "Binding Id",
+            "type": "string"
+          },
+          "key_id": {
+            "title": "Key Id",
+            "type": "string"
+          },
+          "key_version": {
+            "title": "Key Version",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "agent_protocol": {
+            "title": "Agent Protocol",
+            "type": "string"
+          },
+          "upstream_protocol": {
+            "title": "Upstream Protocol",
+            "type": "string"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "binding_id",
+          "key_id",
+          "key_version",
+          "revision",
+          "agent_protocol",
+          "upstream_protocol",
+          "capabilities"
+        ],
+        "title": "SubagentGatewayChoice",
+        "type": "object"
+      },
+      "SubagentGatewayStatus": {
+        "additionalProperties": false,
+        "description": "Last reported device state. Loss of contact does not imply an upstream failure.",
+        "properties": {
+          "last_sync_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync Ms"
+          },
+          "connection": {
+            "enum": [
+              "connected",
+              "disconnected",
+              "unknown"
+            ],
+            "title": "Connection",
+            "type": "string"
+          },
+          "upstream": {
+            "enum": [
+              "reachable",
+              "unreachable",
+              "unknown"
+            ],
+            "title": "Upstream",
+            "type": "string"
+          },
+          "revocation": {
+            "enum": [
+              "none",
+              "pending",
+              "revoked"
+            ],
+            "title": "Revocation",
+            "type": "string"
+          },
+          "key_id": {
+            "title": "Key Id",
+            "type": "string"
+          },
+          "key_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Version"
+          },
+          "shared_key": {
+            "title": "Shared Key",
+            "type": "boolean"
+          },
+          "issuance_stopped": {
+            "title": "Issuance Stopped",
+            "type": "boolean"
+          },
+          "provider_disabled": {
+            "title": "Provider Disabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "last_sync_ms",
+          "connection",
+          "upstream",
+          "revocation",
+          "key_id",
+          "key_version",
+          "shared_key",
+          "issuance_stopped",
+          "provider_disabled"
+        ],
+        "title": "SubagentGatewayStatus",
+        "type": "object"
       }
     },
     "errors": {

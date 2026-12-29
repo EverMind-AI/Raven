@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 from typing import TYPE_CHECKING, Literal
 
-from raven.node.model_gateway import ContractError, Device, GrantInstall, RoutePlan
+from raven.utils.model_gateway import ContractError, Device, GrantInstall, RoutePlan
 
 if TYPE_CHECKING:
     from raven.config.schema import Config

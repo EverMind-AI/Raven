@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -14,7 +15,19 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from raven.node import bundle, protocol
-from raven.node.model_gateway import ContractError, DispatchStatus, GrantInstall, GrantReceipt, GrantTarget, Refusal
+from raven.node.model_gateway import (
+    ContractError,
+    DispatchStatus,
+    Grant,
+    GrantInstall,
+    GrantReceipt,
+    GrantTarget,
+    LocalToken,
+    Refusal,
+    UsageAck,
+    UsageBatch,
+    UsagePull,
+)
 
 _CONTROL_LIMIT = 65536
 
@@ -22,7 +35,10 @@ _CONTROL_LIMIT = 65536
 @dataclass(frozen=True, slots=True, repr=False)
 class _Control:
     operation: str
-    payload: GrantInstall | GrantTarget
+    payload: GrantInstall | GrantTarget | UsagePull | UsageAck
+
+    workspace: str | None = None
+    local_tools: tuple[str, ...] = ()
 
     def encode(self) -> bytes:
         if isinstance(self.payload, GrantInstall):
@@ -50,7 +66,7 @@ class GatewayProcess:
         self._failed = False
         self._identity: dict | None = None
         self._root = root
-        self._installed: dict[GrantTarget, str] = {}
+        self._installed: dict[GrantTarget, tuple[Grant, str | None, tuple[str, ...]]] = {}
         self._installing: Counter[str] = Counter()
         self.usage_degraded = False
 
@@ -61,18 +77,48 @@ class GatewayProcess:
 
     def reserves(self, task: str) -> bool:
         """Prevent an ordinary Agent launch from taking a managed task id."""
-        return task in self._installing or (self.has_grants and task in self._installed.values())
+        return task in self._installing or (
+            self.has_grants and any(g.task == task for g, _, _ in self._installed.values())
+        )
 
-    async def install(self, delivery: GrantInstall) -> GrantReceipt:
+    def installed(self, target: GrantTarget, task: str, workspace: str, local_tools: tuple[str, ...]) -> Grant:
+        binding = self._installed.get(target)
+        if binding is None or not self.has_grants:
+            raise ContractError(Refusal.GRANT_CLOSED)
+        if (binding[0].task, binding[1], binding[2]) != (task, workspace, local_tools):
+            raise ContractError(Refusal.DISPATCH_CONFLICT)
+        return binding[0]
+
+    async def install(
+        self, delivery: GrantInstall, *, workspace: str | None = None, local_tools: tuple[str, ...] = ()
+    ) -> GrantReceipt:
         """Forward one authenticated install privately and verify its public acknowledgement."""
         grant = delivery.grant
         self._installing[grant.task] += 1
         try:
-            return GrantReceipt.from_wire(await self._control(_Control("install", delivery)))
+            return GrantReceipt.from_wire(await self._control(_Control("install", delivery, workspace, local_tools)))
         finally:
             self._installing[grant.task] -= 1
             if not self._installing[grant.task]:
                 del self._installing[grant.task]
+
+    async def issue(self, grant: Grant) -> LocalToken:
+        result = await self._control(_Control("issue", grant.target))
+        token = result.get("token")
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            raise GatewayUnavailableError("invalid local token")
+        return LocalToken(grant, token)
+
+    async def accept(self, grant: Grant) -> DispatchStatus:
+        status = DispatchStatus.from_wire(await self._control(_Control("accept", grant.target)))
+        if status != DispatchStatus(grant.target, grant.task, "accepted", "installed"):
+            raise GatewayUnavailableError("unexpected gateway dispatch status")
+        return status
+
+    async def finish(self, target: GrantTarget, status: str) -> GrantReceipt:
+        if status not in ("completed", "failed", "cancelled", "interrupted"):
+            raise ContractError()
+        return GrantReceipt.from_wire(await self._control(_Control(status, target)))
 
     async def status(self, target: GrantTarget) -> DispatchStatus:
         result = DispatchStatus.from_wire(await self._control(_Control("status", target)))
@@ -80,11 +126,21 @@ class GatewayProcess:
             raise GatewayUnavailableError("unexpected gateway dispatch status")
         return result
 
+    async def pull(self, request: UsagePull) -> UsageBatch:
+        batch = UsageBatch.from_wire(await self._control(_Control(protocol.USAGE_PULL, request)))
+        batch.through(request)
+        return batch
+
+    async def ack(self, request: UsageAck) -> UsageAck:
+        if UsageAck.from_wire(await self._control(_Control(protocol.USAGE_ACK, request))) != request:
+            raise ContractError()
+        return request
+
     async def revoke(self, target: GrantTarget) -> GrantReceipt:
         return GrantReceipt.from_wire(await self._control(_Control("revoke", target)))
 
-    async def _control(self, command: _Control) -> dict:
-        if self._root is None:
+    async def _control(self, command: _Control | str) -> dict:
+        if self._root is None and isinstance(command, _Control):
             raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
         # A disconnected relay must not abandon the response in the shared pipe.
         reply = asyncio.create_task(self._request(command))
@@ -113,8 +169,16 @@ class GatewayProcess:
             receipt = GrantReceipt.from_wire(response["result"])
             if receipt != GrantReceipt(grant.task, grant.grant_id, grant.key_version, "installed"):
                 raise GatewayUnavailableError("unexpected gateway grant receipt")
-            self._installed[grant.target] = grant.task
-        elif command.operation == "revoke":
+            binding = (grant, command.workspace, command.local_tools)
+            if self._installed.setdefault(grant.target, binding) != binding:
+                raise ContractError(Refusal.DISPATCH_CONFLICT)
+        elif isinstance(command.payload, GrantTarget) and command.operation in (
+            "revoke",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted",
+        ):
             receipt = GrantReceipt.from_wire(response["result"])
             if receipt.grant_id != command.payload.grant_id or receipt.status != "released":
                 raise GatewayUnavailableError("unexpected gateway release receipt")
@@ -125,24 +189,17 @@ class GatewayProcess:
         """Verify the installed code and imports without opening an HTTP listener."""
         if self._process is None and not self._python.is_file():
             return None
-        return await self._request("probe")
+        return await self._control("probe")
 
     async def check_endpoint(self, endpoint: str) -> bool:
         command = "endpoint " + json.dumps(endpoint)
         if len(command) >= 8192:
             return False
-        # Losing a relay mid-DNS must leave the worker and its private pipe usable.
-        reply = asyncio.create_task(self._request(command))
-        try:
-            return (await asyncio.shield(reply))["approved"]
-        except asyncio.CancelledError:
-            with contextlib.suppress(GatewayUnavailableError):
-                await reply
-            raise
+        return (await self._control(command))["approved"]
 
     async def start(self) -> str:
         """Start an empty listener. Its address stays on the execution machine."""
-        response = await self._request("start")
+        response = await self._control("start")
         return response["base_url"]
 
     async def _request(self, action: str | _Control) -> dict:
@@ -215,6 +272,10 @@ class GatewayProcess:
             if not port or url != f"http://127.0.0.1:{port}/v1":
                 raise GatewayUnavailableError("invalid model gateway address")
         return response
+
+    async def wait_stopped(self) -> None:
+        if self._process is not None:
+            await self._process.wait()
 
     async def close(self) -> None:
         async with self._lock:

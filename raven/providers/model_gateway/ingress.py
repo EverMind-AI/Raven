@@ -15,9 +15,9 @@ from urllib.parse import urlsplit
 from aiohttp import HttpVersion11, web
 from aiohttp.web_request import BaseRequest
 
-from raven.node.model_gateway import ContractError, Grant, GrantTarget, LocalToken, Refusal
 from raven.providers.model_gateway.codecs.chat import Body, chat_body
 from raven.providers.model_gateway.transport import ChatAttempt, UpstreamError
+from raven.utils.model_gateway import ContractError, Grant, GrantTarget, LocalToken, Refusal
 
 _LOOPBACK = "127.0.0.1"
 _MAX_BODY = 8 * 1024 * 1024

@@ -26,9 +26,11 @@ No address is in it: the machine is named by its registry id.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
+import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
@@ -38,6 +40,8 @@ from typing import Any
 from loguru import logger
 
 from raven.home import raven_home
+from raven.providers.gateway_keys import GatewayKeys
+from raven.utils.model_gateway import ContractError, Grant
 from raven.utils.pid import pid_alive
 
 #: Where the records live under the raven home.
@@ -92,6 +96,8 @@ class RemoteRun:
     """The dispatch's origin as the manager built it (instance, handle, node, tool call), added when the run is
     left (:func:`annotate`); ``None`` for a host that stopped before it could say so."""
 
+    grant: Grant | None = None
+
     def as_json(self) -> dict[str, Any]:
         return {"version": VERSION, **asdict(self)}
 
@@ -103,7 +109,11 @@ class RemoteRun:
         fields = {name for name in cls.__dataclass_fields__}
         try:
             run = cls(**{key: value for key, value in data.items() if key in fields})
-        except TypeError:
+            if run.grant is not None:
+                run.grant = Grant.from_wire(data["grant"])
+                if run.kind != "acp" or run.grant.task != run.task or run.grant.plan.device.machine != run.machine:
+                    return None
+        except (TypeError, ContractError):
             return None
         if not (run.machine and run.task and run.agent and (run.session_id or run.kind == "cli")):
             return None
@@ -164,6 +174,25 @@ def forget(task: str) -> None:
     release(task)
 
 
+def gateway_keys(grant: Grant) -> GatewayKeys:
+    return GatewayKeys(raven_home() / "model-gateway" / "keys.sqlite3", authority_id=grant.plan.device.authority_id)
+
+
+def conclude(run: RemoteRun) -> None:
+    """Queue an ACK only after delivery. A lost ACK must never redisplay the reply."""
+    if run.grant is not None:
+        from raven.ops.remote_path import gateway_nodes
+
+        try:
+            keys = gateway_keys(run.grant)
+            keys.note_result(run.grant, delivered=True)
+            if asyncio.get_running_loop().is_running():
+                gateway_nodes().schedule_gateway_sync(run.grant.plan.device, keys)
+        except (OSError, RuntimeError, sqlite3.Error, ContractError):
+            logger.warning("Managed result acknowledgement deferred for {}", run.task)
+    forget(run.task)
+
+
 def forget_dispatch(task_id: str) -> bool:
     """Remove the record of the dispatch ``task_id`` (the manager's id), and its claim; whether there was one.
 
@@ -174,7 +203,7 @@ def forget_dispatch(task_id: str) -> bool:
     """
     for run in pending():
         if run.task_id == task_id:
-            forget(run.task)
+            conclude(run)
             return True
     return False
 
@@ -374,6 +403,8 @@ class Tracker:
         try:
             record(self.run)
         except OSError as exc:
+            if self.run.grant is not None:
+                raise OSError("Cannot persist the managed prompt identity.") from None
             logger.warning("remote run record {} could not be updated: {}", self.run.task, exc)
 
     def received(self, n: int) -> None:
@@ -390,7 +421,7 @@ class Tracker:
         this process, or the caller reports the reply and forgets the record then (:func:`forget_dispatch`)."""
         self.kept = keep
         if not keep:
-            forget(self.run.task)
+            conclude(self.run)
 
 
 # The dispatches whose turns this process left running on a machine, by the manager's task id: the
@@ -418,6 +449,8 @@ __all__ = [
     "annotate",
     "claim",
     "claim_path",
+    "conclude",
+    "gateway_keys",
     "forget",
     "forget_dispatch",
     "mark_left",

@@ -9,7 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
-from raven.node.model_gateway import (
+from raven.providers.model_gateway.storage import private_database
+from raven.utils.model_gateway import (
     ContractError,
     Device,
     Grant,
@@ -20,7 +21,6 @@ from raven.node.model_gateway import (
     UsageEvent,
     UsagePull,
 )
-from raven.providers.model_gateway.storage import private_database
 
 type Terminal = Literal["completed", "failed", "cancelled", "interrupted"]
 
@@ -83,7 +83,14 @@ class UsageLog:
         return self._writer.submit(self._read, None, -1).result().events
 
     def observe(
-        self, grant: Grant, request_id: str, status: Terminal, usage: TokenUsage | None, *, attempt: int = 1
+        self,
+        grant: Grant,
+        request_id: str,
+        status: Terminal,
+        usage: TokenUsage | None,
+        *,
+        attempt: int = 1,
+        upstream_unreachable: bool = False,
     ) -> None:
         plan = grant.plan
         event = UsageEvent(
@@ -100,6 +107,7 @@ class UsageLog:
             grant.grant_id,
             grant.key_id,
             grant.key_version,
+            upstream_unreachable,
         )
         if self._writer is None:
             self._events.setdefault((grant.dispatch_id, request_id, attempt), event)

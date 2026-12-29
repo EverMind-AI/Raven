@@ -505,6 +505,7 @@ def build_third_party_backend(
             remote_cwd=getattr(cfg, "remote_cwd", None),
             preset=getattr(cfg, "preset", None),
             raven_model=getattr(cfg, "raven_model", None),
+            gateway_config=cfg if getattr(cfg, "raven_model_transport", None) == "gateway" else None,
         )
     if kind == "openai":
         return OpenAIApiBackend(

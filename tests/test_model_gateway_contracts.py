@@ -135,9 +135,9 @@ def test_legacy_direct_and_explicit_direct():
     [
         {"machine": "lab"},
         {"machine": "lab", "ravenModelTransport": "direct"},
-        {"machine": "lab", "ravenModelTransport": "gateway"},
-        {"ravenModelTransport": "gateway"},
-        {"raven_model_transport": "gateway"},
+        {"machine": "lab", "ravenModelTransport": "gateway", "lendKeys": ["custom"]},
+        {"ravenModelTransport": "gateway", "model": "native"},
+        {"raven_model_transport": "gateway", "ravenModel": None},
         {"ravenModelTransport": "direct", "raven_model_transport": "gateway"},
         {"ravenModelTransport": "auto"},
         {"ravenModelTransport": "direct", "model": "native"},
@@ -148,6 +148,14 @@ def test_legacy_direct_and_explicit_direct():
 def test_transport_never_downgrades(change):
     with pytest.raises(ValidationError):
         ThirdPartyAcpSubagentConfig.model_validate({**ROW, **change})
+
+
+@pytest.mark.parametrize("machine", [None, "lab"])
+@pytest.mark.parametrize("field", ["ravenModelTransport", "raven_model_transport"])
+def test_gateway_round_trip_preserves_explicit_selection(machine, field):
+    cfg = ThirdPartyAcpSubagentConfig.model_validate({**ROW, "machine": machine, field: "gateway"})
+    assert cfg.machine == machine
+    assert cfg.model_dump(by_alias=True)["ravenModelTransport"] == "gateway"
 
 
 def test_plan_is_a_snapshot_and_never_carries_a_secret(plan):

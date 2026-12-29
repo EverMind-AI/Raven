@@ -1,0 +1,161 @@
+"""Verify stored OpenCode rows use only approved Host routes and stable device-specific selections."""
+
+import json
+import os
+import secrets
+import sys
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from raven.acp_client.capabilities import snapshot_fingerprint
+from raven.acp_client.pool import AcpConnectionPool
+from raven.agent.subagent.backends import build_third_party_backend
+from raven.agent.subagent.backends.gateway_host import gateway_menu, refresh_gateway_menu, validate_gateway
+from raven.agent.subagent.backends.model_reuse import ModelReuseError, prepare_launch
+from raven.agent.subagent.presets import third_party_subagent_preset
+from raven.agent.subagent.probe import measure_capabilities
+from raven.config.schema import Config
+from raven.ops import remote_path
+from raven.providers.gateway_keys import GatewayKeys, ProviderKeyPolicy
+from raven.rpc.models import SubagentGatewayChoice, SubagentGatewayStatus
+from raven.utils.model_gateway import ConfigApply, ContractError, Device, RoutePlan
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="OpenCode gateway uses a POSIX private home")
+
+
+def _host(tmp_path, monkeypatch, machine=None):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setenv("SYNTHETIC_LAB", secrets.token_hex(32))
+    device = Device("authority", "installation", machine or "local")
+    plan = RoutePlan(
+        device,
+        4,
+        "opencode",
+        "1.18.25",
+        "gateway",
+        "custom",
+        "custom/demo",
+        "demo",
+        "demo",
+        "chat",
+        "chat",
+        "https://models.invalid/v1",
+        ("chat", "models"),
+        ("streaming", "tools"),
+        65536,
+        4096,
+    )
+    row = {
+        **third_party_subagent_preset("opencode"),
+        "ravenModelTransport": "gateway",
+        "machine": machine,
+        "ravenModel": {"provider": "custom", "model": "custom/demo"},
+    }
+    host = Config.model_validate(
+        {
+            "providers": {
+                "custom": {
+                    "apiKeyEnv": "SYNTHETIC_LAB",
+                    "apiBase": plan.endpoint,
+                    "protocol": "chat",
+                    "models": ["demo"],
+                }
+            },
+            "subagents": {"agents": [row]},
+        }
+    )
+    monkeypatch.setattr("raven.config.loader.load_config", lambda: host)
+    root = tmp_path / "model-gateway"
+    keys = GatewayKeys(root / "keys.sqlite3", authority_id=device.authority_id)
+    keys.add(ProviderKeyPolicy("test-key", "custom", "owner", (device,), ("custom/demo",)))
+    entry = {"catalogue": ConfigApply(device, 4, (plan,)).to_wire(), "executable": sys.executable}
+    (root / "host.json").write_text(json.dumps({"subject": "owner", "devices": [entry]}))
+    return host, host.subagents.agents[0], keys, plan
+
+
+async def test_local_draft_and_measurement_never_issue_or_fall_back(tmp_path, monkeypatch):
+    host, row, keys, plan = _host(tmp_path, monkeypatch)
+    menu = gateway_menu(row, host)
+    choice = SubagentGatewayChoice.model_validate(menu["gateway_choices"][0])
+    status = SubagentGatewayStatus.model_validate(menu["gateway_status"])
+    assert status.key_id == choice.key_id == "test-key"
+    assert validate_gateway(row, row.raven_model, host, binding_id=choice.binding_id) == plan
+    assert os.environ["SYNTHETIC_LAB"] not in json.dumps(menu)
+    assert (await measure_capabilities(row)).usable
+    assert snapshot_fingerprint(row) != snapshot_fingerprint(row.model_copy(update={"raven_model_transport": "direct"}))
+    with pytest.raises(ModelReuseError):
+        prepare_launch(row, row.raven_model, host)
+    pool = AcpConnectionPool()
+    try:
+        backend = build_third_party_backend(row, pool=pool)
+        first, other = {}, {}
+        launch, _ = await backend._model_options(None, first, tmp_path, str(tmp_path))
+        assert launch.env == {}
+        assert len(keys.audit()) == 1
+        keys.rotate("test-key")
+        with pytest.raises(ContractError, match="stale_revision"):
+            validate_gateway(row, row.raven_model, host, binding_id=choice.binding_id)
+        await backend._model_options(None, other, tmp_path, str(tmp_path))
+        assert first != other and len(pool.model_gateways) == 1
+        keys.disable("test-key")
+        with pytest.raises(ContractError):
+            await backend._model_options(None, {}, tmp_path, str(tmp_path))
+        assert not gateway_menu(row, host)["gateway_choices"]
+    finally:
+        await pool.close_all()
+
+
+async def test_remote_menu_requires_same_installation_and_invalidates_failed_sync(tmp_path, monkeypatch):
+    host, row, keys, plan = _host(tmp_path, monkeypatch, "lab")
+    pool = Mock(apply_model_config=AsyncMock(), require_managed_gateway=AsyncMock(), live=lambda: ["lab"])
+    monkeypatch.setattr(remote_path, "gateway_nodes", lambda: pool)
+    assert not gateway_menu(row, host)["gateway_choices"]
+    menu = await refresh_gateway_menu(row, host)
+    (choice,) = menu["gateway_choices"]
+    assert validate_gateway(row, row.raven_model, host, binding_id=choice["binding_id"]) == plan
+    assert len(keys.audit()) == 1
+    pool.require_managed_gateway.side_effect = remote_path.NodeCallError("offline")
+    refused = await refresh_gateway_menu(row, host)
+    assert refused["gateway_status"]["connection"] == "disconnected"
+    assert refused["gateway_status"]["upstream"] == "unknown"
+    with pytest.raises(ContractError, match="stale_revision"):
+        validate_gateway(row, row.raven_model, host, binding_id=choice["binding_id"])
+    assert not gateway_menu(row, host)["gateway_choices"]
+    assert len(keys.audit()) == 1
+
+
+async def test_network_loss_is_reported_separately_from_the_host_link(tmp_path, monkeypatch):
+    from raven.providers.model_gateway.credentials import CredentialStore
+    from raven.providers.model_gateway.transport import ChatTransport, UpstreamError
+    from raven.utils.model_gateway import UsageBatch
+
+    host, _, keys, plan = _host(tmp_path, monkeypatch, "lab")
+    device = plan.device
+    delivery = keys.issue(
+        plan,
+        config=host,
+        subject="owner",
+        device=device,
+        dispatch_id="dispatch",
+        grant_id="grant",
+        task="agent",
+        workspace="/work",
+    )
+    store = CredentialStore(device)
+    store.install(delivery)
+    monkeypatch.setattr("raven.providers.model_gateway.transport.approve_endpoint", AsyncMock(side_effect=OSError))
+    transport = ChatTransport(
+        store.credential,
+        observe=store.observe,
+        observe_unreachable=lambda *args: store.observe(*args, upstream_unreachable=True),
+    )
+    try:
+        attempt = await transport(delivery.grant, {"model": "demo"})
+        with pytest.raises(UpstreamError, match="upstream_unavailable"):
+            await anext(attempt.chunks)
+        keys.ingest(keys.usage_pull(device), UsageBatch(store.usage))
+        assert keys.gateway_status(device)["upstream"] == "unreachable"
+    finally:
+        store.close()
+        await transport.close()

@@ -30,6 +30,24 @@ export type ErrorCode = string | null;
 export type Retryable = boolean;
 export type StartedAtMs = number;
 export type FinishedAtMs = number | null;
+export type Provider = string;
+export type Model = string;
+export type BindingId = string;
+export type KeyId = string;
+export type KeyVersion = number;
+export type Revision = number;
+export type AgentProtocol = string;
+export type UpstreamProtocol = string;
+export type Capabilities = string[];
+export type LastSyncMs = number | null;
+export type Connection = 'connected' | 'disconnected' | 'unknown';
+export type Upstream = 'reachable' | 'unreachable' | 'unknown';
+export type Revocation = 'none' | 'pending' | 'revoked';
+export type KeyId1 = string;
+export type KeyVersion1 = number | null;
+export type SharedKey = boolean;
+export type IssuanceStopped = boolean;
+export type ProviderDisabled = boolean;
 /**
  * Per-node status reported by the DAG runner. 'interrupted' never comes off the wire -- it is what a client infers for a node still called running when the run stopped reporting. 'exception' is a node that finished without accomplishing its task and is waiting on a decision; it is not terminal. 'not_executed' is a node a branch left out -- its guard was false or unknown, or every dependency of it was not executed. It never ran, and it is terminal. 'carried' is a node a replan carried into a successor run: it appears only in the sealed record of the run it left, names that run in carried_into, and is terminal there -- no live run has one.
  *
@@ -1362,6 +1380,10 @@ export interface SubagentRow {
     model: string;
   } | null;
   raven_model_unavailable?: string;
+  gateway_choices?: SubagentGatewayChoice[];
+  gateway_status?: SubagentGatewayStatus | null;
+  gateway_unavailable?: string;
+  raven_model_transport?: 'direct' | 'gateway' | null;
 }
 /**
  * Installation capability and last attempt; neither implies authentication or readiness.
@@ -1401,6 +1423,40 @@ export interface SubagentRavenModelChoice {
   provider: string;
   model: string;
   name: string;
+}
+/**
+ * A verified device route with a public selection identifier and Host key alias.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SubagentGatewayChoice".
+ */
+export interface SubagentGatewayChoice {
+  provider: Provider;
+  model: Model;
+  binding_id: BindingId;
+  key_id: KeyId;
+  key_version: KeyVersion;
+  revision: Revision;
+  agent_protocol: AgentProtocol;
+  upstream_protocol: UpstreamProtocol;
+  capabilities: Capabilities;
+}
+/**
+ * Last reported device state. Loss of contact does not imply an upstream failure.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SubagentGatewayStatus".
+ */
+export interface SubagentGatewayStatus {
+  last_sync_ms: LastSyncMs;
+  connection: Connection;
+  upstream: Upstream;
+  revocation: Revocation;
+  key_id: KeyId1;
+  key_version: KeyVersion1;
+  shared_key: SharedKey;
+  issuance_stopped: IssuanceStopped;
+  provider_disabled: ProviderDisabled;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -5031,6 +5087,10 @@ export interface SubagentsPresetsResult {
       machine: string;
       name: string;
     }[];
+    /**
+     * This server supports gateway catalogue sync for this preset. The selected device must still verify its routes.
+     */
+    gateway_menu?: boolean;
   }[];
 }
 /**
@@ -5053,6 +5113,11 @@ export interface SubagentsAddParams {
     provider: string;
     model: string;
   } | null;
+  raven_model_transport?: 'direct' | 'gateway' | null;
+  /**
+   * Required when selecting a gateway route. Copy binding_id from a current choice on this device.
+   */
+  gateway_binding_id?: string | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -5098,6 +5163,11 @@ export interface SubagentsUpdateParams {
     provider: string;
     model: string;
   } | null;
+  raven_model_transport?: 'direct' | 'gateway' | null;
+  /**
+   * Required when selecting a gateway route. Copy binding_id from a current choice on this device.
+   */
+  gateway_binding_id?: string | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -5211,6 +5281,14 @@ export interface SubagentsRefreshModelsParams {
   name: string;
   source?: 'config' | 'preset' | 'vendored';
   force?: boolean;
+  /**
+   * Sync only the public gateway catalogue without starting the Agent.
+   */
+  gateway_only?: boolean;
+  /**
+   * Execution device for a gateway preset draft.
+   */
+  machine?: string | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -5256,6 +5334,9 @@ export interface SubagentsRefreshModelsResult {
     name?: string;
   }[];
   raven_model_choices?: SubagentRavenModelChoice[];
+  gateway_choices?: SubagentGatewayChoice[];
+  gateway_status?: SubagentGatewayStatus | null;
+  gateway_unavailable?: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

@@ -8,8 +8,8 @@ import socket
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
-from raven.node.model_gateway import ContractError, Refusal, _endpoint
 from raven.security.hosts import as_ip, is_legacy_ip_form, names_this_machine, not_public
+from raven.utils.model_gateway import ContractError, Refusal, _endpoint
 
 
 async def approve_endpoint(endpoint: str, *, local_endpoints: frozenset[str] = frozenset()) -> str:

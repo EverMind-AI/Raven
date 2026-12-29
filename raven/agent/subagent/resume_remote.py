@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,15 @@ async def resume_remote_runs(manager: Any) -> int:
                 run.machine,
             )
             continue
+        if run.grant is not None:
+            try:
+                if remote_runs.gateway_keys(run.grant).result_delivered(run.grant):
+                    remote_runs.conclude(run)
+                    continue
+            except (OSError, ValueError, sqlite3.Error):
+                remote_runs.release(run.task)
+                logger.warning("Managed dispatch {} awaits verification", run.task)
+                continue
         backend = _backend_of(manager, run)
         if backend is None:
             picked = remote_resume.PickedUp(
@@ -130,7 +140,7 @@ async def resume_remote_runs(manager: Any) -> int:
                 run.machine,
             )
             continue
-        remote_runs.forget(run.task)
+        remote_runs.conclude(run)
         concluded += 1
     return concluded
 
@@ -176,7 +186,7 @@ async def _conclude(manager: Any, run: remote_runs.RemoteRun, status: str, reply
         await manager._finalize_node_claim(run.session_key, record)
         record_path = str(record.file("out.md"))
     try:
-        if ok and run.stateful and run.session_id:
+        if ok and run.grant is None and run.stateful and run.session_id:
             # Where nothing is bound yet: a dispatch to the same named
             # instance that ran while the pick-up waited bound its own
             # session, and that newer binding stays (``bind_if_absent``;

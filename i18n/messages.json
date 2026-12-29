@@ -6793,6 +6793,78 @@
       "en": "Its own default",
       "zh": "用它自己的默认"
     },
+    "gui.agent.model_gateway": {
+      "en": "Model gateway",
+      "zh": "模型网关"
+    },
+    "gui.agent.model_sync": {
+      "en": "Sync gateway models",
+      "zh": "同步网关模型"
+    },
+    "gui.agent.model_native": {
+      "en": "Use the Agent account",
+      "zh": "使用 Agent 原生账号"
+    },
+    "gui.agent.model_direct": {
+      "en": "Direct · The local Agent can read the provider key.",
+      "zh": "直连 · 本机 Agent 可读取供应商密钥。"
+    },
+    "gui.agent.model_host_key": {
+      "en": "Host key {alias} v{version}",
+      "zh": "Host 密钥 {alias} v{version}"
+    },
+    "gui.agent.model_last_sync": {
+      "en": "Last sync {time}",
+      "zh": "最近同步 {time}"
+    },
+    "gui.agent.model_never": {
+      "en": "No sync recorded",
+      "zh": "暂无同步记录"
+    },
+    "gui.agent.model_disconnected": {
+      "en": "Host disconnected. Task status awaits sync.",
+      "zh": "Host 已断联，任务状态待同步。"
+    },
+    "gui.agent.model_unreachable": {
+      "en": "Provider unreachable from the execution device.",
+      "zh": "执行设备无法访问供应商。"
+    },
+    "gui.agent.model_revoked": {
+      "en": "Revocation delivered",
+      "zh": "撤销已送达"
+    },
+    "gui.agent.model_pending": {
+      "en": "Revocation pending delivery",
+      "zh": "撤销待送达"
+    },
+    "gui.agent.model_none": {
+      "en": "No revocation",
+      "zh": "无撤销操作"
+    },
+    "gui.agent.model_shared": {
+      "en": "Shared key",
+      "zh": "共享密钥"
+    },
+    "gui.agent.model_stopped": {
+      "en": "New grants stopped",
+      "zh": "已停止新发放"
+    },
+    "gui.agent.model_disabled": {
+      "en": "Provider key disabled",
+      "zh": "供应商密钥已停用"
+    },
+    "gui.agent.model_missing": {
+      "en": "Refresh to check this device.",
+      "zh": "刷新以核验此设备。"
+    },
+    "gui.agent.model_failed": {
+      "en": "Gateway sync failed. Refresh to check the route.",
+      "zh": "网关同步失败，请刷新以核验路由。"
+    },
+    "gui.agent.model_hint": {
+      "en": "←/→ choose model · Ctrl+R sync gateway",
+      "zh": "←/→ 选择模型 · Ctrl+R 同步网关"
+    },
     "gui.agent.model_raven_profile": {
       "en": "Uses Raven model settings.",
       "zh": "使用 Raven 模型配置。"

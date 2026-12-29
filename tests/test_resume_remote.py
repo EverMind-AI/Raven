@@ -756,3 +756,74 @@ async def test_a_cancelled_pick_up_releases_its_claim(tmp_path, monkeypatch):
     assert manager.announced == []
     assert remote_runs.claim(run.task), "a cancelled pick-up must release its claim"
     remote_runs.release(run.task)
+
+
+async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_once(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.node.client import ChannelEndpoint
+    from raven.node.model_gateway import Grant
+    from tests.test_provider_gateway_keys import DEVICE, PLAN, POLICY, config
+
+    device = replace(DEVICE, machine="box")
+    plan = replace(PLAN, device=device)
+    grant = Grant(plan, "dispatch", "stub@box-1a2b3c4d", "grant", POLICY.key_id, 1)
+    keys = remote_runs.gateway_keys(grant)
+    keys.add(replace(POLICY, devices=(device,)))
+    delivery = keys.issue(
+        plan,
+        device=device,
+        subject=POLICY.subject,
+        dispatch_id=grant.dispatch_id,
+        task=grant.task,
+        config=config(apiKey="synthetic-recovery-key"),
+        grant_id=grant.grant_id,
+        workspace="/workspace",
+    )
+    assert delivery.grant == grant
+    run = _run(grant=grant, received=2, stderr_received=1, stateful=True)
+    assert "synthetic-recovery-key" not in remote_runs.path_of(run.task).read_text()
+    assert remote_runs.pending() == [run]
+    keys.rotate(POLICY.key_id)
+    manager = _Manager(_backend(), tmp_path / "s1")
+    registry = _Registry()
+    monkeypatch.setattr(resume_remote, "get_registry", lambda: registry)
+    target = remote.Machine("box", "box", {"user": "test", "host": "example.test"})
+    monkeypatch.setattr(remote, "machine", lambda machine: target)
+    _open_record(tmp_path / "s1")
+    pool = Mock()
+    pool.tasks = AsyncMock(return_value=[{"task": grant.task}])
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    client = Mock()
+
+    async def attach(machine, task, **kwargs):
+        assert kwargs["grant"] == grant
+        assert (kwargs["after"], kwargs["stderr_after"]) == (2, 1)
+        endpoint = ChannelEndpoint(client, 1, target=target, agent=run.agent, task=grant.task)
+        endpoint.received, endpoint.stderr_received = 2, 1
+        endpoint.grant = grant
+        update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Recovered."}}
+        params = {"sessionId": run.session_id, "update": update}
+        endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}), 3)
+        endpoint.feed_frame(
+            json.dumps({"jsonrpc": "2.0", "id": run.prompt_id, "result": {"stopReason": "end_turn"}}), 4
+        )
+        endpoint.feed_stderr("line", 2)
+        endpoint.exited(0)
+        keys.note_result(grant, counts=(endpoint.received, endpoint.stderr_received))
+        return endpoint, {"rc": 0}
+
+    pool.attach = AsyncMock(side_effect=attach)
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    remote_runs.record(run)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    assert len(manager.announced) == 1
+    assert manager.announced[0]["result"].startswith("Recovered.")
+    assert keys.pending_results(device) == ((grant, 4, 2),)
+    pool.attach.assert_awaited_once()
+    assert pool.schedule_gateway_sync.call_count == 2
+    client.request.assert_not_called()
+    client.notify.assert_not_called()
+    assert not registry.committed and not remote_runs.pending()

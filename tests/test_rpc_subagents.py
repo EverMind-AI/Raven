@@ -6208,3 +6208,115 @@ async def test_unimplemented_transport_overrides_cannot_silently_launch_direct(m
     call = getattr(subagents, f"subagents_{method}")
     with pytest.raises(ConfigValidationError, match="transport override"):
         await call({"name": "OpenCode", "preset": "opencode", field: "gateway"})
+
+
+@pytest.fixture
+def remote_gateway(config_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.agent.subagent.backends import gateway_host, model_reuse
+    from raven.node.model_gateway import ContractError, Refusal
+    from raven.rpc.methods import subagents
+
+    config_path.write_text(json.dumps({"subagents": {"agents": []}}))
+    monkeypatch.setenv("RAVEN_HOME", str(config_path.parent / "host"))
+    monkeypatch.setattr("raven.acp_client.remote.machine", lambda machine: None)
+    monkeypatch.setattr(model_reuse, "prepare_launch", Mock(side_effect=AssertionError("direct launch")))
+    monkeypatch.setattr(subagents, "record_capabilities", AsyncMock(return_value=None))
+    monkeypatch.setattr(subagents, "_refuse_unless_it_answers", AsyncMock())
+    ref = {"provider": "custom", "model": "custom/sample"}
+    menu = {
+        "gateway_choices": [
+            {
+                **ref,
+                "key_id": "demo",
+                "key_version": 2,
+                "agent_protocol": "chat",
+                "upstream_protocol": "chat",
+                "revision": 8,
+                "capabilities": ["tools", "streaming"],
+                "binding_id": "verified",
+            }
+        ],
+        "gateway_status": {
+            "connection": "disconnected",
+            "upstream": "unreachable",
+            "last_sync_ms": 123,
+            "revocation": "pending",
+            "key_id": "demo",
+            "key_version": 2,
+            "shared_key": True,
+            "issuance_stopped": False,
+            "provider_disabled": False,
+        },
+    }
+
+    def validate(cfg, selected, config, *, binding_id):
+        if cfg.machine != "lab" or selected.model_dump() != ref or binding_id != "verified":
+            raise ContractError(Refusal.STALE_REVISION)
+
+    monkeypatch.setattr(gateway_host, "validate_gateway", validate)
+    monkeypatch.setattr(gateway_host, "gateway_menu", lambda cfg, host: menu if cfg.machine == "lab" else {})
+    monkeypatch.setattr(gateway_host, "refresh_gateway_menu", AsyncMock(return_value=menu))
+    return {"raven_model": ref, "raven_model_transport": "gateway", "gateway_binding_id": "verified"}
+
+
+async def test_gateway_draft_sync_and_write_do_not_expose_key_material(config_path, remote_gateway):
+    from raven.agent.subagent.backends import gateway_host
+    from raven.rpc.methods import subagents
+    from raven.rpc.models import SubagentRow, SubagentsRefreshModelsResult
+
+    before = config_path.read_bytes()
+    params = {"source": "preset", "name": "opencode", "gateway_only": True, "machine": "lab"}
+    result = SubagentsRefreshModelsResult.model_validate(await subagents_refresh_models(params))
+    assert result.ok and not result.models
+    assert result.gateway_choices[0].binding_id == remote_gateway["gateway_binding_id"]
+    draft = gateway_host.refresh_gateway_menu.await_args.args[0]
+    assert (draft.name, draft.machine) == ("opencode@lab", "lab")
+    assert config_path.read_bytes() == before
+    subagents.record_capabilities.assert_not_called()
+    subagents._refuse_unless_it_answers.assert_not_called()
+
+    await subagents.subagents_add({"preset": "opencode", "machine": "lab", **remote_gateway})
+    stored = json.loads(config_path.read_text())["subagents"]["agents"][0]
+    assert stored["ravenModelTransport"] == "gateway"
+    assert stored["ravenModel"] == remote_gateway["raven_model"]
+    assert "verified" not in str(stored) and "key_id" not in str(stored)
+    rows = (await subagents_list({"probe": False}))["rows"]
+    row = SubagentRow.model_validate(next(r for r in rows if r["name"] == "opencode@lab"))
+    assert not row.raven_model_choices and row.raven_model_transport == "gateway"
+    assert row.gateway_status and row.gateway_status.revocation == "pending"
+    assert row.gateway_status.connection == "disconnected" and row.gateway_status.upstream == "unreachable"
+
+    before = config_path.read_bytes()
+    await subagents_refresh_models({"name": row.name, "force": True})
+    subagents.record_capabilities.assert_not_called()
+    for extra in ({"gateway_binding_id": "stale"}, {"api_key": "synthetic"}, {"lend_keys": ["custom"]}):
+        with pytest.raises(ConfigValidationError):
+            await subagents.subagents_update({"name": row.name, **remote_gateway, **extra})
+    with pytest.raises(ConfigValidationError):
+        await subagents.subagents_update({"name": row.name, "raven_model": remote_gateway["raven_model"]})
+    assert config_path.read_bytes() == before
+    await subagents.subagents_update({"name": row.name, "clear_model": True})
+    stored = json.loads(config_path.read_text())["subagents"]["agents"][0]
+    assert not stored.get("ravenModel") and "ravenModelTransport" not in stored
+    assert stored["machine"] == "lab"
+
+
+async def test_gateway_change_rechecks_device_after_readiness(config_path, remote_gateway, monkeypatch):
+    from raven.agent.subagent.presets import third_party_subagent_preset
+    from raven.rpc.methods import subagents
+
+    initial = {**third_party_subagent_preset("opencode"), "machine": "lab", "model": "native"}
+    config_path.write_text(json.dumps({"subagents": {"agents": [initial]}}))
+
+    async def change_device(entries, name, **kwargs):
+        assert entries[0]["ravenModelTransport"] == "gateway"
+        config_path.write_text(json.dumps({"subagents": {"agents": [{**initial, "machine": "other"}]}}))
+
+    monkeypatch.setattr(subagents, "_refuse_unless_it_answers", change_device)
+    with pytest.raises(ConfigValidationError, match="device changed"):
+        await subagents.subagents_update({"name": initial["name"], **remote_gateway})
+    stored = json.loads(config_path.read_text())["subagents"]["agents"][0]
+    assert stored["model"] == "native" and stored["machine"] == "other"
+    assert not stored.get("ravenModel")

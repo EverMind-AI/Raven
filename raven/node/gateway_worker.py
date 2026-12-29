@@ -12,8 +12,19 @@ from pathlib import Path
 from raven.node import bundle
 from raven.node.gateway_config import GatewayConfig
 from raven.node.gateway_process import _CONTROL_LIMIT
-from raven.node.model_gateway import ContractError, Device, GrantInstall, GrantTarget, Refusal
+from raven.node.model_gateway import (
+    ContractError,
+    Device,
+    GrantInstall,
+    GrantTarget,
+    Refusal,
+    UsageAck,
+    UsageBatch,
+    UsagePull,
+)
+from raven.providers.model_gateway import ModelGateway
 from raven.providers.model_gateway.credentials import CredentialStore
+from raven.providers.model_gateway.transport import ChatTransport
 
 
 class _Control:
@@ -24,7 +35,40 @@ class _Control:
         self.store: CredentialStore | None = None
         self.device: Device | None = None
 
-    def _apply(self, data: bytes) -> dict:
+    def active_store(self) -> CredentialStore:
+        if self.store is None:
+            raise ContractError(Refusal.GRANT_CLOSED)
+        return self.store
+
+    async def reply(self, data: bytes, gateway: ModelGateway) -> dict:
+        try:
+            operation, params = json.loads(data)
+            if operation == "issue":
+                store = self.active_store()
+                grant = store.resolve(GrantTarget.from_wire(params))
+                if grant is None:
+                    raise ContractError(Refusal.GRANT_CLOSED)
+                token = store.issue(grant, gateway)
+                return {"result": {"token": token.agent_token()}, "usage_degraded": store.usage_degraded}
+            if operation in ("accept", "completed", "failed", "cancelled", "interrupted"):
+                store = self.active_store()
+                target = GrantTarget.from_wire(params)
+                if operation == "accept":
+                    result = await asyncio.to_thread(store.accept, target)
+                else:
+                    result = await asyncio.to_thread(store.release, target, operation)
+                return {"result": result.to_wire(), "usage_degraded": store.usage_degraded}
+            if operation in ("usage/pull", "usage/ack"):
+                # A slow accounting writer must never trip the supervisor timeout and kill live grants.
+                async with asyncio.timeout(3):
+                    return await asyncio.to_thread(self._apply, operation, params)
+            return await asyncio.to_thread(self._apply, operation, params)
+        except ContractError as exc:
+            return {"error": exc.code.value}
+        except Exception:
+            return {"error": Refusal.GATEWAY_UNAVAILABLE.value}
+
+    def _apply(self, operation: str, params: dict) -> dict:
         config = self.config
         if config is None:
             raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
@@ -33,10 +77,13 @@ class _Control:
         try:
             fcntl.flock(directory, fcntl.LOCK_SH)
             device = config.device()
-            operation, params = json.loads(data)
             if operation == "install":
                 delivery = GrantInstall.from_sensitive_params(params, device=device)
                 target = delivery.grant.target
+            elif operation == "usage/pull":
+                target = UsagePull.from_wire(params)
+            elif operation == "usage/ack":
+                target = UsageAck.from_wire(params)
             elif operation in ("status", "revoke"):
                 target = GrantTarget.from_wire(params)
             else:
@@ -46,7 +93,17 @@ class _Control:
             if self.store is None:
                 self.store = CredentialStore(device, verify=config.verify, directory=config.directory)
                 self.device = device
-            if operation == "install":
+            if isinstance(target, (UsagePull, UsageAck)):
+                fcntl.flock(directory, fcntl.LOCK_UN)
+            if isinstance(target, UsagePull):
+                result = self.store.pull(target)
+                while len(json.dumps(result.to_wire())) > _CONTROL_LIMIT:
+                    if len(result.events) <= 1:
+                        raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
+                    result = UsageBatch(result.events[: len(result.events) // 2])
+            elif isinstance(target, UsageAck):
+                result = self.store.ack(target)
+            elif operation == "install":
                 result = self.store.install(delivery)
             elif operation == "revoke":
                 result = self.store.release(target)
@@ -56,20 +113,10 @@ class _Control:
         finally:
             os.close(directory)
 
-    def reply(self, data: bytes) -> dict:
-        try:
-            return self._apply(data)
-        except ContractError as exc:
-            return {"error": exc.code.value}
-        except Exception:
-            # Only public refusal codes may cross the pipe, including on storage faults.
-            return {"error": Refusal.GATEWAY_UNAVAILABLE.value}
-
 
 async def main() -> None:
     import httpx  # noqa: F401 - check the optional component dependencies before reporting readiness
 
-    from raven.providers.model_gateway import ModelGateway
     from raven.providers.model_gateway.outbound import approve_endpoint
 
     identity = bundle.gateway_identity()
@@ -77,7 +124,12 @@ async def main() -> None:
         print(json.dumps(identity, sort_keys=True))
         return
     control = _Control(Path(sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == "--dir" else None)
-    gateway = ModelGateway()
+    transport = ChatTransport(
+        lambda grant: control.active_store().credential(grant),
+        observe=lambda *args: control.active_store().observe(*args),
+        observe_unreachable=lambda *args: control.active_store().observe(*args, upstream_unreachable=True),
+    )
+    gateway = ModelGateway(resolve=lambda target: control.active_store().resolve(target), infer=transport)
     address = None
     try:
         while command := await asyncio.to_thread(sys.stdin.buffer.readline, _CONTROL_LIMIT):
@@ -94,7 +146,7 @@ async def main() -> None:
                 else:
                     reply = {"approved": True}
             elif command.startswith(b"control "):
-                reply = await asyncio.to_thread(control.reply, command.removeprefix(b"control "))
+                reply = await control.reply(command.removeprefix(b"control "), gateway)
             elif command == b"start\n":
                 if address is None:
                     address = await gateway.start()
@@ -103,10 +155,12 @@ async def main() -> None:
                 return
             del command
             print(json.dumps(reply), flush=True)
+            del reply
     finally:
         try:
             await gateway.close()
         finally:
+            await transport.close()
             if control.store is not None:
                 await asyncio.to_thread(control.store.close)
 

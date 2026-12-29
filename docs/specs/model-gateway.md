@@ -1,7 +1,8 @@
 # Model gateway control contract
 
 The Host and Raven node share message shapes defined in
-[`raven/node/model_gateway.py`](../../raven/node/model_gateway.py).
+[`raven/utils/model_gateway.py`](../../raven/utils/model_gateway.py). The Node
+[control decoder](../../raven/node/model_gateway.py) exposes the same records.
 [Executable examples](../../tests/test_model_gateway_contracts.py) cover each method.
 The contract opens no listener, chooses no route and issues no credentials.
 
@@ -10,14 +11,13 @@ The contract opens no listener, chooses no route and issues no credentials.
 - The [local ACP adapter](connector-raven-models.md) still handles a `ravenModel`
   reference with absent or explicit `ravenModelTransport: "direct"`. An omitted
   field stays absent. Selecting a native model clears both fields.
-- A remote row cannot use direct or borrow keys. Config rejects `gateway`
-  on stored rows. Managed launch is opt-in through the Host Python API.
-  RPC transport overrides are unavailable.
+- A remote row cannot use direct or borrow keys. Use `ravenModelTransport`
+  set to `gateway` with an explicit `ravenModel` reference. Only the approved
+  OpenCode Chat build can run a managed task.
   Never write a managed row for an old reader that could ignore the transport.
 - Raven node v6 keeps its exact protocol and code digest checks. Source
   changes still change the bundle digest. Only the explicit v7 handshake
-  can enable configuration sync and grant delivery. Managed remote launch
-  remains disabled. Require
+  can enable configuration sync, grant delivery and managed launch. Require
   matching protocol and digest, negotiated `modelGatewayV1`, an authorized
   device and a verified build and route before enabling a managed launch.
   Refuse an unavailable route without retrying direct or native credentials.
@@ -43,6 +43,53 @@ dispatches. A change without rotation after first use fails closed.
 Disabling stops new issuance. The [combined test](../../tests/integration/test_model_gateway_smoke.py)
 exercises an existing grant after disable and then explicitly revokes it.
 
+## Host setup and selection
+
+Use a private `model-gateway` directory under `raven_home()`. The Host owner
+provisions `host.json` and `keys.sqlite3`. A client cannot change the policy
+by submitting a different subject, endpoint, executable or key ID.
+Each device has one approved public `ConfigApply` catalogue. Its routes
+must also match the provider configuration at dispatch. The following
+example assumes an existing custom Chat provider with model `demo`. Replace
+the illustrative identities and URL with verified values before use.
+
+```python
+import json
+from raven.home import raven_home
+from raven.node.model_gateway import ConfigApply, Device, RoutePlan
+from raven.providers.gateway_keys import GatewayKeys, ProviderKeyPolicy
+
+directory = raven_home() / "model-gateway"
+directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+device = Device("my-host", "installation-1", "lab")
+plan = RoutePlan(
+    device, 1, "opencode", "1.18.25", "gateway", "custom", "custom/demo",
+    "demo", "demo", "chat", "chat", "https://models.example.com/v1",
+    ("chat", "models"), ("streaming", "tools"), 65536, 4096,
+)
+keys = GatewayKeys(directory / "keys.sqlite3", authority_id=device.authority_id)
+keys.add(ProviderKeyPolicy("lab-key", "custom", "owner", (device,), ("custom/demo",)))
+entry = {"catalogue": ConfigApply(device, 1, (plan,)).to_wire(), "local_tools": ["read"]}
+with (directory / "host.json").open("x", encoding="utf-8") as output:
+    json.dump({"subject": "owner", "devices": [entry]}, output)
+```
+
+This is first-time setup. Keep the upstream key in the Host provider source.
+For the local computer use machine `local` and set the device entry's
+`executable` to an absolute path. Remote machines use the executable on
+their own PATH. The device name, installation ID and authority must match
+the remote policy. Revise the catalogue when changing endpoints or models.
+
+Use the OpenCode gateway selector in the Web Agent or Machine view. The
+TUI supports local setup and editing existing remote rows. Use Ctrl+R to
+refresh. For a new remote draft call `subagents.refresh_models` with
+`source="preset"`, `name="opencode"`, `machine="lab"`, and `gateway_only=true`.
+Existing rows use the configured name and `source="config"`. Pass the
+selected `raven_model`, `raven_model_transport="gateway"` and
+`gateway_binding_id` from the returned choice to `subagents.add` or
+`subagents.update`. Switching device or changing a key version invalidates
+the selection. Use `clear_model=true` to return to the native account.
+
 ## Optional Node component
 
 Run `raven ops connection install-node <machine> --model-gateway` to install
@@ -59,7 +106,8 @@ After the ordinary v6 handshake, `NodePool.model_gateway_available` requests
 `capabilities: ["modelGatewayV1"]`. Only a persistent daemon may answer.
 The Host checks the protocol, code digest and package pins. An absent
 component returns an empty capabilities map. A failed check requires repair
-or upgrade. The response reports `managed_launch: false`.
+or upgrade. A component-only probe reports `managed_launch: false`. The
+authenticated device handshake must explicitly enable managed launch.
 
 The daemon supervises a worker over private stdin and stdout pipes. A probe
 verifies imports without binding a port. A local start opens an empty listener
@@ -123,7 +171,7 @@ To exercise a locally installed build against a synthetic provider, set
 Provision `<node_dir>/model-gateway/policy.json` locally under the dedicated
 SSH account. The account owns the node directory, which must disallow group
 and other writes. Use mode 0700 for the model-gateway directory and 0600
-for the policy file. The file contains exactly four fields.
+for the policy file. The file has four required fields and one optional tool list.
 
 | Field | Value |
 | --- | --- |
@@ -131,6 +179,7 @@ for the policy file. The file contains exactly four fields.
 | `authorized` | Boolean `true` to allow sync |
 | `opencode_sha256` | Lowercase SHA-256 digest of the verified executable on the Node |
 | `endpoints` | List of approved public HTTPS provider base URLs |
+| `local_tools` | Optional. Defaults to `[]`. Both sides must allow `["read"]` for workspace reads. |
 
 The Host calls `await pool.apply_model_config(machine_id, config, device=device)`
 with a public `ConfigApply`. The same persistent connection must verify the
@@ -146,7 +195,7 @@ change files outside the relay and must be trusted as well.
 A persistent Node accepts the public catalogue and, after explicit component
 and device verification, grant preflight, installation, status and revocation.
 `grant_install` describes this capability independently of `managed_launch`.
-The two usage methods are reserved for a later Host replay consumer.
+The verified link also carries result confirmation and incremental usage replay.
 
 Use the existing authenticated SSH control connection. Each row names the
 JSON-RPC params and result records. Fields use snake case. The caller checks
@@ -156,10 +205,11 @@ for a rejection, never the offending input.
 | Method | Params | Successful result |
 | --- | --- | --- |
 | `model/config.apply` | `ConfigApply(device, revision, plans)` | `ConfigApplied(device, revision)` |
-| `model/grant.preflight` | Public `grant` and absolute Node `workspace` | The verified public `Grant` |
+| `model/grant.preflight` | Public `grant`, absolute Node `workspace` and optional `local_tools` | The verified public `Grant` |
 | `model/grant.install` | Sensitive `GrantInstall`, the fields of `Grant` plus `api_key` | `GrantReceipt(task, grant_id, key_version, "installed")` |
 | `model/grant.revoke` | `GrantTarget(device, dispatch_id, grant_id)` | `GrantReceipt(task, grant_id, key_version, "released")` |
 | `dispatch/status` | `GrantTarget` | `DispatchStatus(target, task, status, grant_status)` |
+| `agent/result.ack` | Grant and final output and stderr cursors | Confirmed request |
 | `usage/pull` | `UsagePull(device, after)` | `UsageBatch(events)` in ascending contiguous sequence |
 | `usage/ack` | `UsageAck(device, through)` | The acknowledged `UsageAck`, including for a repeated ACK |
 
@@ -203,11 +253,34 @@ process launch nor prompt acceptance. If the receipt is lost, the Host uses
 the recorded grant target to query status. Repeating the same dispatch
 reconciles the existing record without sending the secret again. An unknown
 outcome must be reconciled before executing the task. Explicit release uses
-`await pool.revoke_model_grant(device.machine, target, device=device)`.
-Until remote launch is enabled, callers must release test installations
-explicitly. Relay detach and ordinary daemon idle checks preserve active
+`await pool.revoke_model_grant(device.machine, target, device=device, keys=keys)`.
+Passing the key registry records the intent before delivery. A disconnected
+revocation stays pending and is retried before replay and new grants.
+`keys.disable` stops future issuance. `keys.mark_provider_disabled` records
+an already confirmed provider-side disable across aliases sharing a source.
+It does not call the provider. Release standalone test grants explicitly. Relay detach and ordinary daemon idle checks preserve active
 grants. If the worker exits, recovery marks unfinished grants interrupted
 and rejects reuse of their IDs. It cannot recover the in-memory credential.
+
+## Managed dispatch and recovery
+
+The Host creates a dedicated process per remote dispatch. The launch message
+carries a grant target, workspace, task, channel and approved tool list.
+The Node constructs an isolated environment and injects only the local token.
+A launch receipt means the process exists. The Node records the ACP session,
+prompt ID and input digest and acknowledges acceptance after writing the
+prompt. An uncertain outcome triggers a status lookup. The prompt never
+enters the reconnect resend queue.
+
+The first release accepts text prompts. A local read requires an explicit
+approval on both machines and a file under the resolved workspace. The Node
+deduplicates permission requests. Tasks requiring Host MCP servers or
+interactive approval cannot run unattended. Once accepted, a turn continues
+through link loss, including streaming and local callbacks. The relay can
+reattach using independent stdout and stderr positions. The Host can recover
+the original dispatch after restart without issuing a new credential.
+The [integrated test](../../tests/integration/test_gateway_host_e2e.py)
+uses a real OpenCode process, a local relay and a synthetic provider.
 
 ## Credential and dispatch boundaries
 
@@ -258,8 +331,12 @@ shutdown so the next worker exposes `usage_degraded` and the daemon warns
 on its next control reply. Never reconstruct missing usage by rerunning a
 model request.
 
-The execution-side `CredentialStore.pull` and `ack` operations are local.
-SSH replay and Host ingestion remain pending. Managed task records retain
+The Host persists each contiguous usage batch before acknowledging it.
+`NodePool.sync_model_gateway` retries pending revocations and result ACKs
+before pulling usage. The Host SQLite ledger is authoritative. Telemetry
+is best effort and is written only for newly ingested observations.
+Host connectivity and the last reported provider network error are separate
+signals. Cancellation and authentication refusal do not imply a network outage. Managed task records retain
 their output until `Daemon.ack_result` confirms both terminal stream counts
 for the same grant target. This protection applies to cleanup and reuse
 of the task ID. Ordinary task retention stays unchanged.

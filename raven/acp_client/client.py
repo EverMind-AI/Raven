@@ -45,9 +45,9 @@ from raven.acp_client.protocol import (
     AcpRemoteError,
     AcpTimeoutError,
 )
-from raven.node.protocol import MODEL_GRANT_INSTALL
 from raven.utils import mirrors
 from raven.utils.commands import command_argv
+from raven.utils.model_gateway import MODEL_GRANT_INSTALL
 
 _STDERR_LINES = 200
 
@@ -1033,7 +1033,8 @@ class AcpClient:
         the process before this one sent, whose answer the agent still owes.
         Raises as :meth:`request` does.
         """
-        if not self.alive:
+        replay = not self._closed and self._reader_task is None and getattr(self._endpoint, "grant", None) is not None
+        if not replay and not self.alive:
             if self._closed:
                 raise AcpConnectionError(f"acp agent {self.name!r}: connection is not open")
             await self._settle_exit()
@@ -1042,6 +1043,8 @@ class AcpClient:
         self._pending[request_id] = future
         self._request_sessions[request_id] = session
         self._request_methods[request_id] = method
+        if replay:
+            self._start_loops()
         try:
             if timeout is None:
                 return await asyncio.shield(future)

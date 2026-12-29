@@ -11,7 +11,9 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Literal
 
-from raven.node.model_gateway import (
+from raven.providers.model_gateway.storage import GrantJournal
+from raven.providers.model_gateway.usage import Terminal, UsageLog
+from raven.utils.model_gateway import (
     ContractError,
     Device,
     DispatchStatus,
@@ -28,8 +30,6 @@ from raven.node.model_gateway import (
     UsageEvent,
     UsagePull,
 )
-from raven.providers.model_gateway.storage import GrantJournal
-from raven.providers.model_gateway.usage import Terminal, UsageLog
 
 if TYPE_CHECKING:
     from raven.providers.model_gateway.ingress import ModelGateway
@@ -245,12 +245,21 @@ class CredentialStore:
                 self._journal.close()
 
     def observe(
-        self, grant: Grant, request_id: str, status: Terminal, usage: TokenUsage | None, *, attempt: int = 1
+        self,
+        grant: Grant,
+        request_id: str,
+        status: Terminal,
+        usage: TokenUsage | None,
+        *,
+        attempt: int = 1,
+        upstream_unreachable: bool = False,
     ) -> None:
         # Cancellation can report its terminal event after release has discarded the credential.
         entry = self._entries.get(grant.dispatch_id)
         if entry and entry.grant == grant:
-            self._log.observe(grant, request_id, status, usage, attempt=attempt)
+            self._log.observe(
+                grant, request_id, status, usage, attempt=attempt, upstream_unreachable=upstream_unreachable
+            )
 
     def pull(self, request: UsagePull, *, limit: int = 100) -> UsageBatch:
         return self._log.pull(request, limit=limit)

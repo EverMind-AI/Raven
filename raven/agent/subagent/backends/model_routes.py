@@ -8,9 +8,9 @@ from urllib.parse import urlsplit
 from raven.agent.subagent.backends.model_reuse import _MODEL_BUILDS
 from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
 from raven.config.schema import Config, RavenModelRef, ThirdPartyAcpSubagentConfig
-from raven.node.model_gateway import ContractError, Device, Protocol, Refusal, RoutePlan
 from raven.providers.gateway_routes import RouteBinding, configured_bindings, resolve_binding
 from raven.providers.protocol import configured_protocol
+from raven.utils.model_gateway import ContractError, Device, Protocol, Refusal, RoutePlan
 
 _AGENT_PROTOCOLS: dict[str, tuple[Protocol, ...]] = {
     "opencode": ("chat", "responses", "anthropic"),

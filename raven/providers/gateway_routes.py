@@ -5,12 +5,12 @@ from dataclasses import dataclass
 
 from raven.config.schema import Config, ProviderConfig, RavenModelRef
 from raven.config.update_providers import _PROVIDER_BASE_URL_FALLBACK
-from raven.node.model_gateway import ContractError, Protocol, Refusal, _endpoint
 from raven.providers.base import winning_model_override
 from raven.providers.factory import section_route
 from raven.providers.protocol import effective_protocol, native_api_base
 from raven.providers.registry import canonical_provider_name, find_by_name
 from raven.providers.wire import gateway_wire_prefix, stored_model_id, wire_model
+from raven.utils.model_gateway import ContractError, Protocol, Refusal, _endpoint
 
 
 @dataclass(frozen=True, slots=True)
