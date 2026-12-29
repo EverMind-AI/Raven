@@ -2752,6 +2752,23 @@ describe('the model pill', () => {
     expect([...select.options].map((o) => o.textContent)).toEqual(['gui.agent.effort_default_short', 'Low', 'max'])
   })
 
+  it('lets a bound row clear a saved effort even when no levels are available', async () => {
+    const { acts } = install([row({
+      model_source: 'agent', model_choices: choices, effort: 'high', effort_choices: [],
+      raven_model: { provider: 'custom', model: 'custom/gpt-4.1' },
+    })])
+    await mount()
+    await openSheet('claude_code')
+    const select = sheet()!.querySelector<HTMLSelectElement>('.extAgents-effort')!
+    expect([...select.options].map(o => o.value)).toEqual(['', 'high'])
+    expect(select.value).toBe('high')
+    await act(async () => {
+      select.value = ''
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(acts).toEqual([['effort', 'claude_code', { clear_effort: true }]])
+  })
+
   it('draws no effort field for an agent that advertises none', async () => {
     install([row({ model_source: 'agent', model_choices: choices })])
     await mount()

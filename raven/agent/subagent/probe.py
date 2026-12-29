@@ -1461,13 +1461,16 @@ async def _measure_capabilities(cfg: Any) -> Any:
     from raven.config.loader import load_config
 
     started = time.monotonic()
+    fingerprint = snapshot_fingerprint(cfg)
+    launcher_fingerprint = snapshot_fingerprint(cfg, include_model=False)
     try:
         launch = prepare_launch(cfg, cfg.raven_model, load_config())
         await launch.warm_catalog()
     except ModelReuseError as exc:
         return CapabilitySnapshot(
             agent=cfg.name,
-            fingerprint=snapshot_fingerprint(cfg),
+            fingerprint=fingerprint,
+            launcher_fingerprint=launcher_fingerprint,
             status="attention",
             detail=f"{exc} Check the Raven model settings or use agent settings."[:_DETAIL_CAP],
             measured_at_ms=int(time.time() * 1000),
@@ -1489,7 +1492,8 @@ async def _measure_capabilities(cfg: Any) -> Any:
     efforts = launch.filter_efforts(snapshot.effort_choices) if snapshot.usable else ()
     return replace(
         snapshot,
-        fingerprint=snapshot_fingerprint(cfg),
+        fingerprint=fingerprint,
+        launcher_fingerprint=launcher_fingerprint,
         effort_choices=efforts,
         effort_option=snapshot.effort_option if efforts else "",
         available_modes=modes,
@@ -1500,6 +1504,9 @@ async def _measure_capabilities(cfg: Any) -> Any:
 def _capability_record(cfg: Any, snapshot: Any, previous: Any) -> Any:
     """Retain native choices and reuse transport capabilities only for the same private launch."""
     if getattr(cfg, "raven_model", None) is not None:
+        if previous is not None and not snapshot.usable and not snapshot.agent_version:
+            if (previous.launcher_fingerprint or previous.fingerprint) == snapshot.launcher_fingerprint:
+                snapshot = replace(snapshot, agent_version=previous.agent_version)
         if previous is not None and previous.fingerprint == snapshot.fingerprint and not snapshot.usable:
             from raven.acp_client.capabilities import mode_effort_choices
 
@@ -1659,6 +1666,13 @@ def _test_record(snapshot: Any, previous: Any) -> Any:
     return replace(
         previous,
         fingerprint=snapshot.fingerprint,
+        launcher_fingerprint=snapshot.launcher_fingerprint,
+        agent_version=snapshot.agent_version
+        or (
+            previous.agent_version
+            if (previous.launcher_fingerprint or previous.fingerprint) == snapshot.fingerprint
+            else ""
+        ),
         stale=False,
         status=snapshot.status,
         detail=snapshot.detail,

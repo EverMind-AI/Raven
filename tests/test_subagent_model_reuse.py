@@ -1629,3 +1629,90 @@ async def test_transient_binding_failure_preserves_only_the_same_launch_transpor
     assert agent_meta(agent, snapshot=snapshot).stateful is not change_binding
     assert [m.id for m in snapshot.available_modes] == ([] if change_binding else ["plan"])
     assert not snapshot.effort_choices and not snapshot.effort_measured
+
+
+@pytest.mark.parametrize("first_timeout", [False, True])
+async def test_standalone_version_survives_binding_changes_and_retries(tmp_path, monkeypatch, first_timeout):
+    from raven.acp_client import capabilities as caps
+    from raven.agent.subagent import probe
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "raven"))
+    executable = tmp_path / ("opencode.exe" if os.name == "nt" else "opencode")
+    executable.write_text("standalone fixture")
+    executable.chmod(0o755)
+    agent, host, ref = configured()
+    agent.env = {"PATH": str(tmp_path)}
+    host.providers.custom.models.append("gpt-5.5")
+    monkeypatch.setattr("raven.config.loader.load_config", lambda: host)
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse.model_agent_version", model_agent_version)
+    store = caps.SnapshotStore()
+    store.record(
+        caps.CapabilitySnapshot(
+            agent.name,
+            caps.snapshot_fingerprint(agent),
+            "ready",
+            "native",
+            1,
+            agent_version="1.18.25",
+            can_load=True,
+            effort_choices=(caps.AcpEffortChoice("high"),),
+        )
+    )
+    calls = []
+
+    async def verify(cfg, **kwargs):
+        calls.append(kwargs["expected_models"])
+        if first_timeout and len(calls) == 1:
+            return caps.CapabilitySnapshot(cfg.name, "private", "attention", "timeout", 2)
+        return caps.CapabilitySnapshot(cfg.name, "private", "ready", "verified", 3, agent_version="1.18.25")
+
+    monkeypatch.setattr(caps, "verify_agent", verify)
+    agent.raven_model = ref
+    first = await probe.record_capabilities(agent)
+    assert first.usable is not first_timeout
+    assert not first.can_load and not first.effort_choices
+    if first_timeout:
+        assert (await probe.record_capabilities(agent)).usable
+    agent.raven_model = RavenModelRef(provider="custom", model="gpt-5.5")
+    assert not store.load([agent])
+    assert (await probe.record_capabilities(agent)).usable
+    assert calls[-1][0].endswith("/gpt-5.5")
+    executable.write_text("a different standalone build")
+    assert not model_agent_version(agent)
+    assert not (await probe.record_capabilities(agent)).usable
+    assert not model_agent_version(agent)
+
+
+@pytest.mark.parametrize("failure", ["decode", "permission"])
+async def test_unreadable_private_profile_records_a_safe_test_failure(tmp_path, monkeypatch, failure):
+    from unittest.mock import AsyncMock
+
+    from raven.agent.subagent.probe_state import TestStateStore
+    from raven.rpc.methods import subagents
+
+    agent, host, ref = configured("pi")
+    agent.raven_model = ref
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr("raven.config.loader.load_config", lambda: host)
+    monkeypatch.setattr(subagents, "_find", lambda *a: agent)
+    monkeypatch.setattr(subagents, "_read_the_shell_again", AsyncMock())
+    launch = prepare_launch(agent, ref, host)
+    path = Path(launch.env["PI_CODING_AGENT_DIR"]) / "models.json"
+    if failure == "decode":
+        path.write_bytes(b"private-data\xff")
+    else:
+        read = Path.read_text
+
+        def denied(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("private-data")
+            return read(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", denied)
+    verify = AsyncMock(side_effect=AssertionError("An unreadable profile must not launch an agent"))
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", verify)
+    result = await subagents.subagents_test({"name": agent.name})
+    assert not result["ok"] and "profile" in result["detail"]
+    assert "private-data" not in result["detail"] and str(tmp_path) not in result["detail"]
+    assert not TestStateStore().load([(agent, "config")])[f"config:{agent.name}"].ok
+    verify.assert_not_called()

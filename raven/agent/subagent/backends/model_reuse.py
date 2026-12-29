@@ -212,15 +212,12 @@ def model_agent_version(cfg: Any) -> str:
     except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, RuntimeError):
         pass
     if cfg.preset not in {"pi", "dsh", "hermes", "codebuddy"}:
-        from copy import copy
+        from raven.acp_client.capabilities import SnapshotStore, snapshot_fingerprint
 
-        from raven.acp_client.capabilities import SnapshotStore
-
-        native = copy(cfg)
-        native.raven_model = None
-        for candidate in (cfg, native):
-            snapshot = SnapshotStore().load([candidate]).get(cfg.name)
-            if snapshot is not None:
+        snapshot = SnapshotStore().load([cfg], allow_stale=True).get(cfg.name)
+        if snapshot is not None:
+            launcher_id = snapshot.launcher_fingerprint or snapshot.fingerprint
+            if not snapshot.stale or launcher_id == snapshot_fingerprint(cfg, include_model=False):
                 return snapshot.agent_version
     return ""
 
@@ -554,14 +551,17 @@ def model_choices(cfg: Any, config: Config) -> list[dict[str, Any]]:
 
 
 def _write_profile(root: Path, filename: str, content: str) -> str:
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = root / filename
-    if path.is_symlink() or root.is_symlink():
-        raise ModelReuseError("The private agent model profile must not be a symbolic link.")
-    if not path.exists() or path.read_text(encoding="utf-8") != content:
-        from raven.utils.atomic_io import atomic_replace
+    from raven.utils.atomic_io import atomic_replace
 
-        atomic_replace(path, content, mode=0o600)
+    path = root / filename
+    try:
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if path.is_symlink() or root.is_symlink():
+            raise ModelReuseError("The private agent model profile must not be a symbolic link.")
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            atomic_replace(path, content, mode=0o600)
+    except (OSError, UnicodeError) as exc:
+        raise ModelReuseError("Could not read or write the private agent model profile.") from exc
     return str(path)
 
 
@@ -669,7 +669,10 @@ def prepare_launch(
     root = raven_home() / "tmp" / "agent-models" / tag
     if any(parent.is_symlink() for parent in (root, root.parent, root.parent.parent)):
         raise ModelReuseError("The private model profile must not follow a symbolic link.")
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        raise ModelReuseError("Could not create the private agent model profile directory.") from exc
     env = {_KEY: key}
     references: dict[str, str] = {}
     for index, (name, value) in enumerate(sorted(headers.items())):

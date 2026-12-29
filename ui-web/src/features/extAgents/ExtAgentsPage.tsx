@@ -397,6 +397,7 @@ function ModelPill({
      chat credential runs on that key and the model beside it, so "follows the
      main Raven" was the one thing it does not do. */
   const unset = own && !fixed ? 'gui.agent.model_follow' : menuless ? 'gui.agent.model_managed' : 'gui.agent.model_own_default'
+  const efforts = row.effort_choices ?? []
   const rungs = rungsOf(row)
   const cls = [
     'extAgents-pill',
@@ -515,7 +516,7 @@ function ModelPill({
       {/* A preset has no row to write an effort to until Connect adds it. The
           model can ride that add (the family drawer's pick); effort cannot, so
           the field appears on the card the add writes, not on the preset. */}
-      {row.effort_choices?.length && !pending && rungs && !grouped ? (
+      {efforts.length && !pending && rungs && !grouped ? (
         <div className="extAgents-fld extAgents-effortfield">
           <span className="extAgents-k">{t('gui.agent.effort_label')}</span>
           <div aria-label={t('gui.agent.effort_label')} className="extAgents-seg extAgents-rungs" role="group">
@@ -537,7 +538,7 @@ function ModelPill({
             ))}
           </div>
         </div>
-      ) : row.effort_choices?.length && !pending ? (
+      ) : !pending && (efforts.length || (row.raven_model && row.effort)) ? (
         <label className="extAgents-fld extAgents-effortfield">
           <span className="extAgents-k">{t('gui.agent.effort_label')}</span>
           <span className="selw extAgents-select">
@@ -553,7 +554,7 @@ function ModelPill({
               value={row.effort || ''}
             >
               <option value="">{t(grouped ? 'gui.agent.effort_default_short' : 'gui.agent.effort_default')}</option>
-              {row.effort_choices.map((c) => (
+              {efforts.map((c) => (
                 <option key={c.value} value={c.value}>
                   {grouped && (c.name || c.value).toLowerCase() === t('gui.agent.effort_default_short').toLowerCase()
                     ? `${c.name || c.value} · ${t('gui.agent.model_source_agent')}` : c.name || c.value}
@@ -563,7 +564,7 @@ function ModelPill({
                   an agent whose menus moved under a stored pick. Without it the
                   controlled select has no matching option and draws blank, which
                   reads as "the agent's own" for a row that is not on it. */}
-              {row.effort && !row.effort_choices.some((c) => c.value === row.effort) ? (
+              {row.effort && !efforts.some((c) => c.value === row.effort) ? (
                 <option value={row.effort}>{row.effort}</option>
               ) : null}
             </select>

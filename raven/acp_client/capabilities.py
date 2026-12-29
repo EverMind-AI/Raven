@@ -280,6 +280,9 @@ class CapabilitySnapshot:
     *status* is not, because a green light for a command that has since been
     edited is a claim no measurement backs."""
 
+    launcher_fingerprint: str = ""
+    """Launch identity without the model binding, for reusing a verified build across model changes."""
+
     @property
     def usable(self) -> bool:
         return self.status == "ready" and not self.stale
@@ -329,6 +332,8 @@ class CapabilitySnapshot:
     def to_row(self) -> dict[str, Any]:
         row = self.to_wire()
         row["fingerprint"] = self.fingerprint
+        if self.launcher_fingerprint:
+            row["launcherFingerprint"] = self.launcher_fingerprint
         row["effortMeasured"] = self.effort_measured
         if not self.model_menu_measured:
             del row["modelChoices"]
@@ -387,6 +392,7 @@ class CapabilitySnapshot:
         return cls(
             agent=agent,
             fingerprint=fingerprint,
+            launcher_fingerprint=str(row.get("launcherFingerprint") or ""),
             status=status,
             detail=str(row.get("detail") or ""),
             measured_at_ms=int(row.get("measuredAtMs") or 0),
@@ -541,7 +547,7 @@ def _executable_identity(cfg: Any) -> list[Any] | None:
     return [resolved, stat.st_mtime_ns, stat.st_size]
 
 
-def snapshot_fingerprint(cfg: Any) -> str:
+def snapshot_fingerprint(cfg: Any, *, include_model: bool = True) -> str:
     """A digest of the launch fields and private model verification policy.
 
     ``name``, ``description``, ``preset`` and ``enabled`` are deliberately absent
@@ -558,7 +564,7 @@ def snapshot_fingerprint(cfg: Any) -> str:
     if (identity := _executable_identity(cfg)) is not None:
         payload["executable"] = identity
     # Only when set, so every snapshot measured before the field existed holds.
-    if getattr(cfg, "raven_model", None) is not None:
+    if include_model and getattr(cfg, "raven_model", None) is not None:
         payload["raven_model"] = cfg.raven_model.model_dump()
         payload["raven_model_verification"] = 1
     if getattr(cfg, "lend_keys", None):

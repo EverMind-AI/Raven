@@ -6046,3 +6046,82 @@ async def test_bound_refresh_does_not_start_an_old_probe_after_its_catalogue_rea
     assert not result["ok"]
     assert "changed during this read" in result["detail"]
     assert store.load([newer])[newer.name].fingerprint == stored.fingerprint
+
+
+@pytest.fixture
+def bound_move(config_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from raven.agent.subagent.presets import third_party_subagent_preset
+    from raven.agent.subagent.probe import PingResult
+    from raven.rpc.methods import subagents
+
+    monkeypatch.setenv("RAVEN_HOME", str(config_path.parent / "raven"))
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse.model_agent_version", lambda cfg: "1.18.25")
+    monkeypatch.setattr(subagents, "_read_the_shell_again", AsyncMock())
+    monkeypatch.setattr(subagents, "ping_agent", AsyncMock(return_value=PingResult(True, "ok")))
+    row = {**third_party_subagent_preset("opencode"), "enabled": True, "effort": "high"}
+    provider = {
+        "apiBase": "https://models.test/v1",
+        "apiKey": "synthetic-key",
+        "models": ["gpt-4.1", "gpt-5.5"],
+        "protocol": "chat",
+    }
+    config_path.write_text(json.dumps({"subagents": {"agents": [row]}, "providers": {"custom": provider}}))
+    verify = AsyncMock()
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", verify)
+    return row, verify
+
+
+@pytest.mark.parametrize("wire,expected", [("gpt-4.1", None), ("gpt-5.5", "high")])
+async def test_bound_move_measures_once_and_checks_saved_effort(config_path, bound_move, wire, expected):
+    from raven.acp_client.capabilities import AcpEffortChoice, CapabilitySnapshot, SnapshotStore
+    from raven.rpc.methods.subagents import subagents_update
+
+    row, verify = bound_move
+    verify.return_value = CapabilitySnapshot(
+        row["name"], "private", "ready", "verified", 1, effort_choices=(AcpEffortChoice("high"),)
+    )
+    ref = {"provider": "custom", "model": f"custom/{wire}"}
+    await subagents_update({"name": row["name"], "raven_model": ref})
+    stored = json.loads(config_path.read_text())["subagents"]["agents"][0]
+    assert stored["ravenModel"] == ref and stored.get("effort") == expected
+    verify.assert_awaited_once()
+    assert SnapshotStore().load(_as_configs([stored]))[row["name"]].usable
+
+
+async def test_unmeasured_bound_move_with_saved_effort_restores_native_snapshot(config_path, bound_move):
+    from raven.acp_client.capabilities import CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
+    from raven.rpc.methods.subagents import subagents_update
+
+    row, verify = bound_move
+    native = _as_configs([row])[0]
+    previous = CapabilitySnapshot(native.name, snapshot_fingerprint(native), "ready", "native", 1)
+    SnapshotStore().record(previous)
+    verify.return_value = CapabilitySnapshot(native.name, "private", "attention", "timeout", 2)
+    ref = {"provider": "custom", "model": "custom/gpt-4.1"}
+    with pytest.raises(ConfigValidationError, match="could not read"):
+        await subagents_update({"name": native.name, "raven_model": ref})
+    verify.assert_awaited_once()
+    assert json.loads(config_path.read_text())["subagents"]["agents"][0] == row
+    assert SnapshotStore().load([native])[native.name] == previous
+
+
+async def test_bound_move_measurement_remains_cancellable(config_path, bound_move):
+    from raven.rpc.methods.subagents import subagents_update
+
+    row, verify = bound_move
+    started = asyncio.Event()
+
+    async def wait_for_cancel(*args, **kwargs):
+        started.set()
+        await asyncio.Future()
+
+    verify.side_effect = wait_for_cancel
+    ref = {"provider": "custom", "model": "custom/gpt-4.1"}
+    update = asyncio.create_task(subagents_update({"name": row["name"], "raven_model": ref}))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    assert await subagents_test_cancel({"name": row["name"]}) == {"cancelled": True}
+    with pytest.raises(SubagentNotReadyError, match="cancelled"):
+        await asyncio.wait_for(update, timeout=5)
+    assert json.loads(config_path.read_text())["subagents"]["agents"][0] == row

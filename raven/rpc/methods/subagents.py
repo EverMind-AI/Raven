@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -1183,13 +1184,16 @@ async def _apply_the_effort(params: dict, target: dict, name: str, move: _MenuMo
 def _drop_an_effort_the_move_lacks(target: dict, move: _MenuMove) -> None:
     """Clear ``target``'s stored effort when the model it moved to does not offer it.
 
-    Judged like a pick, against the menu just measured: a rung the new model
-    lacks is refused by the agent on every turn, and with no menu the page hides
-    the picker, so the value could be neither seen nor cleared. Left alone when
-    the read failed -- there is nothing to judge it by.
+    A native model keeps the stored effort when its menu cannot be read.
+    A bound model rejects unsupported efforts at dispatch, so an unchecked
+    saved effort must block the move.
     """
     effort = target.get("effort")
-    if move.destination is None or not effort:
+    if not effort:
+        return
+    if move.destination is None:
+        if target.get("ravenModel"):
+            raise _effort_menu_unread(str(target["name"]), target["ravenModel"]["model"], move.detail)
         return
     offered = agent_meta(_as_configs([target])[0], snapshot=move.destination).effort_choices
     if effort not in [c.value for c in offered]:
@@ -1409,10 +1413,16 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
     picks_effort = params.get("effort") is not None and not params.get("clear_effort")
     selected_model = (target.get("model"), target.get("ravenModel"))
     move: _MenuMove | None = None
+
+    async def measure_move() -> None:
+        nonlocal move
+        if move is None:
+            move = await _measure_the_move(name, row_before, target)
+
     committed = False
     try:
         if moved_the_row and picks_effort:
-            move = await _measure_the_move(name, row_before, target)
+            await measure_move()
         if params.get("clear_effort") or params.get("effort") is not None:
             await _apply_the_effort(params, target, name, move)
         # A form saves every field it shows, so an edit can leave a folder's entry as
@@ -1434,9 +1444,15 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
             or target.get("model") != model_before
             or target.get("ravenModel") != raven_model_before
         ):
-            await _refuse_unless_it_answers(entries, str(target["name"]), refusal="so it was not changed")
-        if moved_the_row and move is None:
-            move = await _measure_the_move(name, row_before, target)
+            # Keep the bound measurement cancellable and save the pre-move snapshot for rollback.
+            await _refuse_unless_it_answers(
+                entries,
+                str(target["name"]),
+                refusal="so it was not changed",
+                after_answer=measure_move if moved_the_row and target.get("ravenModel") is not None else None,
+            )
+        if moved_the_row:
+            await measure_move()
         # Read again after the last await, whichever ran: the gate's prompt and a
         # move's handshake each give other `subagents.*` writes time to land.
         entries, target = _merged_over_the_awaits(
@@ -1634,7 +1650,9 @@ async def _read_the_shell_again(cfg: Any) -> None:
         await asyncio.to_thread(refresh_login_shell_env)
 
 
-async def _refuse_unless_it_answers(entries: list[dict], name: str, *, refusal: str) -> None:
+async def _refuse_unless_it_answers(
+    entries: list[dict], name: str, *, refusal: str, after_answer: Callable[[], Awaitable[None]] | None = None
+) -> None:
     """Layer 2, on the path of every enable it gates: enable only what replies.
 
     Run live rather than read from a recorded verdict, because the question is
@@ -1669,7 +1687,7 @@ async def _refuse_unless_it_answers(entries: list[dict], name: str, *, refusal: 
         return
     if getattr(cfg, "kind", None) not in _PINGED_KINDS:
         return
-    result = await _run_once(cfg, name, refusal=refusal)
+    result = await _run_once(cfg, name, refusal=refusal, after_answer=after_answer)
     if result.ok:
         return
     # `detail` is repeated inside `data` deliberately: the dispatcher fills
@@ -1717,7 +1735,9 @@ async def _record_after_the_answer(cfg: Any, name: str) -> None:
         logger.warning("subagents: {!r} answered but its capabilities could not be recorded: {}", name, exc)
 
 
-async def _run_once(cfg: Any, name: str, *, refusal: str) -> PingResult:
+async def _run_once(
+    cfg: Any, name: str, *, refusal: str, after_answer: Callable[[], Awaitable[None]] | None = None
+) -> PingResult:
     """The gate's one real prompt, held in `_RUNNING` under the entry's name while it runs.
 
     The same map a test's run is held in, so `subagents.test_cancel` reaches
@@ -1756,7 +1776,10 @@ async def _run_once(cfg: Any, name: str, *, refusal: str) -> PingResult:
         result = await ping_agent(cfg)
         if result.ok:
             answered = True
-            await _record_after_the_answer(cfg, name)
+            if after_answer is None:
+                await _record_after_the_answer(cfg, name)
+            else:
+                await after_answer()
         return result
 
     task = asyncio.ensure_future(_run())
