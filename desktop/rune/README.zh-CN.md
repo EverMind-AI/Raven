@@ -180,4 +180,18 @@ wheel 构建钩子会把 `desktop/rune/target/web` 打包为 `raven/ui/dist`，�
 
 服务端依次查找 `RAVEN_UI_DIST`、打包页面、完整的 `desktop/rune/target/web` 和 `ui-web/dist`。显式指定的路径无效时会停止查找。
 
+## 真实网关端到端检查
+
+`tests/integration/test_rune_gateway_e2e.py` 使用隔离的 `RAVEN_HOME`、临时配置和已构建的 Rune bundle，驱动真实桌面启动链路 `raven web --print-url`。测试会兑换一次性登录链接得到按端口命名的会话 cookie，通过 HTTP 检查 `/`、`/app.js`、`/app_bg.wasm`、`manifest.webmanifest` 和 `/sw.js`，再建立真实的 `/rpc` WebSocket 完成 `system.hello`、`session.create`、`session.list`、`config.set` 与 `config.get`，并核对配置写入磁盘。整个过程不需要模型凭据或外网。安装了 Playwright 与 Chromium 时，另一个用例会在真实浏览器中加载同一个 wasm 页面，经 `/auth` 登录并等待页面的 `system.hello` 与网关响应。
+
+先构建 bundle，然后在仓库根目录运行：
+
+```sh
+(cd desktop/rune && sh web.sh --dev --out target/web)
+uv run --frozen --python 3.12 --extra browser --extra dev --dev pytest \
+  tests/integration/test_rune_gateway_e2e.py -m integration -q -n 0 --tb=short
+```
+
+`RAVEN_UI_DIST` 可指向其他完整的 Rune bundle。bundle 缺失时本地跳过、CI 失败；桌面 workflow 的 `Rune web bundle` 任务会在 Linux 上构建 wasm、安装 browser extra 并运行该文件，浏览器用例使用 runner 自带的 Chrome。
+
 记录提交号、macOS 版本、机器架构、`codesign` 结果和界面停留的步骤，便于定位实机差异。

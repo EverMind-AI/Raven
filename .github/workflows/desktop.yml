@@ -11,6 +11,10 @@ on:
       - 'ui-web/src/state/look.ts'
       - 'ui-web/src/state/shellWindow.ts'
       - 'tests/test_desktop_shell_contract.py'
+      - 'tests/integration/test_rune_gateway_e2e.py'
+      - 'raven/cli/serve_commands.py'
+      - 'raven/cli/_gateway_page.py'
+      - 'raven/rpc/transports/ws.py'
       # Files the Rune hosts and the macOS bundle embed or inline from outside
       # desktop/: the i18n catalogue, the window icon and the app mark.
       - 'i18n/messages.json'
@@ -64,7 +68,7 @@ jobs:
   rune:
     name: Rune web bundle
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
 
@@ -90,6 +94,30 @@ jobs:
           test -f target/web/index.html
           test -f target/web/app.js
           test -f target/web/app_bg.wasm
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.2.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install the e2e test environment
+        run: uv sync --frozen --extra browser --extra dev --dev --python 3.12
+
+      # Starts the real `raven web --print-url` gateway against an isolated
+      # RAVEN_HOME, serves this just-built Rune bundle, redeems the sign-in
+      # link, checks the page assets and drives a real /rpc WebSocket through
+      # read/write calls. The browser case loads the same served wasm page in
+      # Chromium when the runner supplies it.
+      - name: Run the real gateway e2e
+        env:
+          RAVEN_UI_DIST: desktop/rune/target/web
+        run: >-
+          uv run --frozen --python 3.12 --no-sync pytest
+          tests/integration/test_rune_gateway_e2e.py -m integration -q -n 0 --tb=short
 
   rune-native:
     name: Rune native host (${{ matrix.os }})

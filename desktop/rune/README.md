@@ -183,6 +183,33 @@ The server looks first at `RAVEN_UI_DIST`, then the packaged page, then a
 complete `desktop/rune/target/web` bundle and finally `ui-web/dist`. An
 invalid explicit override stops the lookup.
 
+## Gateway end-to-end check
+
+`tests/integration/test_rune_gateway_e2e.py` drives the real desktop launch
+path (`raven web --print-url`) with an isolated `RAVEN_HOME`, a throwaway
+config and the built Rune bundle. It exchanges the one-time sign-in link for
+the port-scoped cookie, fetches `/`, `/app.js`, `/app_bg.wasm`,
+`manifest.webmanifest` and `/sw.js` over HTTP, then opens an authenticated
+`/rpc` WebSocket and runs `system.hello`, `session.create`, `session.list`,
+`config.set` and `config.get`, checking the config write on disk. It needs no
+provider credential and no external network. When Playwright and Chromium are
+available, a second case loads the same served wasm page in a real browser,
+signs in through `/auth`, and waits for the page's `system.hello` and gateway
+reply.
+
+Build the bundle, then run the test from the repository root:
+
+```sh
+(cd desktop/rune && sh web.sh --dev --out target/web)
+uv run --frozen --python 3.12 --extra browser --extra dev --dev pytest \
+  tests/integration/test_rune_gateway_e2e.py -m integration -q -n 0 --tb=short
+```
+
+`RAVEN_UI_DIST` may point at another complete Rune bundle. The test skips
+locally when the bundle is absent and fails under CI; the desktop workflow's
+`Rune web bundle` job builds the wasm on Linux, installs the browser extra and
+runs this file, with the browser case using the runner's Chrome.
+
 ## Headless checks
 
 ```sh
