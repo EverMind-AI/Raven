@@ -1019,6 +1019,18 @@ def _apply_model_source(target: dict, params: dict) -> tuple[bool, bool]:
     return native, native or params.get("raven_model") is not None
 
 
+def _reapply_model_source(target: dict, selection: tuple[str | None, dict | None] | None) -> None:
+    """Keep the caller's model choice when merging edits made during the probe."""
+    if selection is None:
+        return
+    target["model"], reference = selection
+    if reference is None:
+        target.pop("ravenModel", None)
+        target.pop("ravenModelTransport", None)
+    else:
+        target["ravenModel"] = reference
+
+
 def _set_raven_model(target: dict, requested: Any) -> None:
     from raven.agent.subagent.backends.model_reuse import ModelReuseError, prepare_launch
     from raven.config.loader import load_config
@@ -1423,7 +1435,7 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
         and (target.get("model") != model_before or target.get("ravenModel") != raven_model_before)
     )
     picks_effort = params.get("effort") is not None and not params.get("clear_effort")
-    selected_model = (target.get("model"), target.get("ravenModel"))
+    selected_model = (target.get("model"), target.get("ravenModel")) if model_moved else None
     move: _MenuMove | None = None
 
     async def measure_move() -> None:
@@ -1475,13 +1487,7 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
             shipped=shipped,
             switch_row=switch is not None,
         )
-        if model_moved:
-            target["model"] = selected_model[0]
-            if selected_model[1] is None:
-                target.pop("ravenModel", None)
-                target.pop("ravenModelTransport", None)
-            else:
-                target["ravenModel"] = selected_model[1]
+        _reapply_model_source(target, selected_model)
         if move is not None:
             _drop_an_effort_the_move_lacks(target, move)
         try:
