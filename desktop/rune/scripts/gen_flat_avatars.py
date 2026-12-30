@@ -1,3 +1,8 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["cairosvg==2.8.2", "pillow==12.2.0"]
+# ///
+
 """Render the Flat agent avatar CSS animations into animated WebP files.
 
 The Flat drawings under assets/avatars/*.svg carry their motion as CSS
@@ -5,12 +10,15 @@ keyframes, which the Rune renderer does not execute. This script samples the
 keyframes on a fixed timeline, applies the resulting transforms to the SVG
 groups, rasterizes each frame with CairoSVG and writes an animated WebP next
 to the source as <name>-flat.webp.
+
+Regenerate only when the source artwork changes. With system Cairo installed,
+run the following command from desktop/rune.
+    uv run --no-project scripts/gen_flat_avatars.py
 """
 
 from __future__ import annotations
 
 import io
-import math
 import re
 import sys
 from pathlib import Path
@@ -47,7 +55,7 @@ def ease_in_out(x: float) -> float:
 
 
 def parse_keyframes(css: str, name: str) -> list[tuple[float, dict[str, float]]]:
-    match = re.search(r"@keyframes\s+" + name + r"\s*\{(.*?)\}\s*\}", css, re.S)
+    match = re.search(r"@keyframes\s+" + name + r"\s*\{(.*?\})\s*\}", css, re.S)
     if not match:
         raise ValueError(f"keyframes {name} not found")
     body = match.group(1)
@@ -83,10 +91,7 @@ def sample(stops: list[tuple[float, dict[str, float]]], keys: list[str], t: floa
         if start_t <= t <= end_t:
             local = 0.0 if end_t == start_t else (t - start_t) / (end_t - start_t)
             eased = ease_in_out(local)
-            return {
-                key: start_v.get(key, 0.0) + (end_v.get(key, 0.0) - start_v.get(key, 0.0)) * eased
-                for key in keys
-            }
+            return {key: start_v.get(key, 0.0) + (end_v.get(key, 0.0) - start_v.get(key, 0.0)) * eased for key in keys}
     last = stops[-1][1]
     return {key: last.get(key, 0.0) for key in keys}
 
@@ -102,14 +107,9 @@ def frame_svg(svg: str, float_stops, blink_stops, look_stops, t: float) -> bytes
     head = sample(float_stops, ["ty", "rot"], t)
     blink = sample(blink_stops, ["sy"], t)
     look = sample(look_stops, ["tx", "ty"], t)
-    head_tf = (
-        f"translate(50 55) translate(0 {head['ty']:.4f}) rotate({head['rot']:.4f}) "
-        "translate(-50 -55)"
-    )
+    head_tf = f"translate(50 55) translate(0 {head['ty']:.4f}) rotate({head['rot']:.4f}) translate(-50 -55)"
     face_tf = f"translate({look['tx']:.4f} {look['ty']:.4f})"
-    eyes_tf = (
-        f"translate(50 51) scale(1 {blink['sy']:.4f}) translate(-50 -51)"
-    )
+    eyes_tf = f"translate(50 51) scale(1 {blink['sy']:.4f}) translate(-50 -51)"
     out = re.sub(
         r'<g class="head">',
         f'<g class="head" transform="{head_tf}">',

@@ -499,6 +499,7 @@ mod tests {
 
     #[test]
     fn every_team_avatar_ships_still_moving_and_flat_drawings() {
+        let state = State::default();
         for file in [
             "raven",
             "raven-code",
@@ -516,6 +517,11 @@ mod tests {
                 flat_moving(file).is_some(),
                 "no flat moving drawing for {file}"
             );
+            assert!(avatar_image(&state, file, AvatarStyle::Flat, true, 32.0).is_some());
+            assert!(avatar_image(&state, file, AvatarStyle::Flat, false, 32.0).is_some());
+            let assets = state.assets.lock().unwrap();
+            assert!(assets[&format!("flat:{file}:move")].is_animated(), "{file}");
+            assert!(!assets[&format!("svg:{file}:32.0")].is_animated(), "{file}");
         }
     }
 }
