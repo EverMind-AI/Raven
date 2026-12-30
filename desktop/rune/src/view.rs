@@ -13193,8 +13193,8 @@ fn general_page(state: &State) -> El {
                     ),
                     12.0,
                     450.0,
-                    MUTED,
-                ))
+                    SET_MUTED,
+                ).w_full().wrap_anywhere())
                 .child(
                     row()
                         .gap(8.0)
@@ -14692,6 +14692,7 @@ fn browser_bar(state: &State, strip: bool, loading: bool) -> El {
         TextStyle::new(11.5, 450.0).mono().lh(18.0),
     )
     .key("browser-url")
+    .single_line()
     .label(placeholder.clone())
     .single_line()
     .grow(1.0)
