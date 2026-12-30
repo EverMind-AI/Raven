@@ -365,6 +365,8 @@ pub struct ConfigGet {
 pub struct ConfigSet {
     #[serde(default)]
     pub applied: bool,
+    #[serde(default)]
+    pub needs_restart: bool,
 }
 
 #[derive(Deserialize)]

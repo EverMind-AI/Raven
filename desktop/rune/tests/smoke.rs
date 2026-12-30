@@ -8478,7 +8478,8 @@ fn the_onboarding_wizard_walks_from_a_chosen_model_to_web_search() {
             r#"{"t": 0.80, "type": "tap", "key": "onboard-back"},"#,
             r#"{"t": 1.40, "type": "tap", "key": "onboard-lang-button"},"#,
             r#"{"t": 1.90, "type": "tap", "key": "onboard-lang-zh"},"#,
-            r#"{"t": 2.50, "type": "tap", "key": "onboard-close"}"#,
+            r#"{"t": 2.40, "type": "tap", "key": "onboard-next"},"#,
+            r#"{"t": 2.80, "type": "tap", "key": "onboard-finish"}"#,
             r#"]}"#,
         ),
     )
@@ -8490,7 +8491,7 @@ fn the_onboarding_wizard_walks_from_a_chosen_model_to_web_search() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.50,1.10,1.70,2.20,2.80".to_owned(),
+            "0.50,1.10,1.70,2.20,3.20".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -8507,8 +8508,10 @@ fn the_onboarding_wizard_walks_from_a_chosen_model_to_web_search() {
         "onboard-page",
         "onboard-back",
         "onboard-finish",
-        "onboard-vendor-serper",
-        "onboard-vendor-keenable",
+        "onboard-search-vendor",
+        "onboard-fetch-vendor",
+        "onboard-fetch-key",
+        "onboard-search-clear",
         "onboard-search-key",
         "onboard-search-save",
     ] {
@@ -8518,29 +8521,25 @@ fn the_onboarding_wizard_walks_from_a_chosen_model_to_web_search() {
         );
     }
     assert!(
-        tree_has_name(&search, "A search key is on file."),
+        tree_has_name(&search, "Update"),
         "the search step does not say the key is saved: {:?}",
         tree_names(&search)
     );
     assert!(
-        tree_has_name(&search, "Enter Raven"),
+        tree_has_name(&search, "Start chatting"),
         "the search step does not offer to finish: {:?}",
         tree_names(&search)
     );
     let model = read(1);
     let keys = tree_keys(&model);
-    for key in [
-        "onboard-page",
-        "onboard-model-acme-acme-chat-1",
-        "onboard-next",
-    ] {
+    for key in ["onboard-page", "provider-acme", "onboard-next"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the model step has no {key}: {keys:?}"
         );
     }
     assert!(
-        tree_has_name(&model, "Ready to continue."),
+        keys.iter().any(|key| key == "onboard-step-0-current"),
         "the model step does not say it can continue: {:?}",
         tree_names(&model)
     );
@@ -11602,4 +11601,29 @@ fn export_flow_selects_only_settled_turns_and_warns_before_download() {
     for key in ["export-file-name", "export-warning", "export-back"] {
         assert!(keys.iter().any(|k| k == key), "{key}: {keys:?}");
     }
+}
+
+#[test]
+fn onboard_full_flow_skips_the_connector_and_requires_embedding_for_sync() {
+    let tree = flow_scene(
+        "onboard-full",
+        serde_json::json!([
+            {"t":0.15,"type":"tap","key":"onboard-next"},
+            {"t":0.45,"type":"tap","key":"onboard-next"},
+            {"t":0.75,"type":"tap","key":"onboard-skip"},
+            {"t":1.05,"type":"tap","key":"onboard-sync-local"}
+        ]),
+    );
+    let keys = tree_keys(&tree);
+    for key in [
+        "onboard-step-2-skipped",
+        "onboard-step-3-current",
+        "onboard-sync-local",
+        "onboard-skip",
+        "onboard-finish",
+    ] {
+        assert!(keys.iter().any(|k| k == key), "{key}: {keys:?}");
+    }
+    assert!(tree_has_name(&tree, "Start sync"));
+    assert!(tree_has_name(&tree, "Coming soon"));
 }

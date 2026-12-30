@@ -510,15 +510,34 @@ fn onboard_scene(state: &mut State) {
         options.provider = "acme".into();
         options.model = "acme-chat-1".into();
     }
-    state.onboard_config = serde_json::json!({
+    state.settings_raw = serde_json::json!({
         "tools": {"web": {"providers": {"serper": {"apiKey": "demo-search-key"}}}}
     })
     .as_object()
-    .cloned();
+    .cloned()
+    .unwrap_or_default();
     state.onboard_checked = true;
     state.onboard_open = true;
     state.onboard_step = 0;
     state.onboard_status = None;
+}
+
+fn onboard_full_scene(state: &mut State) {
+    onboard_scene(state);
+    state.onboard_full = true;
+    state.extagents_rows = Some(
+        serde_json::from_value(serde_json::json!([
+            {"name":"Local agent", "preset":"local", "kind":"cli", "probe_status":"ok"},
+            {"name":"Remote agent", "kind":"cli", "probe_status":"ok"}
+        ]))
+        .expect("preview agents"),
+    );
+    state.import_scan = Some(
+        serde_json::from_value(serde_json::json!({
+            "platforms":[{"platform":"local","scannable":true,"memory_files":5,"skills":2}]
+        }))
+        .expect("preview scan"),
+    );
 }
 
 /// The preview scene with the browser page open on a running tab, with its
@@ -1314,6 +1333,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("trajectory-waterfall-long", trajectory_waterfall_long_scene),
             ("export", export_scene),
             ("onboard", onboard_scene),
+            ("onboard-full", onboard_full_scene),
             ("browser", browser_scene),
             ("dag", dag_scene),
             ("desk", desk_scene),

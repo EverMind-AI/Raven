@@ -1539,12 +1539,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
-    async fn load_onboard_config(&mut self) -> Result<()> {
-        let reply: ConfigGet = self.rpc.call("config.get", json!({})).await?;
-        (self.notify)(Update::OnboardConfig(reply.config));
-        Ok(())
-    }
-
     fn board_reply(&self, session_key: String, reply: Value) {
         match parse_board_reply(reply) {
             Some(BoardReply::Snapshot(board)) => {
@@ -2684,55 +2678,57 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     provider_configured: status.provider_configured,
                 });
             }
-            Action::LoadOnboardConfig => self.load_onboard_config().await?,
-            Action::SetOnboardSearchVendor { vendor } => {
-                let reply: SettingsSet = self
+            Action::ScanOnboard { advance } => {
+                let scan = self
                     .rpc
-                    .call(
-                        "settings.set",
-                        json!({"key": "tools.web.search.provider", "value": vendor.clone()}),
-                    )
-                    .await?;
-                let message = match reply.warning {
-                    Some(warning) => warning,
-                    None if reply.applied => format!("Using {vendor} for web search."),
-                    None => "The gateway refused this search vendor.".into(),
-                };
-                (self.notify)(Update::OnboardStatus(message));
-                self.load_onboard_config().await?;
+                    .call("import.scan", json!({}))
+                    .await
+                    .unwrap_or_else(|error| ImportScan {
+                        ready: false,
+                        platforms: Vec::new(),
+                        reason: error.message(),
+                    });
+                (self.notify)(Update::OnboardScan { scan, advance });
             }
-            Action::SaveOnboardSearchKey { vendor, key } => {
-                let reply: SettingsSet = self
-                    .rpc
-                    .call(
-                        "settings.set",
-                        json!({
-                            "key": format!("tools.web.providers.{vendor}.apiKey"),
-                            "value": key,
-                        }),
-                    )
-                    .await?;
-                let message = match reply.warning {
-                    Some(warning) => warning,
-                    None if reply.applied => "Search key saved.".into(),
-                    None => "The gateway refused this search key.".into(),
-                };
-                (self.notify)(Update::OnboardStatus(message));
-                self.load_onboard_config().await?;
-            }
-            Action::FinishOnboard => {
-                match self
+            Action::FinishOnboard { platforms } => {
+                if let Ok(reply) = self
                     .rpc
                     .call::<SettingsSet>(
                         "settings.set",
                         json!({"key": "skillForge.router.hub.init", "value": true}),
                     )
                     .await
+                    && let Some(warning) = reply.warning
                 {
-                    Ok(_) => {}
-                    Err(Failure::Rejected { .. }) => {}
-                    Err(error) => return Err(error),
+                    (self.notify)(Update::OnboardWarning(warning));
                 }
+                if !platforms.is_empty() {
+                    let result: ImportRun = self
+                        .rpc
+                        .call(
+                            "import.run",
+                            json!({"platforms":platforms,"tier":"memory_files"}),
+                        )
+                        .await?;
+                    if !result.started {
+                        let message = if result.detail.is_empty() {
+                            "import did not start".into()
+                        } else {
+                            result.detail
+                        };
+                        (self.notify)(Update::OnboardRefused(message));
+                        return Ok(());
+                    }
+                    (self.notify)(Update::ImportRun {
+                        started: true,
+                        total: result.total,
+                        detail: result.detail,
+                    });
+                }
+                let _ = self
+                    .rpc
+                    .call::<SetupStatus>("setup.status", json!({}))
+                    .await;
                 (self.notify)(Update::OnboardDone);
             }
             Action::LoadArtifacts { seed } => {
@@ -5500,6 +5496,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                             }),
                         )
                         .await?;
+                    if reply.applied && reply.needs_restart {
+                        (self.notify)(Update::OnboardRestart);
+                    }
                     if !reply.applied {
                         return Err(Failure::Protocol("The gateway refused this model switch."));
                     }

@@ -2199,30 +2199,6 @@ fn linked_group(items: &[crate::protocol::BugReportItem], start: &str) -> Vec<St
     seen
 }
 
-fn config_str(config: &Map<String, Value>, path: &str) -> String {
-    let mut parts = path.split('.');
-    let head = parts.next().unwrap_or("");
-    let snake: String = head
-        .chars()
-        .enumerate()
-        .fold(String::new(), |mut out, (index, ch)| {
-            if ch.is_uppercase() {
-                if index > 0 {
-                    out.push('_');
-                }
-                out.push(ch.to_ascii_lowercase());
-            } else {
-                out.push(ch);
-            }
-            out
-        });
-    let mut node = config.get(head).or_else(|| config.get(&snake));
-    for key in parts {
-        node = node.and_then(|value| value.get(key));
-    }
-    node.and_then(Value::as_str).unwrap_or("").to_owned()
-}
-
 pub const ROLE_IDS: [&str; 9] = [
     "chat",
     "title",
@@ -2891,18 +2867,6 @@ pub fn chat_context_pin(state: &State) -> Option<u64> {
         .filter(|value| *value > 0)
 }
 
-fn onboard_search_key(config: &Map<String, Value>, vendor: &str) -> String {
-    let direct = config_str(config, &format!("tools.web.providers.{vendor}.apiKey"));
-    if !direct.is_empty() {
-        return direct;
-    }
-    if vendor == "serper" {
-        config_str(config, "tools.web.search.apiKey")
-    } else {
-        String::new()
-    }
-}
-
 fn line_delta(before: &str, after: &str) -> (u64, u64) {
     use std::collections::HashMap;
 
@@ -3550,14 +3514,11 @@ pub enum Action {
         report_id: String,
     },
     CheckSetup,
-    LoadOnboardConfig,
-    FinishOnboard,
-    SetOnboardSearchVendor {
-        vendor: String,
+    ScanOnboard {
+        advance: bool,
     },
-    SaveOnboardSearchKey {
-        vendor: String,
-        key: String,
+    FinishOnboard {
+        platforms: Vec<String>,
     },
     LoadDesk {
         include_completed: bool,
@@ -4466,8 +4427,13 @@ pub enum Update {
     SetupStatus {
         provider_configured: bool,
     },
-    OnboardConfig(Map<String, Value>),
-    OnboardStatus(String),
+    OnboardScan {
+        scan: ImportScan,
+        advance: bool,
+    },
+    OnboardRestart,
+    OnboardWarning(String),
+    OnboardRefused(String),
     OnboardDone,
     DeskDeliverables {
         session: String,
@@ -7455,8 +7421,12 @@ pub struct State {
     pub onboard_checked: bool,
     pub onboard_busy: bool,
     pub onboard_status: Option<String>,
-    pub onboard_config: Option<Map<String, Value>>,
-    pub onboard_search_vendor: String,
+    pub onboard_full: bool,
+    pub onboard_skipped: [bool; 4],
+    pub onboard_restart: bool,
+    pub onboard_sync_pick: Vec<String>,
+    pub onboard_fetch_key: TextEdit,
+    pub onboard_vendor_menu: Option<&'static str>,
     pub onboard_search_key: TextEdit,
     /// Whether the onboarding page's language menu is open.
     pub onboard_lang_open: bool,
@@ -8229,8 +8199,12 @@ impl Default for State {
             onboard_checked: false,
             onboard_busy: false,
             onboard_status: None,
-            onboard_config: None,
-            onboard_search_vendor: "serper".into(),
+            onboard_full: false,
+            onboard_skipped: [false; 4],
+            onboard_restart: false,
+            onboard_sync_pick: Vec::new(),
+            onboard_fetch_key: TextEdit::new(""),
+            onboard_vendor_menu: None,
             onboard_search_key: TextEdit::new(""),
             onboard_lang_open: false,
             export_open: false,
@@ -12410,6 +12384,8 @@ impl State {
         let vendor = web_vendor(self, tool);
         let value = if clear {
             String::new()
+        } else if self.onboard_open {
+            self.onboard_web_key(tool).text.trim().to_owned()
         } else {
             self.web_key_input.text.trim().to_owned()
         };
@@ -12443,6 +12419,10 @@ impl State {
             writes,
             cleared: clear,
         });
+        if self.onboard_open && self.ext_busy {
+            self.onboard_status = None;
+            *self.onboard_web_key(tool) = TextEdit::new("");
+        }
     }
 
     pub fn toggle_mcp(&mut self, name: &str, enabled: bool) {
@@ -16280,120 +16260,6 @@ impl State {
         });
     }
 
-    pub fn check_setup(&mut self) {
-        if self.onboard_checked {
-            return;
-        }
-        self.onboard_checked = true;
-        self.dispatch(Action::CheckSetup);
-    }
-
-    pub fn open_onboard(&mut self) {
-        self.onboard_open = true;
-        self.onboard_step = 0;
-        self.onboard_status = None;
-        self.settings_open = false;
-        self.skills_open = false;
-        self.workspace_open = false;
-        self.tasks_open = false;
-        self.dag_open = false;
-        self.memory_open = false;
-        self.knowledge_open = false;
-        self.subagents_open = false;
-        self.extagents_open = false;
-        self.trajectory_open = false;
-        self.browser_open = false;
-        self.desk_open = false;
-        self.model_busy = true;
-        if !self.dispatch(Action::LoadModels) {
-            self.model_busy = false;
-        }
-        self.onboard_busy = self.dispatch(Action::LoadOnboardConfig);
-    }
-
-    pub fn close_onboard(&mut self) {
-        self.onboard_open = false;
-        self.onboard_busy = false;
-        self.onboard_status = None;
-        self.onboard_lang_open = false;
-    }
-
-    /// Open or close the onboarding page's language menu.
-    pub fn toggle_onboard_lang(&mut self) {
-        self.onboard_lang_open = !self.onboard_lang_open;
-    }
-
-    pub fn onboard_model_done(&self) -> bool {
-        self.models.as_ref().is_some_and(|options| {
-            !options.model.is_empty()
-                && options
-                    .providers
-                    .iter()
-                    .find(|provider| provider.slug == options.provider)
-                    .is_some_and(|provider| provider.authenticated || provider.has_key)
-        })
-    }
-
-    pub fn onboard_search_ready(&self) -> bool {
-        let Some(config) = &self.onboard_config else {
-            return false;
-        };
-        if self.onboard_search_vendor == "keenable" {
-            return true;
-        }
-        !onboard_search_key(config, &self.onboard_search_vendor).is_empty()
-    }
-
-    pub fn onboard_next(&mut self) {
-        if self.onboard_step == 0 {
-            if self.onboard_model_done() {
-                self.onboard_step = 1;
-                self.onboard_status = None;
-            }
-        } else {
-            self.finish_onboard();
-        }
-    }
-
-    pub fn onboard_back(&mut self) {
-        self.onboard_step = 0;
-        self.onboard_status = None;
-    }
-
-    pub fn finish_onboard(&mut self) {
-        if self.onboard_busy {
-            return;
-        }
-        self.onboard_status = Some("Finishing setup...".into());
-        self.onboard_busy = self.dispatch(Action::FinishOnboard);
-    }
-
-    pub fn set_onboard_search_vendor(&mut self, vendor: &str) {
-        if self.onboard_busy || self.onboard_search_vendor == vendor {
-            return;
-        }
-        self.onboard_search_vendor = vendor.to_owned();
-        self.onboard_status = Some("Saving the search vendor...".into());
-        self.onboard_busy = self.dispatch(Action::SetOnboardSearchVendor {
-            vendor: vendor.to_owned(),
-        });
-    }
-
-    pub fn save_onboard_search_key(&mut self) {
-        if self.onboard_busy {
-            return;
-        }
-        let key = self.onboard_search_key.text.trim().to_owned();
-        if key.is_empty() {
-            return;
-        }
-        self.onboard_status = Some("Saving the search key...".into());
-        self.onboard_busy = self.dispatch(Action::SaveOnboardSearchKey {
-            vendor: self.onboard_search_vendor.clone(),
-            key,
-        });
-    }
-
     fn desk_showing(&self, tab: &str) -> bool {
         self.desk_open && self.desk_solo.is_none() && self.desk_tab == tab
     }
@@ -17194,6 +17060,12 @@ impl State {
     /// The window shortcuts the web client's global listeners answer: find,
     /// the rail, a new conversation and settings, wherever focus is.
     pub fn global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.onboard_open && event.key == Key::Escape {
+            self.onboard_lang_open = false;
+            self.onboard_vendor_menu = None;
+            self.role_picker = None;
+            return true;
+        }
         if self.export_open && event.key == Key::Escape {
             if self.export_close_confirm {
                 self.cancel_export_close();
@@ -18100,6 +17972,9 @@ impl State {
                 self.checking_update = false;
             }
             Update::Failed(message) => {
+                if self.onboard_open {
+                    self.onboard_status = Some(message.clone());
+                }
                 self.reset_requests();
                 self.model_busy = false;
                 self.session_options_busy = false;
@@ -18685,26 +18560,23 @@ impl State {
                     self.open_onboard();
                 }
             }
-            Update::OnboardConfig(config) => {
-                if self.onboard_config.is_none() {
-                    let vendor = config_str(&config, "tools.web.search.provider");
-                    if !vendor.is_empty() {
-                        self.onboard_search_vendor = vendor;
+            Update::OnboardScan { scan, advance } => {
+                if self.onboard_open && self.onboard_full {
+                    self.import_scan = Some(scan);
+                    if advance && self.onboard_step == 2 {
+                        self.onboard_step = 3;
+                        self.onboard_busy = false;
                     }
                 }
-                self.onboard_config = Some(config);
-                self.onboard_busy = false;
             }
-            Update::OnboardStatus(message) => {
+            Update::OnboardRestart => self.onboard_restart = true,
+            Update::OnboardWarning(message) => self.notify(&message),
+            Update::OnboardRefused(message) => {
                 self.onboard_status = Some(message);
                 self.onboard_busy = false;
+                self.import_starting = false;
             }
-            Update::OnboardDone => {
-                self.onboard_open = false;
-                self.onboard_busy = false;
-                self.onboard_status = None;
-                self.onboard_checked = true;
-            }
+            Update::OnboardDone => self.complete_onboard(),
             Update::DeskDeliverables { session, files } => {
                 if !self.update_belongs_here(&session) {
                     return;
@@ -19322,6 +19194,9 @@ impl State {
                 self.ext_busy = false;
             }
             Update::WebKeySaved => {
+                if self.onboard_open {
+                    self.onboard_status = None;
+                }
                 self.web_key_input = TextEdit::new("");
                 self.ext_busy = false;
             }
@@ -22751,10 +22626,15 @@ mod onboard_state_tests {
             "skill_forge": {"router": {"hub": {"init": "yes"}}}
         }))
         .expect("config parses");
-        assert_eq!(config_str(&config, "tools.web.search.provider"), "tavily");
-        assert_eq!(onboard_search_key(&config, "serper"), "direct-key");
-        assert_eq!(onboard_search_key(&config, "tavily"), "");
-        assert_eq!(config_str(&config, "skillForge.router.hub.init"), "yes");
+        let mut state = State::default();
+        state.settings_raw = config;
+        assert_eq!(web_vendor(&state, "web_search"), "tavily");
+        assert!(!web_key_ready(&state, "web_search"));
+        assert!(web_key_ready(&state, "web_fetch"));
+        assert_eq!(
+            config_text(&state.settings_raw, "skillForge.router.hub.init"),
+            "yes"
+        );
     }
 
     #[test]
@@ -25880,6 +25760,7 @@ mod runtime_tests {
 }
 
 mod export;
+mod onboard;
 
 #[cfg(test)]
 mod parity_tests;
