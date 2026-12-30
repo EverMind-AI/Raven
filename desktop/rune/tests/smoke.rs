@@ -3859,6 +3859,277 @@ fn the_models_a_provider_serves_can_be_picked_at_once() {
 }
 
 #[test]
+fn the_provider_catalogue_preselects_filters_and_opens_advanced() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-provider-catalogue-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the provider catalogue directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("provider-catalogue.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "settings"},
+            {"t": 0.50, "type": "tap", "key": "settings-nav-providers"},
+            {"t": 1.10, "type": "tap", "key": "provider-filter-toggle"},
+            {"t": 1.50, "type": "tap", "key": "provider-filter-gateway"},
+            {"t": 2.00, "type": "tap", "key": "provider-filter-toggle"},
+            {"t": 2.30, "type": "tap", "key": "provider-filter-all"},
+            {"t": 2.60, "type": "focus_key", "focus_key": "provider-search"},
+            {"t": 2.80, "type": "type", "text": "zzz"},
+            {"t": 3.20, "type": "tap", "key": "provider-advanced-toggle"},
+            {"t": 3.60, "type": "tap", "key": "provider-header-add"}
+        ]}"#,
+    )
+    .expect("write the provider catalogue script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90,1.35,1.80,2.55,3.10,3.55,3.95".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted provider catalogue run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read provider catalogue tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the provider catalogue tree is valid JSON")
+    };
+    let base = read(0);
+    let keys = tree_keys(&base);
+    for key in [
+        "settings-providers-page",
+        "provider-search",
+        "provider-filter-toggle",
+        "provider-list",
+        "provider-acme",
+        "provider-default-acme",
+        "provider-dot-acme",
+        "provider-detail-acme",
+        "provider-state",
+        "provider-probe-check",
+        "provider-key",
+        "provider-key-show",
+        "provider-key-link",
+        "provider-save",
+        "provider-add-model",
+        "provider-advanced-toggle",
+        "provider-foot",
+        "provider-disconnect",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the provider page has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&base, "Check connection"),
+        "the probe link says check connection: {:?}",
+        tree_names(&base)
+    );
+    assert!(
+        !keys.iter().any(|found| found == "provider-none"),
+        "the current provider is selected without a prompt: {keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|found| found == "provider-site-link"),
+        "the key link is the one way out of the page: {keys:?}"
+    );
+    let menu = read(1);
+    let keys = tree_keys(&menu);
+    for key in [
+        "provider-filter-menu",
+        "provider-filter-all",
+        "provider-filter-on",
+        "provider-filter-direct",
+        "provider-filter-gateway",
+        "provider-filter-oauth",
+        "provider-filter-local",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the filter menu has no {key}: {keys:?}"
+        );
+    }
+    let empty = read(2);
+    let keys = tree_keys(&empty);
+    assert!(
+        keys.iter().any(|found| found == "provider-list-empty"),
+        "the gateway filter leaves no match: {keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|found| found == "provider-acme"),
+        "the direct vendor is filtered out: {keys:?}"
+    );
+    let restored = read(3);
+    let keys = tree_keys(&restored);
+    assert!(keys.iter().any(|found| found == "provider-acme"));
+    let searched = read(4);
+    let keys = tree_keys(&searched);
+    assert!(keys.iter().any(|found| found == "provider-list-empty"));
+    assert!(!keys.iter().any(|found| found == "provider-acme"));
+    let advanced = read(5);
+    let keys = tree_keys(&advanced);
+    for key in [
+        "provider-base",
+        "provider-header-add",
+        "provider-overlay-add",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the advanced fold has no {key}: {keys:?}"
+        );
+    }
+    let form = read(6);
+    let keys = tree_keys(&form);
+    for key in [
+        "provider-header-form",
+        "provider-header-name",
+        "provider-header-value",
+        "provider-header-save",
+        "provider-header-cancel",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the header form has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_model_settings_roles_open_the_shared_picker() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-roles-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the roles directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("roles.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "settings"},
+            {"t": 0.50, "type": "tap", "key": "settings-nav-models"},
+            {"t": 0.90, "type": "tap", "key": "chat-params-toggle"},
+            {"t": 1.30, "type": "tap", "key": "role-pill-title"},
+            {"t": 1.80, "type": "focus_key", "focus_key": "role-search"},
+            {"t": 2.00, "type": "type", "text": "our-finetune"},
+            {"t": 3.10, "type": "key", "name": "Escape"}
+        ]}"#,
+    )
+    .expect("write the roles script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80,1.20,1.70,2.80,3.50".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted roles run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read roles tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the roles tree is valid JSON")
+    };
+    let roles = read(0);
+    let keys = tree_keys(&roles);
+    for key in [
+        "settings-roles-page",
+        "settings-roles",
+        "role-row-chat",
+        "role-row-title",
+        "role-row-memllm",
+        "role-row-embedding",
+        "role-row-rerank",
+        "role-row-multimodal",
+        "role-row-image",
+        "role-row-speech",
+        "role-row-video",
+        "role-optional-embedding",
+        "chat-params-toggle",
+        "role-pill-chat",
+        "role-pill-title",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the roles page has no {key}: {keys:?}"
+        );
+    }
+    let params = read(1);
+    let keys = tree_keys(&params);
+    for key in [
+        "chat-params",
+        "chat-effort-default",
+        "chat-effort-minimal",
+        "chat-effort-low",
+        "chat-effort-medium",
+        "chat-effort-high",
+        "chat-iters-dec",
+        "chat-iters-inc",
+        "chat-iters-value",
+        "chat-context-value",
+        "chat-context-auto",
+        "chat-context-pin",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the chat parameters drawer has no {key}: {keys:?}"
+        );
+    }
+    let picker = read(2);
+    let keys = tree_keys(&picker);
+    for key in [
+        "role-picker",
+        "role-search",
+        "model-slot",
+        "role-model-title-acme-acme-chat-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the role picker has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&picker, "Search or type a model ID..."),
+        "the picker searches or types a model id: {:?}",
+        tree_names(&picker)
+    );
+    let typed = read(3);
+    assert!(
+        tree_keys(&typed)
+            .iter()
+            .any(|found| found == "role-typed-title-our-finetune"),
+        "the typed row is offered for the role: {:?}",
+        tree_keys(&typed)
+    );
+    assert!(
+        tree_has_name(&typed, "Use our-finetune") && tree_has_name(&typed, "Add to Acme"),
+        "the typed row names the id and provider: {:?}",
+        tree_names(&typed)
+    );
+    let closed = read(4);
+    let keys = tree_keys(&closed);
+    assert!(
+        !keys.iter().any(|found| found == "role-picker"),
+        "Escape closes the picker: {keys:?}"
+    );
+    assert!(
+        keys.iter().any(|found| found == "settings-shell"),
+        "Escape closes the picker, not the settings dialog: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_node_of_a_graph_can_be_read_in_full() {
     let dir = std::env::temp_dir().join(format!("raven-rune-dag-node-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the dag node directory");

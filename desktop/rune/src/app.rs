@@ -25777,6 +25777,8 @@ mod onboard;
 #[cfg(test)]
 mod parity_tests;
 
+#[cfg(test)]
+mod provider_settings_tests;
 
 #[cfg(test)]
 mod notice_tests {
