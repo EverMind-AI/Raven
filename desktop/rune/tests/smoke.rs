@@ -744,6 +744,19 @@ fn the_scripted_run_opens_and_closes_every_surface() {
                 "the tree at {time}s still has {key}: {keys:?}"
             );
         }
+        if *time == "0.42" {
+            let panel = element_rect(&tree, "session-delete-demo:plan").unwrap();
+            for key in [
+                "session-delete-cancel-demo:plan",
+                "session-delete-confirm-demo:plan",
+            ] {
+                let button = element_rect(&tree, key).unwrap();
+                assert!(
+                    button[0] >= panel[0] && button[0] + button[2] <= panel[0] + panel[2],
+                    "{key} extends beyond the confirmation panel: {button:?} in {panel:?}"
+                );
+            }
+        }
         if *time == "0.75" {
             let reading =
                 element_rect(&tree, "turn-nav-bar-21").expect("the last turn's mark is laid out");

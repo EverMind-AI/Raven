@@ -1147,13 +1147,20 @@ fn session_row_delete(entry: &Session) -> El {
     row()
         .key(format!("session-delete-{id}"))
         .w_full()
+        .center_y()
         .gap(6.0)
         .padding(7.0)
         .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .transition(appear())
-        .child(label(&ask, 11.5, 600.0, ERROR).grow(1.0))
+        .child(
+            label(&ask, 11.5, 600.0, ERROR)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap_anywhere(),
+        )
         .child(caption_button(
             &format!("session-delete-cancel-{id}"),
             "Cancel",
