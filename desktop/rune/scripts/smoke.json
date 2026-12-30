@@ -1,6 +1,13 @@
 {
   "events": [
     {
+      "t": 0.04,
+      "type": "wheel",
+      "dy": 825,
+      "x": 600,
+      "y": 300
+    },
+    {
       "t": 0.1,
       "type": "tap",
       "key": "session-menu-demo:plan"
@@ -14,13 +21,6 @@
       "t": 0.4,
       "type": "tap",
       "key": "confirm-sheet-cancel"
-    },
-    {
-      "t": 0.42,
-      "type": "wheel",
-      "dy": 825,
-      "x": 600,
-      "y": 300
     },
     {
       "t": 0.5,
