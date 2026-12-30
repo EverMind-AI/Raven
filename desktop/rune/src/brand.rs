@@ -249,6 +249,17 @@ pub fn avatar_moving(file: &str) -> Option<&'static [u8]> {
     }
 }
 
+pub fn flat_moving(file: &str) -> Option<&'static [u8]> {
+    match file {
+        "raven" => Some(include_bytes!("../assets/avatars/raven-flat.webp")),
+        "raven-code" => Some(include_bytes!("../assets/avatars/raven-code-flat.webp")),
+        "raven-design" => Some(include_bytes!("../assets/avatars/raven-design-flat.webp")),
+        "raven-oncall" => Some(include_bytes!("../assets/avatars/raven-oncall-flat.webp")),
+        "raven-research" => Some(include_bytes!("../assets/avatars/raven-research-flat.webp")),
+        _ => None,
+    }
+}
+
 fn provider_bytes(icon: &str) -> Option<&'static [u8]> {
     match icon {
         "ai302" => Some(include_bytes!("../assets/providers/ai302.svg")),
@@ -420,6 +431,12 @@ pub fn avatar_image(
     size: f32,
 ) -> Option<Pixels> {
     if style == AvatarStyle::Flat {
+        if moving && let Some(bytes) = flat_moving(file) {
+            let key = format!("flat:{file}:move");
+            if let Some(pixels) = cached_pixels(state, &key, bytes, None) {
+                return Some(pixels);
+            }
+        }
         let bytes = agent_svg(file)?;
         let key = format!("svg:{file}:{size:.1}");
         return cached_pixels(state, &key, bytes, Some(size));
@@ -495,6 +512,10 @@ mod tests {
                 "no moving drawing for {file}"
             );
             assert!(agent_svg(file).is_some(), "no flat drawing for {file}");
+            assert!(
+                flat_moving(file).is_some(),
+                "no flat moving drawing for {file}"
+            );
         }
     }
 }
