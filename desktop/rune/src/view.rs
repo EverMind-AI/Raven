@@ -3142,7 +3142,7 @@ fn failure_bar(state: &State) -> Option<El> {
 
 /// The shade over the window while an upgrade runs: the page dims and the
 /// card stands in the middle of it, the way the web client's does.
-fn upgrade_shade(state: &State) -> Option<El> {
+fn upgrade_shade(state: &State, width: f32) -> Option<El> {
     let card = state.upgrade_card.as_ref()?;
     Some(
         el().key("upgrade-shade")
@@ -3151,21 +3151,23 @@ fn upgrade_shade(state: &State) -> Option<El> {
             .h_full()
             .fill(color(Tone::fixed(0x000000)).alpha(0.55))
             .center()
-            .child(upgrade_card(state, card)),
+            .child(upgrade_card(state, card, width)),
     )
 }
 
 /// The card the upgrade stands over the window with: what it says, the bar
 /// that shows the install running, and the command the reader can run by
 /// hand when the upgrade was refused.
-fn upgrade_card(state: &State, card: &UpgradeCard) -> El {
+fn upgrade_card(state: &State, card: &UpgradeCard, width: f32) -> El {
     let kit = raven_kit(light_mode());
+    let card_width = (width - 48.0).max(0.0).min(420.0);
     let mut body = col()
         .key("upgrade-card")
-        .w(440.0)
-        .padding(18.0)
+        .w(card_width)
+        .py(18.0)
+        .px(20.0)
         .gap(12.0)
-        .radius(MODAL_R)
+        .radius(14.0)
         .fill(color(PANEL))
         .box_shadows_slice(&kit.elevation.overlay)
         .border_sides([1.0; 4], color(RULE))
@@ -10214,7 +10216,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     );
     let mut layer = notice_layer(state, light);
     // The upgrade stands over the page: the shade is the window's own.
-    if let Some(shade) = upgrade_shade(state) {
+    if let Some(shade) = upgrade_shade(state, width) {
         layer.push(shade);
     }
     // And the failure stands over the upgrade, the way the web client's does.

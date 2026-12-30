@@ -610,3 +610,40 @@ fn the_about_page_lists_the_web_rows_and_labels_its_actions() {
     assert!(names.iter().any(|name| name == "Checking"));
     assert!(names.iter().any(|name| name == "Upgrade to 2.0"));
 }
+
+#[test]
+fn the_upgrade_card_holds_the_web_width() {
+    let mut state = State::default();
+    state.demo();
+    state.upgrade_card = Some(crate::app::UpgradeCard {
+        text: "Upgrading Raven...".into(),
+        failure: None,
+    });
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let card = rect(&rt, "upgrade-card");
+    assert!(
+        (card[2] - 420.0).abs() < 1.0,
+        "the card is 420 wide on a desktop window: {card:?}"
+    );
+
+    let mut state = State::default();
+    state.demo();
+    state.upgrade_card = Some(crate::app::UpgradeCard {
+        text: "Upgrading Raven...".into(),
+        failure: None,
+    });
+    let mut rt = Runtime::new(
+        state,
+        crate::view::build,
+        (400.0, 600.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    settle(&mut rt);
+    let card = rect(&rt, "upgrade-card");
+    assert!(
+        (card[2] - 352.0).abs() < 1.0,
+        "the card leaves the window its margins: {card:?}"
+    );
+}
