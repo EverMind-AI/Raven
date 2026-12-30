@@ -52,7 +52,8 @@ def _patch_page(html: str) -> str:
         html = html.replace(
             '<meta name="color-scheme" content="light dark">',
             '<meta name="color-scheme" content="light dark">\n'
-            '<meta name="theme-color" content="#1a1713">\n'
+            '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">\n'
+            '<meta name="theme-color" content="#1a1713" media="(prefers-color-scheme: dark)">\n'
             '<meta name="description" content="Raven, an AI agent workspace: '
             'conversations, tasks, memory and tools.">\n'
             '<meta name="mobile-web-app-capable" content="yes">\n'

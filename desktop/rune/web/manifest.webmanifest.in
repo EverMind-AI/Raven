@@ -6,42 +6,79 @@
   "short_name": "Raven",
   "description": "Raven, an AI agent workspace: conversations, tasks, memory and tools.",
   "display": "standalone",
-  "background_color": "#1a1713",
-  "theme_color": "#1a1713",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
   "launch_handler": {
-    "client_mode": ["navigate-existing", "auto"]
+    "client_mode": [
+      "navigate-existing",
+      "auto"
+    ]
   },
   "icons": [
-    { "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "pwa/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "pwa/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    {
+      "src": "pwa/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "pwa/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "pwa/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ],
   "shortcuts": [
     {
       "name": "New session",
       "short_name": "New",
       "url": "/?view=new",
-      "icons": [{ "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
-    },
-    {
-      "name": "Connections",
-      "url": "/?view=connections",
-      "icons": [{ "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [
+        {
+          "src": "pwa/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     },
     {
       "name": "Memory",
       "url": "/?view=memory",
-      "icons": [{ "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [
+        {
+          "src": "pwa/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     },
     {
       "name": "Task Board",
       "url": "/?view=tasks",
-      "icons": [{ "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [
+        {
+          "src": "pwa/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     },
     {
       "name": "Skills & Tools",
       "url": "/?view=skills",
-      "icons": [{ "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [
+        {
+          "src": "pwa/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ],
   "screenshots": [
