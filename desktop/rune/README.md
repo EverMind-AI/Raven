@@ -23,14 +23,15 @@ theme, avatar style and reduced motion.
 The transcript and composer share a column up to 1112 logical pixels wide.
 The header floats over the conversation. Use its view switch to open
 Trajectory or its workspace button to open Diff, Files, Browser and
-Subagents in a side pane up to 1200 pixels wide. The pane opens at 420
-pixels, clamps to the chat's 430-pixel floor, can be dragged from 320 to
-1200 pixels or resized with the arrow keys, and remembers the dragged width
-under `raven.gui.wsw`. Below 1040 logical pixels it takes over the chat
-column. Opening Desk panes applies the React width transitions and reuses
-the remembered width. Open a task graph from a delivery card. Switching
-conversations restores the Desk layout and selected DAG run for each
-session.
+Subagents in a side pane. Its default width is 420 logical pixels.
+Drag the divider to resize the pane from 320 to 1200 pixels, subject to
+the chat's 430-pixel minimum width. With the divider focused, press Left
+or Right to move it 10 pixels, or hold Shift to move it 40 pixels. Rune
+saves both drag and keyboard adjustments under `raven.gui.wsw`. At window
+widths of 1040 logical pixels or less, the pane takes over the chat column.
+Desk reuses the saved width when opening a pane and adjusts it as columns
+change. Open a task graph from a delivery card. Switching conversations
+restores the Desk layout and selected DAG run for each session.
 
 Subagents opens directly on instances. Open an instance in Desk to change
 its mode or model. Choosing a pane hides the Desk palette. Use the header
@@ -291,8 +292,8 @@ cargo test --locked --lib
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 ```
 
-On Linux, `cargo test --locked --lib` runs 914 unit tests for the shared
-state machine, protocol and view helpers. To include all 189 smoke tests
+On Linux, `cargo test --locked --lib` runs 921 unit tests for the shared
+state machine, protocol and view helpers. To include all 192 smoke tests
 and six virtualization tests, run `cargo test --locked -- --test-threads=1`.
 
 The snapshot uses built-in data and runs without a Gateway or a display
@@ -325,8 +326,11 @@ conversation when available. Pins last until the app closes or the browser
 page reloads. The two waterfall scenes show overlapping workers and a
 300-turn scroll test.
 
-The 189 smoke tests drive the window headlessly. Run them serially because
-each starts its own graphics context.
+The 192 smoke tests drive the window headlessly. Run them serially because
+each starts its own graphics context. They check that hovering or focusing
+an attachment reveals its remove button, Escape closes focused Trajectory
+details, Enter and Space activate controls, and dragging the workspace
+divider resizes the pane.
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
@@ -448,10 +452,9 @@ ubuntu-latest and writes the Markdown report to the job summary.
   `src/view.rs`): it mounts one mark and one bar per turn (600 elements at 300
   turns, 2400 at 1200 turns). Total elements grow 890 -> 2690, tree JSON
   852 -> 2537 KiB, and steady layout frame CPU p50 grows 33.4 -> 80.2 ms.
-  The React reference (`features/transcript/TurnNav.tsx`) also renders one
-  button and one bar per turn through `turns.map` without virtualization or
-  incremental mounting, so Rune matches the React mount strategy; the linear
-  cost is not a Rune-specific gap.
+  The React reference (`features/transcript/TurnNav.tsx`) uses `turns.map`
+  to mount one button and one bar for every turn. Both clients mount the
+  entire navigator, so its cost grows linearly with the turn count.
 - Trajectory, block and waterfall surfaces stay bounded: 21 entries / 12
   blocks / 15 tabs mounted for 1200 entries / 240 blocks / 241 tabs (29-30
   entries while scrolling), 200 of 400 messages in the large block with a
