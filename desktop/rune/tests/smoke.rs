@@ -3781,7 +3781,12 @@ fn the_models_a_provider_serves_can_be_picked_at_once() {
     let script = dir.join("provider-models.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-providers"}, {"t": 1.00, "type": "tap", "key": "provider-candidate-acme-chat-2"}]}"#,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "settings"},
+            {"t": 0.60, "type": "tap", "key": "settings-nav-providers"},
+            {"t": 1.00, "type": "tap", "key": "provider-add-model"},
+            {"t": 1.40, "type": "tap", "key": "provider-sheet-row-acme-chat-2"}
+        ]}"#,
     )
     .expect("write the provider models script");
     App::new(raven_rune::headless_spec())
@@ -3791,30 +3796,65 @@ fn the_models_a_provider_serves_can_be_picked_at_once() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.50".to_owned(),
+            "1.25,1.85".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the scripted provider models run must finish");
-    let raw =
-        std::fs::read_to_string(dir.join("tree.0.json")).expect("read the provider models tree");
-    let tree: serde_json::Value =
-        serde_json::from_str(&raw).expect("the provider models tree is valid JSON");
-    let keys = tree_keys(&tree);
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read provider models tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the provider models tree is valid JSON")
+    };
+    let sheet = read(0);
+    let keys = tree_keys(&sheet);
     for key in [
         "settings-providers-page",
-        "provider-candidates",
-        "provider-models-fetch",
-        "provider-candidate-acme-chat-1",
-        "provider-candidate-acme-chat-2",
-        "provider-models-add",
+        "provider-add-model",
+        "provider-sheet",
+        "provider-sheet-search",
+        "provider-sheet-row-acme-chat-2",
+        "provider-sheet-all",
+        "provider-sheet-add",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the provider models tree has no {key}: {keys:?}"
         );
     }
+    assert!(
+        !keys
+            .iter()
+            .any(|found| found == "provider-sheet-row-acme-chat-1"),
+        "a model already on the provider is not offered again: {keys:?}"
+    );
+    let picked = read(1);
+    let accessibility = picked
+        .get("accessibility")
+        .expect("the picked sheet tree carries accessibility nodes");
+    let row = a11y_node(accessibility, "provider-sheet-row-acme-chat-2")
+        .expect("the picked row is present");
+    let states: Vec<String> = row
+        .get("states")
+        .and_then(serde_json::Value::as_array)
+        .map(|states| {
+            states
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        states.iter().any(|state| state == "checked"),
+        "the clicked row is ticked: {states:?}"
+    );
+    assert!(
+        tree_has_name(&picked, "Add (1)"),
+        "the footer counts the ticked model: {:?}",
+        tree_names(&picked)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -52,12 +52,12 @@ use crate::protocol::{
     AgentBuild, AgentInstallation, AgentMenu, AgentPluginMcp, AgentPluginPathProblem,
     AgentPluginRow, AgentPluginServer, Approval, BrowserState, BrowserTab, BugReportDecision,
     BugReportItem, BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus,
-    ChannelField, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob,
-    CronRunEntry, CronSaved, CtxParts, DagDoneFile, DagNodeDetail, DagRunRow, DagRunSnapshot,
-    DagSnapshotNode, DagStartedNode, DagSummary, Decision, Deliverable, DirectTurn, EverosRoles,
-    ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, HubDetail, HubInstallResult, HubItem,
-    HubSearchResult, HubStats, HubSubscores, ImportCurrent, ImportPhase, ImportScan, ImportStatus,
-    InstanceRow, InstanceToolCall, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
+    ChannelField, ChannelRow, ClarifyRequest, ConfirmRequest, ConnectProbe, CredentialRequest,
+    CronJob, CronRunEntry, CronSaved, CtxParts, DagDoneFile, DagNodeDetail, DagRunRow,
+    DagRunSnapshot, DagSnapshotNode, DagStartedNode, DagSummary, Decision, Deliverable, DirectTurn,
+    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, HubDetail, HubInstallResult,
+    HubItem, HubSearchResult, HubStats, HubSubscores, ImportCurrent, ImportPhase, ImportScan,
+    ImportStatus, InstanceRow, InstanceToolCall, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
     KnowledgeFolder, KnowledgeHit, KnowledgePageRow, KnowledgeStatus, MachineAdded,
     MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem,
     MemoryStats, ModelCandidate, ModelChoice, ModelOptions, PictureSearch, PlughubDetailReply,
@@ -2751,6 +2751,395 @@ pub fn role_stated_tags(kind: &str) -> Value {
     }
 }
 
+pub fn provider_kind(provider: &ProviderModels) -> &'static str {
+    if provider.auth_type == "oauth" {
+        "oauth"
+    } else if provider.auth_type == "local" || provider.auth_type == "endpoint" {
+        "local"
+    } else {
+        "key"
+    }
+}
+
+pub fn provider_needs_key(provider: &ProviderModels) -> bool {
+    provider_kind(provider) == "key"
+}
+
+pub fn provider_takes_key(provider: &ProviderModels) -> bool {
+    provider_kind(provider) != "oauth" && provider.accepts_api_key
+}
+
+pub fn provider_takes_base(provider: &ProviderModels) -> bool {
+    provider_kind(provider) == "local" || provider.needs_api_base
+}
+
+pub fn provider_group(provider: &ProviderModels) -> ProvFilter {
+    if provider.gateway {
+        ProvFilter::Gateway
+    } else if provider.auth_type == "oauth" {
+        ProvFilter::OAuth
+    } else if provider.auth_type == "local" {
+        ProvFilter::Local
+    } else {
+        ProvFilter::Direct
+    }
+}
+
+pub fn provider_matches(provider: &ProviderModels, query: &str, filter: ProvFilter) -> bool {
+    let needle = query.trim().to_lowercase();
+    if !needle.is_empty()
+        && !format!("{} {}", provider.name, provider.slug)
+            .to_lowercase()
+            .contains(&needle)
+    {
+        return false;
+    }
+    match filter {
+        ProvFilter::All => true,
+        ProvFilter::On => provider.authenticated,
+        _ => provider_group(provider) == filter,
+    }
+}
+
+pub fn provider_rows<'a>(
+    providers: &'a [ProviderModels],
+    query: &str,
+    filter: ProvFilter,
+) -> Vec<&'a ProviderModels> {
+    let kept: Vec<&ProviderModels> = providers
+        .iter()
+        .filter(|provider| provider_matches(provider, query, filter))
+        .collect();
+    let mut rows: Vec<&ProviderModels> = kept
+        .iter()
+        .copied()
+        .filter(|provider| provider.authenticated)
+        .collect();
+    rows.extend(kept.into_iter().filter(|provider| !provider.authenticated));
+    rows
+}
+
+fn provider_raw_section<'a>(state: &'a State, slug: &str) -> Option<&'a Map<String, Value>> {
+    state
+        .settings_raw
+        .get("providers")
+        .and_then(Value::as_object)
+        .and_then(|providers| providers.get(slug))
+        .and_then(Value::as_object)
+}
+
+pub fn provider_config_text(state: &State, slug: &str, camel: &str, snake: &str) -> String {
+    provider_raw_section(state, slug)
+        .map(|section| obj_text(section, camel, snake))
+        .unwrap_or_default()
+}
+
+pub fn provider_connection_base(state: &State, provider: &ProviderModels) -> String {
+    let configured = provider_config_text(state, &provider.slug, "apiBase", "api_base");
+    if !configured.is_empty() {
+        return configured;
+    }
+    if let Some(base) = provider.api_base.as_deref().filter(|base| !base.is_empty()) {
+        return base.to_owned();
+    }
+    provider.default_api_base.clone().unwrap_or_default()
+}
+
+pub fn provider_seed_base(state: &State, provider: &ProviderModels) -> String {
+    let base_place = provider_kind(provider) != "oauth"
+        && ((!provider_needs_key(provider) && provider_takes_base(provider))
+            || !provider_takes_key(provider));
+    if base_place {
+        provider_connection_base(state, provider)
+    } else {
+        provider.api_base.clone().unwrap_or_default()
+    }
+}
+
+pub fn current_chat_provider(state: &State) -> String {
+    let configured = config_text(&state.settings_raw, "agents.defaults.provider");
+    if !configured.is_empty() && configured != "auto" {
+        return configured;
+    }
+    if let Some(options) = &state.models
+        && !options.provider.is_empty()
+    {
+        return options.provider.clone();
+    }
+    state
+        .models
+        .as_ref()
+        .and_then(|options| {
+            options
+                .providers
+                .iter()
+                .find(|provider| provider.is_current)
+                .map(|provider| provider.slug.clone())
+        })
+        .unwrap_or_default()
+}
+
+pub fn role_display_name(role: &str) -> String {
+    let key = format!("gui.settings.roles.{role}");
+    crate::i18n::shared(&key).unwrap_or_else(|| role_name(role).to_owned())
+}
+
+pub fn roles_using(state: &State, slug: &str, model: Option<&str>) -> Vec<&'static str> {
+    let chat = role_value(state, "chat");
+    ROLE_IDS
+        .iter()
+        .copied()
+        .filter(|role| {
+            let own = role_value(state, role);
+            let value = own.or_else(|| {
+                role_follows_chat(state, role)
+                    .then(|| chat.clone())
+                    .flatten()
+            });
+            value.is_some_and(|value| {
+                value.provider == slug && model.is_none_or(|model| value.model == model)
+            })
+        })
+        .collect()
+}
+
+pub fn provider_key_is_ascii(key: &str) -> bool {
+    key.chars().all(|ch| ('\x20'..='\x7e').contains(&ch))
+}
+
+pub fn format_token_count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn guess_model_kind(id: &str) -> &'static str {
+    let bare = id.rsplit('/').next().unwrap_or(id).to_lowercase();
+    if bare.contains("rerank") {
+        return "reranker";
+    }
+    if bare.contains("embed") {
+        return "embedding";
+    }
+    for prefix in ["bge", "gte", "e5", "m3e", "text2vec", "uae", "jina-clip"] {
+        let mut rest = bare.as_str();
+        while let Some(index) = rest.find(prefix) {
+            let before = rest[..index].chars().next_back();
+            let after = rest[index + prefix.len()..].chars().next();
+            let start_ok = before.is_none_or(|ch| matches!(ch, '-' | '_' | '/'));
+            let end_ok = after.is_none_or(|ch| matches!(ch, '-' | '_' | '.' | '/'));
+            if start_ok && end_ok {
+                return "embedding";
+            }
+            rest = &rest[index + prefix.len()..];
+        }
+    }
+    "text"
+}
+
+pub fn model_own_id(provider: &ProviderModels, id: &str) -> String {
+    let lower = id.to_lowercase();
+    let heads: Vec<&str> = if !provider.route_names.is_empty() {
+        provider.route_names.iter().map(String::as_str).collect()
+    } else {
+        vec![provider.slug.as_str()]
+    };
+    for head in heads {
+        let prefix = format!("{}/", head.to_lowercase());
+        if lower.starts_with(&prefix) && id.len() >= head.len() + 1 {
+            return id[head.len() + 1..].to_owned();
+        }
+    }
+    id.to_owned()
+}
+
+pub fn model_bare_id(provider: &ProviderModels, id: &str) -> String {
+    model_own_id(provider, id).to_lowercase()
+}
+
+pub fn model_same(provider: &ProviderModels, left: &str, right: &str) -> bool {
+    model_bare_id(provider, left) == model_bare_id(provider, right)
+}
+
+pub fn model_type_key(kind: &str) -> &'static str {
+    match kind {
+        "image" => "gui.model.type.image",
+        "audio" => "gui.model.type.audio",
+        "video" => "gui.model.type.video",
+        "embedding" => "gui.model.type.embedding",
+        "reranker" => "gui.model.type.reranker",
+        _ => "gui.model.type.text",
+    }
+}
+
+pub fn model_type_fallback(kind: &str) -> &'static str {
+    match kind {
+        "image" => "Image",
+        "audio" => "Audio",
+        "video" => "Video",
+        "embedding" => "Embedding",
+        "reranker" => "Reranker",
+        _ => "Text",
+    }
+}
+
+pub fn model_kind_of(provider: &ProviderModels, model: &str) -> String {
+    model_kind(provider, model).to_owned()
+}
+
+pub fn sheet_all_rows(
+    provider: &ProviderModels,
+    candidates: &[ModelCandidate],
+) -> Vec<ModelCandidate> {
+    let seen: Vec<String> = candidates
+        .iter()
+        .map(|candidate| model_bare_id(provider, &candidate.id))
+        .collect();
+    let mut rows = candidates.to_vec();
+    for model in &provider.configured_models {
+        let bare = model_bare_id(provider, model);
+        if seen.iter().any(|id| id == &bare) {
+            continue;
+        }
+        rows.push(ModelCandidate {
+            id: model.clone(),
+            label: model.clone(),
+            kind: model_kind(provider, model).to_owned(),
+            added: true,
+            source: String::new(),
+            description: None,
+        });
+    }
+    rows
+}
+
+fn sheet_is_added(provider: &ProviderModels, candidate: &ModelCandidate) -> bool {
+    candidate.added
+        || provider.configured_models.iter().any(|configured| {
+            model_bare_id(provider, configured) == model_bare_id(provider, &candidate.id)
+        })
+}
+
+fn sheet_matches(candidate: &ModelCandidate, query: &str) -> bool {
+    !query.is_empty()
+        && (candidate.id.to_lowercase().contains(query)
+            || candidate.label.to_lowercase().contains(query))
+}
+
+pub fn sheet_unadded_rows(
+    provider: &ProviderModels,
+    candidates: &[ModelCandidate],
+) -> Vec<ModelCandidate> {
+    sheet_all_rows(provider, candidates)
+        .into_iter()
+        .filter(|candidate| !sheet_is_added(provider, candidate))
+        .collect()
+}
+
+pub fn sheet_shown_rows(
+    provider: &ProviderModels,
+    candidates: &[ModelCandidate],
+    query: &str,
+    kind: &str,
+) -> Vec<ModelCandidate> {
+    let needle = query.trim().to_lowercase();
+    sheet_unadded_rows(provider, candidates)
+        .into_iter()
+        .filter(|candidate| needle.is_empty() || sheet_matches(candidate, &needle))
+        .filter(|candidate| kind == "all" || candidate.kind == kind)
+        .collect()
+}
+
+pub fn sheet_picked_effective(
+    provider: &ProviderModels,
+    candidates: &[ModelCandidate],
+    picked: &[String],
+) -> Vec<String> {
+    let addable = sheet_unadded_rows(provider, candidates);
+    picked
+        .iter()
+        .filter(|id| addable.iter().any(|candidate| &candidate.id == *id))
+        .cloned()
+        .collect()
+}
+
+pub fn sheet_kind_counts(
+    provider: &ProviderModels,
+    candidates: &[ModelCandidate],
+    query: &str,
+) -> Vec<(String, u64)> {
+    let needle = query.trim().to_lowercase();
+    let matched: Vec<ModelCandidate> = sheet_unadded_rows(provider, candidates)
+        .into_iter()
+        .filter(|candidate| needle.is_empty() || sheet_matches(candidate, &needle))
+        .collect();
+    let mut counts = vec![("all".to_owned(), matched.len() as u64)];
+    for kind in ["text", "image", "embedding", "reranker", "audio", "video"] {
+        let count = matched
+            .iter()
+            .filter(|candidate| candidate.kind == kind)
+            .count() as u64;
+        if count > 0 {
+            counts.push((kind.to_owned(), count));
+        }
+    }
+    counts
+}
+
+pub fn sheet_groups(
+    rows: &[ModelCandidate],
+    provider: &ProviderModels,
+) -> Vec<(String, Vec<ModelCandidate>)> {
+    let mut groups: Vec<(String, Vec<ModelCandidate>)> = Vec::new();
+    for row in rows {
+        let own = model_own_id(provider, &row.id);
+        let group = own
+            .split_once('/')
+            .map(|(head, _)| head.to_owned())
+            .unwrap_or_default();
+        if let Some((_, entries)) = groups.iter_mut().find(|(name, _)| name == &group) {
+            entries.push(row.clone());
+        } else {
+            groups.push((group, vec![row.clone()]));
+        }
+    }
+    if groups.len() == 1 && groups[0].0.is_empty() {
+        return groups;
+    }
+    groups.sort_by(
+        |left, right| match (left.0.is_empty(), right.0.is_empty()) {
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            _ => left.0.cmp(&right.0),
+        },
+    );
+    groups
+}
+
+pub fn sheet_row_name(
+    candidate: &ModelCandidate,
+    group: &str,
+    provider: &ProviderModels,
+) -> String {
+    let text = if !candidate.label.is_empty() && candidate.label != candidate.id {
+        candidate.label.clone()
+    } else {
+        model_own_id(provider, &candidate.id)
+    };
+    let prefix = format!("{group}/");
+    if !group.is_empty() && text.starts_with(&prefix) {
+        text[prefix.len()..].to_owned()
+    } else {
+        text
+    }
+}
+
 fn snake_head(head: &str) -> String {
     head.chars()
         .enumerate()
@@ -3309,6 +3698,9 @@ pub fn chat_iter_cap(state: &State) -> (bool, u64) {
 }
 
 pub fn chat_context_pin(state: &State) -> Option<u64> {
+    if state.context_window_loaded {
+        return state.context_window_tokens.filter(|value| *value > 0);
+    }
     config_value(&state.settings_raw, "agents.defaults.contextWindowTokens")
         .or_else(|| config_value(&state.settings_raw, "agents.defaults.context_window_tokens"))
         .and_then(Value::as_u64)
@@ -4066,11 +4458,20 @@ pub enum Action {
     ChooseModel {
         model: String,
         provider: String,
+        typed: bool,
     },
     SaveKey {
         slug: String,
+        vendor: String,
         key: String,
         base: String,
+    },
+    ProbeProvider {
+        slug: String,
+    },
+    SetProviderFields {
+        slug: String,
+        fields: Map<String, Value>,
     },
     AddProviderModel {
         slug: String,
@@ -4084,6 +4485,13 @@ pub enum Action {
     AddProviderModels {
         slug: String,
         models: Vec<String>,
+    },
+    /// Add one typed model, stating the kind the reader chose when one was
+    /// stated.
+    AddProviderModelKind {
+        slug: String,
+        model: String,
+        kind: Option<String>,
     },
     RemoveProviderModel {
         slug: String,
@@ -4953,12 +5361,21 @@ pub enum Update {
         options: Vec<String>,
     },
     ProviderStatus(String),
+    /// What a provider's credential check answered, or nothing when it was
+    /// cleared with the provider's connection.
+    ProviderProbed {
+        slug: String,
+        probe: Option<ConnectProbe>,
+    },
+    /// A refusal in the provider pane, or nothing when the next write starts.
+    ProviderError(Option<String>),
     /// What a provider says it serves, and what the reader picked from it.
     ProviderModelsFetched {
         slug: String,
         models: Vec<ModelCandidate>,
         status: String,
         error: Option<String>,
+        refused: bool,
     },
     /// The picked models landed on the provider's own list.
     ProviderModelsAdded {
@@ -5982,6 +6399,61 @@ pub enum SettingsTab {
     Model,
     Providers,
     About,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ProvFilter {
+    #[default]
+    All,
+    On,
+    Direct,
+    Gateway,
+    OAuth,
+    Local,
+}
+
+impl ProvFilter {
+    pub const ALL: [ProvFilter; 6] = [
+        ProvFilter::All,
+        ProvFilter::On,
+        ProvFilter::Direct,
+        ProvFilter::Gateway,
+        ProvFilter::OAuth,
+        ProvFilter::Local,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ProvFilter::All => "all",
+            ProvFilter::On => "on",
+            ProvFilter::Direct => "direct",
+            ProvFilter::Gateway => "gateway",
+            ProvFilter::OAuth => "oauth",
+            ProvFilter::Local => "local",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ProvFilter::All => "gui.model.prov_filter.all",
+            ProvFilter::On => "gui.settings.providers.connected",
+            ProvFilter::Direct => "gui.settings.providers.filter_direct",
+            ProvFilter::Gateway => "gui.settings.providers.filter_gateway",
+            ProvFilter::OAuth => "gui.settings.providers.filter_oauth",
+            ProvFilter::Local => "gui.model.kind.local",
+        }
+    }
+
+    pub fn fallback(self) -> &'static str {
+        match self {
+            ProvFilter::All => "All providers",
+            ProvFilter::On => "Connected",
+            ProvFilter::Direct => "Direct vendors",
+            ProvFilter::Gateway => "Aggregators",
+            ProvFilter::OAuth => "Browser sign-in",
+            ProvFilter::Local => "Local deployment",
+        }
+    }
 }
 
 /// What the editor holds while a schedule is being written.
@@ -8087,8 +8559,14 @@ pub struct State {
     pub effort_options: Vec<String>,
     pub session_options_busy: bool,
     pub provider: Option<String>,
+    pub prov_q: TextEdit,
+    pub prov_filt: ProvFilter,
+    pub prov_filt_open: bool,
+    pub provider_error: Option<String>,
     pub provider_key: TextEdit,
     pub provider_base: TextEdit,
+    pub provider_deploy: TextEdit,
+    pub provider_version: TextEdit,
     pub provider_model: TextEdit,
     pub provider_header_name: TextEdit,
     pub provider_header_value: TextEdit,
@@ -8097,15 +8575,27 @@ pub struct State {
     pub provider_overlay_label: TextEdit,
     pub provider_overlay_description: TextEdit,
     pub provider_overlay_efforts: TextEdit,
+    pub provider_adv_open: Option<String>,
+    pub provider_hdr_add: bool,
+    pub provider_ovl_add: bool,
+    pub provider_ovl_menu_open: bool,
+    pub provider_models_all: Option<String>,
+    pub provider_probes: BTreeMap<String, ConnectProbe>,
+    pub provider_probe_busy: Option<String>,
+    pub provider_revealed: String,
+    pub provider_visible: bool,
     pub settings_raw: Map<String, Value>,
     pub everos_roles: Option<EverosRoles>,
     pub roles_busy: bool,
     pub roles_status: Option<String>,
     pub role_picker: Option<String>,
     pub role_search: TextEdit,
+    pub model_picker_unfolded: BTreeSet<String>,
     pub chat_params_open: bool,
+    pub chat_ctx_pending: bool,
     pub role_context_input: TextEdit,
     pub context_window_tokens: Option<u64>,
+    pub context_window_loaded: bool,
     pub provider_oauth: Option<ProviderOauth>,
     pub provider_status: Option<String>,
     /// The key a provider saved, read back on request, by the provider it
@@ -8114,12 +8604,15 @@ pub struct State {
     pub provider_busy: bool,
     /// The models a provider named when it was asked, as the picker draws them.
     pub provider_candidates: Vec<ModelCandidate>,
-    /// The provider those candidates belong to.
+    /// The provider whose add-model sheet is open.
     pub provider_candidates_for: Option<String>,
-    /// What the answer said: `ok`, or why the vendor did not answer.
-    pub provider_candidates_status: String,
-    /// The candidates the reader has picked to add at once.
-    pub provider_picked: BTreeSet<String>,
+    pub provider_candidates_q: TextEdit,
+    pub provider_candidates_kind: String,
+    pub provider_candidates_typed: Option<String>,
+    pub provider_candidates_loading: bool,
+    pub provider_candidates_failed: bool,
+    /// The candidates the reader has picked to add at once, in click order.
+    pub provider_picked: Vec<String>,
     draft_store: BTreeMap<String, StoredDraft>,
     draft_owner: Option<String>,
     draft_save_due: Option<f64>,
@@ -8871,33 +9364,55 @@ impl Default for State {
             effort_options: Vec::new(),
             session_options_busy: false,
             provider: None,
-            provider_key: TextEdit::new(""),
+            prov_q: TextEdit::new(""),
+            prov_filt: ProvFilter::All,
+            prov_filt_open: false,
+            provider_error: None,
+            provider_key: TextEdit::new("").secure(),
             provider_base: TextEdit::new(""),
+            provider_deploy: TextEdit::new(""),
+            provider_version: TextEdit::new(""),
             provider_model: TextEdit::new(""),
             provider_header_name: TextEdit::new(""),
-            provider_header_value: TextEdit::new(""),
+            provider_header_value: TextEdit::new("").secure(),
             provider_protocol_model: TextEdit::new(""),
             provider_overlay_model: TextEdit::new(""),
             provider_overlay_label: TextEdit::new(""),
             provider_overlay_description: TextEdit::new(""),
             provider_overlay_efforts: TextEdit::new(""),
+            provider_adv_open: None,
+            provider_hdr_add: false,
+            provider_ovl_add: false,
+            provider_ovl_menu_open: false,
+            provider_models_all: None,
+            provider_probes: BTreeMap::new(),
+            provider_probe_busy: None,
+            provider_revealed: String::new(),
+            provider_visible: false,
             settings_raw: Map::new(),
             everos_roles: None,
             roles_busy: false,
             roles_status: None,
             role_picker: None,
             role_search: TextEdit::new(""),
+            model_picker_unfolded: BTreeSet::new(),
             chat_params_open: false,
+            chat_ctx_pending: false,
             role_context_input: TextEdit::new(""),
             context_window_tokens: None,
+            context_window_loaded: false,
             provider_oauth: None,
             provider_key_shown: None,
             provider_status: None,
             provider_busy: false,
             provider_candidates: Vec::new(),
             provider_candidates_for: None,
-            provider_candidates_status: String::new(),
-            provider_picked: BTreeSet::new(),
+            provider_candidates_q: TextEdit::new(""),
+            provider_candidates_kind: "all".into(),
+            provider_candidates_typed: None,
+            provider_candidates_loading: false,
+            provider_candidates_failed: false,
+            provider_picked: Vec::new(),
             draft_store: BTreeMap::new(),
             draft_owner: None,
             draft_save_due: None,
@@ -9168,6 +9683,18 @@ impl State {
     }
 
     pub fn toggle_model_picker(&mut self) {
+        if !self.model_picker_open
+            && let Some(options) = self.models.as_ref()
+            && !options
+                .providers
+                .iter()
+                .any(|provider| provider.authenticated)
+        {
+            let message = crate::i18n::shared("gui.picker.no_account")
+                .unwrap_or_else(|| "No model account yet - connect one in settings first".into());
+            self.notify(&message);
+            return;
+        }
         self.model_picker_open = !self.model_picker_open;
         if self.model_picker_open {
             self.plus_menu_open = false;
@@ -9175,6 +9702,7 @@ impl State {
             self.permission_menu_open = false;
             self.context_menu_open = false;
             self.model_search = TextEdit::new("");
+            self.model_picker_unfolded.clear();
             if self.models.is_none() && !self.model_busy {
                 self.model_busy = self.dispatch(Action::LoadModels);
             }
@@ -9190,6 +9718,30 @@ impl State {
 
     pub fn close_model_picker(&mut self) {
         self.model_picker_open = false;
+    }
+
+    fn escape_settings_overlay(&mut self) -> bool {
+        if self.role_picker.is_some() {
+            self.role_picker = None;
+            return true;
+        }
+        if self.prov_filt_open {
+            self.prov_filt_open = false;
+            return true;
+        }
+        if self.provider_ovl_menu_open {
+            self.provider_ovl_menu_open = false;
+            return true;
+        }
+        if self.provider_candidates_for.is_some() {
+            self.close_provider_sheet();
+            return true;
+        }
+        if self.model_picker_open {
+            self.model_picker_open = false;
+            return true;
+        }
+        false
     }
 
     pub fn set_tier(&mut self, mode: &str) {
@@ -15709,6 +16261,14 @@ impl State {
     }
 
     pub fn choose_model(&mut self, model: &str, provider: &str) {
+        self.choose_model_with(model, provider, false);
+    }
+
+    pub fn choose_model_typed(&mut self, model: &str, provider: &str) {
+        self.choose_model_with(model, provider, true);
+    }
+
+    fn choose_model_with(&mut self, model: &str, provider: &str, typed: bool) {
         if self.model_busy {
             return;
         }
@@ -15735,6 +16295,7 @@ impl State {
         self.model_busy = self.dispatch(Action::ChooseModel {
             model: model.to_owned(),
             provider: provider.to_owned(),
+            typed,
         });
     }
 
@@ -16853,6 +17414,9 @@ impl State {
             self.role_picker = None;
             return true;
         }
+        if self.settings_open && self.escape_settings_overlay() {
+            return true;
+        }
         if self.export_open {
             if self.export_close_confirm {
                 self.cancel_export_close();
@@ -17260,6 +17824,7 @@ impl State {
         }
         self.role_picker = Some(role.to_owned());
         self.role_search = TextEdit::new("");
+        self.model_picker_unfolded.clear();
         self.roles_status = None;
         if self.models.is_none() && !self.model_busy {
             self.model_busy = self.dispatch(Action::LoadModels);
@@ -17286,6 +17851,8 @@ impl State {
             tools.retain(|entry| entry != tool);
             tools
         });
+        self.role_picker = None;
+        self.roles_status = None;
         self.roles_busy = self.dispatch(Action::SetRole {
             role,
             model,
@@ -17310,6 +17877,7 @@ impl State {
             }
             tools
         });
+        self.roles_status = None;
         self.roles_busy = self.dispatch(Action::ClearRole {
             role: role.to_owned(),
             media_value,
@@ -17322,6 +17890,7 @@ impl State {
             self.onboard_add_provider(role);
             return;
         }
+        self.role_picker = None;
         self.show_providers();
         if role_media_kind(role).is_some()
             && self
@@ -17335,6 +17904,14 @@ impl State {
 
     pub fn toggle_chat_params(&mut self) {
         self.chat_params_open = !self.chat_params_open;
+        if self.chat_params_open {
+            if let Some(pin) = chat_context_pin(self) {
+                self.role_context_input = TextEdit::new(&pin.to_string());
+                self.chat_ctx_pending = false;
+            }
+        } else {
+            self.chat_ctx_pending = false;
+        }
     }
 
     pub fn set_chat_effort(&mut self, effort: Option<&str>) {
@@ -17351,6 +17928,7 @@ impl State {
             }
             None => crate::i18n::localize("Reasoning effort reset to the provider default.".into()),
         };
+        self.roles_status = None;
         self.roles_busy = self.dispatch(Action::SetChatSetting {
             key: "agents.defaults.reasoningEffort".into(),
             value,
@@ -17369,13 +17947,20 @@ impl State {
         let step = if current >= 100 { 10 } else { 1 };
         let next = current as i64 + delta * step;
         if next < 1 {
-            self.roles_status = Some("At least 1".into());
+            self.roles_status = Some(crate::i18n::shared_fill(
+                "gui.settings.roles.min",
+                &[("n", "1")],
+            ));
             return;
         }
         if next > 200 {
-            self.roles_status = Some("At most 200".into());
+            self.roles_status = Some(crate::i18n::shared_fill(
+                "gui.settings.roles.max",
+                &[("n", "200")],
+            ));
             return;
         }
+        self.roles_status = None;
         self.roles_busy = self.dispatch(Action::SetChatSetting {
             key: "agents.defaults.maxToolIterations".into(),
             value: json!(next),
@@ -17386,93 +17971,605 @@ impl State {
         });
     }
 
+    pub fn model_window(&self) -> Option<u64> {
+        let provider = current_chat_provider(self);
+        let options = self.models.as_ref()?;
+        let model = {
+            let configured = config_text(&self.settings_raw, "agents.defaults.model");
+            if configured.is_empty() {
+                options.model.clone()
+            } else {
+                configured
+            }
+        };
+        options
+            .providers
+            .iter()
+            .find(|entry| {
+                entry.slug == provider || (provider.is_empty() && entry.slug == options.provider)
+            })
+            .and_then(|entry| entry.model_labels.get(&model))
+            .and_then(|facts| facts.context_window)
+            .filter(|window| *window > 0)
+    }
+
+    pub fn pick_chat_context_mode(&mut self, mode: &str) {
+        if self.roles_busy {
+            return;
+        }
+        let pin = chat_context_pin(self);
+        if mode == "auto" {
+            self.chat_ctx_pending = false;
+            if pin.is_some() {
+                self.roles_status = None;
+                self.roles_busy = self.dispatch(Action::SetChatSetting {
+                    key: "agents.defaults.contextWindowTokens".into(),
+                    value: Value::Null,
+                    message: "Context window follows the model again.".into(),
+                });
+            }
+            return;
+        }
+        if pin.is_some() {
+            return;
+        }
+        if let Some(window) = self.model_window() {
+            self.chat_ctx_pending = false;
+            self.roles_status = None;
+            self.roles_busy = self.dispatch(Action::SetChatSetting {
+                key: "agents.defaults.contextWindowTokens".into(),
+                value: json!(window),
+                message: crate::i18n::fill(
+                    "Context window fixed at {value} tokens.",
+                    &[("value", &format_token_count(window))],
+                ),
+            });
+            return;
+        }
+        self.chat_ctx_pending = true;
+        self.role_context_input = TextEdit::new("");
+    }
+
     pub fn pin_chat_context(&mut self) {
         if self.roles_busy {
             return;
         }
         let text = self.role_context_input.text.trim().to_owned();
-        let parsed = if text.is_empty() {
-            self.context_window_tokens
-        } else {
-            text.parse::<u64>().ok()
-        };
+        let digits: String = text.chars().filter(|ch| ch.is_ascii_digit()).collect();
+        let parsed = digits.parse::<u64>().ok().filter(|value| *value > 0);
         let Some(value) = parsed else {
-            self.roles_status = Some("Enter a context window size in tokens.".into());
+            self.roles_status = Some(crate::i18n::shared_fill(
+                "gui.settings.roles.ctx_min",
+                &[("n", "1024")],
+            ));
             return;
         };
         if value < 1024 {
-            self.roles_status = Some("At least 1024 tokens".into());
+            self.roles_status = Some(crate::i18n::shared_fill(
+                "gui.settings.roles.ctx_min",
+                &[("n", "1024")],
+            ));
             return;
         }
+        if chat_context_pin(self) == Some(value) {
+            self.chat_ctx_pending = false;
+            return;
+        }
+        self.roles_status = None;
         self.roles_busy = self.dispatch(Action::SetChatSetting {
             key: "agents.defaults.contextWindowTokens".into(),
             value: json!(value),
             message: crate::i18n::fill(
                 "Context window fixed at {value} tokens.",
-                &[("value", &value.to_string())],
+                &[("value", &format_token_count(value))],
             ),
         });
     }
 
     pub fn clear_chat_context_pin(&mut self) {
-        if self.roles_busy || chat_context_pin(self).is_none() {
-            return;
-        }
-        self.roles_busy = self.dispatch(Action::SetChatSetting {
-            key: "agents.defaults.contextWindowTokens".into(),
-            value: Value::Null,
-            message: "Context window follows the model again.".into(),
-        });
+        self.pick_chat_context_mode("auto");
     }
 
     pub fn show_providers(&mut self) {
+        let previous = self.provider.clone();
         self.settings_tab = SettingsTab::Providers;
+        self.prov_q = TextEdit::new("");
+        self.prov_filt = ProvFilter::All;
+        self.prov_filt_open = false;
+        self.provider_error = None;
+        self.provider_status = None;
+        self.provider_adv_open = None;
+        self.provider_hdr_add = false;
+        self.provider_ovl_add = false;
+        self.provider_ovl_menu_open = false;
+        self.provider_models_all = None;
+        self.provider_candidates_for = None;
+        self.provider_candidates_loading = false;
+        self.provider_candidates_failed = false;
+        let current = current_chat_provider(self);
+        let provider_known = |slug: &str| {
+            self.models
+                .as_ref()
+                .is_some_and(|options| options.providers.iter().any(|p| p.slug == slug))
+        };
+        if !current.is_empty() && provider_known(&current) {
+            self.select_provider(&current);
+        } else if let Some(previous) = previous.filter(|slug| provider_known(slug)) {
+            self.select_provider(&previous);
+        } else {
+            self.provider = None;
+        }
         if self.settings_raw.is_empty() && !self.about_busy {
             self.about_busy = self.dispatch(Action::LoadSettingsInfo);
         }
     }
 
     pub fn select_provider(&mut self, slug: &str) {
+        if self.provider.as_deref() == Some(slug) {
+            self.provider_error = None;
+            return;
+        }
         self.provider = Some(slug.to_owned());
-        self.provider_key = TextEdit::new("");
+        self.provider_error = None;
+        self.provider_status = None;
+        self.provider_key = TextEdit::new("").secure();
         // The key on screen belongs to the provider the reader just left.
         self.provider_key_shown = None;
+        self.provider_revealed = String::new();
+        self.provider_visible = false;
         self.provider_model = TextEdit::new("");
         self.provider_header_name = TextEdit::new("");
-        self.provider_header_value = TextEdit::new("");
+        self.provider_header_value = TextEdit::new("").secure();
         self.provider_protocol_model = TextEdit::new("");
         self.provider_overlay_model = TextEdit::new("");
         self.provider_overlay_label = TextEdit::new("");
         self.provider_overlay_description = TextEdit::new("");
         self.provider_overlay_efforts = TextEdit::new("");
+        self.provider_hdr_add = false;
+        self.provider_ovl_add = false;
+        self.provider_ovl_menu_open = false;
         self.provider_oauth = None;
-        let base = self
-            .models
+        let provider = self.models.as_ref().and_then(|options| {
+            options
+                .providers
+                .iter()
+                .find(|entry| entry.slug == slug)
+                .cloned()
+        });
+        let base = provider
             .as_ref()
-            .and_then(|options| {
-                options
-                    .providers
-                    .iter()
-                    .find(|entry| entry.slug == slug)
-                    .and_then(|entry| entry.api_base.clone())
-            })
+            .map(|provider| provider_seed_base(self, provider))
             .unwrap_or_default();
+        let deploy = provider_config_text(self, slug, "deployment", "deployment");
+        let version = provider_config_text(self, slug, "apiVersion", "api_version");
         self.provider_base = TextEdit::new(&base);
-        self.provider_status = None;
+        self.provider_deploy = TextEdit::new(&deploy);
+        self.provider_version = TextEdit::new(&version);
+    }
+
+    fn provider_refuse(&mut self, message: String) {
+        self.provider_error = Some(message);
+        self.provider_busy = false;
+    }
+
+    pub fn selected_provider(&self) -> Option<ProviderModels> {
+        let slug = self.provider.as_deref()?;
+        self.models.as_ref().and_then(|options| {
+            options
+                .providers
+                .iter()
+                .find(|provider| provider.slug == slug)
+                .cloned()
+        })
     }
 
     pub fn save_key(&mut self) {
+        let Some(provider) = self.selected_provider() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let slug = provider.slug.clone();
+        let kind = provider_kind(&provider);
+        let needs_key = provider_needs_key(&provider);
+        let takes_key = provider_takes_key(&provider);
+        let takes_base = provider_takes_base(&provider);
+        let endpoint_key = provider.auth_type == "endpoint" && takes_key;
+        let base_place = if kind == "oauth" {
+            None
+        } else if !needs_key && takes_base {
+            Some("above")
+        } else if !takes_key {
+            Some("alone")
+        } else {
+            None
+        };
+        let key = if self.provider_key.text == self.provider_revealed {
+            String::new()
+        } else {
+            self.provider_key.text.trim().to_owned()
+        };
+        let base = self.provider_base.text.trim().to_owned();
+        if !key.is_empty() && !provider_key_is_ascii(&key) {
+            self.provider_refuse(
+                crate::i18n::shared("gui.settings.providers.key_not_ascii").unwrap_or_default(),
+            );
+            return;
+        }
+        if (needs_key || endpoint_key) && key.is_empty() && !provider.authenticated {
+            self.provider_refuse(
+                crate::i18n::shared("gui.settings.providers.key_first").unwrap_or_default(),
+            );
+            return;
+        }
+        if takes_base && base.is_empty() {
+            self.provider_refuse(
+                crate::i18n::shared("gui.settings.providers.base_first").unwrap_or_default(),
+            );
+            return;
+        }
+        let shown_base = provider_connection_base(self, &provider);
+        let base_changed = base_place.is_some() && !base.is_empty() && base != shown_base.trim();
+        if key.is_empty()
+            && (endpoint_key || (needs_key && !(base_place.is_some() && !base.is_empty())))
+        {
+            if endpoint_key && base_changed {
+                let mut fields = Map::new();
+                fields.insert("api_base".into(), json!(base));
+                self.provider_busy = self.dispatch(Action::SetProviderFields { slug, fields });
+                return;
+            }
+            let button =
+                crate::i18n::shared("gui.settings.update").unwrap_or_else(|| "Update".to_owned());
+            self.provider_refuse(crate::i18n::shared_fill(
+                "gui.settings.providers.key_unchanged",
+                &[("button", &button)],
+            ));
+            return;
+        }
+        let base_param = if base_place.is_some() && !base.is_empty() {
+            base
+        } else {
+            String::new()
+        };
+        self.provider_error = None;
+        let vendor = provider.name.clone();
+        self.provider_busy = self.dispatch(Action::SaveKey {
+            slug,
+            vendor,
+            key,
+            base: base_param,
+        });
+    }
+
+    pub fn recheck_provider(&mut self, slug: &str) {
+        if self.provider_probe_busy.as_deref() == Some(slug) {
+            return;
+        }
+        self.provider_probe_busy = Some(slug.to_owned());
+        if !self.dispatch(Action::ProbeProvider {
+            slug: slug.to_owned(),
+        }) {
+            self.provider_probe_busy = None;
+        }
+    }
+
+    pub fn toggle_provider_key_visibility(&mut self) {
+        let Some(provider) = self.selected_provider() else {
+            return;
+        };
+        if self.provider_visible {
+            if !self.provider_revealed.is_empty()
+                && self.provider_key.text == self.provider_revealed
+            {
+                self.provider_key = TextEdit::new("").secure();
+            }
+            self.provider_revealed.clear();
+            self.provider_key_shown = None;
+            self.provider_visible = false;
+            self.provider_key.set_revealed(false);
+            return;
+        }
+        if !self.provider_key.text.is_empty() || !provider.authenticated || self.provider_busy {
+            self.provider_visible = true;
+            self.provider_key.set_revealed(true);
+            return;
+        }
+        self.provider_key_shown = None;
+        let slug = provider.slug.clone();
+        if self.dispatch(Action::RevealProviderKey { slug }) {
+            self.provider_busy = true;
+        } else {
+            self.provider_visible = true;
+            self.provider_key.set_revealed(true);
+        }
+    }
+
+    pub fn set_provider_fields(&mut self, fields: Map<String, Value>) {
         let Some(slug) = self.provider.clone() else {
             return;
         };
         if self.provider_busy {
             return;
         }
-        self.provider_status = Some("Saving key...".into());
-        self.provider_busy = self.dispatch(Action::SaveKey {
+        self.provider_error = None;
+        self.provider_busy = self.dispatch(Action::SetProviderFields { slug, fields });
+    }
+
+    pub fn commit_provider_base_field(&mut self) {
+        let Some(provider) = self.selected_provider() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let base = self.provider_base.text.trim().to_owned();
+        let current = provider.api_base.clone().unwrap_or_default();
+        if base == current.trim() {
+            return;
+        }
+        let mut fields = Map::new();
+        fields.insert("api_base".into(), json!(base));
+        self.set_provider_fields(fields);
+    }
+
+    pub fn reset_provider_advanced_base(&mut self) {
+        let Some(_provider) = self.selected_provider() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_base = TextEdit::new("");
+        let mut fields = Map::new();
+        fields.insert("api_base".into(), json!(""));
+        self.set_provider_fields(fields);
+    }
+
+    pub fn commit_provider_deployment(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let value = self.provider_deploy.text.trim().to_owned();
+        let current = provider_config_text(self, &slug, "deployment", "deployment");
+        if value.is_empty() || value == current {
+            return;
+        }
+        let mut fields = Map::new();
+        fields.insert("deployment".into(), json!(value));
+        self.set_provider_fields(fields);
+    }
+
+    pub fn commit_provider_version(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let value = self.provider_version.text.trim().to_owned();
+        let current = provider_config_text(self, &slug, "apiVersion", "api_version");
+        if value.is_empty() || value == current {
+            return;
+        }
+        let mut fields = Map::new();
+        fields.insert("api_version".into(), json!(value));
+        self.set_provider_fields(fields);
+    }
+
+    pub fn open_provider_sheet(&mut self, slug: &str) {
+        if self.provider_candidates_for.as_deref() == Some(slug) {
+            self.provider_candidates_for = None;
+            return;
+        }
+        self.provider_candidates_for = Some(slug.to_owned());
+        self.provider_candidates_q = TextEdit::new("");
+        self.provider_candidates_kind = "all".into();
+        self.provider_candidates_typed = None;
+        self.provider_picked.clear();
+        self.provider_candidates_loading = true;
+        self.provider_candidates_failed = false;
+        let sent = self.dispatch(Action::FetchProviderModels {
+            slug: slug.to_owned(),
+        });
+        if sent {
+            self.provider_busy = true;
+        } else {
+            // The preview scene answers for itself from its bundled list.
+            self.provider_candidates_loading = false;
+        }
+    }
+
+    pub fn close_provider_sheet(&mut self) {
+        self.provider_candidates_for = None;
+        self.provider_candidates_loading = false;
+        self.provider_candidates_failed = false;
+        self.provider_candidates_typed = None;
+    }
+
+    pub fn set_provider_sheet_kind(&mut self, kind: &str) {
+        self.provider_candidates_kind = kind.to_owned();
+    }
+
+    pub fn cycle_provider_sheet_typed_kind(&mut self) {
+        let query = self.provider_candidates_q.text.trim().to_owned();
+        let current = self
+            .provider_candidates_typed
+            .clone()
+            .or_else(|| {
+                let guessed = guess_model_kind(&query);
+                (guessed != "text").then(|| guessed.to_owned())
+            })
+            .unwrap_or_else(|| "auto".to_owned());
+        let next = match current.as_str() {
+            "auto" => "text",
+            "text" => "image",
+            "image" => "audio",
+            "audio" => "video",
+            "video" => "embedding",
+            "embedding" => "reranker",
+            _ => "text",
+        };
+        self.provider_candidates_typed = Some(next.to_owned());
+    }
+
+    pub fn add_typed_provider_model(&mut self) {
+        let Some(slug) = self.provider_candidates_for.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let model = self.provider_candidates_q.text.trim().to_owned();
+        if model.is_empty() {
+            return;
+        }
+        let kind = self.provider_candidates_typed.clone();
+        self.provider_busy = self.dispatch(Action::AddProviderModelKind { slug, model, kind });
+    }
+
+    pub fn add_sheet_picked_models(&mut self) {
+        let Some(slug) = self.provider_candidates_for.clone() else {
+            return;
+        };
+        let Some(provider) = self.selected_provider() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let models =
+            sheet_picked_effective(&provider, &self.provider_candidates, &self.provider_picked);
+        if models.is_empty() {
+            return;
+        }
+        self.provider_busy = self.dispatch(Action::AddProviderModels { slug, models });
+    }
+
+    pub fn commit_provider_header_form(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let extra_headers = self
+            .selected_provider()
+            .map(|provider| provider.extra_headers)
+            .unwrap_or_default();
+        let name = self.provider_header_name.text.trim().to_owned();
+        let value = self.provider_header_value.text.trim().to_owned();
+        if name.is_empty() {
+            self.provider_refuse(
+                crate::i18n::shared("gui.settings.providers.header_name_first").unwrap_or_default(),
+            );
+            return;
+        }
+        if value.is_empty() {
+            self.provider_refuse(
+                crate::i18n::shared("gui.settings.providers.header_value_first")
+                    .unwrap_or_default(),
+            );
+            return;
+        }
+        if extra_headers
+            .keys()
+            .any(|existing| existing.eq_ignore_ascii_case(&name))
+        {
+            self.provider_refuse(crate::i18n::shared_fill(
+                "gui.settings.providers.header_exists",
+                &[("name", &name)],
+            ));
+            return;
+        }
+        self.provider_hdr_add = false;
+        self.provider_header_name = TextEdit::new("");
+        self.provider_header_value = TextEdit::new("").secure();
+        self.provider_error = None;
+        self.provider_busy = self.dispatch(Action::SetProviderHeader {
             slug,
-            key: self.provider_key.text.trim().to_owned(),
-            base: self.provider_base.text.trim().to_owned(),
+            name,
+            value: Some(value),
+        });
+    }
+
+    pub fn commit_provider_overlay_form(&mut self) {
+        let Some(provider) = self.selected_provider() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let model = self.provider_overlay_model.text.trim().to_owned();
+        let label = self.provider_overlay_label.text.trim().to_owned();
+        let description = self.provider_overlay_description.text.trim().to_owned();
+        let reasoning_efforts: Vec<String> = self
+            .provider_overlay_efforts
+            .text
+            .split(',')
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if model.is_empty() {
+            self.provider_refuse(
+                crate::i18n::shared("gui.settings.providers.model_first").unwrap_or_default(),
+            );
+            return;
+        }
+        if label.is_empty() {
+            self.provider_refuse(
+                crate::i18n::shared("gui.settings.providers.label_first").unwrap_or_default(),
+            );
+            return;
+        }
+        self.provider_ovl_add = false;
+        self.provider_ovl_menu_open = false;
+        self.provider_busy = self.dispatch(Action::SetProviderOverlay {
+            slug: provider.slug,
+            model,
+            label,
+            description,
+            reasoning_efforts,
+            clear: false,
+        });
+    }
+
+    pub fn remove_provider_header(&mut self, name: &str) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_error = None;
+        self.provider_busy = self.dispatch(Action::SetProviderHeader {
+            slug,
+            name: name.to_owned(),
+            value: None,
+        });
+    }
+
+    pub fn remove_provider_overlay_label(&mut self, model: &str) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_error = None;
+        let model = model.to_owned();
+        self.provider_busy = self.dispatch(Action::SetProviderOverlay {
+            slug,
+            model,
+            label: String::new(),
+            description: String::new(),
+            reasoning_efforts: Vec::new(),
+            clear: true,
         });
     }
 
@@ -17507,6 +18604,9 @@ impl State {
 
     /// Put the key away again.
     pub fn hide_provider_key(&mut self) {
+        if self.provider_visible {
+            self.toggle_provider_key_visibility();
+        }
         self.provider_key_shown = None;
     }
 
@@ -17517,7 +18617,16 @@ impl State {
         if self.provider_busy {
             return;
         }
-        self.provider_status = Some("Disconnecting...".into());
+        let used = roles_using(self, &slug, None);
+        if !used.is_empty() {
+            let roles: Vec<String> = used.iter().map(|role| role_display_name(role)).collect();
+            self.provider_refuse(crate::i18n::shared_fill(
+                "gui.settings.providers.in_use",
+                &[("roles", &roles.join(", "))],
+            ));
+            return;
+        }
+        self.provider_error = None;
         self.provider_busy = self.dispatch(Action::Disconnect { slug });
     }
 
@@ -17530,10 +18639,10 @@ impl State {
         }
         let model = self.provider_model.text.trim().to_owned();
         if model.is_empty() {
-            self.provider_status = Some("Enter a model id to add.".into());
+            self.provider_refuse("Enter a model id to add.".into());
             return;
         }
-        self.provider_status = Some("Adding model...".into());
+        self.provider_error = None;
         self.provider_busy = self.dispatch(Action::AddProviderModel { slug, model });
     }
 
@@ -17547,14 +18656,33 @@ impl State {
         if self.provider_busy {
             return;
         }
-        self.provider_status = Some("Asking the vendor what it serves...".into());
         self.provider_busy = self.dispatch(Action::FetchProviderModels { slug });
     }
 
     /// Pick or unpick one model the vendor named.
     pub fn toggle_provider_candidate(&mut self, model: &str) {
-        if !self.provider_picked.remove(model) {
-            self.provider_picked.insert(model.to_owned());
+        if let Some(index) = self
+            .provider_picked
+            .iter()
+            .position(|picked| picked == model)
+        {
+            self.provider_picked.remove(index);
+        } else {
+            self.provider_picked.push(model.to_owned());
+        }
+    }
+
+    pub fn set_provider_picked(&mut self, models: &[String], on: bool) {
+        for model in models {
+            let at = self
+                .provider_picked
+                .iter()
+                .position(|picked| picked == model);
+            if on && at.is_none() {
+                self.provider_picked.push(model.clone());
+            } else if !on && let Some(index) = at {
+                self.provider_picked.remove(index);
+            }
         }
     }
 
@@ -17566,11 +18694,11 @@ impl State {
         if self.provider_busy {
             return;
         }
-        let models: Vec<String> = self.provider_picked.iter().cloned().collect();
+        let models = self.provider_picked.clone();
         if models.is_empty() {
             return;
         }
-        self.provider_status = Some("Adding models...".into());
+        self.provider_error = None;
         self.provider_busy = self.dispatch(Action::AddProviderModels { slug, models });
     }
 
@@ -17581,7 +18709,16 @@ impl State {
         if self.provider_busy {
             return;
         }
-        self.provider_status = Some("Removing model...".into());
+        let used = roles_using(self, &slug, Some(model));
+        if !used.is_empty() {
+            let roles: Vec<String> = used.iter().map(|role| role_display_name(role)).collect();
+            self.provider_refuse(crate::i18n::shared_fill(
+                "gui.settings.providers.model_in_use",
+                &[("roles", &roles.join(", ")), ("model", model)],
+            ));
+            return;
+        }
+        self.provider_error = None;
         self.provider_busy = self.dispatch(Action::RemoveProviderModel {
             slug,
             model: model.to_owned(),
@@ -17595,7 +18732,8 @@ impl State {
         if self.provider_busy {
             return;
         }
-        self.provider_status = Some("Resetting address...".into());
+        self.provider_error = None;
+        self.provider_base = TextEdit::new("");
         self.provider_busy = self.dispatch(Action::SetProviderBase {
             slug,
             base: String::new(),
@@ -17603,39 +18741,7 @@ impl State {
     }
 
     pub fn add_provider_header(&mut self) {
-        let Some(slug) = self.provider.clone() else {
-            return;
-        };
-        if self.provider_busy {
-            return;
-        }
-        let name = self.provider_header_name.text.trim().to_owned();
-        let value = self.provider_header_value.text.trim().to_owned();
-        if name.is_empty() || value.is_empty() {
-            self.provider_status = Some("Enter a header name and value.".into());
-            return;
-        }
-        self.provider_status = Some("Saving header...".into());
-        self.provider_busy = self.dispatch(Action::SetProviderHeader {
-            slug,
-            name,
-            value: Some(value),
-        });
-    }
-
-    pub fn remove_provider_header(&mut self, name: &str) {
-        let Some(slug) = self.provider.clone() else {
-            return;
-        };
-        if self.provider_busy {
-            return;
-        }
-        self.provider_status = Some("Removing header...".into());
-        self.provider_busy = self.dispatch(Action::SetProviderHeader {
-            slug,
-            name: name.to_owned(),
-            value: None,
-        });
+        self.commit_provider_header_form();
     }
 
     pub fn set_provider_protocol(&mut self, protocol: &str) {
@@ -17732,15 +18838,18 @@ impl State {
             .map(str::to_owned)
             .collect();
         if model.is_empty() {
-            self.provider_status = Some("Enter a model id for the display name.".into());
+            self.provider_refuse(
+                crate::i18n::shared("gui.settings.providers.model_first").unwrap_or_default(),
+            );
             return;
         }
-        if label.is_empty() && description.is_empty() && reasoning_efforts.is_empty() {
-            self.provider_status =
-                Some("Enter a label, description or effort for the model.".into());
+        if label.is_empty() {
+            self.provider_refuse(
+                crate::i18n::shared("gui.settings.providers.label_first").unwrap_or_default(),
+            );
             return;
         }
-        self.provider_status = Some("Saving model display name...".into());
+        self.provider_error = None;
         self.provider_busy = self.dispatch(Action::SetProviderOverlay {
             slug,
             model,
@@ -17796,7 +18905,7 @@ impl State {
                         .unwrap_or("")
                         .to_owned()
                 };
-                let reasoning_efforts = value
+                let reasoning_efforts: Vec<String> = value
                     .get("reasoningEfforts")
                     .or_else(|| value.get("reasoning_efforts"))
                     .and_then(Value::as_array)
@@ -17814,6 +18923,11 @@ impl State {
                     description: field("description"),
                     reasoning_efforts,
                 }
+            })
+            .filter(|overlay| {
+                !overlay.label.is_empty()
+                    || !overlay.description.is_empty()
+                    || !overlay.reasoning_efforts.is_empty()
             })
             .collect();
         rows.sort_by(|left, right| left.model.cmp(&right.model));
@@ -17922,6 +19036,11 @@ impl State {
                 self.model_busy = false;
                 self.session_options_busy = false;
                 self.provider_busy = false;
+                self.provider_probe_busy = None;
+                if self.provider_candidates_for.is_some() {
+                    self.provider_candidates_loading = false;
+                    self.provider_candidates_failed = true;
+                }
                 self.general_busy = false;
                 self.usage_busy = false;
                 self.cron_busy = false;
@@ -18856,16 +19975,51 @@ impl State {
                 self.about_workspace = Some(workspace);
                 self.settings_raw = settings;
                 self.context_window_tokens = context_window_tokens;
+                self.context_window_loaded = true;
                 self.about_busy = false;
+                if self.chat_params_open {
+                    if let Some(pin) = chat_context_pin(self) {
+                        self.role_context_input = TextEdit::new(&pin.to_string());
+                        self.chat_ctx_pending = false;
+                    } else if !self.chat_ctx_pending {
+                        self.role_context_input = TextEdit::new("");
+                    }
+                }
+                if self.settings_open
+                    && self.settings_tab == SettingsTab::Providers
+                    && self.provider.is_none()
+                {
+                    let current = current_chat_provider(self);
+                    let known = self.models.as_ref().is_some_and(|options| {
+                        options
+                            .providers
+                            .iter()
+                            .any(|provider| provider.slug == current)
+                    });
+                    if !current.is_empty() && known {
+                        self.select_provider(&current);
+                    }
+                }
+                if let Some(provider) = self.selected_provider() {
+                    let base = provider_seed_base(self, &provider);
+                    let deploy =
+                        provider_config_text(self, &provider.slug, "deployment", "deployment");
+                    let version =
+                        provider_config_text(self, &provider.slug, "apiVersion", "api_version");
+                    self.provider_base = TextEdit::new(&base);
+                    self.provider_deploy = TextEdit::new(&deploy);
+                    self.provider_version = TextEdit::new(&version);
+                }
             }
             Update::Roles(everos) => {
                 self.everos_roles = Some(everos);
                 self.roles_busy = false;
             }
             Update::RoleSaved(message) => {
-                self.roles_status = Some(message);
+                self.roles_status = None;
                 self.roles_busy = false;
                 self.role_picker = None;
+                self.notify(&message);
             }
             Update::UpgradeInfo(message) => {
                 self.upgrade_status = Some(message.clone());
@@ -20647,15 +21801,6 @@ impl State {
                         current.expired = true;
                     }
                 }
-                if let Some(selected) = self.provider.clone()
-                    && let Some(provider) = options
-                        .providers
-                        .iter()
-                        .find(|provider| provider.slug == selected)
-                {
-                    self.provider_base =
-                        TextEdit::new(provider.api_base.clone().unwrap_or_default());
-                }
                 if let Some((model, provider)) =
                     self.draft.as_ref().and_then(|draft| draft.model.clone())
                 {
@@ -20666,43 +21811,85 @@ impl State {
                     }
                 }
                 self.models = Some(options);
+                let known = |slug: &str| {
+                    self.models
+                        .as_ref()
+                        .is_some_and(|options| options.providers.iter().any(|p| p.slug == slug))
+                };
+                if self.provider.as_deref().is_none_or(|slug| !known(slug)) {
+                    let current = current_chat_provider(self);
+                    self.provider = (!current.is_empty() && known(&current)).then_some(current);
+                }
+                if let Some(provider) = self.selected_provider() {
+                    let base = provider_seed_base(self, &provider);
+                    let deploy =
+                        provider_config_text(self, &provider.slug, "deployment", "deployment");
+                    let version =
+                        provider_config_text(self, &provider.slug, "apiVersion", "api_version");
+                    self.provider_base = TextEdit::new(&base);
+                    self.provider_deploy = TextEdit::new(&deploy);
+                    self.provider_version = TextEdit::new(&version);
+                }
                 self.model_busy = false;
                 self.provider_busy = false;
-                self.provider_key = TextEdit::new("");
+                self.provider_key = TextEdit::new("").secure();
+                self.provider_revealed.clear();
+                self.provider_visible = false;
+                self.provider_key_shown = None;
                 self.provider_model = TextEdit::new("");
                 self.provider_header_name = TextEdit::new("");
-                self.provider_header_value = TextEdit::new("");
+                self.provider_header_value = TextEdit::new("").secure();
+                self.provider_overlay_model = TextEdit::new("");
+                self.provider_overlay_label = TextEdit::new("");
+                self.provider_overlay_description = TextEdit::new("");
+                self.provider_overlay_efforts = TextEdit::new("");
             }
             Update::ProviderStatus(message) => {
                 self.provider_status = Some(message);
+                self.provider_busy = false;
+            }
+            Update::ProviderProbed { slug, probe } => {
+                if self.provider_probe_busy.as_deref() == Some(slug.as_str()) {
+                    self.provider_probe_busy = None;
+                }
+                if let Some(probe) = probe {
+                    self.provider_probes.insert(slug, probe);
+                } else {
+                    self.provider_probes.remove(&slug);
+                }
+            }
+            Update::ProviderError(error) => {
+                self.provider_error = error;
                 self.provider_busy = false;
             }
             Update::ProviderModelsFetched {
                 slug,
                 models,
                 status,
-                error,
+                error: _,
+                refused: _,
             } => {
                 self.provider_busy = false;
-                self.provider_candidates_for = Some(slug);
-                self.provider_candidates = models;
-                self.provider_candidates_status = match (status.as_str(), error) {
-                    ("ok", _) => String::new(),
-                    ("", _) => "The vendor did not answer.".into(),
-                    (_, Some(error)) => crate::i18n::fill(
-                        "The vendor did not answer: {error}",
-                        &[("error", error.as_str())],
-                    ),
-                    (_, None) => crate::i18n::fill(
-                        "The vendor did not answer: {status}",
-                        &[("status", status.as_str())],
-                    ),
-                };
+                if self.provider_candidates_for.as_deref() == Some(slug.as_str()) {
+                    let ok = status == "ok";
+                    self.provider_candidates_loading = false;
+                    self.provider_candidates_failed = !ok;
+                    self.provider_candidates = models;
+                    let ids: Vec<String> = self
+                        .provider_candidates
+                        .iter()
+                        .map(|candidate| candidate.id.clone())
+                        .collect();
+                    self.provider_picked.retain(|id| ids.contains(id));
+                }
             }
             Update::ProviderModelsAdded { slug, name, count } => {
                 self.provider_busy = false;
                 if self.provider.as_deref() == Some(slug.as_str()) {
                     self.provider_picked.clear();
+                }
+                if self.provider_candidates_for.as_deref() == Some(slug.as_str()) {
+                    self.close_provider_sheet();
                 }
                 self.provider_status = Some(if count == 1 {
                     crate::i18n::fill("Added 1 model to {name}.", &[("name", &name)])
@@ -20715,9 +21902,33 @@ impl State {
             }
             Update::ProviderKeyRevealed { slug, api_key } => {
                 self.provider_busy = false;
-                self.provider_key_shown = api_key.map(|key| (slug, key));
-                if self.provider_key_shown.is_none() {
-                    self.provider_status = Some("This provider keeps no key of its own.".into());
+                if self
+                    .provider
+                    .as_deref()
+                    .is_some_and(|selected| selected != slug.as_str())
+                {
+                    return;
+                }
+                match api_key {
+                    Some(key) => {
+                        if self.provider_key.text.is_empty()
+                            || self.provider_key.text == self.provider_revealed
+                        {
+                            self.provider_key = TextEdit::new(&key).secure();
+                            self.provider_key.set_revealed(true);
+                            self.provider_revealed = key.clone();
+                            self.provider_key_shown = Some((slug, key));
+                        }
+                        self.provider_visible = true;
+                    }
+                    None => {
+                        self.provider_key_shown = None;
+                        self.provider_revealed.clear();
+                        self.provider_visible = true;
+                        self.provider_key.set_revealed(true);
+                        self.provider_status =
+                            Some("This provider keeps no key of its own.".into());
+                    }
                 }
             }
             Update::ProviderOauth {
@@ -22729,6 +23940,9 @@ mod onboard_state_tests {
                 needs_api_base: false,
                 auth_type: String::new(),
                 key_url: None,
+                homepage: None,
+                gateway: false,
+                route_names: Vec::new(),
                 extra_headers: BTreeMap::new(),
                 protocols: BTreeMap::new(),
                 protocol_overrides: BTreeMap::new(),
@@ -24562,6 +25776,7 @@ mod onboard;
 
 #[cfg(test)]
 mod parity_tests;
+
 
 #[cfg(test)]
 mod notice_tests {
@@ -26810,7 +28025,12 @@ mod provider_models_tests {
     fn a_model_the_vendor_named_is_picked_and_unpicked() {
         let mut state = State::default();
         state.toggle_provider_candidate("acme-chat-2");
-        assert!(state.provider_picked.contains("acme-chat-2"));
+        assert!(
+            state
+                .provider_picked
+                .iter()
+                .any(|picked| picked == "acme-chat-2")
+        );
         state.toggle_provider_candidate("acme-chat-2");
         assert!(state.provider_picked.is_empty());
     }
@@ -26849,36 +28069,41 @@ mod provider_models_tests {
     #[test]
     fn the_vendor_list_lands_with_its_verdict() {
         let mut state = State::default();
+        state.provider_candidates_for = Some("acme".into());
+        state.provider_candidates_loading = true;
         state.apply(
             Update::ProviderModelsFetched {
                 slug: "acme".into(),
                 models: vec![candidate("acme-chat-1", true)],
                 status: "ok".into(),
                 error: None,
+                refused: false,
             },
             &mut Tx::default(),
         );
         assert_eq!(state.provider_candidates.len(), 1);
         assert_eq!(state.provider_candidates_for.as_deref(), Some("acme"));
-        assert!(state.provider_candidates_status.is_empty());
+        assert!(!state.provider_candidates_loading);
+        assert!(!state.provider_candidates_failed);
     }
 
     #[test]
     fn a_vendor_that_did_not_answer_says_so() {
         let mut state = State::default();
+        state.provider_candidates_for = Some("acme".into());
+        state.provider_candidates_loading = true;
         state.apply(
             Update::ProviderModelsFetched {
                 slug: "acme".into(),
                 models: Vec::new(),
                 status: "not_configured".into(),
                 error: None,
+                refused: false,
             },
             &mut Tx::default(),
         );
-        assert_eq!(
-            state.provider_candidates_status,
-            "The vendor did not answer: not_configured"
-        );
+        assert!(state.provider_candidates_failed);
+        assert!(!state.provider_candidates_loading);
     }
 
     #[test]

@@ -235,9 +235,9 @@ impl State {
             providers: vec![ProviderModels {
                 slug: "acme".into(),
                 name: "Acme".into(),
-                authenticated: false,
+                authenticated: true,
                 has_key: true,
-                is_current: false,
+                is_current: true,
                 api_base: None,
                 default_api_base: None,
                 models: vec!["acme-chat-1".into()],
@@ -245,7 +245,10 @@ impl State {
                 accepts_api_key: true,
                 needs_api_base: false,
                 auth_type: String::new(),
-                key_url: None,
+                key_url: Some("https://console.example.test/keys".into()),
+                homepage: None,
+                gateway: false,
+                route_names: Vec::new(),
                 extra_headers: BTreeMap::new(),
                 protocols: BTreeMap::new(),
                 protocol_overrides: BTreeMap::new(),
@@ -258,12 +261,12 @@ impl State {
             oauth_completed_attempts: BTreeMap::new(),
         });
         self.provider = Some("acme".into());
-        self.provider_candidates_for = Some("acme".into());
+        self.provider_candidates_for = None;
         self.provider_candidates = vec![
             ModelCandidate {
                 id: "acme-chat-1".into(),
                 label: "Acme Chat 1".into(),
-                kind: "chat".into(),
+                kind: "text".into(),
                 added: true,
                 source: "live".into(),
                 description: None,
@@ -271,7 +274,7 @@ impl State {
             ModelCandidate {
                 id: "acme-chat-2".into(),
                 label: "Acme Chat 2".into(),
-                kind: "chat".into(),
+                kind: "text".into(),
                 added: false,
                 source: "live".into(),
                 description: None,

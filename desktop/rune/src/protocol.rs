@@ -222,6 +222,12 @@ pub struct ProviderModels {
     #[serde(default)]
     pub key_url: Option<String>,
     #[serde(default)]
+    pub homepage: Option<String>,
+    #[serde(default)]
+    pub gateway: bool,
+    #[serde(default)]
+    pub route_names: Vec<String>,
+    #[serde(default)]
     pub extra_headers: BTreeMap<String, String>,
     #[serde(default)]
     pub protocols: BTreeMap<String, String>,
@@ -429,15 +435,50 @@ pub struct OauthLoginReply {
     pub attempt_id: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// What a provider's credential check answered, after a connect or a
+/// recheck.
+#[derive(Clone, Default, Deserialize)]
+pub struct ConnectProbe {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub http_status: Option<i64>,
+    #[serde(default)]
+    pub models_count: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub refused: bool,
+}
+
+#[derive(Clone, Default, Deserialize)]
 pub struct ModelCheckKey {
     #[serde(default)]
     pub ok: bool,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
+    pub http_status: Option<i64>,
+    #[serde(default)]
+    pub models_count: Option<u64>,
+    #[serde(default)]
     pub refused: bool,
     pub error: Option<String>,
+}
+
+impl ModelCheckKey {
+    pub fn probe(&self) -> ConnectProbe {
+        ConnectProbe {
+            ok: self.ok,
+            status: self.status.clone(),
+            http_status: self.http_status,
+            models_count: self.models_count,
+            error: self.error.clone(),
+            refused: self.refused,
+        }
+    }
 }
 
 #[derive(Deserialize)]

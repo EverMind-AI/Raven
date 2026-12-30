@@ -47,6 +47,32 @@ pub struct HostHello {
     pub platform: String,
 }
 
+fn probe_from_fetch(reply: &ModelFetchModelsReply) -> crate::protocol::ConnectProbe {
+    if reply.status == "ok" {
+        crate::protocol::ConnectProbe {
+            ok: true,
+            status: "valid".into(),
+            models_count: Some(
+                reply
+                    .models
+                    .iter()
+                    .filter(|model| model.source == "live")
+                    .count() as u64,
+            ),
+            refused: false,
+            ..Default::default()
+        }
+    } else {
+        crate::protocol::ConnectProbe {
+            ok: false,
+            status: reply.status.clone(),
+            error: reply.error.clone(),
+            refused: reply.refused,
+            ..Default::default()
+        }
+    }
+}
+
 /// The tools the reader switched off, as the config holds them.
 fn disabled_tools(settings: &serde_json::Map<String, Value>) -> Vec<String> {
     settings
@@ -5310,7 +5336,25 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
-            Action::ChooseModel { model, provider } => {
+            Action::ChooseModel {
+                model,
+                provider,
+                typed,
+            } => {
+                if typed {
+                    let _: ModelSaveKey = match self
+                        .rpc
+                        .call("model.add_model", json!({"slug": provider, "model": model}))
+                        .await
+                    {
+                        Ok(reply) => reply,
+                        Err(error @ Failure::Rejected { .. }) => {
+                            (self.notify)(Update::Failed(error.message()));
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    };
+                }
                 let current = self.current.as_ref().map(|session| session.id.clone());
                 let params = match current {
                     Some(id) => json!({
@@ -5335,7 +5379,37 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     ));
                 }
             }
-            Action::SaveKey { slug, key, base } => {
+            Action::SaveKey {
+                slug,
+                vendor,
+                key,
+                base,
+            } => {
+                let mut check = json!({"slug": slug});
+                if !key.is_empty() {
+                    check["api_key"] = json!(key);
+                }
+                if !base.is_empty() {
+                    check["api_base"] = json!(base);
+                }
+                let verdict: Option<ModelCheckKey> =
+                    match self.rpc.call("model.check_key", check).await {
+                        Ok(reply) => Some(reply),
+                        Err(_) => None,
+                    };
+                if verdict.as_ref().is_some_and(|reply| reply.refused) {
+                    let name = if vendor.trim().is_empty() {
+                        slug.clone()
+                    } else {
+                        vendor.clone()
+                    };
+                    let message = crate::i18n::shared_fill(
+                        "gui.settings.providers.key_refused",
+                        &[("vendor", &name)],
+                    );
+                    (self.notify)(Update::ProviderError(Some(message)));
+                    return Ok(());
+                }
                 let mut params = json!({"slug": slug});
                 if !key.is_empty() {
                     params["api_key"] = json!(key);
@@ -5343,19 +5417,107 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 if !base.is_empty() {
                     params["api_base"] = json!(base);
                 }
-                let saved: ModelSaveKey = self.rpc.call("model.save_key", params).await?;
-                let message = if saved.provider.authenticated {
-                    crate::i18n::fill("{name} is connected.", &[("name", &saved.provider.name)])
-                } else if saved.provider.has_key {
-                    crate::i18n::fill("{name} saved a key.", &[("name", &saved.provider.name)])
-                } else {
-                    crate::i18n::fill(
-                        "{name} saved without a key.",
-                        &[("name", &saved.provider.name)],
-                    )
+                let _saved: ModelSaveKey = match self.rpc.call("model.save_key", params).await {
+                    Ok(reply) => reply,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ProviderError(Some(error.message())));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
                 };
-                (self.notify)(Update::ProviderStatus(message));
+                if let Some(reply) = verdict {
+                    (self.notify)(Update::ProviderProbed {
+                        slug: slug.clone(),
+                        probe: Some(reply.probe()),
+                    });
+                } else {
+                    let probe = match self
+                        .rpc
+                        .call::<ModelFetchModelsReply>(
+                            "model.fetch_models",
+                            json!({"slug": slug, "verify": true}),
+                        )
+                        .await
+                    {
+                        Ok(reply) => Some(probe_from_fetch(&reply)),
+                        Err(_) => None,
+                    };
+                    (self.notify)(Update::ProviderProbed {
+                        slug: slug.clone(),
+                        probe,
+                    });
+                }
                 self.load_models().await?;
+            }
+            Action::ProbeProvider { slug } => {
+                match self
+                    .rpc
+                    .call::<ModelFetchModelsReply>(
+                        "model.fetch_models",
+                        json!({"slug": slug, "verify": true}),
+                    )
+                    .await
+                {
+                    Ok(reply) => {
+                        let probe = probe_from_fetch(&reply);
+                        let ok = reply.status == "ok";
+                        (self.notify)(Update::ProviderProbed {
+                            slug: slug.clone(),
+                            probe: Some(probe),
+                        });
+                        if ok {
+                            self.load_models().await?;
+                        }
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        let _ = error;
+                        (self.notify)(Update::ProviderProbed { slug, probe: None });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::SetProviderFields { slug, fields } => {
+                match self
+                    .rpc
+                    .call::<Value>("model.set_fields", json!({"slug": slug, "fields": fields}))
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ProviderError(Some(error.message())));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.load_models().await?;
+                self.load_settings_info().await?;
+            }
+            Action::AddProviderModelKind { slug, model, kind } => {
+                let mut params = json!({"slug": slug, "model": model.clone()});
+                if let Some(kind) = kind.as_deref() {
+                    if let Value::Object(tags) = role_stated_tags(kind) {
+                        for (name, value) in tags {
+                            params[name] = value;
+                        }
+                    }
+                }
+                match self
+                    .rpc
+                    .call::<ModelSaveKey>("model.add_model", params)
+                    .await
+                {
+                    Ok(reply) => {
+                        (self.notify)(Update::ProviderStatus(crate::i18n::fill(
+                            "Added {model} to {name}.",
+                            &[("model", &model), ("name", &reply.provider.name)],
+                        )));
+                        self.load_models().await?;
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ProviderError(Some(error.message())));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::CheckKey { slug, key, base } => {
                 let mut params = json!({"slug": slug});
@@ -5381,26 +5543,50 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::ProviderStatus(message));
             }
             Action::RevealProviderKey { slug } => {
-                let reply: ProviderKeyReply = self
+                let reply: ProviderKeyReply = match self
                     .rpc
                     .call("model.reveal_key", json!({"slug": slug}))
-                    .await?;
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(Failure::Rejected { .. }) => ProviderKeyReply { api_key: None },
+                    Err(error) => return Err(error),
+                };
                 (self.notify)(Update::ProviderKeyRevealed {
                     slug,
                     api_key: reply.api_key,
                 });
             }
             Action::FetchProviderModels { slug } => {
-                let reply: ModelFetchModelsReply = self
+                match self
                     .rpc
-                    .call("model.fetch_models", json!({"slug": slug}))
-                    .await?;
-                (self.notify)(Update::ProviderModelsFetched {
-                    slug,
-                    models: reply.models,
-                    status: reply.status,
-                    error: reply.error,
-                });
+                    .call::<ModelFetchModelsReply>("model.fetch_models", json!({"slug": slug}))
+                    .await
+                {
+                    Ok(reply) => {
+                        let ok = reply.status == "ok";
+                        (self.notify)(Update::ProviderModelsFetched {
+                            slug: slug.clone(),
+                            models: reply.models,
+                            status: reply.status,
+                            error: reply.error,
+                            refused: reply.refused,
+                        });
+                        if ok {
+                            let _ = self.load_models().await;
+                        }
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ProviderModelsFetched {
+                            slug,
+                            models: Vec::new(),
+                            status: error.message(),
+                            error: None,
+                            refused: false,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::AddProviderModels { slug, models } => {
                 let count = models.len();
@@ -5466,6 +5652,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     "Provider address saved.".into()
                 }));
                 self.load_models().await?;
+                self.load_settings_info().await?;
             }
             Action::SetProviderHeader { slug, name, value } => {
                 let mut patch = serde_json::Map::new();
@@ -5489,6 +5676,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     crate::i18n::fill("Removed header {name}.", &[("name", &name)])
                 }));
                 self.load_models().await?;
+                self.load_settings_info().await?;
             }
             Action::SetProviderProtocol {
                 slug,
@@ -5734,17 +5922,30 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::RoleSaved(message));
             }
             Action::Disconnect { slug } => {
-                let reply: ModelDisconnect = self
+                let reply: ModelDisconnect = match self
                     .rpc
                     .call("model.disconnect", json!({"slug": slug}))
-                    .await?;
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ProviderError(Some(error.message())));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
                 let message = if reply.disconnected {
                     "Provider disconnected.".into()
                 } else {
                     "Nothing was stored for that provider.".into()
                 };
+                (self.notify)(Update::ProviderProbed {
+                    slug: slug.clone(),
+                    probe: None,
+                });
                 (self.notify)(Update::ProviderStatus(message));
                 self.load_models().await?;
+                self.load_settings_info().await?;
             }
             Action::Send {
                 session,

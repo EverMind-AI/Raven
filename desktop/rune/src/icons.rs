@@ -639,6 +639,9 @@ mod tests {
             ("popout", &POPOUT),
             ("package", &PACKAGE),
             ("bot", &BOT),
+            ("eye", &EYE),
+            ("eye_off", &EYE_OFF),
+            ("filter", &FILTER),
         ]
     }
 
@@ -698,6 +701,24 @@ pub static EXTERNAL: Icon = Icon {
     name: "external",
     view: 24.0,
     body: r#"<path d="M14 5h5v5M19 5l-7.5 7.5M17 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static EYE: Icon = Icon {
+    name: "eye",
+    view: 24.0,
+    body: r#"<path d="M2.4 12S6 5.7 12 5.7 21.6 12 21.6 12 18 18.3 12 18.3 2.4 12 2.4 12Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.85" fill="none" stroke="currentColor" stroke-width="1.7"/>"#,
+};
+
+pub static EYE_OFF: Icon = Icon {
+    name: "eye-off",
+    view: 24.0,
+    body: r#"<path d="M9.4 5.9A8.6 8.6 0 0 1 12 5.7c6 0 9.6 6.3 9.6 6.3a17.6 17.6 0 0 1-3.3 4M14.8 14.8A3 3 0 0 1 9.2 12.2M6.6 7.7A17.5 17.5 0 0 0 2.4 12s3.6 6.3 9.6 6.3c1.3 0 2.4-.2 3.5-.6M3.8 3.8l16.4 16.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static FILTER: Icon = Icon {
+    name: "filter",
+    view: 24.0,
+    body: r#"<path d="M3 5h18l-7 8v6l-4-2v-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>"#,
 };
 
 pub static MAIL: Icon = Icon {
