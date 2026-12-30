@@ -8784,6 +8784,7 @@ fn the_running_dag_scene_offers_interrupt_and_labels_its_nodes() {
         "dag-runs",
         "dag-run-run-1",
         "dag-interrupt",
+        "dag-status-dot",
         "dag-canvas",
         "dag-graph",
         "dag-graph-node-read_notes",
@@ -10588,6 +10589,17 @@ fn the_phone_bar_folds_on_scroll_and_expands_on_tap_or_reverse_scroll() {
         }
         assert!(element_rect(&tree, "phone-tab-chat").is_some());
         assert_eq!(element_rect(&tree, "phone-tab-memory").is_none(), folded);
+        let indicator = element_rect(&tree, "phone-tab-indicator");
+        assert_eq!(indicator.is_none(), folded);
+        if let Some(rect) = indicator {
+            let chat = element_rect(&tree, "phone-tab-chat").unwrap();
+            for (actual, expected) in rect.into_iter().zip(chat) {
+                assert!(
+                    (actual - expected).abs() < 1.0,
+                    "indicator {rect:?} chat {chat:?}"
+                );
+            }
+        }
     }
     std::fs::remove_dir_all(&dir).ok();
 }

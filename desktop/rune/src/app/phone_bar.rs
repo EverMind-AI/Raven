@@ -52,7 +52,11 @@ impl PhoneBar {
         }
         let focused = tx.focus_visible() && tx.focus_within("phone-tabs");
         let pending = self.pending;
+        let folded = self.folded;
         self.observe(key, pos, tx.clock(), focused);
+        if folded != self.folded && crate::view::motion_allowed() {
+            tx.animated();
+        }
         if self.pending.is_some() && pending != self.pending {
             tx.wake_at_key(WakeKey::new(40), self.hold_until);
         }

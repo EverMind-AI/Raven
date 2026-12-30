@@ -59,7 +59,11 @@ fn open_download(state: &mut State, requests: Vec<(String, String)>, _tx: &mut r
 }
 
 fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
+    let folded = state.phone_bar.folded;
     let mut active = state.poll_clock(seconds);
+    if folded != state.phone_bar.folded && view::motion_allowed() {
+        tx.animated();
+    }
     active |= state.poll_memory_figure(seconds, tx);
     let downloads = state.take_downloads();
     open_download(state, downloads, tx);

@@ -23801,7 +23801,12 @@ fn dag_node_cluster(node: &DagSnapshotNode) -> El {
             }
         }
         "running" => {
-            cluster = cluster.child(spinner(11.0, ink));
+            let spin = glyph(&icons::LOADING, 11.0, ink);
+            cluster = cluster.child(if motion_allowed() {
+                spin.looping(LoopSpec::rotation(1.5))
+            } else {
+                spin
+            });
             if !duration.is_empty() {
                 cluster = cluster.child(
                     text(duration)
@@ -23844,11 +23849,11 @@ fn dag_graph_card(run_id: &str, node: &DagSnapshotNode, selected: bool) -> El {
         .to_owned();
     let running = node.status == "running";
     let border = if selected {
-        FOCUS_WARM
+        color(FOCUS_WARM)
     } else if running {
-        GOLD
+        color(LINE).mix(color(AMBER), 0.55)
     } else {
-        LINE
+        color(LINE)
     };
     let mut card = col()
         .key(format!("dag-graph-node-{}", node.node))
@@ -23866,12 +23871,27 @@ fn dag_graph_card(run_id: &str, node: &DagSnapshotNode, selected: bool) -> El {
         .gap(4.0)
         .radius(10.0)
         .fill(color(INK))
-        .border_sides([1.0; 4], color(border))
+        .border_sides([1.0; 4], border)
+        .opacity(match node.status.as_str() {
+            "pending" => 0.62,
+            "skipped" => 0.45,
+            "not_executed" => 0.5,
+            _ => 1.0,
+        })
         .on_press({
             let run = run_id.to_owned();
             let name = node.node.clone();
             move |s: &mut State| s.open_dag_node(&run, &name)
         });
+    if running {
+        card = card.box_shadow(rune::Shadow {
+            inset: true,
+            ..shadow(0.0, 0.0, 2.0, color(AMBER).alpha(0.16))
+        });
+    } else if !selected {
+        let curve = Curve::tween(if motion_allowed() { 0.16 } else { 0.0 }, Easing::EASE);
+        card = card.hover_border(color(FAINT)).hover_motion(curve, curve);
+    }
     card = card.child(
         text(title)
             .font(TextStyle::new(13.0, if selected { 600.0 } else { 500.0 }).lh(18.0))
@@ -23947,17 +23967,23 @@ fn dag_graph(run_id: &str, snapshot: &DagRunSnapshot, selected: Option<&str>) ->
             let from = [from_x + DAG_NODE_W / 2.0, from_y + DAG_NODE_H];
             let to = [x + DAG_NODE_W / 2.0, y];
             let flowed = statuses.get(dep.as_str()).copied() == Some("completed");
-            let ink = if flowed { LINE_SOFT } else { RULE };
-            shape = shape.stroke(dag_vertical_points(from, to), 1.4, color(ink));
+            let ink = |alpha| {
+                if flowed {
+                    color(LINE_SOFT)
+                } else {
+                    color(FAINT).alpha(alpha)
+                }
+            };
+            shape = shape.stroke(dag_vertical_points(from, to), 1.4, ink(0.6));
             shape = shape.stroke(
                 vec![[to[0] - 3.5, to[1] - 4.5], [to[0], to[1]]],
                 1.4,
-                color(ink),
+                ink(0.75),
             );
             shape = shape.stroke(
                 vec![[to[0] + 3.5, to[1] - 4.5], [to[0], to[1]]],
                 1.4,
-                color(ink),
+                ink(0.75),
             );
         }
     }
@@ -24519,13 +24545,29 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                 .w_full()
                 .center_y()
                 .gap(10.0)
-                .child(label(heading_title, 15.0, 620.0, TEXT).grow(1.0).truncate())
-                .child(label(
-                    phase.as_str(),
-                    12.0,
-                    500.0,
-                    if running { GOLD } else { MUTED },
-                ));
+                .child(label(heading_title, 15.0, 620.0, TEXT).grow(1.0).truncate());
+            let tone = if running { MOSS } else { FAINT };
+            let mut dot = el()
+                .key("dag-status-dot")
+                .size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(tone))
+                .a11y_hidden();
+            if running {
+                dot = dot.box_shadow(shadow(0.0, 0.0, 3.0, color(MOSS).alpha(0.18)));
+                if motion_allowed() {
+                    dot = el()
+                        .size(6.0, 6.0)
+                        .looping(LoopSpec::opacity(1.8, 0.0, 0.3, 1.0))
+                        .child(dot.looping(LoopSpec::scale(1.8, 0.0, 0.75, 1.0)));
+                }
+            }
+            heading = heading.child(dot).child(label(
+                phase.as_str(),
+                12.0,
+                500.0,
+                if running { GOLD } else { MUTED },
+            ));
             if running {
                 heading = heading.child(button(
                     "dag-interrupt",
