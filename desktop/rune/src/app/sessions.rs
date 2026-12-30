@@ -1186,10 +1186,8 @@ mod tests {
         s.desk_open_path("/tmp/a/one.md");
         s.desk_open_path("/tmp/a/two.md");
         let id = s.desk_panes[0].id;
-        let start = [0.0, 0.0, 320.0, 700.0];
         s.desk_splits = [0.4, 0.6, 0.7];
-        s.desk_move_pane(id, start, 24.0, 2.0);
-        s.desk_finish_drag();
+        s.desk_drop_pane(id, 0, true);
         assert!(s.desk_duo_cols);
         open(&mut s, "b");
         assert!(!s.desk_duo_cols);
@@ -1202,9 +1200,9 @@ mod tests {
         assert!(s.desk_open);
         assert!(!s.desk_palette_visible());
         assert_eq!(s.desk_panes.len(), 2);
-        s.desk_move_pane(id, start, 0.0, 30.0);
+        s.desk_drop_pane(id, 0, false);
         assert!(s.desk_duo_cols);
-        s.desk_move_pane(s.desk_panes[0].id, start, 0.0, 30.0);
+        s.desk_drop_pane(s.desk_panes[0].id, 0, false);
         assert!(!s.desk_duo_cols);
         open(&mut s, "b");
         assert!(s.desk_palette_visible());

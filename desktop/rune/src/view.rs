@@ -9275,13 +9275,19 @@ fn desk_bottom_limit(state: &State, layout: Layout, composer_h: f32) -> f32 {
 }
 
 fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
-    let mut window = [layout.width - layout.safe_right, layout.height];
+    let viewport = [layout.width - layout.safe_right, layout.height];
+    let mut window = viewport;
     if layout.width > 840.0 {
         window[0] -= desk::width(state, layout);
     }
     let limit = desk_bottom_limit(state, layout, composer_h);
     let topbar = layout.safe_top + (TOPBAR_HEIGHT + 34.0) * 0.5;
-    let geom = crate::app::desk_display_geometry(state.desk_geometry(), window, limit, topbar);
+    let bounds = if state.desk_palette_detached {
+        viewport
+    } else {
+        window
+    };
+    let geom = crate::app::desk_display_geometry(state.desk_geometry(), bounds, limit, topbar);
     let body_fill = state.desk_tab == "tasks";
     let mut panel = col()
         .key("desk-palette")
@@ -9430,7 +9436,7 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
                     if !s.desk_drag_active {
                         s.desk_begin_palette_drag(geom);
                     }
-                    s.desk_move_palette(d.dx, d.dy, window, limit, topbar);
+                    s.desk_move_palette(d.dx, d.dy, viewport, limit, topbar);
                 }
             }
             rune::Phase::Up => {
@@ -9550,10 +9556,10 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
         .on_drag(move |s: &mut State, d: &mut rune::Drag, _| match d.phase {
             rune::Phase::Down => s.desk_begin_palette_resize(geom),
             rune::Phase::Move => {
-                s.desk_resize_palette(d.dx, d.dy, window, limit, topbar);
+                s.desk_resize_palette(d.dx, d.dy, bounds, limit, topbar);
             }
             rune::Phase::Up => {
-                s.desk_finish_palette_resize(window, limit, topbar);
+                s.desk_finish_palette_resize(bounds, limit, topbar);
             }
         })
         .child(el().w_full().h_full().shape(corner_shape));
@@ -9574,12 +9580,10 @@ fn desk_pane_view(
 ) -> El {
     let id = pane.id;
     let drag_start = slot;
-    let kind = match pane.kind {
-        DeskPaneKind::File => "File",
-        DeskPaneKind::Change => "Change",
-        DeskPaneKind::Task => "Task",
-        DeskPaneKind::Agent => "Agent",
-        DeskPaneKind::Instance => "Instance",
+    let icon = match pane.kind {
+        DeskPaneKind::File => &icons::FILE,
+        DeskPaneKind::Change => &icons::DIFF,
+        DeskPaneKind::Task | DeskPaneKind::Agent | DeskPaneKind::Instance => &icons::BOT,
     };
     // The pane of an instance is headed by the instance as the list has it
     // now, not by what it was called when the pane opened: a reader who
@@ -9607,7 +9611,7 @@ fn desk_pane_view(
         .h(32.0)
         .center_y()
         .gap(8.0)
-        .child(label(kind, 11.0, 650.0, GOLD))
+        .child(glyph(icon, 16.0, MUTED))
         .child(
             label(title.as_str(), 12.5, 600.0, TEXT)
                 .grow(1.0)
@@ -9687,21 +9691,43 @@ fn desk_pane_view(
         }
         None
     };
+    let (expand_icon, expand_label) = if solo {
+        (
+            &icons::RESTORE_PANE,
+            shared_word("gui.ws.restore_panel", "Exit full window"),
+        )
+    } else {
+        (
+            &icons::EXPAND_PANE,
+            shared_word("gui.ws.expand_panel", "Expand to full window"),
+        )
+    };
+    let close_label = shared_word("gui.close", "Close");
     head = head
-        .child(button(
-            &format!("desk-pane-{id}-solo"),
-            if solo { "Restore" } else { "Expand" },
-            false,
-            true,
-            move |s: &mut State| s.desk_toggle_solo(id),
-        ))
-        .child(button(
-            &format!("desk-pane-{id}-close"),
-            "Close",
-            false,
-            true,
-            move |s: &mut State| s.desk_close_pane(id),
-        ));
+        .child(
+            ghost_icon(
+                &format!("desk-pane-{id}-solo"),
+                expand_icon,
+                &expand_label,
+                &expand_label,
+                true,
+                move |s: &mut State| s.desk_toggle_solo(id),
+            )
+            .radius(7.0)
+            .hover_fill(color(HOVER)),
+        )
+        .child(
+            ghost_icon(
+                &format!("desk-pane-{id}-close"),
+                &icons::CLOSE,
+                &close_label,
+                &close_label,
+                true,
+                move |s: &mut State| s.desk_close_pane(id),
+            )
+            .radius(7.0)
+            .hover_fill(color(HOVER)),
+        );
     let mut composer: Option<El> = None;
     let body = if pane.kind == DeskPaneKind::Instance {
         let mut conversation = col().w_full().gap(6.0);

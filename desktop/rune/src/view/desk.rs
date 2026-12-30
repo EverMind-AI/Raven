@@ -132,9 +132,7 @@ impl Grid {
         if d.phase == rune::Phase::Up {
             s.desk_pane_drag = None;
             if let Some((target, cols)) = proposal {
-                s.desk_panes.swap(from, target);
-                s.desk_duo_cols = cols;
-                s.desk_finish_drag();
+                s.desk_drop_pane(id, target, cols);
             }
         } else {
             s.desk_pane_drag = Some(crate::app::DeskPaneDrag {

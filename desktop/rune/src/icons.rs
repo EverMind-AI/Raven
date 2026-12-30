@@ -12,6 +12,18 @@
 
 use rune::Icon;
 
+pub static EXPAND_PANE: Icon = Icon {
+    name: "expand-pane",
+    view: 24.0,
+    body: r#"<path d="M14 5h5v5M10 19H5v-5M19 5l-6 6M5 19l6-6" fill="none" stroke="currentColor" stroke-width="1.8"/>"#,
+};
+
+pub static RESTORE_PANE: Icon = Icon {
+    name: "restore-pane",
+    view: 24.0,
+    body: r#"<path d="M19 10h-5V5M5 14h5v5M13 11l6-6M11 13l-6 6" fill="none" stroke="currentColor" stroke-width="1.8"/>"#,
+};
+
 pub static SETTINGS: Icon = Icon {
     name: "settings03",
     view: 24.0,
@@ -540,6 +552,8 @@ mod tests {
 
     fn all() -> Vec<(&'static str, &'static Icon)> {
         vec![
+            ("expand_pane", &EXPAND_PANE),
+            ("restore_pane", &RESTORE_PANE),
             ("settings", &SETTINGS),
             ("model_settings", &MODEL_SETTINGS),
             ("gear", &GEAR),

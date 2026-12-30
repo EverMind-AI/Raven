@@ -15854,10 +15854,18 @@ impl State {
         } else {
             return;
         }
-        if self.desk_panes.len() == 2 && dx.abs() + dy.abs() > 8.0 {
-            self.desk_duo_cols = dx.abs() > dy.abs();
-        }
         self.remember_session_view(false);
+    }
+
+    pub(crate) fn desk_drop_pane(&mut self, id: u64, target: usize, columns: bool) {
+        if self.desk_solo.is_some() || target >= self.desk_panes.len() {
+            return;
+        }
+        if let Some(from) = self.desk_panes.iter().position(|p| p.id == id) {
+            self.desk_panes.swap(from, target);
+            self.desk_duo_cols = columns;
+            self.desk_finish_drag();
+        }
     }
 
     pub fn desk_resize_pane(&mut self, id: u64, start: [f32; 4], dx: f32, dy: f32) {
