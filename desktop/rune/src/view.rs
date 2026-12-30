@@ -10182,14 +10182,14 @@ fn session_title(state: &State, title: &str) -> El {
 /// badge that counts what has arrived unread. The rest of what the desk is
 /// doing is in the button's name, the way the web client's chip says it.
 fn desk_button(state: &State, compact: bool) -> El {
-    let caption = if state.desk_palette_open {
+    let caption = if state.desk_palette_visible() {
         crate::i18n::localize("Hide desk".into())
     } else {
         crate::i18n::localize("Desk".into())
     };
     let name = state.desk_button_name();
     let unseen = state.desk_unread_count();
-    let (bg, hover, ink) = if state.desk_palette_open {
+    let (bg, hover, ink) = if state.desk_palette_visible() {
         (GO, GO_HOVER, GO_INK)
     } else {
         (PANEL, WASH, TEXT)
@@ -10206,7 +10206,7 @@ fn desk_button(state: &State, compact: bool) -> El {
         .radius(CTL_R)
         .fill(color(bg))
         .hover_fill(color(hover))
-        .press_fill(color(if state.desk_palette_open {
+        .press_fill(color(if state.desk_palette_visible() {
             GO_PRESS
         } else {
             SELECTED
@@ -10594,7 +10594,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
         if !state.desk_panes.is_empty() {
             root = root.child(desk_panes(state));
         }
-        if state.desk_palette_open && state.desk_solo.is_none() {
+        if state.desk_palette_visible() {
             let composer_h = cx
                 .layout_size("composer-area")
                 .map(|size| size[1])

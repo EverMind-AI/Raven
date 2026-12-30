@@ -445,6 +445,9 @@ pub struct SavedDeskPane {
 #[serde(default)]
 pub struct SessionView {
     pub desk_open: bool,
+    pub desk_palette_open: Option<bool>,
+    pub desk_palette_dismissed: bool,
+    pub desk_duo_cols: bool,
     pub desk_tab: String,
     pub desk_solo: Option<usize>,
     pub desk_palette_x: f32,
@@ -7836,6 +7839,7 @@ pub struct State {
     pub export_close_confirm: bool,
     pub desk_open: bool,
     pub desk_palette_open: bool,
+    desk_palette_dismissed: bool,
     pub desk_duo_cols: bool,
     pub desk_tab: String,
     pub desk_panes: Vec<DeskPane>,
@@ -8625,6 +8629,7 @@ impl Default for State {
             export_close_confirm: false,
             desk_open: false,
             desk_palette_open: false,
+            desk_palette_dismissed: false,
             desk_duo_cols: false,
             desk_tab: "deliverables".into(),
             desk_panes: Vec::new(),
@@ -9168,8 +9173,7 @@ impl State {
         self.desk_changes.clear();
         self.desk_seen_changes.clear();
         self.desk_unseen_changes.clear();
-        self.desk_panes.clear();
-        self.desk_solo = None;
+        self.reset_desk_layout();
         self.desk_deliverables = None;
         self.desk_busy = false;
         self.desk_status = None;
@@ -14046,9 +14050,8 @@ impl State {
             return;
         };
         self.subagents_open = false;
-        self.desk_open = true;
-        self.desk_solo = None;
         self.desk_tab = "tasks".into();
+        self.show_desk_panes();
         if self
             .desk_panes
             .iter()
@@ -14099,9 +14102,8 @@ impl State {
             .and_then(|row| row.title.clone().or_else(|| row.node_id.clone()))
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| handle.to_owned());
-        self.desk_open = true;
-        self.desk_solo = None;
         self.subagents_open = false;
+        self.show_desk_panes();
         if self.desk_panes.iter().any(|pane| {
             pane.kind == DeskPaneKind::Instance && pane.agent == agent && pane.handle == handle
         }) {
@@ -14165,9 +14167,8 @@ impl State {
         if id.is_empty() {
             return;
         }
-        self.desk_open = true;
-        self.desk_solo = None;
         self.subagents_open = false;
+        self.show_desk_panes();
         if self
             .desk_panes
             .iter()
@@ -15665,8 +15666,12 @@ impl State {
         });
     }
 
+    pub fn desk_palette_visible(&self) -> bool {
+        self.desk_open && self.desk_palette_open && self.desk_solo.is_none()
+    }
+
     fn desk_showing(&self, tab: &str) -> bool {
-        self.desk_open && self.desk_solo.is_none() && self.desk_tab == tab
+        self.desk_palette_visible() && self.desk_tab == tab
     }
 
     pub fn desk_running_tasks(&self) -> usize {
@@ -15717,7 +15722,7 @@ impl State {
     /// how much of it is the reader's move, and how much has arrived unread.
     /// The web client's chip carries the same three facts in its name.
     pub fn desk_button_name(&self) -> String {
-        let mut parts = vec![if self.desk_open {
+        let mut parts = vec![if self.desk_palette_visible() {
             crate::i18n::localize("Hide desk".into())
         } else {
             crate::i18n::localize("Desk".into())
@@ -15811,42 +15816,33 @@ impl State {
         }
     }
 
+    fn reset_desk_layout(&mut self) {
+        self.desk_open = false;
+        self.desk_palette_open = false;
+        self.desk_palette_dismissed = false;
+        self.desk_duo_cols = false;
+        self.desk_solo = None;
+        self.desk_panes.clear();
+        self.desk_instance_turns.clear();
+        self.desk_instance_input.clear();
+    }
+
     pub fn toggle_desk(&mut self) {
-        if self.desk_open && self.desk_palette_open {
+        if self.desk_palette_visible() {
+            self.desk_palette_dismissed = true;
             self.desk_palette_open = false;
-            if self.desk_panes.is_empty() {
-                self.desk_open = false;
-                self.desk_solo = None;
-            }
+            self.desk_open = !self.desk_panes.is_empty();
             self.remember_session_view(true);
             return;
         }
-        if self.desk_open && !self.desk_palette_open && !self.desk_panes.is_empty() {
-            self.desk_palette_open = true;
-            self.desk_solo = None;
-            self.mark_desk_tab_seen(&self.desk_tab.clone());
-            if self.desk_deliverables.is_none() && !self.desk_busy {
-                self.refresh_desk();
-            }
-            self.remember_session_view(true);
-            return;
-        }
-        if self.desk_open {
-            self.desk_open = false;
-            self.desk_palette_open = false;
-            self.desk_solo = None;
-            self.remember_session_view(true);
-            return;
+        if !self.desk_open {
+            self.desk_tab = "deliverables".into();
         }
         self.desk_open = true;
         self.desk_palette_open = true;
-        self.desk_tab = "deliverables".into();
+        self.desk_palette_dismissed = false;
         self.desk_solo = None;
-        self.mark_desk_tab_seen("deliverables");
-        if self.desk_deliverables.is_none() && !self.desk_busy {
-            self.refresh_desk();
-        }
-        self.remember_session_view(true);
+        self.show_desk_tab(&self.desk_tab.clone());
     }
 
     pub fn close_desk(&mut self) {
@@ -15858,7 +15854,7 @@ impl State {
 
     pub fn show_desk_tab(&mut self, tab: &str) {
         self.desk_tab = tab.to_owned();
-        if self.desk_solo.is_none() {
+        if self.desk_palette_visible() {
             self.mark_desk_tab_seen(tab);
         }
         if self.desk_deliverables.is_none() && !self.desk_busy {
@@ -15876,6 +15872,12 @@ impl State {
         });
     }
 
+    fn show_desk_panes(&mut self) {
+        self.desk_open = true;
+        self.desk_palette_open = false;
+        self.desk_solo = None;
+    }
+
     fn desk_push(&mut self, mut pane: DeskPane) -> u64 {
         let id = pane.id;
         let index = self.desk_panes.len();
@@ -15884,8 +15886,6 @@ impl State {
         pane.w = 624.0 - (index % 3) as f32 * 20.0;
         pane.h = 330.0;
         self.desk_panes.push(pane);
-        self.desk_solo = None;
-        self.desk_palette_open = false;
         self.remember_session_view(true);
         id
     }
@@ -15903,6 +15903,8 @@ impl State {
             let max_y = (700.0 - pane.h.min(700.0)).max(0.0);
             pane.x = (start[0] + dx).clamp(0.0, max_x);
             pane.y = (start[1] + dy).clamp(0.0, max_y);
+        } else {
+            return;
         }
         if self.desk_panes.len() == 2 && dx.abs() + dy.abs() > 8.0 {
             self.desk_duo_cols = dx.abs() > dy.abs();
@@ -16123,9 +16125,9 @@ impl State {
             self.desk_status = Some("This deliverable is missing on disk.".into());
             return;
         }
-        self.desk_open = true;
         self.refresh_desk();
         self.mark_deliverable_seen(&file.path);
+        self.show_desk_panes();
         if self
             .desk_panes
             .iter()
@@ -16174,8 +16176,8 @@ impl State {
         if path.is_empty() {
             return;
         }
-        self.desk_open = true;
         self.refresh_desk();
+        self.show_desk_panes();
         if self
             .desk_panes
             .iter()
@@ -16238,11 +16240,13 @@ impl State {
             return;
         };
         self.mark_change_seen(path);
+        self.show_desk_panes();
         if self
             .desk_panes
             .iter()
             .any(|pane| pane.kind == DeskPaneKind::Change && pane.path == path)
         {
+            self.remember_session_view(true);
             return;
         }
         let body = change.diff;
@@ -16280,11 +16284,13 @@ impl State {
         else {
             return;
         };
+        self.show_desk_panes();
         if self
             .desk_panes
             .iter()
             .any(|pane| pane.kind == DeskPaneKind::Task && pane.path == group_id)
         {
+            self.remember_session_view(true);
             return;
         }
         let title = if card.title.trim().is_empty() {
@@ -16322,6 +16328,13 @@ impl State {
         self.desk_instance_input.remove(&id);
         if self.desk_solo == Some(id) {
             self.desk_solo = None;
+        }
+        if self.desk_open && self.desk_panes.is_empty() {
+            self.desk_palette_open = !self.desk_palette_dismissed;
+            self.desk_open = self.desk_palette_open;
+        }
+        if self.desk_palette_visible() {
+            self.mark_desk_tab_seen(&self.desk_tab.clone());
         }
         self.remember_session_view(true);
     }
@@ -16814,11 +16827,8 @@ impl State {
             return true;
         }
         if self.desk_open || !self.desk_panes.is_empty() {
-            if self.desk_palette_open && self.desk_solo.is_none() {
-                self.desk_palette_open = false;
-                if self.desk_panes.is_empty() {
-                    self.desk_open = false;
-                }
+            if self.desk_palette_visible() {
+                self.toggle_desk();
                 return true;
             }
             if let Some(solo) = self.desk_solo {

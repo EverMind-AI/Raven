@@ -475,6 +475,35 @@ fn provider_model_and_base_actions_dispatch_for_the_selected_provider() {
 }
 
 #[test]
+fn a_hidden_desk_palette_keeps_new_changes_unread_until_it_returns() {
+    let mut state = online_state();
+    state.toggle_desk();
+    state.show_desk_tab("changes");
+    state.record_change("/tmp/a.rs", "edit", 2, 1, None);
+    assert_eq!(state.desk_tab_unseen("changes"), 0);
+    state.desk_open_change("/tmp/a.rs");
+    assert!(state.desk_open);
+    assert!(!state.desk_palette_visible());
+    assert!(state.desk_button_name().starts_with("Desk"));
+    state.record_change("/tmp/b.rs", "edit", 1, 0, None);
+    assert_eq!(state.desk_tab_unseen("changes"), 1);
+    state.toggle_desk();
+    assert_eq!(state.desk_tab_unseen("changes"), 0);
+    state.desk_open_change("/tmp/a.rs");
+    assert_eq!(state.desk_panes.len(), 1);
+    assert!(!state.desk_palette_visible());
+    state.desk_close_pane(state.desk_panes[0].id);
+    assert!(state.desk_palette_visible());
+    state.desk_open_path("/tmp/c.md");
+    state.toggle_desk();
+    assert!(state.escape(&mut Tx::default()));
+    assert!(!state.desk_palette_visible());
+    assert_eq!(state.desk_panes.len(), 1);
+    state.desk_close_pane(state.desk_panes[0].id);
+    assert!(!state.desk_open);
+}
+
+#[test]
 fn desk_unseen_badges_clear_when_the_tab_or_item_is_seen() {
     let mut state = online_state();
     state.record_change("/tmp/a.rs", "edit", 2, 1, None);

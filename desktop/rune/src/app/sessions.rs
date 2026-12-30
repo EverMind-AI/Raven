@@ -58,8 +58,7 @@ impl State {
             self.desk_changes.clear();
             self.desk_seen_changes.clear();
             self.desk_unseen_changes.clear();
-            self.desk_panes.clear();
-            self.desk_solo = None;
+            self.reset_desk_layout();
             self.desk_deliverables = None;
             self.desk_busy = false;
             self.desk_status = None;
@@ -235,6 +234,9 @@ impl State {
         }
         SessionView {
             desk_open: self.desk_open,
+            desk_palette_open: Some(self.desk_palette_open),
+            desk_palette_dismissed: self.desk_palette_dismissed,
+            desk_duo_cols: self.desk_duo_cols,
             desk_tab: self.desk_tab.clone(),
             desk_solo: solo,
             desk_palette_x: self.desk_palette_x,
@@ -308,7 +310,8 @@ impl State {
 
     fn restore_desk_layout(&mut self, view: &SessionView) {
         self.desk_open = view.desk_open;
-        self.desk_palette_open = view.desk_open && view.desk_solo.is_none();
+        self.desk_palette_dismissed = view.desk_palette_dismissed;
+        self.desk_duo_cols = view.desk_duo_cols;
         if matches!(view.desk_tab.as_str(), "deliverables" | "tasks" | "changes") {
             self.desk_tab = view.desk_tab.clone();
         }
@@ -329,6 +332,13 @@ impl State {
         self.desk_solo = view
             .desk_solo
             .and_then(|index| restored_ids.get(index).copied().flatten());
+        self.desk_palette_open = self.desk_open
+            && if self.desk_panes.is_empty() {
+                !self.desk_palette_dismissed
+            } else {
+                view.desk_palette_open.unwrap_or(self.desk_solo.is_none())
+            };
+        self.desk_open = self.desk_palette_open || (self.desk_open && !self.desk_panes.is_empty());
         if self.desk_open && self.desk_deliverables.is_none() && !self.desk_busy {
             self.refresh_desk();
         }
@@ -1164,6 +1174,36 @@ mod tests {
     }
 
     #[test]
+    fn a_session_restores_its_duo_orientation_and_palette_independently() {
+        let (mut s, _rx) = online();
+        open(&mut s, "a");
+        s.toggle_desk();
+        s.desk_open_path("/tmp/a/one.md");
+        s.desk_open_path("/tmp/a/two.md");
+        let id = s.desk_panes[0].id;
+        let start = [0.0, 0.0, 320.0, 700.0];
+        s.desk_move_pane(id, start, 24.0, 2.0);
+        s.desk_finish_drag();
+        assert!(s.desk_duo_cols);
+        open(&mut s, "b");
+        assert!(!s.desk_duo_cols);
+        assert!(!s.desk_open);
+        s.toggle_desk();
+        open(&mut s, "a");
+        assert!(s.desk_duo_cols);
+        assert!(s.desk_open);
+        assert!(!s.desk_palette_visible());
+        assert_eq!(s.desk_panes.len(), 2);
+        s.desk_move_pane(id, start, 0.0, 30.0);
+        assert!(s.desk_duo_cols);
+        s.desk_move_pane(s.desk_panes[0].id, start, 0.0, 30.0);
+        assert!(!s.desk_duo_cols);
+        open(&mut s, "b");
+        assert!(s.desk_palette_visible());
+        assert!(s.desk_panes.is_empty());
+    }
+
+    #[test]
     fn a_switch_keeps_the_desk_layout_and_selected_run_per_conversation() {
         let (mut s, mut rx) = online();
         open(&mut s, "a");
@@ -1463,6 +1503,7 @@ mod tests {
                     },
                 ],
                 dag_selected: None,
+                ..Default::default()
             },
         );
         open(&mut s, "a");

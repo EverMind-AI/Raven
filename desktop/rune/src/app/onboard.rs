@@ -38,6 +38,7 @@ impl State {
         self.trajectory_open = false;
         self.browser_open = false;
         self.desk_open = false;
+        self.desk_palette_open = false;
         self.reload_roles();
         if self.onboard_full {
             self.extagents_busy = self.dispatch(Action::LoadExtAgents);
