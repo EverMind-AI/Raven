@@ -8918,9 +8918,20 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
             "the open desk has no {key}: {keys:?}"
         );
     }
+    for said in ["Deliverables", "Tasks", "Diff"] {
+        assert!(
+            tree_has_name(&open, said),
+            "the desk names its {said} tab: {:?}",
+            tree_names(&open)
+        );
+    }
     assert!(
-        tree_has_name(&open, "Changes (1)"),
-        "the desk says a change waits in its tab: {:?}",
+        tree_names(&open)
+            .iter()
+            .filter(|name| name.as_str() == "1")
+            .count()
+            >= 2,
+        "the desk marks the unseen change on its tab: {:?}",
         tree_names(&open)
     );
     assert!(

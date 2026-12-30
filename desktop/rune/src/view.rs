@@ -4128,7 +4128,7 @@ fn ask_photo_shot(
     let name = path.rsplit('/').next().unwrap_or(path).to_owned();
     let key = format!("ask-photo-{id}-{name}");
     let Some(pixels) = state.pictures.get(path) else {
-        let mut chip = row()
+        return row()
             .key(key)
             .label(name.as_str())
             .h(28.0)
@@ -4138,16 +4138,6 @@ fn ask_photo_shot(
             .fill(color(RAISED))
             .border_sides([1.0; 4], color(LINE))
             .child(label(name.as_str(), 11.5, 500.0, MUTED));
-        if interactive {
-            let target = path.to_owned();
-            chip = chip
-                .role("button")
-                .focusable(true)
-                .cursor(rune::Cursor::Pointer)
-                .hover_fill(color(HOVER))
-                .on_press(move |s: &mut State| s.desk_open_path(&target));
-        }
-        return chip;
     };
     let (width, height) = ask_photo_size(state, path, known, square);
     let fit = if square {
@@ -8660,6 +8650,29 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     dock
 }
 
+fn desk_file_kind(name: &str) -> &'static str {
+    let ext = file_extension(name);
+    match ext.as_str() {
+        "md" | "markdown" => "md",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "avif" => "img",
+        "svg" => "svg",
+        "pdf" => "pdf",
+        "doc" | "docx" | "ppt" | "pptx" | "key" | "xls" | "xlsx" => "office",
+        "csv" | "tsv" => "csv",
+        "json" => "json",
+        _ => "other",
+    }
+}
+
+fn desk_file_tone(kind: &str) -> Tone {
+    match kind {
+        "md" => SKY,
+        "img" | "svg" | "pdf" | "office" => CLAY,
+        "csv" | "json" => GREEN,
+        _ => MUTED,
+    }
+}
+
 fn desk_deliverable_row(file: &Deliverable) -> El {
     let title = file
         .title
@@ -8667,48 +8680,116 @@ fn desk_deliverable_row(file: &Deliverable) -> El {
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| file.name.clone());
     let path = file.path.clone();
+    let kind = desk_file_kind(&file.name);
+    let extension = file_extension(&file.name);
+    let letters = if extension.is_empty() {
+        shared_word("gui.arts.file", "File")
+    } else {
+        extension.chars().take(4).collect::<String>().to_uppercase()
+    };
+    let mark = col()
+        .size(27.0, 27.0)
+        .center()
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(LINE))
+        .child(
+            text(letters)
+                .font(TextStyle::new(8.5, 500.0).mono().lh(11.0))
+                .color(color(desk_file_tone(kind))),
+        );
+    let mut meta = vec![file.name.clone()];
+    let size = file_size(file.size);
+    if !size.is_empty() && file.size > 0 {
+        meta.push(size);
+    }
+    let meta = meta.join(" \u{b7} ");
+    let caption = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            label(
+                title.clone(),
+                11.5,
+                500.0,
+                if file.missing { MUTED } else { TEXT },
+            )
+            .truncate(),
+        )
+        .child(
+            text(meta)
+                .font(TextStyle::new(9.5, 450.0).mono().lh(14.0))
+                .color(color(FAINT))
+                .shrink()
+                .truncate(),
+        );
     let mut entry = row()
         .key(format!("desk-deliverable-{}", file.path))
         .role("button")
         .label(title.clone())
+        .help(
+            file.description
+                .clone()
+                .unwrap_or_else(|| file.path.clone()),
+        )
+        .focusable(true)
+        .press_on_return()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(44.0)
+        .hit()
+        .center_y()
+        .gap(9.0)
+        .px(10.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .hover_fill(color(PANEL))
+        .child(mark)
+        .child(caption);
+    if file.missing {
+        entry = entry.child(
+            row()
+                .px(5.0)
+                .radius(7.0)
+                .border_sides([1.0; 4], color(LINE))
+                .child(
+                    text(shared_word("gui.arts.missing", "[missing]"))
+                        .font(TextStyle::new(9.0, 450.0).mono().lh(14.0))
+                        .color(color(CLAY)),
+                ),
+        );
+    } else {
+        entry = entry.on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.desk_open_deliverable(&path);
+        });
+    }
+    let mut row_el = row()
+        .key(format!("desk-deliverable-row-{}", file.path))
         .w_full()
         .center_y()
-        .gap(8.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(6.0)
-        .fill(color(BASE))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(label(title, 12.5, 600.0, TEXT).truncate())
-                .child(
-                    label(
-                        format!("{}  {}", file.name, file_size(file.size)),
-                        11.0,
-                        450.0,
-                        MUTED,
-                    )
-                    .truncate(),
-                ),
-        )
-        .child(label(
-            if file.missing {
-                "missing".to_owned()
-            } else {
-                file.media_type.clone()
-            },
-            10.5,
-            500.0,
-            if file.missing { ERROR } else { MUTED },
-        ));
-    if !file.missing {
-        entry = entry.on_press(move |s: &mut State| s.desk_open_deliverable(&path));
+        .child(entry);
+    if !file.missing && !file.download_path.is_empty() {
+        let download_path = file.download_path.clone();
+        let download_name = file.name.clone();
+        let download_title = shared_word("gui.arts.download", "Download");
+        row_el = row_el.child(
+            row()
+                .key(format!("desk-deliverable-download-{}", file.path))
+                .role("button")
+                .label(download_title.as_str())
+                .help(download_title)
+                .focusable(true)
+                .size(24.0, 24.0)
+                .center()
+                .radius(6.0)
+                .hover_fill(color(PANEL))
+                .child(glyph(&icons::DOWNLOAD, 14.0, MUTED))
+                .on_press(move |s: &mut State| {
+                    s.request_download(&download_path, &download_name);
+                }),
+        );
     }
-    entry
+    row_el
 }
 
 fn desk_task_row(card: &TaskBoardCard) -> El {
@@ -8719,228 +8800,357 @@ fn desk_task_row(card: &TaskBoardCard) -> El {
     } else {
         card.title.clone()
     };
-    let meta = format!(
-        "{} | {} | {} events",
-        card.status, card.category, card.events
-    );
+    let ink = match card.category.as_str() {
+        "needs_you" => GOLD,
+        "running" => GREEN,
+        "idle" => MUTED,
+        _ => MUTED,
+    };
+    let mark = if card.category == "running" {
+        spinner(12.0, ink)
+    } else {
+        el().size(7.0, 7.0).radius(3.5).fill(color(ink))
+    };
+    let (words, _) = task_words(card, crate::clock::now_ms() as i64);
+    let counters = task_counters(card);
+    let meta = if card.events > 0 || card.sub_agents > 0 {
+        format!("{words} \u{b7} {counters}")
+    } else {
+        words
+    };
     row()
         .key(format!("desk-task-{}-{}", card.session_key, card.group_id))
         .role("button")
         .label(title.clone())
+        .focusable(true)
+        .press_on_return()
         .w_full()
+        .hit()
         .center_y()
-        .gap(8.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(6.0)
-        .fill(color(BASE))
-        .border_sides([1.0; 4], color(RULE))
+        .gap(9.0)
+        .px(10.0)
+        .py(9.0)
+        .radius(9.0)
+        .hover_fill(color(PANEL))
+        .child(mark)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(label(title, 12.5, 600.0, TEXT).truncate())
-                .child(label(meta, 11.0, 450.0, MUTED).truncate()),
+                .child(label(title, 12.5, 450.0, TEXT).truncate())
+                .child(label(meta, 11.0, 450.0, FAINT).truncate()),
         )
         .on_press(move |s: &mut State| s.desk_open_task(&session_key, &group_id))
 }
 
 fn desk_change_row(change: &DeskChange) -> El {
     let path = change.path.clone();
-    let (glyph, meaning) = change_mark(change.kind.as_str());
+    let (letter, tone) = match change.kind.as_str() {
+        "delete" => ("D", CLAY),
+        "add" => ("A", GREEN),
+        _ => ("M", GOLD),
+    };
+    let mut counts = row().gap(5.0).shrink();
+    if change.added > 0 {
+        counts = counts.child(mono_label(format!("+{}", change.added), 10.5, 450.0, GREEN));
+    }
+    if change.deleted > 0 {
+        counts = counts.child(mono_label(
+            format!("-{}", change.deleted),
+            10.5,
+            450.0,
+            CLAY,
+        ));
+    }
     row()
         .key(format!("desk-change-{}", change.path))
         .role("button")
         .label(path.clone())
+        .focusable(true)
+        .press_on_return()
         .w_full()
+        .h(38.0)
+        .hit()
         .center_y()
         .gap(8.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(6.0)
-        .fill(color(BASE))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label(glyph, 11.0, 650.0, GOLD).help(crate::i18n::localize(meaning.into())))
+        .px(11.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .hover_fill(color(PANEL))
         .child(
             col()
+                .size(22.0, 22.0)
+                .center()
+                .radius(6.0)
+                .fill(color(tone).alpha(0.15))
+                .child(mono_label(letter, 10.0, 450.0, tone)),
+        )
+        .child(
+            text(change.path.clone())
+                .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
+                .color(color(TEXT))
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
-                .child(label(change.path.as_str(), 12.0, 500.0, TEXT).truncate())
-                .child(
-                    label(
-                        format!("+{} -{}", change.added, change.deleted),
-                        11.0,
-                        450.0,
-                        MUTED,
-                    )
-                    .truncate(),
-                ),
+                .truncate(),
         )
+        .child(counts)
         .on_press(move |s: &mut State| s.desk_open_change(&path))
 }
 
-fn desk_palette(state: &State) -> El {
+fn desk_empty(icon: &'static Icon, title: &str) -> El {
+    col()
+        .key("desk-empty")
+        .w_full()
+        .grow(1.0)
+        .min_h(140.0)
+        .center()
+        .gap(5.0)
+        .padding(12.0)
+        .child(glyph(icon, 30.0, LINE))
+        .child(label(title, 12.0, 600.0, TEXT))
+}
+
+fn desk_bottom_limit(state: &State, layout: Layout, composer_h: f32) -> f32 {
+    let drawn = state.selected.is_some() || state.draft.is_some();
+    let anchor_top = crate::app::desk_anchor_top(layout.topbar());
+    let floor = anchor_top + crate::app::DESK_MIN_SIZE;
+    if drawn {
+        let top = layout.visible_height() - layout.bottom_inset() - composer_h;
+        (top + 10.0 - 12.0).max(floor)
+    } else {
+        (layout.visible_height() - crate::app::DESK_VIEWPORT_GUTTER).max(floor)
+    }
+}
+
+fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
+    let window = [layout.width, layout.height];
+    let limit = desk_bottom_limit(state, layout, composer_h);
+    let topbar = layout.topbar();
+    let geom = crate::app::desk_display_geometry(state.desk_geometry(), window, limit, topbar);
+    let body_fill = state.desk_tab == "tasks";
     let mut panel = col()
         .key("desk-palette")
-        .absolute(state.desk_palette_x, state.desk_palette_y)
-        .w(340.0)
-        .h(560.0)
-        .padding(12.0)
-        .gap(8.0)
-        .radius(12.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(AMBER_DP));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(
-                row()
-                    .key("desk-palette-drag")
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h(32.0)
-                    .center_y()
-                    .gap(6.0)
-                    .hit()
-                    .cursor(rune::Cursor::Grab)
-                    .help(crate::i18n::localize("Drag the desk".into()))
-                    .child(label("Desk", 16.0, 650.0, TEXT))
-                    .on_drag(|s: &mut State, d: &mut rune::Drag, _| {
-                        if d.phase == rune::Phase::Down {
-                            d.set_data_xy([s.desk_palette_x, s.desk_palette_y]);
-                        } else {
-                            let start = d.data_xy();
-                            s.desk_move_palette(start, d.dx, d.dy);
-                            if d.phase == rune::Phase::Up {
-                                s.desk_finish_drag();
-                            }
-                        }
-                    }),
-            )
-            .child(
-                row()
-                    .gap(6.0)
-                    .child(button(
-                        "desk-refresh",
-                        "Refresh",
-                        false,
-                        !state.desk_busy,
-                        State::refresh_desk,
-                    ))
-                    .child(button("desk-hide", "Hide", false, true, State::close_desk)),
-            ),
-    );
-    let mut tabs = row().w_full().gap(6.0);
-    for (id, tab_label) in [
-        ("deliverables", "Deliverables"),
-        ("tasks", "Tasks"),
-        ("changes", "Changes"),
-    ] {
-        let unseen = if state.desk_tab == id {
+        .role("dialog")
+        .label(shared_word("gui.workspace", "Workspace"))
+        .absolute(geom.x, geom.y)
+        .w(geom.w)
+        .h(geom.h)
+        .radius(14.0)
+        .fill(color(DESK_GLASS))
+        .backdrop_blur(rune::BackdropBlur::new(26.0).saturate(1.3))
+        .border_sides([1.0; 4], color(DESK_EDGE))
+        .box_shadow(popover_shadow(light_mode()))
+        .clip_rounded(14.0);
+    let tabs_def: [(&'static str, &'static str, &str, &'static Icon); 3] = [
+        (
+            "deliverables",
+            "gui.ws.deliverables",
+            "Deliverables",
+            &icons::PACKAGE,
+        ),
+        ("tasks", "gui.ws.tasks", "Tasks", &icons::BOT),
+        ("changes", "gui.ws.changes", "Diff", &icons::DIFF),
+    ];
+    let mut tabs = row().items_center().gap(4.0);
+    for (id, key, fallback, icon) in tabs_def {
+        let selected = state.desk_tab == id;
+        let word = shared_word(key, fallback);
+        let busy = id == "tasks" && state.board_is_updating();
+        let unseen = if selected {
             0
         } else {
             state.desk_tab_unseen(id)
         };
-        let title = if unseen > 0 {
-            format!("{tab_label} ({unseen})")
+        let compact_tab = !selected && geom.w <= 250.0;
+        let ink = if selected { BASE } else { MUTED };
+        let mut tab = row()
+            .key(format!("desk-tab-{id}"))
+            .role("tab")
+            .label(word.as_str())
+            .help(word.clone())
+            .checked(selected)
+            .focusable(true)
+            .press_on_return()
+            .h(30.0)
+            .px(if compact_tab { 0.0 } else { 9.0 })
+            .pr(if compact_tab { 0.0 } else { 10.0 })
+            .gap(6.0)
+            .center()
+            .radius(15.0)
+            .hit()
+            .shrink();
+        if selected {
+            tab = tab.fill(color(TEXT));
+        }
+        tab = tab
+            .busy(busy)
+            .hover_fill(color(if selected { TEXT } else { HOVER }));
+        if busy {
+            tab = tab.child(spinner(15.0, ink));
         } else {
-            tab_label.to_owned()
-        };
-        tabs = tabs.child(
-            button(
-                &format!("desk-tab-{id}"),
-                &title,
-                state.desk_tab == id,
-                true,
-                move |s: &mut State| s.show_desk_tab(id),
-            )
-            .grow(1.0),
-        );
+            tab = tab.child(glyph(icon, 15.0, ink));
+        }
+        if !compact_tab {
+            tab = tab.child(label(
+                word.as_str(),
+                12.0,
+                if selected { 600.0 } else { 500.0 },
+                ink,
+            ));
+            if unseen > 0 {
+                tab = tab.child(
+                    row()
+                        .min_w(14.0)
+                        .h(14.0)
+                        .px(3.0)
+                        .center()
+                        .radius(7.0)
+                        .fill(color(TEXT))
+                        .child(mono_label(unseen.to_string(), 9.0, 450.0, INK)),
+                );
+            }
+        }
+        let tab_id = id;
+        tabs = tabs.child(tab.on_press(move |s: &mut State| s.show_desk_tab(tab_id)));
     }
-    panel = panel.child(tabs);
-    if state.desk_tab == "tasks" && state.board_is_updating() {
-        panel = panel.child(board_updating_label());
-    }
-    if let Some(status) = &state.desk_status {
-        panel = panel.child(label(status.as_str(), 12.0, 500.0, MUTED).wrap_anywhere());
-    }
-    let mut list = col()
+    let header = row()
+        .key("desk-palette-drag")
+        .w_full()
+        .h(48.0)
+        .px(9.0)
+        .items_center()
+        .cursor(rune::Cursor::Grab)
+        .hit()
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _| match d.phase {
+            rune::Phase::Down => {
+                s.desk_drag_active = false;
+            }
+            rune::Phase::Move => {
+                if d.dx.abs() + d.dy.abs() >= crate::app::DESK_DRAG_THRESHOLD {
+                    if !s.desk_drag_active {
+                        s.desk_begin_palette_drag(geom);
+                    }
+                    s.desk_move_palette(d.dx, d.dy, window, limit, topbar);
+                }
+            }
+            rune::Phase::Up => {
+                if s.desk_drag_active {
+                    s.desk_finish_palette_drag(window, limit, topbar);
+                }
+            }
+        })
+        .child(tabs);
+    panel = panel.child(header);
+    let mut body = col()
         .key("desk-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(4.0)
+        .gap(1.0)
+        .py(5.0)
+        .corners([0.0, 0.0, 13.0, 13.0])
         .scroll(ScrollSpec::default());
+    if body_fill {
+        body = body.fill(color(DESK_BOARD));
+    }
     match state.desk_tab.as_str() {
-        "tasks" => match &state.boards {
-            None => {
-                list = list.child(label(
-                    if state.desk_busy {
-                        "Loading tasks..."
-                    } else {
-                        "No tasks loaded. Press Refresh."
-                    },
-                    12.0,
-                    500.0,
-                    MUTED,
-                ));
-            }
-            Some(boards) if boards.cards.is_empty() => {
-                list = list.child(label("No task boards yet.", 12.0, 500.0, MUTED));
-            }
-            Some(boards) => {
-                for card in &boards.cards {
-                    list = list.child(desk_task_row(card));
-                }
-            }
-        },
-        "changes" => {
-            if state.desk_changes.is_empty() {
-                list = list.child(label(
-                    "No files changed in this session's live turns yet.",
-                    12.0,
-                    500.0,
-                    MUTED,
+        "tasks" => {
+            let cards = state
+                .boards
+                .as_ref()
+                .map(|boards| boards.cards.as_slice())
+                .unwrap_or(&[]);
+            if cards.is_empty() {
+                body = body.child(desk_empty(
+                    &icons::BOT,
+                    &shared_word("gui.ws.tasks_none", "No tasks yet"),
                 ));
             } else {
-                for change in &state.desk_changes {
-                    list = list.child(desk_change_row(change));
+                for card in cards {
+                    body = body.child(desk_task_row(card));
                 }
             }
         }
-        _ => match &state.desk_deliverables {
-            None => {
-                list = list.child(label(
-                    if state.desk_busy {
-                        "Loading deliverables..."
-                    } else {
-                        "No deliverables loaded. Press Refresh."
-                    },
-                    12.0,
-                    500.0,
-                    MUTED,
+        "changes" => {
+            if state.desk_changes.is_empty() {
+                body = body.child(desk_empty(
+                    &icons::DIFF,
+                    &shared_word("gui.ws.no_changes", "No changes this turn"),
                 ));
-            }
-            Some(files) if files.is_empty() => {
-                list = list.child(label(
-                    "Nothing delivered in this session yet.",
-                    12.0,
-                    500.0,
-                    MUTED,
-                ));
-            }
-            Some(files) => {
-                for file in files {
-                    list = list.child(desk_deliverable_row(file));
+            } else {
+                for change in &state.desk_changes {
+                    body = body.child(desk_change_row(change));
                 }
             }
-        },
+        }
+        _ => {
+            let files = state.desk_deliverables.as_deref().unwrap_or(&[]);
+            if files.is_empty() {
+                body = body.child(desk_empty(
+                    &icons::PACKAGE,
+                    &shared_word("gui.ws.dlv_none", "Nothing produced yet"),
+                ));
+            } else {
+                for file in files {
+                    body = body.child(desk_deliverable_row(file));
+                }
+            }
+        }
     }
-    panel.child(list.scroll_bar_styled(overlay_bar()))
+    if let Some(status) = &state.desk_status {
+        body = body.child(
+            label(status.as_str(), 11.5, 450.0, MUTED)
+                .px(11.0)
+                .py(4.0)
+                .wrap_anywhere(),
+        );
+    }
+    panel = panel.child(body.scroll_bar_styled(overlay_bar()));
+    let mut corner_shape = rune::Shape::new();
+    if geom.detached {
+        for (from, to) in [
+            ([15.0, 15.0], [3.0, 3.0]),
+            ([15.0, 11.0], [11.0, 3.0]),
+            ([15.0, 7.0], [7.0, 3.0]),
+        ] {
+            corner_shape = corner_shape.stroke(vec![from, to], 1.0, color(FAINT));
+        }
+    } else {
+        for (from, to) in [
+            ([3.0, 15.0], [15.0, 3.0]),
+            ([3.0, 11.0], [11.0, 3.0]),
+            ([3.0, 7.0], [7.0, 3.0]),
+        ] {
+            corner_shape = corner_shape.stroke(vec![from, to], 1.0, color(FAINT));
+        }
+    }
+    let mut handle = el()
+        .key("desk-resize")
+        .w(18.0)
+        .h(18.0)
+        .hit()
+        .cursor(if geom.detached {
+            rune::Cursor::ResizeNwse
+        } else {
+            rune::Cursor::ResizeNesw
+        })
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _| match d.phase {
+            rune::Phase::Down => s.desk_begin_palette_resize(geom),
+            rune::Phase::Move => {
+                s.desk_resize_palette(d.dx, d.dy, window, limit, topbar);
+            }
+            rune::Phase::Up => {
+                s.desk_finish_palette_resize(window, limit, topbar);
+            }
+        })
+        .child(el().w_full().h_full().shape(corner_shape));
+    handle = if geom.detached {
+        handle.pin(None, None, Some(0.0), Some(0.0))
+    } else {
+        handle.pin(Some(0.0), None, None, Some(0.0))
+    };
+    panel.child(handle)
 }
 
 fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
@@ -10019,10 +10229,14 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
         root = root.child(workspace_pane(state, layout));
     }
     if state.desk_open {
-        if state.desk_solo.is_none() {
-            root = root.child(desk_palette(state));
-        }
         root = root.child(desk_panes(state));
+        if state.desk_solo.is_none() {
+            let composer_h = cx
+                .layout_size("composer-area")
+                .map(|size| size[1])
+                .unwrap_or(110.0);
+            root = root.child(desk_palette(state, layout, composer_h));
+        }
     }
     root
 }

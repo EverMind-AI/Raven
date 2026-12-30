@@ -462,6 +462,81 @@ pub struct SessionView {
     pub dag_selected: Option<String>,
 }
 
+/// Where the floating desk sits and how big it is, as the web client keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeskGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub detached: bool,
+    pub fill: bool,
+}
+
+impl Default for DeskGeometry {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            w: DESK_DEFAULT_WIDTH,
+            h: DESK_DEFAULT_HEIGHT,
+            detached: false,
+            fill: true,
+        }
+    }
+}
+
+pub(crate) fn desk_anchored_x(window_width: f32, width: f32) -> f32 {
+    (window_width - DESK_LAUNCHER_EDGE - width).max(DESK_VIEWPORT_GUTTER)
+}
+
+pub(crate) fn desk_anchor_top(topbar: f32) -> f32 {
+    topbar + DESK_ANCHOR_GAP
+}
+
+/// The geometry the desk is drawn at in a window of `window` points, with
+/// its bottom kept above `bottom_limit` and its anchored top below `topbar`.
+pub fn desk_display_geometry(
+    geometry: DeskGeometry,
+    window: [f32; 2],
+    bottom_limit: f32,
+    topbar: f32,
+) -> DeskGeometry {
+    let gutter = DESK_VIEWPORT_GUTTER;
+    let w = geometry
+        .w
+        .clamp(DESK_MIN_SIZE, DESK_MAX_WIDTH)
+        .min((window[0] - 16.0).max(DESK_MIN_SIZE));
+    let top = desk_anchor_top(topbar);
+    let (x, y, h) = if geometry.detached {
+        let room_h = (bottom_limit - gutter).max(DESK_MIN_SIZE);
+        let h = geometry.h.max(DESK_MIN_SIZE).min(room_h);
+        let x = geometry
+            .x
+            .max(gutter)
+            .min((window[0] - w - gutter).max(gutter));
+        let y = geometry.y.max(gutter).min((bottom_limit - h).max(gutter));
+        (x, y, h)
+    } else {
+        let reach = (bottom_limit - top).max(DESK_MIN_SIZE);
+        let h = if geometry.fill {
+            reach
+        } else {
+            geometry.h.max(DESK_MIN_SIZE).min(reach)
+        };
+        (desk_anchored_x(window[0], w), top, h)
+    };
+    DeskGeometry {
+        x,
+        y,
+        w,
+        h,
+        detached: geometry.detached,
+        fill: geometry.fill,
+    }
+}
+
 #[derive(Clone)]
 pub struct DeskChange {
     pub path: String,
@@ -586,6 +661,18 @@ const PREFS_IMPORT_DISMISSED: &str = "raven.importSync.dismissed";
 const PREFS_EXPORT_REPORTER: &str = "raven.gui.export.reporter";
 /// How many report items the decisions list shows per page.
 pub const EXPORT_LIST_PAGE: usize = 200;
+/// Where the floating desk sits and how big it is: the web client's key.
+const PREFS_DESK_GEOMETRY: &str = "raven.gui.desk.geometry.v8";
+
+pub const DESK_MIN_SIZE: f32 = 250.0;
+pub const DESK_MAX_WIDTH: f32 = 480.0;
+pub const DESK_DEFAULT_WIDTH: f32 = 300.0;
+pub const DESK_DEFAULT_HEIGHT: f32 = 340.0;
+pub const DESK_DRAG_THRESHOLD: f32 = 4.0;
+pub const DESK_SNAP_DISTANCE: f32 = 34.0;
+pub const DESK_ANCHOR_GAP: f32 = 12.0;
+pub const DESK_VIEWPORT_GUTTER: f32 = 8.0;
+pub const DESK_LAUNCHER_EDGE: f32 = 16.0;
 /// How often the open task board reads its cards again, in seconds.
 const TASKS_POLL_SECONDS: f64 = 10.0;
 
@@ -7634,6 +7721,13 @@ pub struct State {
     pub desk_status: Option<String>,
     pub desk_palette_x: f32,
     pub desk_palette_y: f32,
+    pub desk_palette_w: f32,
+    pub desk_palette_h: f32,
+    pub desk_palette_detached: bool,
+    pub desk_palette_fill: bool,
+    pub desk_drag_base: [f32; 4],
+    pub desk_drag_pulled: bool,
+    pub desk_drag_active: bool,
     pub desk_seen_deliverables: Vec<String>,
     pub desk_unseen_deliverables: Vec<String>,
     pub desk_seen_changes: Vec<String>,
@@ -8400,8 +8494,15 @@ impl Default for State {
             desk_changes: Vec::new(),
             desk_busy: false,
             desk_status: None,
-            desk_palette_x: 250.0,
-            desk_palette_y: 74.0,
+            desk_palette_x: 0.0,
+            desk_palette_y: 0.0,
+            desk_palette_w: DESK_DEFAULT_WIDTH,
+            desk_palette_h: DESK_DEFAULT_HEIGHT,
+            desk_palette_detached: false,
+            desk_palette_fill: true,
+            desk_drag_base: [0.0; 4],
+            desk_drag_pulled: false,
+            desk_drag_active: false,
             desk_seen_deliverables: Vec::new(),
             desk_unseen_deliverables: Vec::new(),
             desk_seen_changes: Vec::new(),
@@ -13003,6 +13104,20 @@ impl State {
         self.import_dismissed = prefs
             .get::<String>(PREFS_IMPORT_DISMISSED)
             .unwrap_or_default();
+        if let Some(raw) = prefs.get::<String>(PREFS_DESK_GEOMETRY)
+            && let Ok(geometry) = serde_json::from_str::<DeskGeometry>(&raw)
+            && geometry.x.is_finite()
+            && geometry.y.is_finite()
+            && geometry.w.is_finite()
+            && geometry.h.is_finite()
+        {
+            self.desk_palette_x = geometry.x;
+            self.desk_palette_y = geometry.y;
+            self.desk_palette_w = geometry.w.clamp(DESK_MIN_SIZE, DESK_MAX_WIDTH);
+            self.desk_palette_h = geometry.h.max(DESK_MIN_SIZE);
+            self.desk_palette_detached = geometry.detached;
+            self.desk_palette_fill = geometry.fill;
+        }
         self.prefs = Some(prefs);
     }
 
@@ -16543,10 +16658,183 @@ impl State {
         self.remember_session_view(false);
     }
 
-    pub fn desk_move_palette(&mut self, start: [f32; 2], dx: f32, dy: f32) {
-        self.desk_palette_x = (start[0] + dx).clamp(8.0, 712.0);
-        self.desk_palette_y = (start[1] + dy).clamp(8.0, 170.0);
+    pub fn desk_geometry(&self) -> DeskGeometry {
+        DeskGeometry {
+            x: self.desk_palette_x,
+            y: self.desk_palette_y,
+            w: self.desk_palette_w,
+            h: self.desk_palette_h,
+            detached: self.desk_palette_detached,
+            fill: self.desk_palette_fill,
+        }
+    }
+
+    fn set_desk_geometry(&mut self, geometry: DeskGeometry) {
+        self.desk_palette_x = geometry.x;
+        self.desk_palette_y = geometry.y;
+        self.desk_palette_w = geometry.w;
+        self.desk_palette_h = geometry.h;
+        self.desk_palette_detached = geometry.detached;
+        self.desk_palette_fill = geometry.fill;
+    }
+
+    fn save_desk_geometry(&mut self) {
+        let geometry = self.desk_geometry();
+        if let Ok(text) = serde_json::to_string(&geometry) {
+            self.save_pref(PREFS_DESK_GEOMETRY, &text);
+        }
+    }
+
+    pub fn desk_begin_palette_drag(&mut self, geometry: DeskGeometry) {
+        self.set_desk_geometry(geometry);
+        self.desk_palette_detached = true;
+        self.desk_drag_base = [geometry.x, geometry.y, geometry.w, geometry.h];
+        self.desk_drag_pulled = false;
+        self.desk_drag_active = true;
+    }
+
+    pub fn desk_move_palette(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        window: [f32; 2],
+        bottom_limit: f32,
+        topbar: f32,
+    ) {
+        let base = self.desk_drag_base;
+        let geometry = DeskGeometry {
+            x: base[0] + dx,
+            y: base[1] + dy,
+            w: base[2],
+            h: base[3],
+            detached: true,
+            fill: self.desk_palette_fill,
+        };
+        let shown = desk_display_geometry(geometry, window, bottom_limit, topbar);
+        self.set_desk_geometry(shown);
         self.remember_session_view(false);
+    }
+
+    pub fn desk_finish_palette_drag(&mut self, window: [f32; 2], bottom_limit: f32, topbar: f32) {
+        if !self.desk_drag_active {
+            return;
+        }
+        self.desk_drag_active = false;
+        let current = self.desk_geometry();
+        let target = desk_display_geometry(
+            DeskGeometry {
+                x: current.x,
+                y: current.y,
+                w: current.w,
+                h: current.h,
+                detached: false,
+                fill: current.fill,
+            },
+            window,
+            bottom_limit,
+            topbar,
+        );
+        if (current.x - target.x).abs() <= DESK_SNAP_DISTANCE
+            && (current.y - target.y).abs() <= DESK_SNAP_DISTANCE
+        {
+            self.set_desk_geometry(DeskGeometry {
+                detached: false,
+                ..target
+            });
+        } else {
+            self.desk_palette_detached = true;
+        }
+        self.save_desk_geometry();
+        self.remember_session_view(true);
+    }
+
+    pub fn desk_begin_palette_resize(&mut self, geometry: DeskGeometry) {
+        self.set_desk_geometry(geometry);
+        self.desk_drag_base = [geometry.x, geometry.y, geometry.w, geometry.h];
+        self.desk_drag_pulled = false;
+        self.desk_drag_active = true;
+    }
+
+    pub fn desk_resize_palette(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        window: [f32; 2],
+        bottom_limit: f32,
+        topbar: f32,
+    ) -> bool {
+        let base = self.desk_drag_base;
+        let detached = self.desk_palette_detached;
+        let want_w = if detached { base[2] + dx } else { base[2] - dx };
+        let w = want_w
+            .clamp(DESK_MIN_SIZE, DESK_MAX_WIDTH)
+            .min((window[0] - 16.0).max(DESK_MIN_SIZE));
+        let pulled = dy.abs() >= DESK_DRAG_THRESHOLD;
+        let top = if detached {
+            base[1]
+        } else {
+            desk_anchor_top(topbar)
+        };
+        let room = (bottom_limit - top).max(DESK_MIN_SIZE);
+        let h = if pulled {
+            (base[3] + dy).max(DESK_MIN_SIZE).min(room)
+        } else {
+            self.desk_palette_h
+        };
+        let geometry = DeskGeometry {
+            x: if detached {
+                base[0]
+            } else {
+                desk_anchored_x(window[0], w)
+            },
+            y: top,
+            w,
+            h,
+            detached,
+            fill: if pulled {
+                false
+            } else {
+                self.desk_palette_fill
+            },
+        };
+        let shown = desk_display_geometry(geometry, window, bottom_limit, topbar);
+        self.set_desk_geometry(shown);
+        if pulled {
+            self.desk_drag_pulled = true;
+        }
+        self.remember_session_view(false);
+        pulled
+    }
+
+    pub fn desk_finish_palette_resize(&mut self, window: [f32; 2], bottom_limit: f32, topbar: f32) {
+        if !self.desk_drag_active {
+            return;
+        }
+        self.desk_drag_active = false;
+        if self.desk_drag_pulled {
+            let detached = self.desk_palette_detached;
+            let top = if detached {
+                self.desk_palette_y
+            } else {
+                desk_anchor_top(topbar)
+            };
+            let room = (bottom_limit - top).max(DESK_MIN_SIZE);
+            let reach = if detached {
+                f32::INFINITY
+            } else {
+                (bottom_limit - desk_anchor_top(topbar)).max(DESK_MIN_SIZE)
+            };
+            let h = self.desk_palette_h.max(DESK_MIN_SIZE).min(reach);
+            let geometry = DeskGeometry {
+                h,
+                fill: h >= room - 1.0,
+                ..self.desk_geometry()
+            };
+            let shown = desk_display_geometry(geometry, window, bottom_limit, topbar);
+            self.set_desk_geometry(shown);
+            self.save_desk_geometry();
+            self.remember_session_view(true);
+        }
     }
 
     pub fn desk_open_deliverable(&mut self, path: &str) {

@@ -680,10 +680,110 @@ fn desk_panes_move_resize_and_clamp_inside_the_desk() {
     state.desk_resize_pane(1, [16.0, 68.0, 624.0, 330.0], -500.0, 500.0);
     let pane = state.desk_panes.iter().find(|pane| pane.id == 1).unwrap();
     assert_eq!((pane.w, pane.h), (280.0, 632.0));
-    state.desk_move_palette([250.0, 74.0], -300.0, -100.0);
-    assert_eq!((state.desk_palette_x, state.desk_palette_y), (8.0, 8.0));
-    state.desk_move_palette([250.0, 74.0], 1000.0, 1000.0);
-    assert_eq!((state.desk_palette_x, state.desk_palette_y), (712.0, 170.0));
+    let geometry = DeskGeometry {
+        x: 200.0,
+        y: 120.0,
+        w: DESK_DEFAULT_WIDTH,
+        h: DESK_DEFAULT_HEIGHT,
+        detached: true,
+        fill: true,
+    };
+    state.desk_begin_palette_drag(geometry);
+    state.desk_move_palette(-300.0, -100.0, [1000.0, 800.0], 600.0, 38.0);
+    assert_eq!((state.desk_palette_x, state.desk_palette_y), (8.0, 20.0));
+    state.desk_move_palette(2000.0, 2000.0, [1000.0, 800.0], 600.0, 38.0);
+    assert_eq!(
+        (state.desk_palette_x, state.desk_palette_y),
+        (1000.0 - DESK_DEFAULT_WIDTH - DESK_VIEWPORT_GUTTER, 260.0)
+    );
+    // Letting go near the anchor snaps the desk back under the header.
+    let anchored = desk_display_geometry(
+        DeskGeometry {
+            detached: false,
+            ..geometry
+        },
+        [1000.0, 800.0],
+        600.0,
+        38.0,
+    );
+    state.desk_begin_palette_drag(DeskGeometry {
+        x: anchored.x - 10.0,
+        y: anchored.y + 8.0,
+        ..anchored
+    });
+    state.desk_finish_palette_drag([1000.0, 800.0], 600.0, 38.0);
+    assert!(!state.desk_palette_detached);
+    assert_eq!(
+        (state.desk_palette_x, state.desk_palette_y),
+        (anchored.x, anchored.y)
+    );
+    let shown = desk_display_geometry(state.desk_geometry(), [1000.0, 800.0], 600.0, 38.0);
+    assert_eq!(shown.h, 600.0 - 38.0 - DESK_ANCHOR_GAP);
+}
+
+#[test]
+fn desk_resize_grows_left_when_anchored_and_releases_fill_when_pulled() {
+    let window = [1000.0, 800.0];
+    let (limit, topbar) = (600.0, 38.0);
+    let mut state = State::default();
+    let anchored = desk_display_geometry(DeskGeometry::default(), window, limit, topbar);
+    assert_eq!(anchored.x, 1000.0 - DESK_LAUNCHER_EDGE - DESK_DEFAULT_WIDTH);
+    assert_eq!(anchored.y, topbar + DESK_ANCHOR_GAP);
+    assert_eq!(anchored.h, limit - topbar - DESK_ANCHOR_GAP);
+    state.desk_begin_palette_resize(anchored);
+    state.desk_resize_palette(-60.0, 0.0, window, limit, topbar);
+    let wider = state.desk_geometry();
+    assert_eq!(wider.w, 360.0);
+    assert_eq!(wider.x, 1000.0 - DESK_LAUNCHER_EDGE - 360.0);
+    assert!(state.desk_palette_fill);
+    state.desk_finish_palette_resize(window, limit, topbar);
+    assert!(state.desk_palette_fill);
+    state.desk_begin_palette_resize(wider);
+    state.desk_resize_palette(0.0, -80.0, window, limit, topbar);
+    state.desk_finish_palette_resize(window, limit, topbar);
+    assert!(!state.desk_palette_fill);
+    assert_eq!(state.desk_palette_h, 470.0);
+    state.desk_begin_palette_resize(DeskGeometry {
+        x: 200.0,
+        y: 100.0,
+        w: 300.0,
+        h: 300.0,
+        detached: true,
+        fill: false,
+    });
+    state.desk_resize_palette(40.0, 30.0, window, limit, topbar);
+    assert_eq!(
+        (
+            state.desk_palette_x,
+            state.desk_palette_y,
+            state.desk_palette_w,
+            state.desk_palette_h
+        ),
+        (200.0, 100.0, 340.0, 330.0)
+    );
+    state.desk_finish_palette_resize(window, limit, topbar);
+}
+
+#[test]
+fn desk_geometry_round_trips_through_prefs() {
+    let mut prefs = rune::prefs::Prefs::memory();
+    let geometry = DeskGeometry {
+        x: 123.0,
+        y: 45.0,
+        w: 360.0,
+        h: 410.0,
+        detached: true,
+        fill: false,
+    };
+    prefs
+        .set(
+            PREFS_DESK_GEOMETRY,
+            &serde_json::to_string(&geometry).unwrap(),
+        )
+        .expect("write geometry");
+    let mut state = State::default();
+    state.adopt_prefs(prefs);
+    assert_eq!(state.desk_geometry(), geometry);
 }
 
 #[test]
