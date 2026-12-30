@@ -47,6 +47,11 @@ describe('diff hunk builders', () => {
     expect(fromDelete('')).toEqual({ add: 0, del: 0, rows: [] })
   })
 
+  it('counts an empty written file as no lines rather than one', () => {
+    expect(fromWrite('')).toEqual({ add: 0, del: 0, rows: [] })
+    expect(fromWrite('\n').add).toBe(1)
+  })
+
   it('keeps forty deleted lines and folds the rest without counting a trailing split', () => {
     const lines = Array.from({ length: 41 }, (_, i) => `line ${i + 1}`)
     const hunk = fromDelete(lines.join('\n') + '\n')

@@ -38,7 +38,9 @@ export function fromEdit(oldText: string, newText: string): WsHunk {
 }
 
 export function fromWrite(content: string): WsHunk {
-  const all = String(content == null ? '' : content).split('\n')
+  const text = String(content == null ? '' : content)
+  /* An empty file held no lines at all -- the runtime's `splitlines` says zero too. */
+  const all = text === '' ? [] : text.split('\n')
   /* A trailing empty split is not a line in the file or in a diff count. */
   if (all.length > 1 && all[all.length - 1] === '') all.pop()
   const rows: DiffRow[] = all.slice(0, 40).map((line, i) => ['add', line, null, i + 1])
