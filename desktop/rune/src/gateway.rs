@@ -96,6 +96,45 @@ impl Wire for NativeWire {
     }
 
     /// One picture the gateway draws, read over the session the socket uses.
+    async fn fetch_knowledge_text(&mut self, url: &str) -> Result<Option<String>> {
+        if !same_gateway_url(&self.origin, url) {
+            return Err(Failure::Download(
+                "The document does not belong to the local gateway.".into(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|_| Failure::Download("Could not start the request.".into()))?;
+        let reply = http
+            .get(url)
+            .header(COOKIE, &self.cookie)
+            .header(ORIGIN, &self.origin)
+            .send()
+            .await
+            .map_err(|_| {
+                Failure::Download("Could not reach the gateway for the document.".into())
+            })?;
+        if !reply.status().is_success() {
+            return Ok(None);
+        }
+        let mut reply = reply;
+        let mut data = Vec::new();
+        while let Some(part) = reply
+            .chunk()
+            .await
+            .map_err(|_| Failure::Download("Incomplete document.".into()))?
+        {
+            if data.len() + part.len() > 8 * 1024 * 1024 {
+                return Ok(None);
+            }
+            data.extend_from_slice(&part);
+        }
+        Ok(String::from_utf8(data).ok())
+    }
+
     async fn fetch_image(&mut self, url: &str) -> Result<Option<Pixels>> {
         if !same_gateway_url(&self.origin, url) {
             return Err(Failure::Download(

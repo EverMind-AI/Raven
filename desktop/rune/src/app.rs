@@ -338,17 +338,19 @@ fn demo_qr_code() -> Pixels {
 /// A stand-in for a page of a document, so the demo scene can show the
 /// page viewer without a gateway to draw a real one.
 fn demo_page_picture() -> Pixels {
-    const WIDTH: u32 = 120;
-    const HEIGHT: u32 = 160;
-    let mut pixels = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
+    demo_page_region(0, 0, 120, 160)
+}
+
+fn demo_page_region(left: u32, top: u32, width: u32, height: u32) -> Pixels {
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for y in top..top + height {
+        for x in left..left + width {
             let on_a_line = (24..116).contains(&x) && y > 16 && y < 144 && y % 12 < 4;
             let value = if on_a_line { 60 } else { 246 };
             pixels.extend_from_slice(&[value, value, value, 255]);
         }
     }
-    Pixels::from_rgba(WIDTH, HEIGHT, pixels)
+    Pixels::from_rgba(width, height, pixels)
 }
 
 /// What a row says under its name: what to do about a failure, how far this
@@ -3158,11 +3160,13 @@ pub enum Action {
         query: String,
     },
     AddKnowledgeNote {
+        folder_id: String,
         base_id: String,
         title: String,
         text: String,
     },
     AddKnowledgeUrl {
+        folder_id: String,
         base_id: String,
         url: String,
     },
@@ -3195,7 +3199,12 @@ pub enum Action {
         epoch: u64,
         op: ChunkOp,
     },
+    LoadKnowledgeText {
+        document_id: String,
+        url: String,
+    },
     LoadChunkCrop {
+        chunk_id: String,
         epoch: u64,
         url: String,
     },
@@ -3258,6 +3267,8 @@ pub enum Action {
         name: String,
     },
     SaveKnowledgeSettings {
+        smart_chunking: bool,
+        rename: bool,
         embedding: Option<(String, String)>,
         base_id: String,
         name: String,
@@ -3704,8 +3715,13 @@ pub enum Action {
         content_b64: String,
         size: Option<u64>,
     },
+    KnowledgePicked {
+        skipped: usize,
+    },
     /// A file picked to become a document of a knowledge base.
     UploadKnowledgeDocument {
+        processed: Option<oneshot::Sender<()>>,
+        folder_id: String,
         base_id: String,
         name: String,
         content_b64: String,
@@ -4038,8 +4054,15 @@ pub enum Update {
         bases: Vec<String>,
     },
     KnowledgeDocs(String, Vec<KnowledgeDocument>),
+    KnowledgeRebuilt(String),
+    KnowledgeIndexing(String, KnowledgeDocument),
     KnowledgeMarked(KnowledgeBase),
+    KnowledgeText {
+        document_id: String,
+        text: Option<String>,
+    },
     ChunkCrop {
+        chunk_id: String,
         epoch: u64,
         image: Option<Pixels>,
     },
@@ -4476,6 +4499,7 @@ pub enum Update {
     KnowledgeDocumentAdded(KnowledgeDocument),
     /// The gateway would not take the document.
     KnowledgeDocumentFailed(String),
+    KnowledgePicked(usize),
     History(Vec<String>),
     Templates {
         templates: Vec<TemplateEntry>,
@@ -6738,6 +6762,7 @@ pub struct State {
     pub memory_cloud_editing: bool,
     /// The probe refused the key just written, so the panel stays up.
     pub memory_cloud_rejected: bool,
+    pub kb: knowledge::KnowledgeUi,
     pub knowledge_open: bool,
     pub knowledge_status: Option<KnowledgeStatus>,
     pub knowledge_bases: Option<Vec<KnowledgeBase>>,
@@ -7496,6 +7521,7 @@ impl Default for State {
             memory_cloud_error: None,
             memory_cloud_editing: false,
             memory_cloud_rejected: false,
+            kb: Default::default(),
             knowledge_open: false,
             knowledge_status: None,
             knowledge_bases: None,
@@ -12435,15 +12461,15 @@ impl State {
         self.subagents_open = false;
         self.extagents_open = false;
         self.trajectory_open = false;
-        if self.models.is_none() && !self.model_busy && self.commands.is_some() {
-            self.model_busy = self.dispatch(Action::LoadModels);
-        }
-        if self.knowledge_bases.is_none() && !self.knowledge_busy {
+        if (self.knowledge_bases.is_none() || self.knowledge_status.is_none())
+            && !self.knowledge_busy
+        {
             self.knowledge_busy = self.dispatch(Action::LoadKnowledge);
         }
     }
 
     pub fn close_knowledge(&mut self) {
+        self.close_kb_menu();
         self.knowledge_open = false;
         self.knowledge_busy = false;
     }
@@ -12613,13 +12639,17 @@ impl State {
     pub fn select_knowledge_base(&mut self, id: &str) {
         self.close_knowledge_chunks();
         self.knowledge_base = Some(id.to_owned());
-        self.knowledge_docs = None;
+        self.kb.settings_id = None;
+        self.knowledge_add_file_status = None;
+        if self.connection != Connection::Demo {
+            self.knowledge_docs = None;
+            self.knowledge_folders = None;
+        }
         self.knowledge_hits = None;
         self.knowledge_query = TextEdit::new("");
         self.knowledge_add_kind = None;
         self.knowledge_doc_delete = None;
         self.knowledge_base_delete = None;
-        self.knowledge_folders = None;
         self.knowledge_folder.clear();
         self.knowledge_folder_naming = false;
         self.knowledge_folder_name = TextEdit::new("");
@@ -12639,8 +12669,6 @@ impl State {
         let query = self.knowledge_query.text.trim().to_owned();
         if query.is_empty() {
             self.knowledge_hits = None;
-            self.knowledge_docs = None;
-            self.knowledge_busy = self.dispatch(Action::LoadKnowledgeDocs { base_id: base });
             return;
         }
         self.knowledge_busy = self.dispatch(Action::SearchKnowledge {
@@ -12666,6 +12694,10 @@ impl State {
     }
 
     pub fn create_knowledge_base(&mut self) {
+        if self.knowledge_busy {
+            return;
+        }
+        self.error = None;
         let name = self.knowledge_new_name.text.trim().to_owned();
         if name.is_empty() {
             self.error = Some("Enter a name for the base.".into());
@@ -12714,6 +12746,10 @@ impl State {
     /// Pick a file to add to the knowledge base. The bytes go to the gateway,
     /// which puts the file in its own workspace and indexes it from there.
     pub fn pick_knowledge_document(&mut self) {
+        self.pick_knowledge_upload(false);
+    }
+
+    pub fn pick_knowledge_upload(&mut self, folder: bool) {
         let Some(base_id) = self.knowledge_base.clone() else {
             return;
         };
@@ -12723,7 +12759,20 @@ impl State {
         };
         self.knowledge_add_file_busy = true;
         self.knowledge_add_file_status = None;
-        crate::picker::pick(crate::picker::PickPurpose::Knowledge { base_id }, sender);
+        let extensions = self
+            .knowledge_status
+            .as_ref()
+            .map(|s| s.extensions.clone())
+            .unwrap_or_default();
+        crate::picker::pick(
+            crate::picker::PickPurpose::Knowledge {
+                folder_id: self.knowledge_folder.clone(),
+                base_id,
+                extensions,
+                folder,
+            },
+            sender,
+        );
     }
 
     pub fn submit_knowledge_note(&mut self) {
@@ -12739,6 +12788,7 @@ impl State {
         self.knowledge_hits = None;
         self.knowledge_query = TextEdit::new("");
         self.knowledge_busy = self.dispatch(Action::AddKnowledgeNote {
+            folder_id: self.knowledge_folder.clone(),
             base_id,
             title,
             text,
@@ -12756,7 +12806,11 @@ impl State {
         }
         self.knowledge_hits = None;
         self.knowledge_query = TextEdit::new("");
-        self.knowledge_busy = self.dispatch(Action::AddKnowledgeUrl { base_id, url });
+        self.knowledge_busy = self.dispatch(Action::AddKnowledgeUrl {
+            folder_id: self.knowledge_folder.clone(),
+            base_id,
+            url,
+        });
     }
 
     /// Open the pieces one document was cut into. They are what the search
@@ -12839,6 +12893,12 @@ impl State {
         if self.commands.is_none() {
             return;
         }
+        if let Some(image) = self.kb.preview.pages.get(&page) {
+            self.knowledge_page_image = image.clone();
+            self.knowledge_page_busy = false;
+            return;
+        }
+        self.kb.preview.pages.insert(page, None);
         self.knowledge_page_image = None;
         let url = self.knowledge_page_url(&document_id, page);
         self.knowledge_page_busy = true;
@@ -12870,11 +12930,23 @@ impl State {
         let Some(base_id) = self.knowledge_base.clone() else {
             return;
         };
+        if self.knowledge_busy {
+            return;
+        }
         self.knowledge_doc_delete = None;
         self.knowledge_busy = self.dispatch(Action::ReindexKnowledgeDoc {
             base_id,
             document_id: id.to_owned(),
         });
+        if self.knowledge_busy
+            && let Some(doc) = self
+                .knowledge_docs
+                .iter_mut()
+                .flatten()
+                .find(|d| d.id == id)
+        {
+            doc.status = "indexing".into();
+        }
     }
 
     pub fn ask_delete_knowledge_doc(&mut self, id: &str) {
@@ -12901,6 +12973,8 @@ impl State {
     pub fn select_knowledge_folder(&mut self, id: &str) {
         self.knowledge_folder = id.to_owned();
         self.knowledge_doc_delete = None;
+        self.knowledge_hits = None;
+        self.knowledge_query = TextEdit::default();
     }
 
     pub fn toggle_knowledge_tree(&mut self) {
@@ -12998,19 +13072,28 @@ impl State {
     }
 
     pub fn open_knowledge_settings(&mut self) {
+        if let Some(id) = self.knowledge_base.clone() {
+            self.open_settings_for_base(&id);
+        }
+    }
+
+    pub fn open_settings_for_base(&mut self, id: &str) {
         let Some(base) = self
-            .knowledge_base
-            .as_deref()
-            .and_then(|id| {
-                self.knowledge_bases
-                    .as_ref()?
-                    .iter()
-                    .find(|base| base.id == id)
-            })
+            .knowledge_bases
+            .iter()
+            .flatten()
+            .find(|b| b.id == id)
             .cloned()
         else {
             return;
         };
+        self.kb.settings_id = Some(base.id.clone());
+        self.kb.smart = base.smart_chunking;
+        self.kb.edit_name = false;
+        if base.chunks == 0 && self.models.is_none() && !self.model_busy && self.commands.is_some()
+        {
+            self.model_busy = self.dispatch(Action::LoadModels);
+        }
         self.knowledge_embedding = None;
         self.knowledge_settings_open = true;
         self.knowledge_base_delete = None;
@@ -13026,11 +13109,12 @@ impl State {
     }
 
     pub fn close_knowledge_settings(&mut self) {
+        self.kb.settings_id = None;
         self.knowledge_settings_open = false;
     }
 
     pub fn save_knowledge_settings(&mut self) {
-        let Some(base_id) = self.knowledge_base.clone() else {
+        let Some(base_id) = self.kb.settings_id.clone() else {
             return;
         };
         let name = self.knowledge_set_name.text.trim().to_owned();
@@ -13038,13 +13122,9 @@ impl State {
             self.error = Some("Enter a name for the base.".into());
             return;
         }
-        let (Some(top_k), Some(chunk_size), Some(chunk_overlap), Some(table), Some(image)) = (
-            knowledge_setting_count(&self.knowledge_set_top_k.text, 1, 50),
-            knowledge_setting_count(&self.knowledge_set_chunk_size.text, 64, 8192),
-            knowledge_setting_count(&self.knowledge_set_chunk_overlap.text, 0, 8192),
-            knowledge_setting_count(&self.knowledge_set_table.text, 0, 2048),
-            knowledge_setting_count(&self.knowledge_set_image.text, 0, 2048),
-        ) else {
+        let (Some(top_k), Some(chunk_size), Some(chunk_overlap), Some(table), Some(image)) =
+            self.knowledge_numbers()
+        else {
             self.error = Some("Enter whole numbers within the allowed range.".into());
             return;
         };
@@ -13064,7 +13144,14 @@ impl State {
                         && (&b.embedding_provider != provider || &b.embedding_model != model)
                 })
             });
+        let rename = self
+            .knowledge_bases
+            .iter()
+            .flatten()
+            .any(|b| b.id == base_id && (b.name != name || b.description != description));
         self.knowledge_busy = self.dispatch(Action::SaveKnowledgeSettings {
+            smart_chunking: self.kb.smart,
+            rename,
             embedding,
             base_id,
             name,
@@ -15883,6 +15970,9 @@ impl State {
                     self.close_settings();
                     return true;
                 }
+                if self.knowledge_open && self.lightbox.is_none() {
+                    return self.knowledge_escape();
+                }
             }
             return false;
         }
@@ -17901,6 +17991,7 @@ impl State {
                     self.knowledge_move_folder_name = TextEdit::new("");
                 }
                 self.knowledge_bases = Some(bases);
+                self.kb.settings_id = None;
                 self.knowledge_busy = false;
                 self.knowledge_settings_open = false;
                 self.knowledge_set_name = TextEdit::new("");
@@ -17918,13 +18009,21 @@ impl State {
             Update::Permission { mode } => {
                 self.apply_permission(&mode);
             }
-            Update::ChunkCrop { epoch, image } => {
-                if self.knowledge_open && self.chunk_panel.epoch == epoch {
-                    if let Some(image) = image {
-                        self.open_lightbox(image, "Chunk".into());
-                    } else {
-                        self.notify("Could not load the image.");
-                    }
+            Update::KnowledgeText { document_id, text } => {
+                if self.knowledge_chunk_document.as_ref() == Some(&document_id) {
+                    self.kb.preview.text = text;
+                    self.knowledge_page_busy = false;
+                }
+            }
+            Update::ChunkCrop {
+                epoch,
+                chunk_id,
+                image,
+            } => {
+                if self.chunk_panel.epoch == epoch
+                    && let Some(slot) = self.kb.preview.crops.get_mut(&chunk_id)
+                {
+                    *slot = image;
                 }
             }
             Update::KnowledgeMarked(base) => {
@@ -17965,7 +18064,10 @@ impl State {
                     return;
                 }
                 self.knowledge_page_busy = false;
-                self.knowledge_pages = pages;
+                self.knowledge_pages = pages
+                    .into_iter()
+                    .filter(|p| p.width > 0. && p.height > 0. && p.number > 0)
+                    .collect();
                 self.knowledge_page_at = 0;
                 self.knowledge_page_image = None;
                 // The page that was asked for comes first; the first page of
@@ -17976,6 +18078,9 @@ impl State {
                     .or_else(|| self.knowledge_pages.first().map(|row| row.number));
                 if let Some(page) = page {
                     self.show_knowledge_page(page);
+                    self.scroll_to_knowledge_target(tx);
+                } else {
+                    self.load_knowledge_original(&document_id);
                 }
             }
             Update::KnowledgePageImage {
@@ -17986,14 +18091,34 @@ impl State {
                 if self.knowledge_chunk_document.as_deref() != Some(document_id.as_str()) {
                     return;
                 }
+                if let Some(slot) = self.kb.preview.pages.get_mut(&page) {
+                    *slot = image.clone();
+                }
                 let on_screen = self
                     .knowledge_pages
                     .get(self.knowledge_page_at)
                     .map(|row| row.number == page)
                     .unwrap_or(false);
-                if on_screen {
+                if on_screen || (page == 0 && self.knowledge_pages.is_empty()) {
                     self.knowledge_page_busy = false;
                     self.knowledge_page_image = image;
+                }
+            }
+            Update::KnowledgeIndexing(base_id, mut doc) => {
+                if self.knowledge_base.as_ref() == Some(&base_id) {
+                    doc.status = "indexing".into();
+                    let docs = self.knowledge_docs.get_or_insert_with(Vec::new);
+                    if let Some(row) = docs.iter_mut().find(|d| d.id == doc.id) {
+                        *row = doc;
+                    } else {
+                        docs.push(doc);
+                    }
+                    self.knowledge_add_kind = None;
+                }
+            }
+            Update::KnowledgeRebuilt(id) => {
+                if self.knowledge_chunk_document.as_ref() == Some(&id) {
+                    self.open_knowledge_chunks(&id);
                 }
             }
             Update::KnowledgeDocs(base_id, documents) => {
@@ -18027,16 +18152,7 @@ impl State {
             }
             Update::KnowledgeCreated(base) => {
                 self.close_knowledge_chunks();
-                self.knowledge_tab = knowledge::BaseTab::All;
-                self.knowledge_bases
-                    .get_or_insert_with(Vec::new)
-                    .push(base.clone());
-                self.knowledge_base = Some(base.id);
-                self.knowledge_docs = Some(Vec::new());
-                self.knowledge_folders = Some(Vec::new());
-                self.knowledge_folder.clear();
-                self.knowledge_hits = None;
-                self.knowledge_query = TextEdit::new("");
+                self.knowledge_bases.get_or_insert_with(Vec::new).push(base);
                 self.knowledge_base_create_open = false;
                 self.knowledge_new_name = TextEdit::new("");
                 self.knowledge_new_desc = TextEdit::new("");
@@ -19206,6 +19322,15 @@ impl State {
                 self.attachments
                     .retain(|attachment| !(attachment.uploading && attachment.name == name));
                 self.attach_status = Some(format!("{name}: {message}"));
+            }
+            Update::KnowledgePicked(skipped) => {
+                self.knowledge_add_file_busy = false;
+                if skipped > 0 {
+                    self.knowledge_add_file_status = Some(crate::i18n::shared_fill(
+                        "gui.knowledge.skipped_unsupported",
+                        &[("n", &skipped.to_string())],
+                    ));
+                }
             }
             Update::KnowledgeDocumentAdded(document) => {
                 self.knowledge_add_file_busy = false;

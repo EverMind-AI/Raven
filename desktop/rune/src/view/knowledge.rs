@@ -1,1478 +1,950 @@
-//! Knowledge bases, documents, search, chunk controls and editor.
+//! Knowledge library, document browser and their shared controls.
+
+mod files;
+mod reader;
+mod sheets;
 
 use super::*;
+use crate::app::knowledge::Menu;
 
-/// The pieces one document was cut into: what the search matches against, so
-/// a reader checking why a document answers the way it does reads the index
-/// rather than a fresh parse of the file.
-/// The file itself, as the pages it has. The pieces below name the page
-/// they were cut from, and this is that page: the gateway draws it, the
-/// reader steps through it.
-fn knowledge_pages_view(state: &State) -> Option<El> {
-    let page = state.knowledge_pages.get(state.knowledge_page_at)?;
-    let number = page.number;
-    let total = state.knowledge_pages.len();
-    let mut panel = col()
-        .key("knowledge-pages")
-        .w_full()
-        .gap(6.0)
-        .padding(8.0)
-        .radius(6.0)
-        .fill(color(BASE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(
-                label(
-                    crate::i18n::fill(
-                        "Page {page} of {total}",
-                        &[("page", &number.to_string()), ("total", &total.to_string())],
-                    ),
-                    12.0,
-                    600.0,
-                    TEXT,
-                )
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-            )
-            .child(
-                row()
-                    .gap(6.0)
-                    .child(caption_button(
-                        "knowledge-page-prev",
-                        "Previous",
-                        state.knowledge_page_at > 0,
-                        |s| s.step_knowledge_page(false),
-                    ))
-                    .child(caption_button(
-                        "knowledge-page-next",
-                        "Next",
-                        state.knowledge_page_at + 1 < total,
-                        |s| s.step_knowledge_page(true),
-                    )),
-            ),
-    );
-    match state.knowledge_page_image.as_ref() {
-        Some(pixels) => {
-            panel = panel.child(el().w(260.0).h(340.0).pixels_fit(pixels, SurfaceFit::Fit));
-        }
-        None => {
-            panel = panel.child(label(
-                if state.knowledge_page_busy {
-                    "Drawing the page..."
-                } else {
-                    "The gateway drew no picture of this page."
-                },
-                11.5,
-                450.0,
-                MUTED,
-            ));
-        }
-    }
-    Some(panel)
-}
+static BOOK: Icon = Icon {
+    name: "kb-book",
+    view: 24.,
+    body: r#"<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5z M20 5.5A1.5 1.5 0 0 0 18.5 4H13v16h5.5a1.5 1.5 0 0 0 1.5-1.5z" stroke="currentColor" stroke-width="1.7"/>"#,
+};
+static STAR: Icon = Icon {
+    name: "kb-star",
+    view: 24.,
+    body: r#"<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.7"/>"#,
+};
+static STARRED: Icon = Icon {
+    name: "kb-starred",
+    view: 24.,
+    body: r#"<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.7" fill="currentColor"/>"#,
+};
+static GRID: Icon = Icon {
+    name: "kb-grid",
+    view: 24.,
+    body: r#"<g stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="7" height="7" rx="1.4"/><rect x="13" y="4" width="7" height="7" rx="1.4"/><rect x="4" y="13" width="7" height="7" rx="1.4"/><rect x="13" y="13" width="7" height="7" rx="1.4"/></g>"#,
+};
+static LIST: Icon = Icon {
+    name: "kb-list",
+    view: 24.,
+    body: r#"<path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+};
+static GEAR: Icon = Icon {
+    name: "kb-gear",
+    view: 24.,
+    body: r#"<g stroke="currentColor" stroke-width="1.7"><path d="M12 2.9l7.9 4.55v9.1L12 21.1 4.1 16.55v-9.1z"/><circle cx="12" cy="12" r="2.6"/></g>"#,
+};
 
 fn kb_word(key: &str) -> String {
-    crate::i18n::shared_fill(&format!("gui.knowledge.{key}"), &[])
+    kb_fill(key, &[])
+}
+fn kb_fill(key: &str, args: &[(&str, &str)]) -> String {
+    crate::i18n::shared_fill(&format!("gui.knowledge.{key}"), args)
+}
+fn count(key: &str, n: impl ToString) -> String {
+    kb_fill(key, &[("n", &n.to_string())])
 }
 
-fn knowledge_option(
+fn content(value: &str, size: f32, weight: f32, tone: Tone) -> El {
+    text(value.to_owned())
+        .font(TextStyle::new(size, weight).lh(size + 6.))
+        .color(color(tone))
+        .help_when_truncated(value.to_owned())
+}
+
+fn flex() -> El {
+    el().grow(1.).min_w(0.)
+}
+fn scroll(key: &str) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec::default())
+}
+
+fn empty(title: &str) -> El {
+    col()
+        .w_full()
+        .grow(1.)
+        .center()
+        .child(content(title, 14., 550., MUTED).wrap_anywhere())
+}
+
+fn control(key: &str, title: &str, enabled: bool) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .disabled(!enabled)
+        .focusable(enabled)
+        .center()
+        .radius(7.)
+        .hover_fill(color(RAISED))
+}
+
+fn mini(
     key: &str,
-    selected: bool,
+    title: &str,
+    plain: bool,
     enabled: bool,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
-    let title = kb_word(key);
-    let control = row()
-        .key(format!("kb-{key}"))
-        .role("button")
-        .label(&title)
-        .checked(selected)
-        .disabled(!enabled)
-        .focusable(enabled)
-        .h(28.0)
-        .px(9.0)
-        .center()
-        .radius(7.0)
-        .fill(color(if selected { WASH } else { PANEL }))
-        .hover_fill(color(WASH))
+    let base = control(key, title, enabled)
+        .h(28.)
+        .px(12.)
+        .min_w(if title.is_ascii() { 96. } else { 68. })
+        .fill(if plain {
+            color(INK)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(SURFACE))
+        .border_sides([1.; 4], color(LINE))
+        .child(content(title, 12.5, 400., if plain { TEXT } else { MUTED }));
+    if enabled {
+        base.on_press(action)
+    } else {
+        base.opacity(0.5)
+    }
+}
+
+fn tool(key: &str, title: &str, icon: &'static Icon, tone: Tone) -> El {
+    control(key, title, true)
+        .size(26., 26.)
+        .help(title.to_string())
+        .child(glyph(icon, 16., tone))
+}
+
+fn toggle_tab(key: &str, title: &str, active: bool) -> El {
+    control(key, title, true)
+        .h(28.)
+        .px(11.)
+        .fill(if active {
+            color(RAISED)
+        } else {
+            Color::TRANSPARENT
+        })
         .child(label(
             title,
-            12.0,
-            550.0,
-            if selected { GOLD } else { MUTED },
-        ));
-    if enabled {
-        control.on_press(action)
-    } else {
-        control
-    }
+            13.,
+            if active { 600. } else { 400. },
+            if active { TEXT } else { MUTED },
+        ))
 }
 
-fn chunk_toolbar(state: &State) -> El {
-    let chunks = &state.chunk_panel;
-    let ready = !state.knowledge_chunks_busy;
-    let picked = chunks.selected.len();
-    let count = state.selectable_chunks().count();
-    let all = count > 0 && count == picked;
-    let mut bar = row().w_full().center_y().flex_wrap().gap(6.0);
-    if chunks.confirm_batch {
-        return bar
-            .child(label(
-                crate::i18n::shared_fill(
-                    "gui.knowledge.chunk_picked",
-                    &[("n", &picked.to_string())],
-                ),
-                12.5,
-                600.0,
-                ERROR,
-            ))
-            .child(button(
-                "chunk-delete-cancel",
-                "Cancel",
-                false,
-                true,
-                State::cancel_delete_knowledge_chunk,
-            ))
-            .child(button(
-                "chunk-delete-confirm",
-                &kb_word("chunk_delete_sure"),
-                true,
-                ready,
-                State::confirm_delete_knowledge_chunk,
-            ));
+fn menu_trigger(state: &State, trigger: El, menu: Menu) -> El {
+    trigger
+        .has_popup(HasPopup::Menu)
+        .expanded(state.kb.menu.as_ref() == Some(&menu))
+        .on_press(move |s: &mut State| {
+            s.close_kb_menu();
+            s.kb.menu = Some(menu.clone());
+        })
+}
+
+fn dots(state: &State, key: &str, menu: Menu) -> El {
+    menu_trigger(
+        state,
+        tool(key, &kb_word("more"), &icons::MORE, FAINT),
+        menu,
+    )
+}
+
+fn input(key: &str, title: &str, edit: &TextEdit) -> El {
+    field_input(key, title, edit).single_line()
+}
+
+fn textarea(key: &str, title: &str, edit: &TextEdit) -> El {
+    field_input(key, title, edit).return_inserts_newline(true)
+}
+
+fn field_input(key: &str, title: &str, edit: &TextEdit) -> El {
+    text_input(edit, TextStyle::new(13., 400.).lh(19.))
+        .key(key)
+        .label(title)
+        .h(32.)
+        .py(5.)
+        .px(9.)
+        .color(color(TEXT))
+        .fill(color(SURFACE))
+        .radius(8.)
+        .border_sides([1.; 4], color(LINE))
+        .reveal_caret_on_focus(true)
+}
+
+fn library_search(state: &State, width: f32) -> El {
+    let title = kb_word("chunk_search");
+    input("knowledge-library-search", &title, &state.kb.search)
+        .w(width)
+        .placeholder(title, color(FAINT))
+        .on_edit(|s: &mut State| &mut s.kb.search)
+}
+
+fn columns(width: f32) -> usize {
+    (((width + 12.) / 272.).floor() as usize).max(1)
+}
+fn grid<T>(key: &str, width: f32, items: &[&T], card: impl Fn(&T) -> El) -> El {
+    let n = columns(width);
+    let mut body = col().w_full().gap(12.).pb(8.);
+    for group in items.chunks(n) {
+        let mut line = row().w_full().gap(12.);
+        for item in group {
+            line = line.child(card(item).grow(1.).w(0.).min_w(0.));
+        }
+        for _ in group.len()..n {
+            line = line.child(flex().w(0.));
+        }
+        body = body.child(line);
     }
-    bar = bar.child(
-        button(
-            "chunk-select-all",
-            &kb_word("chunk_all"),
-            all,
-            ready && count > 0,
-            State::select_chunk_page,
+    scroll(key).child(body)
+}
+
+fn footer() -> El {
+    row()
+        .w_full()
+        .gap(8.)
+        .center_y()
+        .pt(8.)
+        .border_sides([1., 0., 0., 0.], color(LINE_SOFT))
+}
+
+fn card(key: &str, title: &str) -> El {
+    col()
+        .key(key)
+        .label(title)
+        .role("button")
+        .focusable(true)
+        .gap(8.)
+        .radius(12.)
+        .fill(color(INK))
+        .border_sides([1.; 4], color(LINE))
+        .hover_fill(color(SURFACE))
+}
+
+fn base_card(state: &State, base: &KnowledgeBase) -> El {
+    let id = base.id.clone();
+    let mark = id.clone();
+    let active = base.starred;
+    let mut title = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(glyph(&BOOK, 17., MUTED))
+        .child(
+            content(&base.name, 14.5, 600., TEXT)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        );
+    title = title
+        .child(
+            tool(
+                &format!("knowledge-star-{id}"),
+                &kb_word(if active { "unstar" } else { "star" }),
+                if active { &STARRED } else { &STAR },
+                if active { AMBER } else { FAINT },
+            )
+            .checked(active)
+            .on_press(move |s: &mut State| s.mark_base(&mark, BaseMark::Star(!active))),
         )
-        .checked(all),
+        .child(dots(
+            state,
+            &format!("knowledge-base-more-{id}"),
+            Menu::Base(id.clone()),
+        ));
+    let mut foot = footer().child(
+        label(count("documents_n", base.documents), 11.5, 400., MUTED)
+            .grow(1.)
+            .min_w(0.)
+            .truncate(),
     );
-    if picked > 0 {
-        return bar
-            .child(label(
-                crate::i18n::shared_fill(
-                    "gui.knowledge.chunk_picked",
-                    &[("n", &picked.to_string())],
-                ),
-                12.0,
-                550.0,
-                GOLD,
-            ))
-            .child(button(
-                "chunk-enable-selected",
-                &kb_word("chunk_enable"),
-                false,
-                ready,
-                |s| s.switch_selected_chunks(true),
-            ))
-            .child(button(
-                "chunk-disable-selected",
-                &kb_word("chunk_disable"),
-                false,
-                ready,
-                |s| s.switch_selected_chunks(false),
-            ))
-            .child(button(
-                "chunk-delete-selected",
-                &kb_word("chunk_delete"),
-                false,
-                ready,
-                State::ask_delete_selected_chunks,
-            ))
-            .child(caption_button(
-                "chunk-clear-selection",
-                "Clear",
-                ready,
-                |s| s.chunk_panel.selected.clear(),
-            ));
+    if base.embedding_model.is_empty() {
+        foot = foot.child(label(kb_word("no_model"), 11.5, 400., CLAY));
     }
-    for (key, value) in [
-        ("chunk_any", None),
-        ("chunk_on", Some(true)),
-        ("chunk_off_only", Some(false)),
-    ] {
-        let selected = chunks.available == value && chunks.query.is_empty();
-        bar = bar.child(knowledge_option(key, selected, !chunks.writing, move |s| {
-            s.filter_chunks(value)
-        }));
+    let no_desc = base.description.is_empty();
+    let desc = if no_desc {
+        kb_word("no_description")
+    } else {
+        base.description.clone()
+    };
+    let mut tile = card(&format!("knowledge-card-{id}"), &base.name)
+        .px(14.)
+        .pt(14.)
+        .pb(11.)
+        .child(title)
+        .child(
+            content(&desc, 12.5, 400., if no_desc { FAINT } else { MUTED })
+                .w_full()
+                .wrap_anywhere()
+                .max_lines(2),
+        )
+        .child(foot)
+        .on_press(move |s: &mut State| s.select_knowledge_base(&id));
+    if base.pinned {
+        tile = tile.child(
+            el().absolute(0., 0.)
+                .w(3.)
+                .h_full()
+                .radius(1.5)
+                .fill(color(AMBER)),
+        );
     }
-    bar.child(el().grow(1.0))
-        .child(knowledge_option("chunk_full", !chunks.clipped, true, |s| {
-            s.chunk_panel.clipped = false
-        }))
-        .child(knowledge_option("chunk_clip", chunks.clipped, true, |s| {
-            s.chunk_panel.clipped = true
-        }))
+    tile
 }
 
-fn knowledge_chunks_panel(state: &State) -> El {
-    let document_id = state
-        .knowledge_chunk_document
-        .as_deref()
-        .unwrap_or_default();
-    let source = state
+fn base_tabs(state: &State) -> El {
+    let mut tabs = row()
+        .key("knowledge-tabs")
+        .role("tablist")
+        .gap(2.)
+        .center_y();
+    for (tab, word) in [
+        (BaseTab::All, "tab_all"),
+        (BaseTab::Starred, "tab_starred"),
+        (BaseTab::Recent, "tab_recent"),
+    ] {
+        let active = state.knowledge_tab == tab;
+        tabs = tabs.child(
+            toggle_tab(&format!("kb-{word}"), &kb_word(word), active)
+                .role("tab")
+                .a11y_selected(active)
+                .on_press(move |s: &mut State| s.knowledge_tab = tab),
+        );
+    }
+    tabs
+}
+
+fn library(state: &State, mut page: El, width: f32) -> El {
+    let mut bar = row()
+        .key("page-bar")
+        .min_h(33.)
+        .flex_wrap()
+        .w_full()
+        .gap(12.)
+        .center_y()
+        .child(label(kb_word("title"), 18., 600., TEXT).role("heading"));
+    if width >= 730. {
+        bar = bar
+            .child(base_tabs(state))
+            .child(flex())
+            .child(library_search(state, 155.));
+    } else {
+        bar = bar.child(flex());
+    }
+    page = page.child(
+        bar.child(mini(
+            "knowledge-new-base",
+            &kb_word("create"),
+            true,
+            !state.knowledge_busy,
+            State::open_knowledge_create,
+        ))
+        .child(close_button()),
+    );
+    if width < 730. {
+        page = page.child(
+            row()
+                .w_full()
+                .center_y()
+                .flex_wrap()
+                .gap(6.)
+                .child(base_tabs(state))
+                .child(library_search(state, 110.)),
+        );
+    }
+    let rows = state.visible_bases();
+    if rows.is_empty() {
+        let msg = if state.knowledge_bases.is_none() {
+            "loading"
+        } else if !state.kb.search.text.trim().is_empty() {
+            "chunk_nomatch"
+        } else if state.knowledge_tab == BaseTab::Starred {
+            "none_starred"
+        } else {
+            "none"
+        };
+        return page.child(empty(&kb_word(msg)));
+    }
+    page.child(grid("knowledge-grid", width, &rows, |base| {
+        base_card(state, base)
+    }))
+}
+
+fn close_button() -> El {
+    tool(
+        "knowledge-close",
+        &shared_word("gui.close", "Close"),
+        &icons::CLOSE,
+        MUTED,
+    )
+    .on_press(State::close_knowledge)
+}
+
+fn document_menu(state: &State, doc: &KnowledgeDocument) -> El {
+    dots(
+        state,
+        &format!("knowledge-doc-more-{}", doc.id),
+        Menu::Document(doc.id.clone()),
+    )
+}
+
+fn file_icon(doc: &KnowledgeDocument) -> El {
+    let ext = file_extension(&doc.source);
+    let mark = match ext.as_str() {
+        "htm" => "html",
+        "markdown" | "mdx" => "md",
+        "tif" => "tiff",
+        "yml" | "yaml" | "rst" => "txt",
+        "" => "file",
+        other => other,
+    };
+    if let Some(icon) = files::for_extension(mark) {
+        return glyph(icon, 30., MUTED).a11y_hidden();
+    }
+    let title = mark
+        .chars()
+        .take(4)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    row()
+        .size(30., 30.)
+        .center()
+        .a11y_hidden()
+        .child(glyph(&icons::FILE, 27., FAINT))
+        .child(
+            row()
+                .absolute(0., 15.)
+                .size(29., 12.)
+                .center()
+                .radius(2.)
+                .fill(color(file_mark_tone(mark)))
+                .child(
+                    text(title)
+                        .font(TextStyle::new(7.5, 700.))
+                        .color(Color::WHITE),
+                ),
+        )
+}
+
+fn status(doc: &KnowledgeDocument) -> El {
+    let (word, tone) = match doc.status.as_str() {
+        "pending" => ("status_pending", MUTED),
+        "indexing" => ("status_indexing", SKY),
+        "ready" | "indexed" => ("status_ready", MUTED),
+        "failed" => ("status_failed", CLAY),
+        _ => return content(&doc.status, 11.5, 400., MUTED),
+    };
+    let why = if doc.error.is_empty() {
+        &doc.warning
+    } else {
+        &doc.error
+    };
+    let value = label(kb_word(word), 11.5, 400., tone);
+    if why.is_empty() {
+        value
+    } else {
+        value
+            .help(why.clone())
+            .border_sides([0., 0., 1., 0.], color(tone))
+    }
+}
+
+fn updated(doc: &KnowledgeDocument) -> String {
+    let stamp = doc.updated_at.as_str();
+    let at = if stamp.ends_with('Z') || stamp.get(10..).is_some_and(|t| t.contains(['+', '-'])) {
+        clock::parse_ms(stamp).and_then(|ms| clock::from_epoch(ms as f64 / 1000.))
+    } else {
+        clock::parse(stamp)
+    };
+    at.map(|v| {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            v.year, v.month, v.day, v.hour, v.minute
+        )
+    })
+    .unwrap_or_default()
+}
+
+fn size_of(bytes: u64) -> String {
+    if bytes >= 1048576 {
+        format!("{:.1} MB", bytes as f64 / 1048576.)
+    } else if bytes >= 1024 {
+        format!("{} KB", (bytes as f64 / 1024.).round())
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn doc_card(state: &State, doc: &KnowledgeDocument) -> El {
+    let id = doc.id.clone();
+    card(&format!("knowledge-doc-{id}"), &doc.source)
+        .pt(12.)
+        .px(12.)
+        .pb(10.)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(file_icon(doc))
+                .child(
+                    content(&doc.source, 13.5, 600., TEXT)
+                        .min_w(0.)
+                        .grow(1.)
+                        .truncate(),
+                )
+                .child(document_menu(state, doc)),
+        )
+        .child(
+            footer()
+                .child(
+                    label(updated(doc), 11.5, 400., MUTED)
+                        .min_w(0.)
+                        .grow(1.)
+                        .truncate(),
+                )
+                .child(status(doc)),
+        )
+        .on_press(move |s: &mut State| s.open_knowledge_chunks(&id))
+}
+
+fn doc_row(state: &State, doc: Option<&KnowledgeDocument>, width: f32) -> El {
+    let mut line = row()
+        .w_full()
+        .gap(12.)
+        .px(14.)
+        .center_y()
+        .border_sides([0., 0., 1., 0.], color(LINE_SOFT));
+    if let Some(doc) = doc {
+        let id = doc.id.clone();
+        line = line
+            .key(format!("knowledge-doc-{id}"))
+            .h(49.)
+            .hover_fill(color(RAISED))
+            .label(&doc.source)
+            .role("button")
+            .focusable(true)
+            .on_press(move |s: &mut State| s.open_knowledge_chunks(&id))
+            .child(file_icon(doc))
+            .child(
+                content(&doc.source, 13., 400., TEXT)
+                    .min_w(0.)
+                    .grow(1.)
+                    .truncate(),
+            );
+    } else {
+        line = line.h(34.).fill(color(SURFACE)).child(el().w(30.)).child(
+            label(kb_word("col_name"), 11.5, 400., MUTED)
+                .min_w(0.)
+                .grow(1.),
+        );
+    }
+    if width >= 460. {
+        line = line.child(
+            label(
+                doc.map_or_else(|| kb_word("col_size"), |d| size_of(d.size)),
+                11.5,
+                400.,
+                MUTED,
+            )
+            .w(72.),
+        );
+    }
+    if width >= 300. {
+        line = line.child(
+            doc.map_or_else(|| label(kb_word("col_status"), 11.5, 400., MUTED), status)
+                .w(88.),
+        );
+    }
+    if width >= 570. {
+        line = line.child(row().w(130.).justify_end().child(label(
+            doc.map_or_else(|| kb_word("col_updated"), updated),
+            11.5,
+            400.,
+            MUTED,
+        )));
+    }
+    line.child(doc.map_or_else(|| el().w(28.), |d| document_menu(state, d).w(28.)))
+}
+
+fn folder_row(state: &State, id: &str, name: &str, n: u64) -> El {
+    let current = state.knowledge_folder == id;
+    let target = id.to_owned();
+    let key = if id.is_empty() { "root" } else { id };
+    let mut item = row()
+        .w_full()
+        .center_y()
+        .gap(2.)
+        .pr(4.)
+        .radius(7.)
+        .hover_fill(color(RAISED))
+        .child(
+            row()
+                .key(format!("knowledge-folder-{key}"))
+                .role("button")
+                .label(name)
+                .checked(current)
+                .focusable(true)
+                .grow(1.)
+                .min_w(0.)
+                .gap(7.)
+                .pl(7.)
+                .py(6.)
+                .center_y()
+                .child(glyph(&icons::FOLDER, 15., MUTED))
+                .child(
+                    content(
+                        name,
+                        13.,
+                        if current { 600. } else { 400. },
+                        if current { TEXT } else { MUTED },
+                    )
+                    .grow(1.)
+                    .min_w(0.)
+                    .truncate(),
+                )
+                .on_press(move |s: &mut State| s.select_knowledge_folder(&target)),
+        )
+        .child(label(n.to_string(), 11., 400., FAINT));
+    if current {
+        item = item.fill(color(RAISED));
+    }
+    if !id.is_empty() {
+        item = item.child(
+            dots(
+                state,
+                &format!("knowledge-folder-more-{id}"),
+                Menu::Folder(id.to_owned()),
+            )
+            .w(20.),
+        );
+    }
+    item
+}
+
+fn folder_tree(state: &State, width: f32) -> El {
+    if !state.knowledge_tree_open {
+        return control("knowledge-folders-toggle", &kb_word("folders_show"), true)
+            .size(24., 24.)
+            .child(label("\u{bb}", 15., 400., MUTED))
+            .on_press(State::toggle_knowledge_tree);
+    }
+    let root = state
         .knowledge_docs
         .iter()
         .flatten()
-        .find(|doc| doc.id == document_id)
-        .map(|doc| doc.source.as_str())
-        .unwrap_or(document_id);
-    let panel_state = &state.chunk_panel;
-    let ready = !state.knowledge_chunks_busy;
-    let mut panel = col()
-        .key("knowledge-chunks")
+        .filter(|d| d.folder_id.is_empty())
+        .count();
+    let mut body = col()
         .w_full()
-        .h_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .gap(9.0)
+        .gap(2.)
         .child(
             row()
                 .w_full()
                 .center_y()
-                .gap(8.0)
+                .gap(4.)
+                .pb(6.)
                 .child(
-                    label(
-                        crate::i18n::fill("Chunks of {name}", &[("name", source)]),
-                        16.0,
-                        620.0,
-                        TEXT,
-                    )
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate(),
+                    label(kb_word("folders"), 12.5, 600., TEXT)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
                 )
-                .child(caption_button("knowledge-source", "Download", true, {
-                    let url = state.knowledge_file_url(document_id);
-                    let name = source.to_owned();
-                    move |s| s.request_download(&url, &name)
-                }))
-                .child(button(
-                    "knowledge-pages-toggle",
-                    if state.knowledge_pages_open {
-                        "Hide pages"
-                    } else {
-                        "Pages"
-                    },
-                    state.knowledge_pages_open,
-                    ready,
-                    State::toggle_knowledge_pages,
-                ))
-                .child(button_tx(
-                    "knowledge-chunk-write",
-                    "Write a piece",
-                    false,
-                    ready,
-                    |s, tx| {
-                        s.draft_knowledge_chunk();
-                        tx.scroll_into_view_in("knowledge-chunk-list", "knowledge-chunk-draft-row");
-                        tx.focus("knowledge-chunk-draft-input", false);
-                    },
-                ))
-                .child(button(
-                    "knowledge-chunks-close",
-                    "Close",
-                    false,
-                    !panel_state.writing,
-                    State::close_knowledge_chunks,
-                )),
-        );
-    let search = text_input(&panel_state.search, TextStyle::new(12.5, 450.0))
-        .key("chunk-query")
-        .py(8.0)
-        .label(kb_word("chunk_search"))
-        .single_line()
-        .grow(1.0)
-        .min_w(80.0)
-        .h(34.0)
-        .px(10.0)
-        .radius(7.0)
-        .fill(color(PANEL))
-        .color(color(TEXT))
-        .placeholder(kb_word("chunk_search"), color(MUTED))
-        .disabled(panel_state.writing)
-        .on_edit(|s: &mut State| &mut s.chunk_panel.search)
-        .on_submit(|s: &mut State, _| s.search_chunks());
-    let mut line = row().w_full().center_y().gap(8.0).child(search);
-    if !panel_state.search.text.is_empty() {
-        line = line.child(caption_button(
-            "chunk-search-clear",
-            "Clear",
-            !panel_state.writing,
-            |s| {
-                s.chunk_panel.search = TextEdit::new("");
-                s.search_chunks();
-            },
-        ));
+                .child(
+                    tool(
+                        "knowledge-folder-new",
+                        &kb_word("folder_new"),
+                        &icons::PLUS,
+                        MUTED,
+                    )
+                    .on_press(State::start_knowledge_folder_naming),
+                )
+                .child(
+                    control("knowledge-folders-toggle", &kb_word("folders_hide"), true)
+                        .size(24., 24.)
+                        .child(label("\u{ab}", 15., 400., MUTED))
+                        .on_press(State::toggle_knowledge_tree),
+                ),
+        )
+        .child(folder_row(state, "", &kb_word("root"), root as u64));
+    let mut children = col().w_full().pl(14.).gap(1.);
+    for f in state.knowledge_folders.iter().flatten() {
+        children = children.child(folder_row(state, &f.id, &f.name, f.documents));
     }
-    panel = panel.child(line).child(chunk_toolbar(state));
-    if let Some(error) = &panel_state.error {
-        let mut failure = row()
-            .w_full()
-            .center_y()
-            .gap(6.0)
-            .child(label(error, 12.0, 500.0, ERROR).grow(1.0).wrap_anywhere());
-        if state.knowledge_chunks.is_none() {
-            failure = failure.child(caption_button(
-                "chunk-retry",
-                "Retry",
-                ready,
-                State::load_chunk_page,
-            ));
-        }
-        panel = panel.child(failure);
+    if state.knowledge_folder_naming {
+        children = children.child(sheets::folder_input(state, false));
     }
-    if !ready {
-        return panel.child(label(
-            if panel_state.writing {
-                "Saving."
+    body = body.child(children);
+    col()
+        .key("knowledge-folders")
+        .w(width)
+        .h_full()
+        .pr(12.)
+        .border_sides([0., 1., 0., 0.], color(LINE_SOFT))
+        .scroll(ScrollSpec::default())
+        .child(body)
+}
+
+fn breadcrumb(key: &str, title: &str) -> El {
+    control(key, title, true)
+        .px(7.)
+        .py(3.)
+        .child(content(title, 15., 400., MUTED).min_w(0.).truncate())
+}
+
+fn path() -> El {
+    row()
+        .role("navigation")
+        .label(kb_word("title"))
+        .min_w(0.)
+        .grow(1.)
+        .center_y()
+        .gap(6.)
+}
+fn slash() -> El {
+    label("/", 15., 400., FAINT).a11y_hidden()
+}
+
+fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> El {
+    let home = breadcrumb("knowledge-back", &kb_word("title")).on_press(|s: &mut State| {
+        s.knowledge_base = None;
+        s.knowledge_hits = None;
+    });
+    let switch = menu_trigger(
+        state,
+        control("knowledge-switch", &base.name, true)
+            .px(7.)
+            .py(3.)
+            .gap(4.)
+            .min_w(0.)
+            .shrink()
+            .child(content(&base.name, 15., 600., TEXT).min_w(0.).truncate())
+            .child(label("\u{25be}", 10., 400., FAINT)),
+        Menu::Switch,
+    );
+    let mut crumbs = path().child(home).child(slash()).child(switch);
+    if width > 520. {
+        crumbs = crumbs
+            .child(slash())
+            .child(label(kb_word("documents"), 15., 600., TEXT));
+    }
+    let mut views = row()
+        .key("knowledge-views")
+        .role("group")
+        .label(kb_word("view"))
+        .gap(2.);
+    for (grid, icon, key) in [(true, &GRID, "view_grid"), (false, &LIST, "view_list")] {
+        let active = state.kb.grid == grid;
+        views = views.child(
+            tool(
+                &format!("knowledge-{key}"),
+                &kb_word(key),
+                icon,
+                if active { TEXT } else { MUTED },
+            )
+            .size(30., 28.)
+            .checked(active)
+            .fill(if active {
+                color(RAISED)
             } else {
-                "Loading chunks..."
-            },
-            12.0,
-            500.0,
-            MUTED,
-        ));
+                Color::TRANSPARENT
+            })
+            .on_press(move |s: &mut State| s.kb.grid = grid),
+        );
     }
-    let chunks = state.knowledge_chunks.as_deref().unwrap_or_default();
-    let mut body = row().w_full().grow(1.0).min_h(0.0).gap(12.0);
-    if state.knowledge_pages_open {
-        let pages = knowledge_pages_view(state).unwrap_or_else(|| {
-            label(
-                if state.knowledge_page_busy {
-                    "Loading..."
-                } else {
-                    "The gateway drew no picture of this page."
-                },
-                12.0,
-                500.0,
+    let tools = row()
+        .gap(6.)
+        .center_y()
+        .child(views)
+        .child(
+            tool(
+                "knowledge-base-settings",
+                &kb_word("settings_open"),
+                &GEAR,
                 MUTED,
             )
-            .wrap_anywhere()
-        });
-        body = body.child(
-            col()
-                .w(284.0)
-                .h_full()
-                .scroll(ScrollSpec::default())
-                .child(pages),
-        );
-    }
-    let mut list = col()
-        .key("knowledge-chunk-list")
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .gap(7.0);
-    if state.knowledge_chunk_drafting {
-        list = list.child(knowledge_chunk_editor(
+            .on_press(State::open_knowledge_settings),
+        )
+        .child(menu_trigger(
             state,
-            "knowledge-chunk-draft",
-            false,
-        ));
-    }
-    if chunks.is_empty() && panel_state.error.is_none() {
-        let empty = if !panel_state.query.is_empty() || panel_state.available.is_some() {
-            kb_word("chunk_nomatch")
-        } else {
-            "This document indexed to no pieces.".to_owned()
-        };
-        list = list.child(label(empty, 12.5, 500.0, MUTED));
-    }
-    for chunk in chunks {
-        list = list.child(knowledge_chunk_row(state, document_id, chunk));
-    }
-    panel = panel.child(body.child(list));
-    let page = panel_state.page;
-    let total = state.knowledge_chunk_total;
-    let pages = state.chunk_pages();
-    let mut footer = row().w_full().center_y().gap(8.0);
-    if pages > 1 && panel_state.query.is_empty() {
-        let first = (page - 1) * PAGE_SIZE + 1;
-        let range = crate::i18n::shared_fill(
-            "gui.knowledge.chunk_range",
-            &[
-                ("a", &first.to_string()),
-                ("b", &(page * PAGE_SIZE).min(total).to_string()),
-                ("n", &total.to_string()),
-            ],
-        );
-        footer = footer
-            .child(label(range, 12.0, 550.0, MUTED).grow(1.0))
-            .child(button(
-                "chunk-prev",
-                &kb_word("chunk_prev"),
-                false,
-                page > 1,
-                move |s| s.set_chunk_page(page - 1),
-            ))
-            .child(button(
-                "chunk-next",
-                &kb_word("chunk_next"),
-                false,
-                page < pages,
-                move |s| s.set_chunk_page(page + 1),
-            ));
-    } else {
-        footer = footer.child(label(
-            crate::i18n::fill("{n} pieces", &[("n", &total.to_string())]),
-            12.0,
-            500.0,
-            MUTED,
-        ));
-    }
-    panel.child(footer)
-}
-
-/// The box a reader writes a piece into. The draft at the top of the list
-/// and the correction under a piece are the same box: one piece of text,
-/// kept until it is saved or dropped.
-fn knowledge_chunk_editor(state: &State, key: &str, editing: bool) -> El {
-    let ready = !state.knowledge_chunk_input.text.trim().is_empty();
-    let save: fn(&mut State) = if editing {
-        State::save_knowledge_chunk_edit
-    } else {
-        State::save_knowledge_chunk_draft
-    };
-    let cancel: fn(&mut State) = if editing {
-        State::cancel_knowledge_chunk_edit
-    } else {
-        State::cancel_knowledge_chunk_draft
-    };
-    let editor = text_input(
-        &state.knowledge_chunk_input,
-        TextStyle::new(12.0, 450.0).lh(17.0),
-    )
-    .key(format!("{key}-input"))
-    .label(crate::i18n::tr("The text of this piece."))
-    .w_full()
-    .min_h(76.0)
-    .px(8.0)
-    .py(6.0)
-    .color(color(TEXT))
-    .placeholder(crate::i18n::tr("Write the piece here."), color(MUTED))
-    .reveal_caret_on_focus(true)
-    .on_edit(|s: &mut State| &mut s.knowledge_chunk_input);
-    col()
-        .key(format!("{key}-row"))
-        .w_full()
-        .gap(6.0)
-        .child(editor)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(button(&format!("{key}-save"), "Save", true, ready, save))
-                .child(button(
-                    &format!("{key}-cancel"),
-                    "Cancel",
-                    false,
-                    true,
-                    cancel,
-                )),
-        )
-}
-
-/// One indexed piece, its source and its editing controls.
-fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk) -> El {
-    let busy = state.knowledge_chunks_busy || chunk.chunk_id.is_empty();
-    let selected = state.chunk_panel.selected.contains(&chunk.chunk_id);
-    let picked_id = chunk.chunk_id.clone();
-    let mut box_mark = el()
-        .size(15.0, 15.0)
-        .radius(4.0)
-        .border_sides([1.0; 4], color(if selected { GOLD } else { MUTED }))
-        .fill(if selected {
-            color(GOLD)
-        } else {
-            Color::TRANSPARENT
-        })
-        .center();
-    if selected {
-        box_mark = box_mark.child(glyph(&icons::TICK, 12.0, BASE));
-    }
-    let number = format!("#{}", chunk.chunk_index + 1);
-    let mut select = row()
-        .key(format!("knowledge-chunk-pick-{}", chunk.chunk_index))
-        .role("checkbox")
-        .label(number.as_str())
-        .checked(selected)
-        .disabled(busy)
-        .focusable(!busy)
-        .gap(7.0)
-        .center_y()
-        .h(28.0)
-        .px(5.0)
-        .radius(5.0)
-        .hover_fill(color(WASH))
-        .child(box_mark)
-        .child(label(number, 12.0, 600.0, TEXT));
-    if !busy {
-        select = select.on_press(move |s: &mut State| s.select_chunk(&picked_id));
-    }
-    let chunk_id = chunk.chunk_id.clone();
-    let toggle_id = chunk_id.clone();
-    let delete_id = chunk_id.clone();
-    let toggle_doc = document_id.to_owned();
-    let toggle_key = format!("knowledge-chunk-toggle-{}", chunk.chunk_index);
-    let delete_key = format!("knowledge-chunk-delete-{}", chunk.chunk_index);
-    let mut head = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(select)
-        .child(label(chunk.layout_type.as_str(), 10.5, 500.0, MUTED));
-    if let Some(page) = chunk.page_number {
-        let extent = match chunk.page_end {
-            Some(end) if end > page => format!("pages {page}-{end}"),
-            _ => format!("page {page}"),
-        };
-        head = head.child(label(extent, 10.5, 500.0, MUTED));
-    }
-    if !chunk.heading_path.is_empty() {
-        head = head.child(
-            label(chunk.heading_path.join(" / ").as_str(), 10.5, 500.0, MUTED)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        );
-    }
-    if !chunk.enabled {
-        head = head.child(label("excluded from search", 10.5, 600.0, ERROR));
-    }
-    if chunk.manual {
-        head = head.child(label("written by hand", 10.5, 500.0, GOLD));
-    }
-    let editing = state.knowledge_chunk_editing.as_deref() == Some(chunk_id.as_str());
-    let mut panel = col()
-        .key(format!("knowledge-chunk-{}", chunk.chunk_index))
-        .w_full()
-        .gap(3.0)
-        .padding(8.0)
-        .radius(6.0)
-        .fill(color(
-            if selected || state.chunk_panel.target == Some(chunk.chunk_index) {
-                WASH
-            } else {
-                PANEL
-            },
+            tool("knowledge-add", &kb_word("add"), &icons::PLUS, MUTED),
+            Menu::Add,
         ))
-        .child(head);
-    // While the piece is being corrected, the box holds its text: showing
-    // the old wording beside it says two things about one piece.
-    if !editing {
-        let text = label(chunk.text.as_str(), 12.5, 450.0, TEXT);
-        panel = panel.child(if state.chunk_panel.clipped {
-            text.truncate()
-        } else {
-            text.wrap_anywhere()
-        });
-    }
-    if chunk.chunk_id.is_empty() {
-        return panel.child(label(kb_word("chunk_noid"), 11.5, 500.0, MUTED).wrap_anywhere());
-    }
-    let mut actions = row().w_full().gap(8.0).center_y().flex_wrap();
-    if chunk.enabled {
-        actions = actions.child(caption_button(&toggle_key, "Disable", !busy, move |s| {
-            s.set_knowledge_chunk_enabled(&toggle_doc, &toggle_id, false);
-        }));
-    } else {
-        actions = actions.child(caption_button(&toggle_key, "Enable", !busy, move |s| {
-            s.set_knowledge_chunk_enabled(&toggle_doc, &toggle_id, true);
-        }));
-    }
-    actions = actions.child(caption_button(&delete_key, "Delete", !busy, move |s| {
-        s.ask_delete_knowledge_chunk(&delete_id);
-    }));
-    let edit_key = format!("knowledge-chunk-edit-{}", chunk.chunk_index);
-    let edit_id = chunk_id.clone();
-    let edit_text = chunk.text.clone();
-    actions = actions.child(caption_button(&edit_key, "Edit", !busy, move |s| {
-        s.edit_knowledge_chunk(&edit_id, &edit_text);
-    }));
-    if chunk.has_crop {
-        let id = chunk.chunk_id.clone();
-        let name = crate::i18n::shared_fill(
-            "gui.knowledge.chunk_crop",
-            &[("n", &(chunk.chunk_index + 1).to_string())],
-        );
-        actions = actions.child(caption_button(
-            &format!("knowledge-crop-{}", chunk.chunk_index),
-            &name,
-            !busy,
-            move |s| s.open_chunk_crop(&id),
-        ));
-    }
-    // The piece names the page it was cut from, and that page can be brought
-    // up to be looked at.
-    if let Some(page) = chunk.page_number {
-        let page_key = format!("knowledge-chunk-page-{}", chunk.chunk_index);
-        actions = actions.child(caption_button(
-            &page_key,
-            &format!("Page {page}"),
-            !busy,
-            move |s| {
-                s.knowledge_pages_open = true;
-                s.show_knowledge_page(page);
-            },
-        ));
-    }
-    panel = panel.child(actions);
-    if editing {
-        panel = panel.child(knowledge_chunk_editor(state, &edit_key, true));
-    }
-    if state.knowledge_chunk_delete.as_deref() == Some(chunk_id.as_str()) {
-        let cancel_key = format!("knowledge-chunk-delete-cancel-{}", chunk.chunk_index);
-        let confirm_key = format!("knowledge-chunk-delete-sure-{}", chunk.chunk_index);
-        panel = panel.child(
-            row()
-                .key(format!("knowledge-chunk-delete-row-{}", chunk.chunk_index))
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    label("Remove this piece from the index?", 11.5, 500.0, TEXT)
-                        .grow(1.0)
-                        .wrap_anywhere(),
-                )
-                .child(button(
-                    &cancel_key,
-                    "Cancel",
-                    false,
-                    !busy,
-                    State::cancel_delete_knowledge_chunk,
-                ))
-                .child(button(
-                    &confirm_key,
-                    "Delete, really",
-                    true,
-                    !busy,
-                    State::confirm_delete_knowledge_chunk,
-                )),
-        );
-    }
-    panel
-}
-
-fn knowledge_base_row(state: &State, base: &KnowledgeBase) -> El {
-    let selected = state.knowledge_base.as_deref() == Some(base.id.as_str());
-    let id = base.id.clone();
-    let mut item = row()
-        .key(format!("kb-{}", base.id))
-        .role("button")
-        .label(base.name.as_str())
-        .focusable(true)
-        .h(44.0)
-        .center_y()
-        .gap(8.0)
-        .px(9.0)
-        .w_full()
-        .radius(CTL_R)
-        .fill(if selected {
-            color(SELECTED)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(color(WASH))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    label(
-                        base.name.as_str(),
-                        12.5,
-                        550.0,
-                        if selected { TEXT } else { MUTED },
-                    )
-                    .truncate(),
-                )
-                .child(label(
-                    crate::i18n::fill(
-                        "{docs} docs / {chunks} chunks",
-                        &[
-                            ("docs", &base.documents.to_string()),
-                            ("chunks", &base.chunks.to_string()),
-                        ],
-                    ),
-                    10.5,
-                    450.0,
-                    MUTED,
-                )),
-        );
-    if base.pinned {
-        item = item.child(label("\u{25c6}", 11.0, 600.0, GOLD));
-    }
-    if base.starred {
-        item = item.child(label("\u{2605}", 12.0, 600.0, GOLD));
-    }
-    item = item.on_press(move |s: &mut State| s.select_knowledge_base(&id));
-    item
-}
-
-fn knowledge_doc_row(state: &State, doc: &KnowledgeDocument) -> El {
-    let ink = if doc.status == "indexed" {
-        GREEN
-    } else if doc.status == "failed" {
-        ERROR
-    } else {
-        MUTED
-    };
-    let reindex_key = format!("knowledge-doc-reindex-{}", doc.id);
-    let delete_key = format!("knowledge-doc-delete-{}", doc.id);
-    let move_key = format!("knowledge-doc-move-{}", doc.id);
-    let chunks_key = format!("knowledge-doc-chunks-{}", doc.id);
-    let doc_id = doc.id.clone();
-    let doc_for_delete = doc.id.clone();
-    let doc_for_move = doc.id.clone();
-    let doc_for_chunks = doc.id.clone();
-    let busy = state.knowledge_busy;
-    let mut panel = col()
-        .key(format!("knowledge-doc-{}", doc.id))
-        .w_full()
-        .padding(9.0)
-        .gap(2.0)
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    label(doc.source.as_str(), 12.5, 550.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(label(doc.status.as_str(), 10.5, 600.0, ink))
-                .child(caption_button(&move_key, "Move", !busy, move |s| {
-                    s.open_knowledge_move(&doc_for_move);
-                }))
-                .child(caption_button(&chunks_key, "Chunks", !busy, move |s| {
-                    s.open_knowledge_chunks(&doc_for_chunks);
-                }))
-                .child(caption_button(&reindex_key, "Rebuild", !busy, move |s| {
-                    s.reindex_knowledge_doc(&doc_id);
-                }))
-                .child(caption_button(&delete_key, "Delete", !busy, move |s| {
-                    s.ask_delete_knowledge_doc(&doc_for_delete);
-                })),
-        )
-        .child(label(
-            format!(
-                "{} / {} chunks / {}",
-                doc.media_type,
-                doc.chunk_count,
-                file_size(doc.size)
-            ),
-            10.5,
-            450.0,
-            MUTED,
-        ));
-    if state.knowledge_doc_delete.as_deref() == Some(doc.id.as_str()) {
-        let cancel_key = format!("knowledge-doc-delete-cancel-{}", doc.id);
-        let confirm_key = format!("knowledge-doc-delete-confirm-{}", doc.id);
-        panel = panel.child(
-            row()
-                .key(format!("knowledge-doc-delete-confirm-row-{}", doc.id))
-                .w_full()
-                .center_y()
-                .gap(6.0)
-                .pt(4.0)
-                .child(
-                    label("Delete this document?", 11.5, 500.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(button(
-                    &cancel_key,
-                    "Cancel",
-                    false,
-                    !busy,
-                    State::cancel_delete_knowledge_doc,
-                ))
-                .child(button(
-                    &confirm_key,
-                    "Delete",
-                    true,
-                    !busy,
-                    State::confirm_delete_knowledge_doc,
-                )),
-        );
-    }
-    if !doc.error.is_empty() {
-        panel = panel.child(label(doc.error.as_str(), 11.0, 450.0, ERROR).wrap_anywhere());
-    }
-    if !doc.warning.is_empty() {
-        panel = panel.child(label(doc.warning.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
-    }
-    panel
-}
-
-fn knowledge_create_form(state: &State) -> El {
-    let can_create = !state.knowledge_new_name.text.trim().is_empty() && !state.knowledge_busy;
-    let name = text_input(&state.knowledge_new_name, TextStyle::new(12.5, 450.0))
-        .key("knowledge-new-name")
-        .label(crate::i18n::localize("Name".into()))
-        .w(220.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Name".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_new_name)
-        .on_submit(|s: &mut State, _| s.create_knowledge_base());
-    let desc = text_input(&state.knowledge_new_desc, TextStyle::new(12.5, 450.0))
-        .key("knowledge-new-desc")
-        .label(crate::i18n::localize("Description".into()))
-        .grow(1.0)
-        .min_w(0.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Description".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_new_desc)
-        .on_submit(|s: &mut State, _| s.create_knowledge_base());
-    col()
-        .key("knowledge-create-form")
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label("New knowledge base", 13.0, 600.0, TEXT))
-        .child(row().w_full().gap(8.0).center_y().child(name).child(desc))
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(switch_control(
-                    "knowledge-new-noembed",
-                    state.knowledge_new_no_embed,
-                    "Create without an embedding model",
-                    !state.knowledge_busy,
-                    State::toggle_knowledge_no_embed,
-                ))
-                .child(label(
-                    "Create without an embedding model",
-                    12.0,
-                    500.0,
-                    MUTED,
-                )),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(
-                    "knowledge-create-submit",
-                    "Create",
-                    true,
-                    can_create,
-                    State::create_knowledge_base,
-                ))
-                .child(button(
-                    "knowledge-create-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_create,
-                )),
-        )
-}
-
-fn knowledge_add_note_form(state: &State) -> El {
-    let can_add = !state.knowledge_note_title.text.trim().is_empty()
-        && !state.knowledge_note_text.text.trim().is_empty()
-        && !state.knowledge_busy;
-    let title = text_input(&state.knowledge_note_title, TextStyle::new(12.5, 450.0))
-        .key("knowledge-note-title")
-        .label(crate::i18n::localize("Title".into()))
-        .w(200.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Title".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_note_title)
-        .on_submit(|s: &mut State, _| s.submit_knowledge_note());
-    let body = text_input(&state.knowledge_note_text, TextStyle::new(12.5, 450.0))
-        .key("knowledge-note-text")
-        .label(crate::i18n::localize("Note text".into()))
-        .grow(1.0)
-        .min_w(0.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Note text".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_note_text)
-        .on_submit(|s: &mut State, _| s.submit_knowledge_note());
-    col()
-        .key("knowledge-note-form")
-        .w_full()
-        .padding(10.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label("Add note", 12.5, 600.0, TEXT))
-        .child(row().w_full().gap(8.0).center_y().child(title).child(body))
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(
-                    "knowledge-note-submit",
-                    "Add",
-                    true,
-                    can_add,
-                    State::submit_knowledge_note,
-                ))
-                .child(button(
-                    "knowledge-note-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_add,
-                )),
-        )
-}
-
-fn knowledge_add_url_form(state: &State) -> El {
-    let can_add = !state.knowledge_url.text.trim().is_empty() && !state.knowledge_busy;
-    let url = text_input(&state.knowledge_url, TextStyle::new(12.5, 450.0))
-        .key("knowledge-url")
-        .label(crate::i18n::localize("URL".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder("https://example.com/page", color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_url)
-        .on_submit(|s: &mut State, _| s.submit_knowledge_url());
-    col()
-        .key("knowledge-url-form")
-        .w_full()
-        .padding(10.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label("Add URL", 12.5, 600.0, TEXT))
-        .child(url)
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(
-                    "knowledge-url-submit",
-                    "Add",
-                    true,
-                    can_add,
-                    State::submit_knowledge_url,
-                ))
-                .child(button(
-                    "knowledge-url-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_add,
-                )),
-        )
-}
-
-fn knowledge_embedding_menu(state: &State, base: &KnowledgeBase) -> El {
-    let mut menu = col().w_full().gap(4.0);
-    if base.chunks > 0 {
-        return menu.child(label(kb_word("set_embed_help"), 11.5, 450.0, MUTED).wrap_anywhere());
-    }
-    let (provider, model) = state
-        .knowledge_embedding
-        .as_ref()
-        .map(|(p, m)| (p.as_str(), m.as_str()))
-        .unwrap_or((&base.embedding_provider, &base.embedding_model));
-    let mut choices = row().w_full().flex_wrap().gap(6.0).child(button(
-        "knowledge-model-off",
-        &kb_word("set_embed_none"),
-        model.is_empty(),
-        !state.knowledge_busy,
-        |s| s.knowledge_embedding = Some(Default::default()),
-    ));
-    for account in role_providers(state, "chat") {
-        for id in &account.models {
-            let Some(meta) = account
-                .model_labels
-                .get(id)
-                .filter(|meta| meta.kind == "embedding")
-            else {
-                continue;
-            };
-            let name = if meta.label.is_empty() {
-                id
-            } else {
-                &meta.label
-            };
-            let label = format!("{} / {name}", account.name);
-            let selected = id == model && account.slug == provider;
-            let pair = (account.slug.clone(), id.clone());
-            choices = choices.child(
-                button(
-                    &format!("knowledge-model-{}-{id}", account.slug),
-                    &label,
-                    selected,
-                    !state.knowledge_busy,
-                    move |s| s.knowledge_embedding = Some(pair.clone()),
-                )
-                .checked(selected),
-            );
-        }
-    }
-    menu = menu.child(label(kb_word("set_embed_free"), 11.5, 450.0, MUTED).wrap_anywhere());
-    menu.child(
-        col()
-            .w_full()
-            .max_h(94.0)
-            .scroll(ScrollSpec::default())
-            .child(choices),
-    )
-}
-
-fn knowledge_settings_form(state: &State, base: &KnowledgeBase) -> El {
-    let busy = state.knowledge_busy;
-    let can_save = !state.knowledge_set_name.text.trim().is_empty() && !busy;
-    let field = |title: &'static str, input: El| {
-        col()
-            .gap(3.0)
-            .child(label(title, 11.0, 500.0, MUTED))
-            .child(input)
-    };
-    let name = text_input(&state.knowledge_set_name, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-name")
-        .label(crate::i18n::localize("Name".into()))
-        .w(220.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Name".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_name)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let desc = text_input(&state.knowledge_set_desc, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-desc")
-        .label(crate::i18n::localize("Description".into()))
-        .grow(1.0)
-        .min_w(0.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Description".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_desc)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let top_k = text_input(&state.knowledge_set_top_k, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-top-k")
-        .label(crate::i18n::localize("Top K".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_top_k)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let chunk_size = text_input(&state.knowledge_set_chunk_size, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-chunk-size")
-        .label(crate::i18n::localize("Chunk size".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_chunk_size)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let chunk_overlap = text_input(
-        &state.knowledge_set_chunk_overlap,
-        TextStyle::new(12.5, 450.0),
-    )
-    .key("knowledge-set-chunk-overlap")
-    .label(crate::i18n::localize("Chunk overlap".into()))
-    .w_full()
-    .h(32.0)
-    .px(9.0)
-    .color(color(TEXT))
-    .on_edit(|s: &mut State| &mut s.knowledge_set_chunk_overlap)
-    .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let table = text_input(&state.knowledge_set_table, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-table")
-        .label(crate::i18n::localize("Table context".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_table)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let image = text_input(&state.knowledge_set_image, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-image")
-        .label(crate::i18n::localize("Image context".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_image)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let separator = text_input(&state.knowledge_set_separator, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-separator")
-        .label(crate::i18n::localize("Separator".into()))
-        .w(220.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_separator)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let model = if base.embedding_model.is_empty() {
-        "No embedding model"
-    } else {
-        base.embedding_model.as_str()
-    };
-    col()
-        .key("knowledge-settings-form")
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(label("Base settings", 13.0, 600.0, TEXT).grow(1.0))
-                .child(label("Embedding model", 11.0, 500.0, MUTED))
-                .child(label(model, 12.0, 500.0, TEXT)),
-        )
-        .child(knowledge_embedding_menu(state, base))
-        .child(row().w_full().gap(8.0).center_y().child(name).child(desc))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(col().w(72.0).child(field("Top K", top_k)))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(field("Chunk size", chunk_size)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(field("Chunk overlap", chunk_overlap)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(field("Table context", table)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(field("Image context", image)),
-                )
-                .child(col().w(150.0).child(field("Separator", separator))),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(
-                    "knowledge-settings-save",
-                    "Save",
-                    true,
-                    can_save,
-                    State::save_knowledge_settings,
-                ))
-                .child(button(
-                    "knowledge-settings-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_settings,
-                )),
-        )
-}
-
-fn knowledge_folder_row(state: &State, id: &str, name: &str, count: u64, selected: bool) -> El {
-    let key = if id.is_empty() {
-        "knowledge-folder-root".to_owned()
-    } else {
-        format!("knowledge-folder-{id}")
-    };
-    let target = id.to_owned();
-    let weight = if selected { 600.0 } else { 450.0 };
-    let ink = if selected { TEXT } else { MUTED };
-    let pick = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .h(30.0)
-        .center_y()
-        .gap(6.0)
-        .px(6.0)
-        .radius(6.0)
-        .hover_fill(color(WASH))
-        .child(
-            label(name.to_owned(), 12.0, weight, ink)
-                .grow(1.0)
-                .truncate(),
-        )
-        .child(mono_label(count.to_string(), 10.5, 500.0, MUTED))
-        .on_press(move |s: &mut State| s.select_knowledge_folder(&target));
-    let mut item = row()
-        .key(key)
-        .w_full()
-        .center_y()
-        .gap(2.0)
-        .radius(6.0)
-        .fill(if selected {
-            color(SELECTED)
-        } else {
-            Color::TRANSPARENT
-        })
-        .child(pick);
-    if !id.is_empty() {
-        let delete_key = format!("knowledge-folder-delete-{id}");
-        let folder_id = id.to_owned();
-        item = item.child(caption_button(
-            &delete_key,
-            "Delete",
-            !state.knowledge_busy,
-            move |s: &mut State| s.delete_knowledge_folder(&folder_id),
-        ));
-    }
-    item
-}
-
-fn knowledge_folder_tree(state: &State) -> El {
-    let busy = state.knowledge_busy;
-    let mut tree = col()
-        .key("knowledge-folders")
-        .w(190.0)
-        .h_full()
-        .min_h(0.0)
-        .gap(4.0)
-        .scroll(ScrollSpec::default());
-    tree = tree.child(
+        .child(close_button());
+    page = page.child(
         row()
             .w_full()
             .center_y()
-            .gap(6.0)
-            .child(label("Folders", 12.0, 600.0, MUTED).grow(1.0))
-            .child(caption_button(
-                "knowledge-folder-new",
-                "New folder",
-                !busy,
-                State::start_knowledge_folder_naming,
-            ))
-            .child(caption_button(
-                "knowledge-folder-hide",
-                "Hide folders",
-                true,
-                State::toggle_knowledge_tree,
-            )),
+            .gap(12.)
+            .child(crumbs)
+            .child(tools),
     );
-    if state.knowledge_folder_naming {
-        let can_add = !state.knowledge_folder_name.text.trim().is_empty() && !busy;
-        let input = text_input(&state.knowledge_folder_name, TextStyle::new(12.0, 450.0))
-            .key("knowledge-folder-name")
-            .label(crate::i18n::localize("Folder name".into()))
-            .w_full()
-            .h(30.0)
-            .px(8.0)
-            .color(color(TEXT))
-            .placeholder(crate::i18n::localize("Folder name".into()), color(MUTED))
-            .on_edit(|s: &mut State| &mut s.knowledge_folder_name)
-            .on_submit(|s: &mut State, _| s.submit_knowledge_folder());
-        tree = tree.child(input).child(
-            row()
-                .gap(6.0)
-                .child(button(
-                    "knowledge-folder-create",
-                    "Add",
-                    true,
-                    can_add,
-                    State::submit_knowledge_folder,
-                ))
-                .child(button(
-                    "knowledge-folder-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::cancel_knowledge_folder_naming,
-                )),
-        );
+    if let Some(message) = &state.knowledge_add_file_status {
+        page = page.child(label(message, 12., 400., MUTED).wrap_anywhere());
     }
-    let root_count = state.knowledge_docs.as_ref().map_or(0, |docs| {
-        docs.iter().filter(|doc| doc.folder_id.is_empty()).count() as u64
-    });
-    tree = tree.child(knowledge_folder_row(
-        state,
-        "",
-        "Root",
-        root_count,
-        state.knowledge_folder.is_empty(),
-    ));
-    if let Some(folders) = &state.knowledge_folders {
-        for folder in folders {
-            tree = tree.child(knowledge_folder_row(
-                state,
-                &folder.id,
-                &folder.name,
-                folder.documents,
-                state.knowledge_folder == folder.id,
-            ));
-        }
-    }
-    tree
-}
-
-fn knowledge_move_option(state: &State, id: &str, name: &str, current: bool) -> El {
-    let target = id.to_owned();
-    let mut item = row()
-        .key(format!("knowledge-move-{id}"))
-        .role("button")
-        .label(name.to_owned())
-        .focusable(!state.knowledge_busy)
-        .disabled(state.knowledge_busy)
+    let tree_width = if state.knowledge_tree_open {
+        if width < 640. { 140. } else { 190. }
+    } else {
+        24.
+    };
+    let available = (width - tree_width - 14.).max(0.);
+    let mut here = row()
+        .role("navigation")
+        .label(kb_word("folders"))
+        .gap(5.)
         .w_full()
-        .h(28.0)
-        .px(8.0)
         .center_y()
-        .gap(6.0)
-        .radius(5.0)
-        .fill(if current {
-            color(SELECTED)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(color(WASH))
         .child(
-            label(
-                name.to_owned(),
-                12.0,
-                if current { 600.0 } else { 450.0 },
-                if current { GOLD } else { TEXT },
-            )
-            .grow(1.0)
-            .truncate(),
+            control("knowledge-root", &kb_word("root"), true)
+                .px(7.)
+                .py(3.)
+                .child(label(kb_word("root"), 12.5, 400., MUTED))
+                .on_press(|s: &mut State| s.select_knowledge_folder("")),
         );
-    if current {
-        item = item.child(label("Current", 10.5, 600.0, GOLD));
-    }
-    if state.knowledge_busy {
-        item
-    } else {
-        item.on_press(move |s: &mut State| s.submit_knowledge_move(&target))
-    }
-}
-
-fn knowledge_move_sheet(state: &State) -> Option<El> {
-    let doc_id = state.knowledge_move_doc.as_deref()?;
-    let doc = state
-        .knowledge_docs
-        .as_ref()?
+    if let Some(folder) = state
+        .knowledge_folders
         .iter()
-        .find(|doc| doc.id == doc_id)?;
-    let busy = state.knowledge_busy;
-    let mut sheet = col()
-        .key("knowledge-move-sheet")
-        .w_full()
-        .padding(10.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(label("Move document", 12.5, 600.0, TEXT).grow(1.0))
-                .child(caption_button(
-                    "knowledge-move-cancel",
-                    "Cancel",
-                    true,
-                    State::close_knowledge_move,
-                )),
-        );
-    let mut list = col().w_full().gap(2.0);
-    list = list.child(knowledge_move_option(
-        state,
-        "root",
-        "Root",
-        doc.folder_id.is_empty(),
-    ));
-    if let Some(folders) = &state.knowledge_folders {
-        for folder in folders {
-            list = list.child(knowledge_move_option(
-                state,
-                &folder.id,
-                &folder.name,
-                doc.folder_id == folder.id,
-            ));
+        .flatten()
+        .find(|f| f.id == state.knowledge_folder)
+    {
+        here = here
+            .child(slash())
+            .child(content(&folder.name, 12.5, 600., TEXT).min_w(0.).truncate());
+    }
+    let mut files = col().grow(1.).min_w(0.).h_full().gap(10.);
+    if !base.embedding_model.is_empty() {
+        let title = crate::i18n::tr("Search this base");
+        let search = row()
+            .gap(4.)
+            .center_y()
+            .child(
+                input("knowledge-search", &title, &state.knowledge_query)
+                    .w((available - 35.).clamp(80., 200.))
+                    .placeholder(title.clone(), color(FAINT))
+                    .on_edit(|s: &mut State| &mut s.knowledge_query)
+                    .on_submit(|s: &mut State, _| s.search_knowledge()),
+            )
+            .child(
+                tool("knowledge-search-submit", &title, &icons::SEARCH, MUTED)
+                    .on_press(State::search_knowledge),
+            );
+        if available < 400. {
+            files = files.child(search);
+        } else {
+            here = here.child(flex()).child(search);
         }
     }
-    sheet = sheet.child(list);
-    if state.knowledge_move_naming {
-        let can_create = !state.knowledge_move_folder_name.text.trim().is_empty() && !busy;
-        let input = text_input(
-            &state.knowledge_move_folder_name,
-            TextStyle::new(12.0, 450.0),
-        )
-        .key("knowledge-move-folder-name")
-        .label(crate::i18n::localize("Folder name".into()))
-        .w_full()
-        .h(30.0)
-        .px(8.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Folder name".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_move_folder_name)
-        .on_submit(|s: &mut State, _| s.submit_knowledge_move_folder());
-        sheet = sheet.child(input).child(
-            row()
-                .gap(6.0)
-                .child(button(
-                    "knowledge-move-folder-create",
-                    "Create and move",
-                    true,
-                    can_create,
-                    State::submit_knowledge_move_folder,
-                ))
-                .child(button(
-                    "knowledge-move-folder-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_move,
-                )),
-        );
+    files = files.child(here);
+    if let Some(hits) = &state.knowledge_hits
+        && !state.knowledge_query.text.trim().is_empty()
+    {
+        let mut results = col().w_full().gap(8.);
+        for (index, hit) in hits.iter().enumerate() {
+            let id = hit.document_id.clone();
+            let target = hit.chunk_index;
+            let mut entry = knowledge_hit_row(hit).key(format!("knowledge-hit-{index}"));
+            if !id.is_empty() {
+                entry = entry
+                    .role("button")
+                    .focusable(true)
+                    .label(&hit.source)
+                    .on_press(move |s: &mut State| s.open_chunks_at(&id, Some(target)));
+            }
+            results = results.child(entry);
+        }
+        if hits.is_empty() {
+            results = results.child(empty(&kb_word("chunk_nomatch")));
+        }
+        files = files.child(scroll("knowledge-results").child(results));
+    } else if let Some(docs) = &state.knowledge_docs {
+        let rows: Vec<_> = docs
+            .iter()
+            .filter(|d| d.folder_id == state.knowledge_folder)
+            .collect();
+        if rows.is_empty() {
+            files = files.child(empty(&kb_word("no_documents")));
+        } else if state.kb.grid {
+            files = files.child(grid("knowledge-document-grid", available, &rows, |d| {
+                doc_card(state, d)
+            }));
+        } else {
+            let mut list = col().w_full().child(doc_row(state, None, available));
+            for doc in rows {
+                list = list.child(doc_row(state, Some(doc), available));
+            }
+            files = files.child(
+                col()
+                    .key("knowledge-documents")
+                    .w_full()
+                    .min_h(0.)
+                    .shrink()
+                    .scroll(ScrollSpec::default())
+                    .radius(12.)
+                    .clip_rounded(12.)
+                    .fill(color(INK))
+                    .border_sides([1.; 4], color(LINE))
+                    .child(list),
+            );
+        }
     } else {
-        sheet = sheet.child(caption_button(
-            "knowledge-move-new-folder",
-            "New folder",
-            !busy,
-            State::start_knowledge_move_naming,
-        ));
+        files = files.child(empty(&kb_word("loading")));
     }
-    Some(sheet)
+    page.child(
+        row()
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .gap(14.)
+            .key("knowledge-browser")
+            .child(folder_tree(state, tree_width))
+            .child(files),
+    )
 }
 
+pub(super) fn knowledge_page(
+    state: &State,
+    layout: Layout,
+    layer: &mut Vec<El>,
+    cx: &Cx<State>,
+) -> El {
+    let padding = if layout.narrow() { 12. } else { 26. };
+    let width = layout.width - layout.safe_left - layout.safe_right - padding * 2.;
+    let mut page = col()
+        .key("knowledge-page")
+        .w_full()
+        .h_full()
+        .px(padding)
+        .pt(24.)
+        .pb(22.)
+        .gap(18.)
+        .fill(color(PAGE));
+    let modal = sheets::sheet(state, layout, cx);
+    if modal.is_none()
+        && let Some(error) = &state.error
+    {
+        page = page.child(label(error, 13., 500., CLAY).role("alert").wrap_anywhere());
+    }
+    if let Some(id) = &state.knowledge_chunk_document {
+        page = reader::document(state, id, page, width, layout, layer, cx);
+    } else if let Some(base) = state
+        .knowledge_bases
+        .iter()
+        .flatten()
+        .find(|b| Some(&b.id) == state.knowledge_base.as_ref())
+    {
+        page = documents(state, base, page, width);
+    } else {
+        page = library(state, page, width);
+    }
+    layer.extend(modal);
+    layer.extend(sheets::menu(state, layout));
+    page
+}
 fn knowledge_hit_row(hit: &KnowledgeHit) -> El {
     col()
         .w_full()
@@ -1501,343 +973,45 @@ fn knowledge_hit_row(hit: &KnowledgeHit) -> El {
         .child(label(hit.text.as_str(), 11.5, 450.0, MUTED).wrap_anywhere())
 }
 
-pub(super) fn knowledge_page(state: &State) -> El {
-    let mut panel = col()
-        .key("knowledge-page")
-        .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(14.0)
-        .fill(color(PAGE));
-    panel = panel.child(page_bar(
-        shared_word("gui.page.knowledge", "Knowledge").as_str(),
-        vec![button(
-            "knowledge-new-base",
-            "New base",
-            false,
-            !state.knowledge_busy,
-            State::open_knowledge_create,
-        )],
-        "knowledge-close",
-        State::close_knowledge,
-    ));
-    if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grid_breakpoints_include_the_column_gap() {
+        assert_eq!([270., 531., 532., 803., 804.].map(columns), [1, 1, 2, 2, 3]);
+        assert_eq!(size_of(1048576), "1.0 MB");
+        assert_eq!(size_of(1536), "2 KB");
     }
-    if let Some(status) = &state.knowledge_status {
-        panel = panel.child(label(
-            if status.configured {
-                crate::i18n::fill(
-                    "Embedding: {model} ({provider})",
-                    &[("model", &status.model), ("provider", &status.provider)],
-                )
-            } else {
-                "No embedding model configured.".to_string()
-            },
-            12.0,
-            450.0,
-            MUTED,
-        ));
-    }
-    if state.knowledge_base_create_open {
-        panel = panel.child(knowledge_create_form(state));
-    }
-    let Some(bases) = &state.knowledge_bases else {
-        return panel.child(label(
-            if state.knowledge_busy {
-                "Loading knowledge bases..."
-            } else {
-                "No knowledge bases loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
-    };
-    let mut list = col()
-        .key("knowledge-bases")
-        .w(300.0)
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .gap(3.0);
-    let mut tabs = row().w_full().gap(4.0).flex_wrap();
-    for (tab, key) in [
-        (BaseTab::All, "tab_all"),
-        (BaseTab::Recent, "tab_recent"),
-        (BaseTab::Starred, "tab_starred"),
-    ] {
-        tabs = tabs.child(knowledge_option(
-            key,
-            state.knowledge_tab == tab,
-            true,
-            move |s| s.knowledge_tab = tab,
-        ));
-    }
-    list = list.child(tabs);
-    let visible = state.visible_bases();
-    if visible.is_empty() {
-        let empty = if state.knowledge_tab == BaseTab::Starred {
-            kb_word("none_starred")
-        } else {
-            "No knowledge bases.".into()
-        };
-        list = list.child(label(empty, 12.0, 450.0, MUTED));
-    }
-    for base in visible {
-        list = list.child(knowledge_base_row(state, base));
-    }
-    let detail = match state
-        .knowledge_base
-        .as_deref()
-        .and_then(|id| bases.iter().find(|base| base.id == id))
-    {
-        Some(_) if state.knowledge_chunk_document.is_some() => knowledge_chunks_panel(state),
-        Some(base) => {
-            let mut head = row().w_full().center_y().gap(8.0).flex_wrap().child(
-                label(base.name.as_str(), 16.0, 620.0, TEXT)
-                    .grow(1.0)
-                    .truncate(),
-            );
-            if state.knowledge_base_delete.as_deref() == Some(base.id.as_str()) {
-                let title = crate::i18n::fill("Delete {name}?", &[("name", base.name.as_str())]);
-                head = head.child(
-                    row()
-                        .key("knowledge-base-delete-confirm")
-                        .gap(6.0)
-                        .center_y()
-                        .child(label(title.as_str(), 12.0, 600.0, TEXT))
-                        .child(label(
-                            "This removes its documents and chunks.",
-                            11.5,
-                            450.0,
-                            MUTED,
-                        ))
-                        .child(button(
-                            "knowledge-base-delete-cancel",
-                            "Cancel",
-                            false,
-                            !state.knowledge_busy,
-                            State::cancel_delete_knowledge_base,
-                        ))
-                        .child(button(
-                            "knowledge-base-delete-sure",
-                            "Delete",
-                            true,
-                            !state.knowledge_busy,
-                            State::confirm_delete_knowledge_base,
-                        )),
+
+    #[test]
+    fn knowledge_uses_shared_bilingual_messages() {
+        let catalog: Value =
+            serde_json::from_str(include_str!("../../../../i18n/messages.json")).unwrap();
+        let sources = [
+            include_str!("knowledge.rs"),
+            include_str!("knowledge/reader.rs"),
+            include_str!("knowledge/sheets.rs"),
+            include_str!("../app.rs"),
+        ]
+        .join("\n");
+        let mut found = 0;
+        for (key, message) in catalog["ui"].as_object().unwrap() {
+            let Some(word) = key.strip_prefix("gui.knowledge.") else {
+                continue;
+            };
+            for lang in ["en", "zh"] {
+                assert!(
+                    message[lang].as_str().is_some_and(|s| !s.is_empty()),
+                    "{key} missing {lang}"
                 );
-            } else {
-                let (star, pin) = (!base.starred, !base.pinned);
-                let star_id = base.id.clone();
-                let pin_id = base.id.clone();
-                head = head
-                    .child(caption_button(
-                        "knowledge-star",
-                        &kb_word(if star { "star" } else { "unstar" }),
-                        !state.knowledge_busy,
-                        move |s| s.mark_base(&star_id, BaseMark::Star(star)),
-                    ))
-                    .child(caption_button(
-                        "knowledge-pin",
-                        &kb_word(if pin { "pin" } else { "unpin" }),
-                        !state.knowledge_busy,
-                        move |s| s.mark_base(&pin_id, BaseMark::Pin(pin)),
-                    ))
-                    .child(button(
-                        "knowledge-base-settings",
-                        "Settings",
-                        false,
-                        !state.knowledge_busy,
-                        State::open_knowledge_settings,
-                    ))
-                    .child(button(
-                        "knowledge-base-delete",
-                        "Delete base",
-                        false,
-                        !state.knowledge_busy,
-                        State::ask_delete_knowledge_base,
-                    ));
             }
-            let mut detail = col()
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .gap(8.0)
-                .child(head);
-            if !base.description.is_empty() {
-                detail = detail
-                    .child(label(base.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
-            }
-            if state.knowledge_settings_open {
-                detail = detail.child(knowledge_settings_form(state, base));
-            }
-            detail = detail.child(
-                row()
-                    .gap(8.0)
-                    .child(button(
-                        "knowledge-add-file",
-                        "Add file",
-                        false,
-                        !state.knowledge_busy && !state.knowledge_add_file_busy,
-                        State::pick_knowledge_document,
-                    ))
-                    .child(button(
-                        "knowledge-add-note",
-                        "Add note",
-                        false,
-                        !state.knowledge_busy,
-                        |s: &mut State| s.open_knowledge_add(KnowledgeAddKind::Note),
-                    ))
-                    .child(button(
-                        "knowledge-add-url",
-                        "Add URL",
-                        false,
-                        !state.knowledge_busy,
-                        |s: &mut State| s.open_knowledge_add(KnowledgeAddKind::Url),
-                    ))
-                    .child(button(
-                        "knowledge-folders-toggle",
-                        if state.knowledge_tree_open {
-                            "Hide folders"
-                        } else {
-                            "Folders"
-                        },
-                        false,
-                        true,
-                        State::toggle_knowledge_tree,
-                    )),
+            assert!(
+                sources.contains(&format!("\"{word}\"")) || sources.contains(key),
+                "unused key {key}"
             );
-            match state.knowledge_add_kind {
-                Some(KnowledgeAddKind::Note) => {
-                    detail = detail.child(knowledge_add_note_form(state));
-                }
-                Some(KnowledgeAddKind::Url) => {
-                    detail = detail.child(knowledge_add_url_form(state));
-                }
-                None => {}
-            }
-            if let Some(status) = &state.knowledge_add_file_status {
-                detail = detail.child(label(status.as_str(), 11.5, 500.0, MUTED).wrap_anywhere());
-            }
-            if let Some(sheet) = knowledge_move_sheet(state) {
-                detail = detail.child(sheet);
-            }
-            let mut search = text_input(&state.knowledge_query, TextStyle::new(12.5, 450.0))
-                .key("knowledge-search")
-                .label(crate::i18n::localize("Search this base".into()))
-                .w_full()
-                .h(32.0)
-                .px(9.0)
-                .color(color(TEXT))
-                .placeholder(
-                    crate::i18n::localize("Search this base".into()),
-                    color(MUTED),
-                )
-                .on_edit(|s: &mut State| &mut s.knowledge_query)
-                .on_submit(|s: &mut State, _| s.search_knowledge());
-            if state.knowledge_busy {
-                search = search.disabled(true);
-            }
-            detail = detail.child(search);
-            let mut content = col()
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .gap(5.0);
-            if let Some(hits) = &state.knowledge_hits {
-                content = content.child(label(
-                    crate::i18n::fill("{count} hits", &[("count", &hits.len().to_string())]),
-                    12.0,
-                    500.0,
-                    MUTED,
-                ));
-                if hits.is_empty() {
-                    content = content.child(label("No hits.", 12.0, 450.0, MUTED));
-                }
-                for hit in hits {
-                    content = content.child(knowledge_hit_row(hit));
-                }
-            } else {
-                match &state.knowledge_docs {
-                    Some(docs) => {
-                        let shown: Vec<&KnowledgeDocument> = docs
-                            .iter()
-                            .filter(|doc| {
-                                if state.knowledge_folder.is_empty() {
-                                    doc.folder_id.is_empty()
-                                } else {
-                                    doc.folder_id == state.knowledge_folder
-                                }
-                            })
-                            .collect();
-                        content = content.child(label(
-                            crate::i18n::fill(
-                                "{count} documents",
-                                &[("count", &shown.len().to_string())],
-                            ),
-                            12.0,
-                            500.0,
-                            MUTED,
-                        ));
-                        if shown.is_empty() {
-                            content = content.child(label(
-                                if docs.is_empty() {
-                                    "No documents in this base."
-                                } else {
-                                    "No documents in this folder."
-                                },
-                                12.0,
-                                450.0,
-                                MUTED,
-                            ));
-                        }
-                        for doc in shown {
-                            content = content.child(knowledge_doc_row(state, doc));
-                        }
-                    }
-                    None => {
-                        content = content.child(label(
-                            if state.knowledge_busy {
-                                "Loading documents..."
-                            } else {
-                                "No documents loaded."
-                            },
-                            12.0,
-                            450.0,
-                            MUTED,
-                        ));
-                    }
-                }
-            }
-            let mut body = row().w_full().grow(1.0).min_h(0.0).gap(12.0);
-            if state.knowledge_tree_open {
-                body = body
-                    .child(knowledge_folder_tree(state))
-                    .child(el().w(1.0).h_full().fill(color(RULE)));
-            }
-            body = body.child(content);
-            detail = detail.child(body);
-            detail
+            assert_ne!(kb_word(word), key.as_str());
+            found += 1;
         }
-        None => {
-            col()
-                .grow(1.0)
-                .center()
-                .child(label("Select a knowledge base", 13.0, 500.0, MUTED))
-        }
-    };
-    panel.child(
-        row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(18.0)
-            .child(list)
-            .child(el().w(1.0).h_full().fill(color(RULE)))
-            .child(detail),
-    )
+        assert!(found >= 115);
+    }
 }

@@ -1,4 +1,4 @@
-//! Host file picker for composer attachments.
+//! Host file pickers for attachments, imports and knowledge documents.
 
 use base64::Engine as _;
 use tokio::sync::mpsc::UnboundedSender;
@@ -14,9 +14,26 @@ pub enum PickPurpose {
     /// An attachment on the message being written.
     Attachment,
     /// A document to add to a knowledge base.
-    Knowledge { base_id: String },
+    Knowledge {
+        folder_id: String,
+        base_id: String,
+        extensions: Vec<String>,
+        folder: bool,
+    },
     /// A session package: the kind of package a reader is sent.
     Imported,
+}
+
+impl PickPurpose {
+    fn accepts(&self, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        match self {
+            Self::Knowledge { extensions, .. } if !extensions.is_empty() => extensions
+                .iter()
+                .any(|ext| name.ends_with(&ext.to_ascii_lowercase())),
+            _ => true,
+        }
+    }
 }
 
 pub fn pick(purpose: PickPurpose, sender: UnboundedSender<Action>) {
@@ -46,6 +63,17 @@ fn upload_bytes(
     bytes: Vec<u8>,
     reported: Option<u64>,
 ) {
+    send_bytes(sender, purpose, name, bytes, reported, None);
+}
+
+fn send_bytes(
+    sender: &UnboundedSender<Action>,
+    purpose: &PickPurpose,
+    name: String,
+    bytes: Vec<u8>,
+    reported: Option<u64>,
+    processed: Option<tokio::sync::oneshot::Sender<()>>,
+) {
     let size = reported.unwrap_or(bytes.len() as u64);
     if bytes.len() > MAX_UPLOAD_BYTES {
         let _ = sender.send(Action::AttachmentRejected {
@@ -71,7 +99,11 @@ fn upload_bytes(
             content_b64,
             size: Some(size),
         },
-        PickPurpose::Knowledge { base_id } => Action::UploadKnowledgeDocument {
+        PickPurpose::Knowledge {
+            base_id, folder_id, ..
+        } => Action::UploadKnowledgeDocument {
+            processed,
+            folder_id: folder_id.clone(),
             base_id: base_id.clone(),
             name,
             content_b64,
@@ -164,7 +196,12 @@ mod host {
         let spawned = std::thread::Builder::new()
             .name("raven-picker".into())
             .spawn(move || {
-                let paths = match choose_files() {
+                let directory = matches!(purpose, PickPurpose::Knowledge { folder: true, .. });
+                let paths = match if directory {
+                    choose_folder()
+                } else {
+                    choose_files()
+                } {
                     Ok(paths) => paths,
                     Err(message) => {
                         let _ = sender.send(Action::AttachmentRejected {
@@ -174,12 +211,17 @@ mod host {
                         return;
                     }
                 };
+                let mut skipped = 0;
                 for path in paths {
                     let name = path
                         .file_name()
                         .and_then(|name| name.to_str())
                         .unwrap_or("file")
                         .to_owned();
+                    if !purpose.accepts(&name) {
+                        skipped += 1;
+                        continue;
+                    }
                     let size = match std::fs::metadata(&path) {
                         Ok(meta) => meta.len(),
                         Err(error) => {
@@ -202,7 +244,21 @@ mod host {
                     }
                     match std::fs::read(&path) {
                         Ok(bytes) if !bytes.is_empty() => {
-                            upload_bytes(&sender, &purpose, name, bytes, Some(size));
+                            if directory {
+                                // Wait for the worker before buffering another file from this folder.
+                                let (done, wait) = tokio::sync::oneshot::channel();
+                                super::send_bytes(
+                                    &sender,
+                                    &purpose,
+                                    name,
+                                    bytes,
+                                    Some(size),
+                                    Some(done),
+                                );
+                                let _ = wait.blocking_recv();
+                            } else {
+                                upload_bytes(&sender, &purpose, name, bytes, Some(size));
+                            }
                         }
                         Ok(_) => {
                             let _ = sender.send(Action::AttachmentRejected {
@@ -217,6 +273,9 @@ mod host {
                             });
                         }
                     }
+                }
+                if matches!(purpose, PickPurpose::Knowledge { .. }) {
+                    let _ = sender.send(Action::KnowledgePicked { skipped });
                 }
             });
         if spawned.is_err() {
@@ -234,6 +293,56 @@ mod host {
             .filter(|line| !line.is_empty())
             .map(PathBuf::from)
             .collect()
+    }
+
+    fn choose_folder() -> Result<Vec<PathBuf>, String> {
+        #[cfg(target_os = "macos")]
+        let selection = Command::new("osascript")
+            .args(["-e", "POSIX path of (choose folder)"])
+            .output();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let selection = Command::new("zenity")
+            .args(["--file-selection", "--directory"])
+            .output()
+            .or_else(|_| {
+                Command::new("kdialog")
+                    .arg("--getexistingdirectory")
+                    .output()
+            });
+        #[cfg(target_os = "windows")]
+        let selection = Command::new("powershell").args(["-NoProfile", "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath }"]).output();
+        #[cfg(not(any(unix, target_os = "windows")))]
+        let selection: std::io::Result<std::process::Output> =
+            Err(std::io::ErrorKind::Unsupported.into());
+        let output = selection.map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Ok(vec![]);
+        }
+        let selected = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+        let dir = selected.trim_end_matches(['\r', '\n']);
+        if dir.is_empty() {
+            return Ok(vec![]);
+        }
+        folder_files(dir.into())
+    }
+
+    fn folder_files(root: PathBuf) -> Result<Vec<PathBuf>, String> {
+        let mut files = vec![];
+        let mut pending = vec![root];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let kind = entry.file_type().map_err(|e| e.to_string())?;
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                } else if kind.is_file() {
+                    files.push(entry.path());
+                }
+            }
+        }
+        files.sort();
+        Ok(files)
     }
 
     #[cfg(target_os = "macos")]
@@ -363,7 +472,11 @@ mod host {
         size: Option<u64>,
     ) {
         let action = match purpose {
-            Some(PickPurpose::Knowledge { base_id }) => Action::UploadKnowledgeDocument {
+            Some(PickPurpose::Knowledge {
+                base_id, folder_id, ..
+            }) => Action::UploadKnowledgeDocument {
+                processed: None,
+                folder_id: folder_id.clone(),
                 base_id: base_id.clone(),
                 name,
                 content_b64,
@@ -456,6 +569,12 @@ mod host {
 
     pub fn pick(purpose: PickPurpose, sender: UnboundedSender<Action>) {
         SENDER.with(|cell| *cell.borrow_mut() = Some(sender));
+        let directory = matches!(purpose, PickPurpose::Knowledge { folder: true, .. });
+        let accept = if let PickPurpose::Knowledge { extensions, .. } = &purpose {
+            extensions.join(",")
+        } else {
+            String::new()
+        };
         PURPOSE.with(|cell| *cell.borrow_mut() = Some(purpose));
         let input = PICKER.with(|cell| {
             if let Some(input) = cell.borrow().as_ref() {
@@ -476,11 +595,58 @@ mod host {
                     return;
                 };
                 let purpose = PURPOSE.with(|cell| cell.borrow().clone());
+                if let Some(batch @ PickPurpose::Knowledge { folder: true, .. }) = purpose.as_ref()
+                {
+                    let files: Vec<_> = (0..files.length()).filter_map(|i| files.get(i)).collect();
+                    input.set_value("");
+                    let batch = batch.clone();
+                    let Some(sender) = SENDER.with(|s| s.borrow().clone()) else {
+                        return;
+                    };
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let mut skipped = 0;
+                        for file in files {
+                            let name = file.name();
+                            if !batch.accepts(&name) {
+                                skipped += 1;
+                                continue;
+                            }
+                            let size = file.size() as u64;
+                            if size as usize > MAX_UPLOAD_BYTES {
+                                reject(&sender, name, "The file exceeds the 100 MB upload limit.");
+                                continue;
+                            }
+                            let Ok(buffer) =
+                                wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
+                            else {
+                                reject(&sender, name, "The file is empty or could not be read.");
+                                continue;
+                            };
+                            let (done, wait) = tokio::sync::oneshot::channel();
+                            super::send_bytes(
+                                &sender,
+                                &batch,
+                                name,
+                                js_sys::Uint8Array::new(&buffer).to_vec(),
+                                Some(size),
+                                Some(done),
+                            );
+                            let _ = wait.await;
+                        }
+                        let _ = sender.send(Action::KnowledgePicked { skipped });
+                    });
+                    return;
+                }
+                let mut skipped = 0;
                 for index in 0..files.length() {
                     let Some(file) = files.get(index) else {
                         continue;
                     };
                     let name = file.name();
+                    if purpose.as_ref().is_some_and(|p| !p.accepts(&name)) {
+                        skipped += 1;
+                        continue;
+                    }
                     let size = file.size() as u64;
                     if size as usize > MAX_UPLOAD_BYTES {
                         send(Action::AttachmentRejected {
@@ -530,6 +696,9 @@ mod host {
                     on_load.forget();
                     let _ = reader.read_as_data_url(file.unchecked_ref::<Blob>());
                 }
+                if matches!(purpose, Some(PickPurpose::Knowledge { .. })) {
+                    send(Action::KnowledgePicked { skipped });
+                }
                 input.set_value("");
             });
             let _ = input
@@ -539,6 +708,8 @@ mod host {
             Some(input)
         });
         if let Some(input) = input {
+            let _ = input.toggle_attribute_with_force("webkitdirectory", directory);
+            input.set_accept(&accept);
             let _ = input.click();
         }
     }
@@ -579,6 +750,9 @@ mod tests {
             &sender,
             &PickPurpose::Knowledge {
                 base_id: "kb-1".into(),
+                folder_id: "folder".into(),
+                folder: false,
+                extensions: vec![],
             },
             "handbook.pdf".into(),
             b"hello".to_vec(),
@@ -586,16 +760,34 @@ mod tests {
         );
         match actions.try_recv() {
             Ok(Action::UploadKnowledgeDocument {
+                processed: None,
+                folder_id,
                 base_id,
                 name,
                 content_b64,
             }) => {
+                assert_eq!(folder_id, "folder");
                 assert_eq!(base_id, "kb-1");
                 assert_eq!(name, "handbook.pdf");
                 assert!(!content_b64.is_empty());
             }
             _ => panic!("the file must be sent for the base it was picked for"),
         }
+    }
+
+    #[test]
+    fn knowledge_filters_extensions_without_guessing_when_the_catalog_is_empty() {
+        let purpose = |extensions| PickPurpose::Knowledge {
+            base_id: "b".into(),
+            folder_id: "".into(),
+            extensions,
+            folder: true,
+        };
+        let picker = purpose(vec![".md".into(), ".PDF".into()]);
+        assert!(picker.accepts("README.MD"));
+        assert!(picker.accepts("plan.pdf"));
+        assert!(!picker.accepts("plan.pdf.exe"));
+        assert!(purpose(vec![]).accepts("unknown.bin"));
     }
 
     #[test]

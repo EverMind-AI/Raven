@@ -22,17 +22,17 @@ use crate::protocol::{
     DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows,
     ExtList, FsDirsReply, FsList, FsOkReply, FsPickDirReply, FsRead, FsUpload, ImportRun,
     ImportScan, ImportStatus, ImportStop, ImportedUploadReply, InputHistoryList,
-    KnowledgeBaseReply, KnowledgeBases, KnowledgeChunksReply, KnowledgeDocuments,
-    KnowledgeFolderReply, KnowledgeFolders, KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus,
-    MachineAdded, MachineInstallStarted, MachineProblems, MachineRemoved, MachineRows,
-    MachinesLocalKeysReply, MemoryApplyRuntime, MemoryCloudProbe, MemoryList, MemoryLocalStart,
-    MemoryStats, MemorySwitchStatus, ModelCheckKey, ModelDisconnect, ModelFetchModelsReply,
-    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
-    ProviderKeyReply, Push, Remedy, Sent, Session, SessionBranch, SessionCleared,
-    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
-    SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
-    SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
-    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
+    KnowledgeBaseReply, KnowledgeBases, KnowledgeChunksReply, KnowledgeDocumentReply,
+    KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders, KnowledgePagesReply,
+    KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblems,
+    MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryApplyRuntime, MemoryCloudProbe,
+    MemoryList, MemoryLocalStart, MemoryStats, MemorySwitchStatus, ModelCheckKey, ModelDisconnect,
+    ModelFetchModelsReply, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
+    PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push, Remedy, Sent, Session,
+    SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
+    SessionExport, SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned,
+    SessionSearch, SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
+    SkillhubRemoveReply, SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
     SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
     SubagentInstancesReply, SubagentList, SubagentPresetsReply, SubagentStopReply, Subscription,
     SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
@@ -344,6 +344,9 @@ pub trait Wire {
         Err(Failure::Download(
             "Downloads are not supported on this transport.".into(),
         ))
+    }
+    async fn fetch_knowledge_text(&mut self, _url: &str) -> Result<Option<String>> {
+        Ok(None)
     }
     /// Read one picture the gateway draws. A page of a document is one.
     async fn fetch_image(&mut self, _url: &str) -> Result<Option<Pixels>> {
@@ -1252,6 +1255,43 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 Err(error) => return Err(error),
             }
         }
+        Ok(())
+    }
+
+    async fn index_added_document(
+        &mut self,
+        base_id: &str,
+        folder_id: &str,
+        mut added: KnowledgeDocumentReply,
+    ) -> Result<()> {
+        if !folder_id.is_empty() {
+            added = self
+                .rpc
+                .call(
+                    "knowledge.documents.move",
+                    json!({"document_id":added.document.id,"folder_id":folder_id}),
+                )
+                .await?;
+        }
+        let id = added.document.id.clone();
+        (self.notify)(Update::KnowledgeIndexing(base_id.into(), added.document));
+        self.reload_knowledge_folders(base_id).await;
+        self.index_document(base_id, &id).await
+    }
+
+    async fn index_document(&mut self, base_id: &str, id: &str) -> Result<()> {
+        let result = self
+            .rpc
+            .call_within::<Value>("knowledge.documents.index", json!({"document_id":id}), 180)
+            .await;
+        if let Err(error) = result {
+            if matches!(error, Failure::Rejected { .. }) {
+                self.reload_knowledge_docs(base_id).await?;
+            }
+            return Err(error);
+        }
+        self.reload_knowledge(base_id).await?;
+        (self.notify)(Update::KnowledgeRebuilt(id.into()));
         Ok(())
     }
 
@@ -3483,8 +3523,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 });
             }
             Action::LoadKnowledge => {
-                let status: KnowledgeStatus = self.rpc.call("knowledge.status", json!({})).await?;
-                (self.notify)(Update::KnowledgeStatus(status));
+                match self
+                    .rpc
+                    .call::<KnowledgeStatus>("knowledge.status", json!({}))
+                    .await
+                {
+                    Ok(status) => (self.notify)(Update::KnowledgeStatus(status)),
+                    Err(Failure::Rejected { .. }) => {}
+                    Err(error) => return Err(error),
+                }
                 let bases: KnowledgeBases =
                     self.rpc.call("knowledge.bases.list", json!({})).await?;
                 (self.notify)(Update::KnowledgeBases(bases.bases));
@@ -3503,8 +3550,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 (self.notify)(Update::KnowledgeHits(base_id, reply.hits));
             }
+            Action::KnowledgePicked { skipped } => (self.notify)(Update::KnowledgePicked(skipped)),
             Action::UploadKnowledgeDocument {
+                processed,
                 base_id,
+                folder_id,
                 name,
                 content_b64,
             } => {
@@ -3530,51 +3580,55 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         }),
                     )
                     .await?;
-                let _: serde_json::Value = self
+                let added: KnowledgeDocumentReply = self
                     .rpc
                     .call(
                         "knowledge.documents.add",
                         json!({"base_id": base_id, "path": put.abs_path}),
                     )
                     .await?;
-                self.reload_knowledge(&base_id).await?;
+                self.index_added_document(&base_id, &folder_id, added)
+                    .await?;
+                if let Some(done) = processed {
+                    let _ = done.send(());
+                }
             }
             Action::AddKnowledgeNote {
                 base_id,
+                folder_id,
                 title,
                 text,
             } => {
-                let _: serde_json::Value = self
+                let added: KnowledgeDocumentReply = self
                     .rpc
                     .call(
                         "knowledge.documents.add_note",
                         json!({"base_id": &base_id, "title": title, "text": text}),
                     )
                     .await?;
-                self.reload_knowledge(&base_id).await?;
+                self.index_added_document(&base_id, &folder_id, added)
+                    .await?;
             }
-            Action::AddKnowledgeUrl { base_id, url } => {
-                let _: serde_json::Value = self
+            Action::AddKnowledgeUrl {
+                base_id,
+                url,
+                folder_id,
+            } => {
+                let added: KnowledgeDocumentReply = self
                     .rpc
                     .call(
                         "knowledge.documents.add_url",
                         json!({"base_id": &base_id, "url": url}),
                     )
                     .await?;
-                self.reload_knowledge(&base_id).await?;
+                self.index_added_document(&base_id, &folder_id, added)
+                    .await?;
             }
             Action::ReindexKnowledgeDoc {
                 base_id,
                 document_id,
             } => {
-                let _: serde_json::Value = self
-                    .rpc
-                    .call(
-                        "knowledge.documents.index",
-                        json!({"document_id": document_id}),
-                    )
-                    .await?;
-                self.reload_knowledge(&base_id).await?;
+                self.index_document(&base_id, &document_id).await?;
             }
             Action::KnowledgeChunks {
                 document_id,
@@ -3588,13 +3642,30 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }),
                 Err(error) => return Err(error),
             },
-            Action::LoadChunkCrop { epoch, url } => {
+            Action::LoadKnowledgeText { document_id, url } => {
+                let text = self
+                    .rpc
+                    .wire
+                    .fetch_knowledge_text(&url)
+                    .await
+                    .unwrap_or_default();
+                (self.notify)(Update::KnowledgeText { document_id, text });
+            }
+            Action::LoadChunkCrop {
+                epoch,
+                chunk_id,
+                url,
+            } => {
                 let image = match self.rpc.fetch_image(&url).await {
                     Ok(image) => image,
                     Err(Failure::Download(_)) => None,
                     Err(error) => return Err(error),
                 };
-                (self.notify)(Update::ChunkCrop { epoch, image });
+                (self.notify)(Update::ChunkCrop {
+                    epoch,
+                    chunk_id,
+                    image,
+                });
             }
             Action::MarkKnowledgeBase { base_id, mark } => {
                 use crate::app::knowledge::BaseMark;
@@ -3607,13 +3678,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::KnowledgeMarked(reply.base));
             }
             Action::LoadKnowledgePages { document_id } => {
-                let reply: KnowledgePagesReply = self
+                let reply: KnowledgePagesReply = match self
                     .rpc
                     .call(
                         "knowledge.documents.pages",
                         json!({"document_id": document_id}),
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(Failure::Rejected { .. }) => KnowledgePagesReply::default(),
+                    Err(error) => return Err(error),
+                };
                 (self.notify)(Update::KnowledgePages {
                     document_id,
                     pages: reply.pages,
@@ -3624,7 +3700,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 page,
                 url,
             } => {
-                let image = self.rpc.fetch_image(&url).await?;
+                let image = self.rpc.fetch_image(&url).await.unwrap_or_default();
                 (self.notify)(Update::KnowledgePageImage {
                     document_id,
                     page,
@@ -3719,6 +3795,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.reload_knowledge(&base_id).await?;
             }
             Action::SaveKnowledgeSettings {
+                smart_chunking,
+                rename,
                 embedding,
                 base_id,
                 name,
@@ -3730,18 +3808,21 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 image_context_size,
                 separator,
             } => {
-                let _: serde_json::Value = self
-                    .rpc
-                    .call(
-                        "knowledge.bases.rename",
-                        json!({
-                            "base_id": &base_id,
-                            "name": name,
-                            "description": description,
-                        }),
-                    )
-                    .await?;
+                if rename {
+                    let _: serde_json::Value = self
+                        .rpc
+                        .call(
+                            "knowledge.bases.rename",
+                            json!({
+                                "base_id": &base_id,
+                                "name": name,
+                                "description": description,
+                            }),
+                        )
+                        .await?;
+                }
                 let mut params = json!({
+                    "smart_chunking": smart_chunking,
                     "base_id": &base_id,
                     "top_k": top_k,
                     "chunk_size": chunk_size,

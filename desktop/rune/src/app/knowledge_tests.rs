@@ -56,6 +56,7 @@ fn a_document_added_to_a_base_says_so() {
     state.knowledge_add_file_busy = true;
     state.apply(
         Update::KnowledgeDocumentAdded(KnowledgeDocument {
+            updated_at: "2026-12-17T10:30:00Z".into(),
             id: "doc-2".into(),
             source: "handbook.pdf".into(),
             media_type: "application/pdf".into(),
@@ -115,6 +116,7 @@ fn the_pieces_that_arrive_land_on_the_document_that_asked() {
                 enabled: true,
                 manual: false,
                 has_crop: false,
+                regions: Vec::new(),
             }],
             total: 1,
         },
@@ -195,6 +197,10 @@ fn a_piece_written_by_hand_goes_into_the_index() {
     else {
         panic!("expected a chunk read")
     };
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadKnowledgePages { .. })
+    ));
     state.receive_chunks(&document_id, epoch, vec![], 0, &mut Tx::default());
     state.draft_knowledge_chunk();
     assert!(state.knowledge_chunk_drafting);
@@ -220,6 +226,10 @@ fn a_piece_with_no_words_is_not_written() {
     let (mut state, mut actions) = wired();
     state.open_knowledge_chunks("doc-1");
     let _ = actions.try_recv();
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadKnowledgePages { .. })
+    ));
     state.draft_knowledge_chunk();
     state.knowledge_chunk_input.text = "   ".into();
     state.save_knowledge_chunk_draft();
@@ -237,6 +247,10 @@ fn a_corrected_piece_carries_its_new_words() {
     else {
         panic!("expected a chunk read")
     };
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadKnowledgePages { .. })
+    ));
     state.receive_chunks(&document_id, epoch, vec![], 0, &mut Tx::default());
     state.edit_knowledge_chunk("chunk-1", "said one way");
     assert_eq!(state.knowledge_chunk_editing.as_deref(), Some("chunk-1"));
@@ -262,7 +276,14 @@ fn a_corrected_piece_carries_its_new_words() {
 fn a_dropped_correction_keeps_the_piece_as_it_was() {
     let (mut state, mut actions) = wired();
     state.open_knowledge_chunks("doc-1");
-    let _ = actions.try_recv();
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::KnowledgeChunks { .. })
+    ));
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadKnowledgePages { .. })
+    ));
     state.edit_knowledge_chunk("chunk-1", "said one way");
     state.cancel_knowledge_chunk_edit();
     assert!(state.knowledge_chunk_editing.is_none());

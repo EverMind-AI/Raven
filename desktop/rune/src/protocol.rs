@@ -1964,6 +1964,8 @@ pub struct SubagentInstanceForgetReply {
 #[derive(Clone, Deserialize)]
 pub struct KnowledgeStatus {
     #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
     pub configured: bool,
     #[serde(default)]
     pub model: String,
@@ -1971,8 +1973,23 @@ pub struct KnowledgeStatus {
     pub provider: String,
 }
 
+fn default_top_k() -> u64 {
+    6
+}
+fn default_piece_size() -> u64 {
+    2048
+}
+fn default_context_size() -> u64 {
+    64
+}
+fn default_separator() -> String {
+    "\n\n".into()
+}
+
 #[derive(Clone, Deserialize)]
 pub struct KnowledgeBase {
+    #[serde(default = "default_true")]
+    pub smart_chunking: bool,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
@@ -1992,22 +2009,24 @@ pub struct KnowledgeBase {
     pub embedding_model: String,
     #[serde(default)]
     pub embedding_provider: String,
-    #[serde(default)]
+    #[serde(default = "default_top_k")]
     pub top_k: u64,
-    #[serde(default)]
+    #[serde(default = "default_separator")]
     pub separator: String,
-    #[serde(default)]
+    #[serde(default = "default_piece_size")]
     pub chunk_size: u64,
     #[serde(default)]
     pub chunk_overlap: u64,
-    #[serde(default)]
+    #[serde(default = "default_context_size")]
     pub table_context_size: u64,
-    #[serde(default)]
+    #[serde(default = "default_context_size")]
     pub image_context_size: u64,
 }
 
 #[derive(Clone, Deserialize)]
 pub struct KnowledgeDocument {
+    #[serde(default)]
+    pub updated_at: String,
     pub id: String,
     #[serde(default)]
     pub source: String,
@@ -2039,6 +2058,8 @@ pub struct KnowledgeFolder {
 #[derive(Clone, Deserialize)]
 pub struct KnowledgeHit {
     #[serde(default)]
+    pub chunk_index: usize,
+    #[serde(default)]
     pub score: f64,
     #[serde(default)]
     pub text: String,
@@ -2064,6 +2085,11 @@ pub struct SessionKnowledge {
 }
 
 #[derive(Deserialize)]
+pub struct KnowledgeDocumentReply {
+    pub document: KnowledgeDocument,
+}
+
+#[derive(Deserialize)]
 pub struct KnowledgeDocuments {
     #[serde(default)]
     pub documents: Vec<KnowledgeDocument>,
@@ -2071,7 +2097,18 @@ pub struct KnowledgeDocuments {
 
 /// One indexed piece of a document, as the page reads it.
 #[derive(Clone, Deserialize)]
+pub struct KnowledgeRegion {
+    pub page_number: u32,
+    pub x0: f64,
+    pub top: f64,
+    pub x1: f64,
+    pub bottom: f64,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct KnowledgeChunk {
+    #[serde(default)]
+    pub regions: Vec<KnowledgeRegion>,
     #[serde(default)]
     pub chunk_index: usize,
     #[serde(default)]

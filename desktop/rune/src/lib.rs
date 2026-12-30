@@ -1157,12 +1157,47 @@ fn bench_waterfall_1200_scene(state: &mut State) {
     state.open_trajectory();
 }
 
+fn knowledge_scene(state: &mut State) {
+    state.demo();
+    state.open_knowledge();
+    let bases = state.knowledge_bases.as_mut().unwrap();
+    let mut archive = bases[0].clone();
+    archive.id = "research".into();
+    archive.name = "Research".into();
+    archive.description = "Papers, experiments and design decisions.".into();
+    archive.starred = true;
+    archive.created_at = "2026-12-14".into();
+    bases.push(archive);
+    bases.push(
+        serde_json::from_value(serde_json::json!({
+            "id":"empty","name":"Inbox","pinned":true,"created_at":"2026-12-05",
+            "smart_chunking":false, "chunk_size":512,"chunk_overlap":24,
+        }))
+        .unwrap(),
+    );
+    state.models=Some(serde_json::from_value(serde_json::json!({
+        "model":"","provider":"","providers":[
+            {"slug":"local","name":"Local","authenticated":true,"models":["embed","chat"],"model_labels":{"embed":{"label":"Local vector","kind":"embedding"}}},
+            {"slug":"remote","name":"Remote","authenticated":true,"models":["embed"],"model_labels":{"embed":{"label":"Remote vector","kind":"embedding"}}},
+        ]
+    })).unwrap());
+}
+
+fn knowledge_document_scene(state: &mut State) {
+    knowledge_scene(state);
+    state.select_knowledge_base("demo");
+    state.open_knowledge_chunks("doc-1");
+    state.chunk_panel.target = Some(0);
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         families: (view::theme::SANS, view::theme::MONO),
         min_size: Some((700.0, 510.0)),
         scenes: &[
             ("demo", State::demo),
+            ("knowledge", knowledge_scene),
+            ("knowledge-document", knowledge_document_scene),
             ("clarify-batch", clarify_batch_scene),
             ("agent-hub", agent_hub_scene),
             ("memory-cloud", memory_cloud_scene),

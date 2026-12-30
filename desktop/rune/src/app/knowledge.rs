@@ -11,6 +11,42 @@ pub enum BaseTab {
     Starred,
 }
 
+#[derive(Clone, PartialEq)]
+pub enum Menu {
+    Base(String),
+    Switch,
+    Document(String),
+    Folder(String),
+    Add,
+    Filter,
+    Chunk(usize),
+    Models,
+}
+
+#[derive(Default)]
+pub struct KnowledgeUi {
+    pub search: TextEdit,
+    pub grid: bool,
+    pub menu: Option<Menu>,
+    pub settings_id: Option<String>,
+    pub edit_name: bool,
+    pub smart: bool,
+    pub preview: DocumentPreview,
+}
+
+#[derive(Default)]
+pub struct DocumentPreview {
+    pub pages: BTreeMap<u32, Option<Pixels>>,
+    pub crops: BTreeMap<String, Option<Pixels>>,
+    pub hover: Option<String>,
+    pub text: Option<String>,
+    pub page_width: f32,
+}
+
+pub fn page_height(page: &KnowledgePageRow, width: f32) -> f32 {
+    (width * (page.height / page.width) as f32).max(1.)
+}
+
 pub enum BaseMark {
     Pin(bool),
     Star(bool),
@@ -52,10 +88,16 @@ pub struct ChunkPanel {
 
 impl State {
     pub fn visible_bases(&self) -> Vec<&KnowledgeBase> {
+        let term = self.kb.search.text.trim().to_lowercase();
         let mut rows: Vec<_> = self
             .knowledge_bases
             .iter()
             .flatten()
+            .filter(|base| {
+                term.is_empty()
+                    || base.name.to_lowercase().contains(&term)
+                    || base.description.to_lowercase().contains(&term)
+            })
             .filter(|base| self.knowledge_tab != BaseTab::Starred || base.starred)
             .collect();
         rows.sort_by(|a, b| {
@@ -63,14 +105,87 @@ impl State {
                 .cmp(&a.pinned)
                 .then_with(|| match self.knowledge_tab {
                     BaseTab::Recent => b.created_at.cmp(&a.created_at),
-                    _ => a.name.cmp(&b.name),
+                    _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                 })
         });
         rows
     }
 
+    pub fn close_kb_menu(&mut self) {
+        self.kb.menu = None;
+        self.knowledge_doc_delete = None;
+        self.knowledge_base_delete = None;
+        self.knowledge_chunk_delete = None;
+    }
+
+    pub fn knowledge_escape(&mut self) -> bool {
+        if self.kb.menu.is_some() {
+            self.close_kb_menu();
+        } else if self.knowledge_settings_open {
+            self.close_knowledge_settings();
+        } else if self.knowledge_base_create_open {
+            self.close_knowledge_create();
+        } else if self.knowledge_move_doc.is_some() {
+            self.close_knowledge_move();
+        } else if self.knowledge_add_kind.is_some() {
+            self.close_knowledge_add();
+        } else if self.knowledge_folder_naming {
+            self.cancel_knowledge_folder_naming();
+        } else if self.knowledge_chunk_editing.is_some() {
+            self.cancel_knowledge_chunk_edit();
+        } else if self.knowledge_chunk_drafting {
+            self.cancel_knowledge_chunk_draft();
+        } else if self.knowledge_chunk_document.is_some() {
+            self.close_knowledge_chunks();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub fn restore_knowledge_defaults(&mut self) {
+        self.knowledge_set_top_k = TextEdit::new("6");
+        self.kb.smart = true;
+        self.knowledge_set_separator = TextEdit::new("\\n\\n");
+        self.knowledge_set_chunk_size = TextEdit::new("2048");
+        self.knowledge_set_chunk_overlap = TextEdit::new("0");
+        self.knowledge_set_table = TextEdit::new("64");
+        self.knowledge_set_image = TextEdit::new("64");
+        self.error = None;
+    }
+
+    pub fn knowledge_numbers(
+        &self,
+    ) -> (
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+    ) {
+        (
+            knowledge_setting_count(&self.knowledge_set_top_k.text, 1, 50),
+            knowledge_setting_count(&self.knowledge_set_chunk_size.text, 64, 8192),
+            knowledge_setting_count(&self.knowledge_set_chunk_overlap.text, 0, 8192),
+            knowledge_setting_count(&self.knowledge_set_table.text, 0, 2048),
+            knowledge_setting_count(&self.knowledge_set_image.text, 0, 2048),
+        )
+    }
+
     pub fn mark_base(&mut self, base_id: &str, mark: BaseMark) {
-        if !self.knowledge_busy {
+        if self.connection == Connection::Demo {
+            if let Some(row) = self
+                .knowledge_bases
+                .iter_mut()
+                .flatten()
+                .find(|b| b.id == base_id)
+            {
+                match mark {
+                    BaseMark::Pin(on) => row.pinned = on,
+                    BaseMark::Star(on) => row.starred = on,
+                }
+            }
+        } else if !self.knowledge_busy {
             self.knowledge_busy = self.dispatch(Action::MarkKnowledgeBase {
                 base_id: base_id.into(),
                 mark,
@@ -85,7 +200,11 @@ impl State {
         ))
     }
 
-    pub fn open_chunk_crop(&mut self, chunk_id: &str) {
+    pub fn load_chunk_crop(&mut self, chunk_id: &str) {
+        if self.commands.is_none() || self.kb.preview.crops.contains_key(chunk_id) {
+            return;
+        }
+        self.kb.preview.crops.insert(chunk_id.into(), None);
         let Some(id) = &self.knowledge_chunk_document else {
             return;
         };
@@ -95,26 +214,122 @@ impl State {
             percent_encode(chunk_id)
         ));
         self.dispatch(Action::LoadChunkCrop {
+            chunk_id: chunk_id.to_owned(),
             epoch: self.chunk_panel.epoch,
             url,
         });
+    }
+
+    pub fn page_visible(&mut self, page: u32, visible: bool) {
+        if self.commands.is_none() {
+            return;
+        }
+        if !visible {
+            self.kb.preview.pages.remove(&page);
+            return;
+        }
+        if self.kb.preview.pages.contains_key(&page) {
+            return;
+        }
+        let Some(document_id) = self.knowledge_chunk_document.clone() else {
+            return;
+        };
+        let url = self.knowledge_page_url(&document_id, page);
+        self.kb.preview.pages.insert(page, None);
+        self.dispatch(Action::LoadKnowledgePageImage {
+            document_id,
+            page,
+            url,
+        });
+    }
+
+    pub fn load_knowledge_original(&mut self, document_id: &str) {
+        let Some(doc) = self
+            .knowledge_docs
+            .iter()
+            .flatten()
+            .find(|doc| doc.id == document_id)
+        else {
+            return;
+        };
+        let ext = doc
+            .source
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_lowercase())
+            .unwrap_or_default();
+        let url = self.knowledge_file_url(document_id);
+        let document_id = document_id.to_owned();
+        let action = match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "webp" => Action::LoadKnowledgePageImage {
+                document_id,
+                page: 0,
+                url,
+            },
+            "md" | "markdown" | "mdx" | "txt" | "csv" | "tsv" | "json" | "xml" | "yaml" | "yml"
+            | "log" | "rst" | "html" | "htm" | "svg" => {
+                Action::LoadKnowledgeText { document_id, url }
+            }
+            _ => return,
+        };
+        self.knowledge_page_busy = self.dispatch(action);
+    }
+
+    pub fn aim_knowledge_chunk(&mut self, index: usize, tx: &mut Tx) {
+        self.chunk_panel.target = Some(index);
+        self.scroll_to_knowledge_target(tx);
+    }
+
+    pub fn scroll_to_knowledge_target(&mut self, tx: &mut Tx) {
+        let Some(chunk) = self
+            .knowledge_chunks
+            .iter()
+            .flatten()
+            .find(|c| Some(c.chunk_index) == self.chunk_panel.target)
+        else {
+            return;
+        };
+        let region = chunk.regions.first();
+        let Some(number) = region.map(|r| r.page_number).or(chunk.page_number) else {
+            return;
+        };
+        let Some(at) = self.knowledge_pages.iter().position(|p| p.number == number) else {
+            return;
+        };
+        self.knowledge_page_at = at;
+        let width = self.kb.preview.page_width;
+        if width <= 0. {
+            return;
+        }
+        let offset = self.knowledge_pages[..at]
+            .iter()
+            .map(|p| page_height(p, width) + 12.)
+            .sum::<f32>();
+        let top = region.map_or(0., |r| {
+            (r.top / self.knowledge_pages[at].width) as f32 * width
+        });
+        tx.scroll_to_y("knowledge-pages", (offset + top - 24.).max(0.));
     }
 
     pub fn open_knowledge_chunks(&mut self, id: &str) {
         self.open_chunks_at(id, None);
     }
 
-    pub(super) fn open_chunks_at(&mut self, id: &str, target: Option<usize>) {
+    pub(crate) fn open_chunks_at(&mut self, id: &str, target: Option<usize>) {
         self.close_knowledge_chunks();
         self.knowledge_chunk_document = Some(id.to_owned());
         self.chunk_panel.target = target;
+        self.knowledge_pages_open = true;
         self.chunk_panel.page = target.unwrap_or(0) / PAGE_SIZE + 1;
         self.load_chunk_page();
+        self.load_knowledge_pages(id);
     }
 
     pub fn close_knowledge_chunks(&mut self) {
+        self.close_kb_menu();
         self.knowledge_chunk_document = None;
+        self.kb.preview.hover = None;
         self.chunk_panel = ChunkPanel {
+            clipped: true,
             epoch: self.chunk_panel.epoch + 1,
             page: 1,
             ..Default::default()
@@ -131,6 +346,7 @@ impl State {
             self.knowledge_chunks = None;
             self.knowledge_chunk_total = 0;
             self.knowledge_pages.clear();
+            self.kb.preview = DocumentPreview::default();
             self.knowledge_page_image = None;
         }
     }
@@ -199,9 +415,6 @@ impl State {
         self.chunk_panel.page = 1;
         self.chunk_panel.target = None;
         self.chunk_panel.available = available;
-        self.chunk_panel.query.clear();
-        self.chunk_panel.search = TextEdit::new("");
-        self.chunk_panel.pending_search = None;
         self.load_chunk_page();
     }
 
@@ -276,7 +489,10 @@ impl State {
                 format!("knowledge-chunk-{}", first.chunk_index),
             );
         }
+        self.kb.preview.crops.clear();
+        self.kb.preview.hover = None;
         self.knowledge_chunks = Some(chunks);
+        self.scroll_to_knowledge_target(tx);
     }
 
     pub(super) fn chunks_changed(&mut self, id: &str, epoch: u64, count: Option<u64>) {
@@ -460,6 +676,10 @@ mod tests {
         state.knowledge_open = true;
         state.open_knowledge_chunks("doc");
         rx.try_recv().unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::LoadKnowledgePages { .. })
+        ));
         (state, rx)
     }
 

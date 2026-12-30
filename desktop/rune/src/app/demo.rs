@@ -857,11 +857,13 @@ impl State {
             everme_status: None,
         });
         self.knowledge_status = Some(KnowledgeStatus {
+            extensions: vec![".md".into()],
             configured: true,
             model: "bge-m3".into(),
             provider: "local".into(),
         });
         self.knowledge_bases = Some(vec![KnowledgeBase {
+            smart_chunking: true,
             pinned: false,
             starred: false,
             created_at: String::new(),
@@ -879,18 +881,19 @@ impl State {
             table_context_size: 64,
             image_context_size: 64,
         }]);
-        self.knowledge_base = Some("demo".into());
+        self.knowledge_base = None;
         self.knowledge_folders = Some(vec![KnowledgeFolder {
             id: "f1".into(),
             name: "Specs".into(),
             documents: 0,
         }]);
         self.knowledge_docs = Some(vec![KnowledgeDocument {
+            updated_at: "2026-12-17T10:30:00Z".into(),
             id: "doc-1".into(),
             source: "release-notes.md".into(),
             media_type: "text/markdown".into(),
             size: 2048,
-            status: "indexed".into(),
+            status: "ready".into(),
             chunk_count: 2,
             error: String::new(),
             warning: String::new(),
@@ -908,7 +911,10 @@ impl State {
                 chunk_id: "chunk-1".into(),
                 enabled: true,
                 manual: false,
-                has_crop: false,
+                has_crop: true,
+                regions: vec![crate::protocol::KnowledgeRegion {
+                    page_number: 1, x0: 110., top: 110., x1: 590., bottom: 210.,
+                }],
             },
             KnowledgeChunk {
                 chunk_index: 1,
@@ -922,21 +928,28 @@ impl State {
                 enabled: true,
                 manual: false,
                 has_crop: false,
+                regions: vec![crate::protocol::KnowledgeRegion {
+                    page_number: 2, x0: 110., top: 230., x1: 590., bottom: 330.,
+                }],
             },
         ]);
         self.knowledge_pages = vec![
             KnowledgePageRow {
                 number: 1,
-                width: 595.0,
-                height: 842.0,
+                width: 600.0,
+                height: 800.0,
             },
             KnowledgePageRow {
                 number: 2,
-                width: 595.0,
-                height: 842.0,
+                width: 600.0,
+                height: 800.0,
             },
         ];
         self.knowledge_page_image = Some(demo_page_picture());
+        self.kb
+            .preview
+            .crops
+            .insert("chunk-1".into(), Some(demo_page_region(22, 22, 96, 20)));
         self.knowledge_chunk_total = 2;
         // A recorded turn, so the trajectory page has an entry and its
         // blocks to show.

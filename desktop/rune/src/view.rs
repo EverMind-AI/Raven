@@ -10790,7 +10790,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.extagents_open {
         extagents_page(state)
     } else if state.knowledge_open {
-        knowledge_page(state)
+        knowledge_page(state, layout, &mut layer, cx)
     } else if state.memory_open {
         memory_page(state, layout)
     } else if state.dag_open {

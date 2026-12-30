@@ -4,6 +4,7 @@ use super::*;
 
 fn base(id: &str, name: &str) -> KnowledgeBase {
     KnowledgeBase {
+        smart_chunking: true,
         pinned: false,
         starred: false,
         created_at: String::new(),
@@ -25,6 +26,7 @@ fn base(id: &str, name: &str) -> KnowledgeBase {
 
 fn doc(id: &str) -> KnowledgeDocument {
     KnowledgeDocument {
+        updated_at: "2026-12-17T10:30:00Z".into(),
         id: id.into(),
         source: "notes.md".into(),
         media_type: "text/markdown".into(),
@@ -73,7 +75,7 @@ fn creating_a_base_validates_the_name_and_dispatches() {
 }
 
 #[test]
-fn a_created_base_is_selected_and_closes_the_form() {
+fn a_created_base_joins_the_grid_and_closes_the_form() {
     let mut state = State::default();
     state.knowledge_bases = Some(vec![base("kb-a", "Alpha")]);
     state.knowledge_base_create_open = true;
@@ -83,8 +85,8 @@ fn a_created_base_is_selected_and_closes_the_form() {
     let made = base("kb-b", "Beta");
     state.apply(Update::KnowledgeCreated(made), &mut Tx::default());
     assert_eq!(state.knowledge_bases.as_ref().map(Vec::len), Some(2));
-    assert_eq!(state.knowledge_base.as_deref(), Some("kb-b"));
-    assert_eq!(state.knowledge_docs.as_ref().map(Vec::len), Some(0));
+    assert!(state.knowledge_base.is_none());
+    assert!(state.knowledge_docs.is_none());
     assert!(!state.knowledge_base_create_open);
     assert!(!state.knowledge_new_no_embed);
     assert!(state.knowledge_new_name.text.is_empty());
@@ -104,9 +106,11 @@ fn adding_a_note_requires_a_title_and_text_then_dispatches() {
     );
     assert!(actions.try_recv().is_err());
 
+    state.knowledge_folder = "folder".into();
     state.knowledge_note_text.text = " Body ".into();
     state.submit_knowledge_note();
     let Action::AddKnowledgeNote {
+        folder_id,
         base_id,
         title,
         text,
@@ -115,6 +119,7 @@ fn adding_a_note_requires_a_title_and_text_then_dispatches() {
         panic!("expected a note add");
     };
     assert_eq!(base_id, "kb-a");
+    assert_eq!(folder_id, "folder");
     assert_eq!(title, "Title");
     assert_eq!(text, "Body");
     assert!(state.knowledge_busy);
@@ -137,7 +142,7 @@ fn adding_a_url_refuses_other_schemes_and_trims_the_rest() {
 
     state.knowledge_url.text = " https://example.com/page ".into();
     state.submit_knowledge_url();
-    let Action::AddKnowledgeUrl { base_id, url } =
+    let Action::AddKnowledgeUrl { base_id, url, .. } =
         actions.try_recv().expect("the page is requested")
     else {
         panic!("expected a url add");
@@ -377,6 +382,7 @@ fn saving_base_settings_validates_and_dispatches() {
     state.knowledge_bases = Some(vec![base("kb-a", "Alpha")]);
     state.knowledge_base = Some("kb-a".into());
     state.open_knowledge_settings();
+    assert!(matches!(actions.try_recv(), Ok(Action::LoadModels)));
     state.knowledge_set_top_k.text = "0".into();
     state.save_knowledge_settings();
     assert_eq!(
@@ -405,6 +411,8 @@ fn saving_base_settings_validates_and_dispatches() {
     state.save_knowledge_settings();
     let Action::SaveKnowledgeSettings {
         embedding: None,
+        smart_chunking: true,
+        rename: true,
         base_id,
         name,
         description,
@@ -443,4 +451,132 @@ fn reloading_bases_closes_the_settings_form() {
     assert!(!state.knowledge_settings_open);
     assert!(state.knowledge_set_name.text.is_empty());
     assert!(state.knowledge_set_top_k.text.is_empty());
+}
+
+#[test]
+fn card_settings_do_not_navigate_or_reset_the_chosen_account() {
+    let (mut s, mut rx) = wired();
+    let mut b = base("a", "Alpha");
+    b.smart_chunking = false;
+    b.chunk_size = 512;
+    b.embedding_provider = "old".into();
+    s.knowledge_bases = Some(vec![b]);
+    s.open_settings_for_base("a");
+    assert!(matches!(rx.try_recv(), Ok(Action::LoadModels)));
+    assert!(s.knowledge_base.is_none());
+    assert!(!s.kb.smart);
+    s.knowledge_embedding = Some(("second".into(), "bge-m3".into()));
+    s.restore_knowledge_defaults();
+    s.save_knowledge_settings();
+    let Action::SaveKnowledgeSettings {
+        smart_chunking: true,
+        rename: false,
+        top_k: 6,
+        chunk_size: 2048,
+        chunk_overlap: 0,
+        table_context_size: 64,
+        image_context_size: 64,
+        separator,
+        embedding: Some(pair),
+        ..
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("expected restored settings")
+    };
+    assert_eq!(separator, "\n\n");
+    assert_eq!(pair, ("second".into(), "bge-m3".into()));
+}
+
+#[test]
+fn indexed_bases_never_request_or_change_models() {
+    let (mut s, mut rx) = wired();
+    let mut b = base("a", "Alpha");
+    b.chunks = 1;
+    b.smart_chunking = false;
+    s.knowledge_bases = Some(vec![b]);
+    s.open_settings_for_base("a");
+    s.knowledge_embedding = Some(("other".into(), "embed".into()));
+    s.save_knowledge_settings();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::SaveKnowledgeSettings {
+            embedding: None,
+            smart_chunking: false,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_old_base_uses_the_same_defaults_as_restore() {
+    let b: KnowledgeBase = serde_json::from_value(json!({"id":"old"})).unwrap();
+    assert_eq!(
+        (
+            b.top_k,
+            b.chunk_size,
+            b.chunk_overlap,
+            b.table_context_size,
+            b.image_context_size
+        ),
+        (6, 2048, 0, 64, 64)
+    );
+    assert!(b.smart_chunking);
+    assert_eq!(b.separator, "\n\n");
+}
+
+#[test]
+fn search_combines_with_the_selected_collection_and_view_survives_navigation() {
+    let mut s = State::default();
+    let mut a = base("a", "Alpha");
+    a.description = "Design decisions".into();
+    a.starred = true;
+    s.knowledge_bases = Some(vec![a, base("b", "Design")]);
+    s.kb.search = TextEdit::new("  DESIGN ");
+    assert_eq!(s.visible_bases().len(), 2);
+    s.knowledge_tab = knowledge::BaseTab::Starred;
+    assert_eq!(s.visible_bases()[0].id, "a");
+    assert_eq!(s.visible_bases().len(), 1);
+    s.kb.grid = true;
+    s.select_knowledge_base("a");
+    s.select_knowledge_base("b");
+    assert!(s.kb.grid);
+}
+
+#[test]
+fn a_late_crop_cannot_replace_a_different_documents_preview() {
+    let (mut s, mut rx) = wired();
+    s.open_knowledge_chunks("a b");
+    s.load_chunk_crop("a&b");
+    s.load_chunk_crop("a&b");
+    let _ = rx.try_recv();
+    let _ = rx.try_recv();
+    let Action::LoadChunkCrop {
+        chunk_id,
+        epoch,
+        url,
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("expected a crop")
+    };
+    assert!(url.ends_with("document=a%20b&chunk=a%26b"));
+    assert!(rx.try_recv().is_err());
+    s.open_knowledge_chunks("second");
+    s.load_chunk_crop("a&b");
+    s.apply(
+        Update::ChunkCrop {
+            chunk_id,
+            epoch,
+            image: Some(demo_page_picture()),
+        },
+        &mut Tx::default(),
+    );
+    assert!(s.kb.preview.crops["a&b"].is_none());
+    s.apply(
+        Update::KnowledgeText {
+            document_id: "a b".into(),
+            text: Some("old".into()),
+        },
+        &mut Tx::default(),
+    );
+    assert!(s.kb.preview.text.is_none());
 }

@@ -34,6 +34,32 @@ impl Wire for WebWire {
     }
 
     /// One picture the gateway draws, read from the page's own origin.
+    async fn fetch_knowledge_text(&mut self, url: &str) -> Result<Option<String>> {
+        let response = gloo_net::http::Request::get(url)
+            .credentials(web_sys::RequestCredentials::Include)
+            .send()
+            .await
+            .map_err(|_| {
+                Failure::Download("Could not reach the gateway for the document.".into())
+            })?;
+        if !response.ok() {
+            return Ok(None);
+        }
+        if response
+            .headers()
+            .get("content-length")
+            .and_then(|s| s.parse::<usize>().ok())
+            .is_some_and(|n| n > 8 * 1024 * 1024)
+        {
+            return Ok(None);
+        }
+        Ok(response
+            .text()
+            .await
+            .ok()
+            .filter(|s| s.len() <= 8 * 1024 * 1024))
+    }
+
     async fn fetch_image(&mut self, url: &str) -> Result<Option<Pixels>> {
         let response = gloo_net::http::Request::get(url)
             .credentials(web_sys::RequestCredentials::Include)

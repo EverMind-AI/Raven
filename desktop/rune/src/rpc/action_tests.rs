@@ -732,6 +732,8 @@ async fn a_batch_is_one_call_and_refusal_is_scoped_to_the_panel() {
 #[tokio::test]
 async fn changing_an_empty_bases_model_indexes_only_pending_documents() {
     let action = Action::SaveKnowledgeSettings {
+        smart_chunking: false,
+        rename: true,
         base_id: "b".into(),
         name: "Notes".into(),
         description: String::new(),
@@ -746,7 +748,7 @@ async fn changing_an_empty_bases_model_indexes_only_pending_documents() {
     let updates=run_action(action,async |mut gateway|{
         let id=gateway.request("knowledge.bases.rename",json!({"base_id":"b","name":"Notes","description":""})).await;
         gateway.answer(id,json!({}));
-        let id=gateway.request("knowledge.bases.settings",json!({"base_id":"b","embedding_provider":"vendor","embedding_model":"embed","top_k":6,"chunk_size":512,"chunk_overlap":20,"separator":".","table_context_size":0,"image_context_size":0})).await;
+        let id=gateway.request("knowledge.bases.settings",json!({"base_id":"b","embedding_provider":"vendor","embedding_model":"embed","smart_chunking":false,"top_k":6,"chunk_size":512,"chunk_overlap":20,"separator":".","table_context_size":0,"image_context_size":0})).await;
         gateway.answer(id,json!({}));
         let id=gateway.request("knowledge.documents.list",json!({"base_id":"b"})).await;
         gateway.answer(id,json!({"documents":[{"id":"a","status":"indexed"},{"id":"d","status":"pending"}]}));
@@ -1201,4 +1203,61 @@ fn clarify_pushes_reach_background_sessions_between_foreground_subscriptions() {
     assert!(matches!(request, Some(Update::Clarify(req)) if req.conversation_id == "a"));
     let close = push("clarify.closed", json!({"request_id":"one"}));
     assert!(matches!(close, Some(Update::ClarifyClosed(id)) if id == "one"));
+}
+
+#[tokio::test]
+async fn knowledge_add_files_the_document_before_indexing_and_refreshes_counts() {
+    let updates = run_action(
+        Action::AddKnowledgeNote {
+            base_id: "b".into(),
+            folder_id: "f".into(),
+            title: "Notes".into(),
+            text: "Body".into(),
+        },
+        async |mut gateway| {
+            let request = gateway
+                .request(
+                    "knowledge.documents.add_note",
+                    json!({"base_id":"b","title":"Notes","text":"Body"}),
+                )
+                .await;
+            gateway.answer(request, json!({"document":{"id":"d","status":"pending"}}));
+            let request = gateway
+                .request(
+                    "knowledge.documents.move",
+                    json!({"document_id":"d","folder_id":"f"}),
+                )
+                .await;
+            gateway.answer(
+                request,
+                json!({"document":{"id":"d","folder_id":"f","status":"pending"}}),
+            );
+            let request = gateway
+                .request("knowledge.folders.list", json!({"base_id":"b"}))
+                .await;
+            gateway.answer(request, json!({"folders":[]}));
+            let request = gateway
+                .request("knowledge.documents.index", json!({"document_id":"d"}))
+                .await;
+            gateway.answer(request, json!({"document":{"id":"d","status":"ready"}}));
+            for method in [
+                "knowledge.documents.list",
+                "knowledge.bases.list",
+                "knowledge.folders.list",
+            ] {
+                let params = if method == "knowledge.bases.list" {
+                    json!({})
+                } else {
+                    json!({"base_id":"b"})
+                };
+                let request = gateway.request(method, params).await;
+                gateway.answer(request, json!({}));
+            }
+        },
+    )
+    .await;
+    assert!(
+        matches!(updates.first(),Some(Update::KnowledgeIndexing(id,doc)) if id=="b"&&doc.id=="d"&&doc.folder_id=="f")
+    );
+    assert!(matches!(updates.last(),Some(Update::KnowledgeRebuilt(id)) if id=="d"));
 }

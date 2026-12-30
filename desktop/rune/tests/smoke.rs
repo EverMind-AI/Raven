@@ -263,22 +263,14 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
             "knowledge-page",
             "knowledge-new-base",
             "knowledge-close",
-            "kb-demo",
-            "knowledge-base-settings",
-            "knowledge-base-delete",
-            "knowledge-add-file",
-            "knowledge-add-note",
-            "knowledge-add-url",
-            "knowledge-folders-toggle",
-            "knowledge-folders",
-            "knowledge-folder-root",
-            "knowledge-folder-f1",
-            "knowledge-folder-delete-f1",
-            "knowledge-search",
-            "knowledge-doc-doc-1",
-            "knowledge-doc-move-doc-1",
-            "knowledge-doc-reindex-doc-1",
-            "knowledge-doc-delete-doc-1",
+            "knowledge-grid",
+            "knowledge-card-demo",
+            "knowledge-star-demo",
+            "knowledge-base-more-demo",
+            "kb-tab_all",
+            "kb-tab_recent",
+            "kb-tab_starred",
+            "knowledge-library-search",
         ],
         &[],
     ),
@@ -1161,7 +1153,7 @@ fn the_knowledge_base_settings_form_opens_from_the_detail_page() {
     let script = dir.join("knowledge.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.32, "type": "tap", "key": "knowledge"}, {"t": 0.60, "type": "tap", "key": "knowledge-base-settings"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.32, "type": "tap", "key": "knowledge"}, {"t": 0.55, "type":"tap","key":"knowledge-card-demo"}, {"t": 0.96, "type": "tap", "key": "knowledge-base-settings"}]}"#,
     )
     .expect("write the knowledge script");
     App::new(raven_rune::headless_spec())
@@ -1171,7 +1163,7 @@ fn the_knowledge_base_settings_form_opens_from_the_detail_page() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.40,1.00".to_owned(),
+            "0.75,1.45".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -1182,13 +1174,13 @@ fn the_knowledge_base_settings_form_opens_from_the_detail_page() {
     let page_keys = tree_keys(&page_tree);
     for key in [
         "knowledge-page",
-        "kb-demo",
+        "knowledge-switch",
         "knowledge-base-settings",
         "knowledge-folders",
         "knowledge-folder-root",
         "knowledge-folder-f1",
         "knowledge-doc-doc-1",
-        "knowledge-doc-move-doc-1",
+        "knowledge-doc-more-doc-1",
     ] {
         assert!(
             page_keys.iter().any(|found| found == key),
@@ -1200,8 +1192,9 @@ fn the_knowledge_base_settings_form_opens_from_the_detail_page() {
     let form_keys = tree_keys(&form_tree);
     for key in [
         "knowledge-settings-form",
-        "knowledge-set-name",
-        "knowledge-set-desc",
+        "knowledge-edit-name",
+        "knowledge-set-smart",
+        "knowledge-restore",
         "knowledge-set-top-k",
         "knowledge-set-chunk-size",
         "knowledge-set-chunk-overlap",
@@ -1832,7 +1825,7 @@ fn the_knowledge_page_shows_the_pieces_of_a_document() {
     let script = dir.join("chunks.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t":0.50,"type":"tap","key":"knowledge-card-demo"}, {"t": 0.80, "type": "tap", "key": "knowledge-doc-doc-1"}]}"#,
     )
     .expect("write the chunks script");
     App::new(raven_rune::headless_spec())
@@ -1856,8 +1849,8 @@ fn the_knowledge_page_shows_the_pieces_of_a_document() {
         "knowledge-chunks",
         "knowledge-chunks-close",
         "chunk-query",
-        "kb-chunk_on",
-        "kb-chunk_off_only",
+        "chunk-filter",
+        "knowledge-original",
         "kb-chunk_clip",
         "chunk-select-all",
         "knowledge-chunk-pick-0",
@@ -1880,7 +1873,7 @@ fn a_piece_can_be_written_by_hand_and_corrected() {
     let script = dir.join("chunk-write.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-chunk-write"}, {"t": 1.95, "type": "tap", "key": "knowledge-chunk-edit-0"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t":0.50,"type":"tap","key":"knowledge-card-demo"}, {"t": 0.80, "type": "tap", "key": "knowledge-doc-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-chunk-write"}, {"t": 1.85, "type": "tap", "key": "knowledge-chunk-more-0"}, {"t": 2.12, "type": "tap", "key": "knowledge-chunk-edit-0"}]}"#,
     )
     .expect("write the chunk write script");
     App::new(raven_rune::headless_spec())
@@ -1938,7 +1931,7 @@ fn removing_a_piece_of_a_document_asks_first() {
     let script = dir.join("chunk.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.45, "type": "tap", "key": "knowledge-chunk-delete-0"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t":0.50,"type":"tap","key":"knowledge-card-demo"}, {"t": 0.80, "type": "tap", "key": "knowledge-doc-doc-1"}, {"t": 1.2,"type":"tap","key":"knowledge-chunk-more-0"}, {"t": 1.55, "type": "tap", "key": "knowledge-chunk-delete-0"}]}"#,
     )
     .expect("write the chunk script");
     App::new(raven_rune::headless_spec())
@@ -1948,20 +1941,30 @@ fn removing_a_piece_of_a_document_asks_first() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "2.10".to_owned(),
+            "1.02,2.10".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the scripted chunk run must finish");
-    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the chunk tree");
+    let initial: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("tree.0.json")).unwrap()).unwrap();
+    assert!(
+        tree_keys(&initial)
+            .iter()
+            .any(|k| k == "knowledge-chunk-toggle-0")
+    );
+    let raw = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the chunk tree");
     let tree: serde_json::Value = serde_json::from_str(&raw).expect("the chunk tree is valid JSON");
+    assert_eq!(
+        tree_name(&tree, "knowledge-chunk-delete-0").as_deref(),
+        Some("Delete, really")
+    );
     let keys = tree_keys(&tree);
     for key in [
-        "knowledge-chunk-toggle-0",
-        "knowledge-chunk-delete-row-0",
-        "knowledge-chunk-delete-cancel-0",
-        "knowledge-chunk-delete-sure-0",
+        "knowledge-popup",
+        "knowledge-chunk-edit-0",
+        "knowledge-chunk-delete-0",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
@@ -3025,7 +3028,7 @@ fn the_pages_of_a_document_can_be_read() {
     let script = dir.join("knowledge-pages.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-pages-toggle"}, {"t": 1.90, "type": "tap", "key": "knowledge-page-next"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t":0.50,"type":"tap","key":"knowledge-card-demo"}, {"t": 0.80, "type": "tap", "key": "knowledge-doc-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-chunk-1"}]}"#,
     )
     .expect("write the knowledge pages script");
     App::new(raven_rune::headless_spec())
@@ -3049,8 +3052,9 @@ fn the_pages_of_a_document_can_be_read() {
     for key in [
         "knowledge-chunks",
         "knowledge-pages",
-        "knowledge-page-prev",
-        "knowledge-page-next",
+        "knowledge-sheet-1",
+        "knowledge-sheet-2",
+        "knowledge-crop-0",
         "knowledge-chunk-page-0",
         "knowledge-chunk-page-1",
     ] {
@@ -7906,7 +7910,7 @@ fn a_trajectory_that_cannot_be_read_offers_a_retry() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-fn trajectory_snapshots(
+fn scene_snapshots(
     spec: raven_rune::AppSpec<raven_rune::app::State>,
     scene: &str,
     events: serde_json::Value,
@@ -7928,7 +7932,7 @@ fn trajectory_snapshots(
             dir.join("tree.json").to_string_lossy().into_owned(),
         ])
         .try_run()
-        .expect("drive the trajectory view");
+        .expect("drive the scene");
     let trees = times
         .split(',')
         .enumerate()
@@ -7941,10 +7945,10 @@ fn trajectory_snapshots(
     trees
 }
 
-fn trajectory_checked(tree: &serde_json::Value, key: &str) -> bool {
+fn control_checked(tree: &serde_json::Value, key: &str) -> bool {
     let node = a11y_node(&tree["accessibility"], key)
         .unwrap_or_else(|| panic!("missing {key} in {:?}", tree_keys(tree)));
-    let expected = if key.starts_with("trajectory-tab-") {
+    let expected = if node["role"] == "tab" || key.starts_with("trajectory-tab-") {
         "selected"
     } else {
         "checked"
@@ -7956,7 +7960,7 @@ fn trajectory_checked(tree: &serde_json::Value, key: &str) -> bool {
 
 #[test]
 fn the_trajectory_waterfall_keeps_the_selected_entry_and_pinned_tab_in_sync() {
-    let trees = trajectory_snapshots(
+    let trees = scene_snapshots(
         raven_rune::headless_spec(),
         "trajectory-waterfall",
         serde_json::json!([
@@ -7984,8 +7988,8 @@ fn the_trajectory_waterfall_keeps_the_selected_entry_and_pinned_tab_in_sync() {
     ] {
         assert!(start.iter().any(|k| k == key), "missing {key} in {start:?}");
     }
-    assert!(trajectory_checked(&trees[0], "trajectory-tab-model"));
-    assert!(trajectory_checked(&trees[0], "trajectory-wf-row-entry-1"));
+    assert!(control_checked(&trees[0], "trajectory-tab-model"));
+    assert!(control_checked(&trees[0], "trajectory-wf-row-entry-1"));
     assert_eq!(
         tree_name(&trees[0], "trajectory-pin").as_deref(),
         Some("Pin this tab")
@@ -7994,7 +7998,7 @@ fn the_trajectory_waterfall_keeps_the_selected_entry_and_pinned_tab_in_sync() {
         tree_name(&trees[1], "trajectory-pin").as_deref(),
         Some("Unpin this tab")
     );
-    assert!(trajectory_checked(&trees[2], "trajectory-tab-model"));
+    assert!(control_checked(&trees[2], "trajectory-tab-model"));
     assert!(
         tree_keys(&trees[2])
             .iter()
@@ -8002,14 +8006,14 @@ fn the_trajectory_waterfall_keeps_the_selected_entry_and_pinned_tab_in_sync() {
         "the worker turn did not open: {:?}",
         tree_keys(&trees[2])
     );
-    assert!(trajectory_checked(&trees[3], "trajectory-wf-row-entry-4"));
-    assert!(trajectory_checked(&trees[3], "trajectory-tab-model"));
+    assert!(control_checked(&trees[3], "trajectory-wf-row-entry-4"));
+    assert!(control_checked(&trees[3], "trajectory-tab-model"));
     assert_eq!(
         tree_name(&trees[3], "trajectory-pin").as_deref(),
         Some("Unpin this tab")
     );
-    assert!(trajectory_checked(&trees[5], "trajectory-wf-row-entry-6"));
-    assert!(trajectory_checked(&trees[5], "trajectory-tab-model"));
+    assert!(control_checked(&trees[5], "trajectory-wf-row-entry-6"));
+    assert!(control_checked(&trees[5], "trajectory-tab-model"));
     assert_eq!(
         tree_name(&trees[6], "trajectory-pin").as_deref(),
         Some("Pin this tab")
@@ -8045,7 +8049,7 @@ fn a_live_trajectory_update_repositions_the_selected_row_without_reapplying_the_
         );
         true
     });
-    let trees = trajectory_snapshots(
+    let trees = scene_snapshots(
         spec,
         "trajectory-waterfall",
         serde_json::json!([
@@ -8055,9 +8059,9 @@ fn a_live_trajectory_update_repositions_the_selected_row_without_reapplying_the_
         ]),
         "0.90,1.80",
     );
-    assert!(trajectory_checked(&trees[0], "trajectory-tab-model"));
-    assert!(trajectory_checked(&trees[1], "trajectory-tab-overview"));
-    assert!(trajectory_checked(&trees[1], "trajectory-wf-row-entry-1"));
+    assert!(control_checked(&trees[0], "trajectory-tab-model"));
+    assert!(control_checked(&trees[1], "trajectory-tab-overview"));
+    assert!(control_checked(&trees[1], "trajectory-wf-row-entry-1"));
     assert!(
         tree_has_name(&trees[1], "revised.call"),
         "the overview does not show the revised span: {:?}",
@@ -8078,7 +8082,7 @@ fn the_long_trajectory_waterfall_mounts_a_window_and_reveals_the_selection() {
         serde_json::json!({"t": 2.50, "type": "tap", "key": "trajectory-wf-turn-main:T299"}),
         serde_json::json!({"t": 3.10, "type": "tap", "key": "trajectory-wf-row-entry-299"}),
     ]);
-    let trees = trajectory_snapshots(
+    let trees = scene_snapshots(
         raven_rune::headless_spec(),
         "trajectory-waterfall-long",
         events.into(),
@@ -8090,7 +8094,7 @@ fn the_long_trajectory_waterfall_mounts_a_window_and_reveals_the_selection() {
     assert!(!first.iter().any(|k| k == "trajectory-wf-turn-main:T300"));
     assert!(last.iter().any(|k| k == "trajectory-wf-turn-main:T300"));
     assert!(!last.iter().any(|k| k == "trajectory-wf-turn-main:T1"));
-    assert!(trajectory_checked(&trees[2], "trajectory-wf-row-entry-299"));
+    assert!(control_checked(&trees[2], "trajectory-wf-row-entry-299"));
 }
 
 #[test]
@@ -8303,7 +8307,7 @@ fn the_trajectory_details_card_closes_and_reopens_on_a_row() {
         "the details card stayed up after closing: {:?}",
         tree_keys(&trees[0])
     );
-    assert!(trajectory_checked(&trees[0], "trajectory-wf-row-entry-1"));
+    assert!(control_checked(&trees[0], "trajectory-wf-row-entry-1"));
     assert!(
         tree_keys(&trees[1])
             .iter()
@@ -8311,7 +8315,7 @@ fn the_trajectory_details_card_closes_and_reopens_on_a_row() {
         "the details card did not reopen on the row: {:?}",
         tree_keys(&trees[1])
     );
-    assert!(trajectory_checked(&trees[1], "trajectory-wf-row-entry-1"));
+    assert!(control_checked(&trees[1], "trajectory-wf-row-entry-1"));
 }
 
 #[test]
@@ -10698,4 +10702,262 @@ fn the_shell_keeps_the_react_navigation_and_settings_shape() {
         "the workspace pane is not 421 wide: {pane:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn knowledge_library_controls_do_not_enter_a_card_and_deletion_asks_twice() {
+    let trees = scene_snapshots(
+        raven_rune::headless_spec(),
+        "knowledge",
+        serde_json::json!([
+            {"t":0.20,"type":"tap","key":"knowledge-star-demo"},
+            {"t":0.54,"type":"tap","key":"kb-tab_starred"},
+            {"t":0.88,"type":"tap","key":"knowledge-base-more-demo"},
+            {"t":1.25,"type":"tap","key":"knowledge-base-pin"},
+            {"t":1.60,"type":"tap","key":"knowledge-base-more-demo"},
+            {"t":2.00,"type":"tap","key":"knowledge-base-delete"},
+            {"t":2.40,"type":"key","name":"Escape"},
+            {"t":2.79,"type":"tap","key":"knowledge-new-base"},
+            {"t":3.20,"type":"tap","key":"knowledge-new-noembed"}
+        ]),
+        "0.10,0.70,1.05,1.82,2.20,2.60,3.50",
+    );
+    let initial = tree_keys(&trees[0]);
+    for key in [
+        "knowledge-card-empty",
+        "knowledge-card-demo",
+        "knowledge-card-research",
+    ] {
+        assert!(initial.iter().any(|s| s == key), "{initial:?}");
+    }
+    assert!(a11y_bounds(&trees[0], "knowledge-card-demo").unwrap()[2] >= 260.);
+    assert!(control_checked(&trees[0], "kb-tab_all"));
+    assert!(control_checked(&trees[1], "kb-tab_starred"));
+    let starred = tree_keys(&trees[1]);
+    assert!(starred.iter().any(|k| k == "knowledge-card-demo"));
+    assert!(!starred.iter().any(|k| k == "knowledge-card-empty"));
+    assert_eq!(
+        tree_name(&trees[1], "knowledge-star-demo").as_deref(),
+        Some("Remove star")
+    );
+    assert_eq!(
+        tree_name(&trees[2], "knowledge-base-pin").as_deref(),
+        Some("Pin to top")
+    );
+    assert_eq!(
+        tree_name(&trees[3], "knowledge-base-pin").as_deref(),
+        Some("Unpin")
+    );
+    assert_eq!(
+        tree_name(&trees[4], "knowledge-base-delete").as_deref(),
+        Some("Delete, really")
+    );
+    assert!(!tree_keys(&trees[5]).iter().any(|k| k == "knowledge-popup"));
+    assert!(
+        tree_keys(&trees[6])
+            .iter()
+            .any(|k| k == "knowledge-create-form")
+    );
+    assert!(control_checked(&trees[6], "knowledge-new-noembed"));
+}
+
+#[test]
+fn knowledge_document_views_folders_and_menus_are_reachable() {
+    let trees = scene_snapshots(
+        raven_rune::headless_spec(),
+        "knowledge",
+        serde_json::json!([
+            {"t":0.2,"type":"tap","key":"knowledge-card-demo"},
+            {"t":0.6,"type":"tap","key":"knowledge-view_grid"},
+            {"t":1.0,"type":"tap","key":"knowledge-doc-more-doc-1"},
+            {"t":1.4,"type":"tap","key":"knowledge-doc-move-doc-1"},
+            {"t":1.8,"type":"tap","key":"knowledge-move-new"},
+            {"t":2.2,"type":"tap","key":"knowledge-move-cancel"},
+            {"t":2.6,"type":"tap","key":"knowledge-view_list"},
+            {"t":3.0,"type":"tap","key":"knowledge-add"},
+            {"t":3.4,"type":"tap","key":"knowledge-add-note"}
+        ]),
+        "0.4,0.8,1.2,2.0,2.8,3.2,3.6",
+    );
+    for (tree, keys) in trees.iter().zip([
+        &[
+            "knowledge-documents",
+            "knowledge-search",
+            "knowledge-folder-f1",
+        ][..],
+        &["knowledge-document-grid", "knowledge-doc-doc-1"],
+        &[
+            "knowledge-download",
+            "knowledge-doc-move-doc-1",
+            "knowledge-doc-reindex-doc-1",
+            "knowledge-doc-delete-doc-1",
+        ],
+        &["knowledge-move-sheet", "knowledge-move-folder-name"],
+        &["knowledge-documents", "knowledge-view_list"],
+        &[
+            "knowledge-add-file",
+            "knowledge-add-folder",
+            "knowledge-add-note",
+            "knowledge-add-url",
+        ],
+        &["knowledge-note-title", "knowledge-note-text"],
+    ]) {
+        let present = tree_keys(tree);
+        for key in keys {
+            assert!(
+                present.iter().any(|k| k == key),
+                "missing {key} in {present:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn knowledge_model_options_keep_duplicate_ids_in_separate_groups() {
+    let trees = scene_snapshots(
+        raven_rune::headless_spec(),
+        "knowledge",
+        serde_json::json!([
+            {"t":0.15,"type":"tap","key":"knowledge-base-more-empty"},
+            {"t":0.50,"type":"tap","key":"knowledge-base-settings"},
+            {"t":0.95,"type":"tap","key":"knowledge-model-picker"},
+            {"t":1.40,"type":"tap","key":"knowledge-model-remote-embed"},
+            {"t":1.85,"type":"tap","key":"knowledge-edit-name"}
+        ]),
+        "0.75,1.2,2.15",
+    );
+    assert!(
+        tree_keys(&trees[0])
+            .iter()
+            .any(|s| s == "knowledge-set-smart")
+    );
+    let smart = a11y_node(&trees[0]["accessibility"], "knowledge-set-smart").unwrap();
+    assert_eq!(smart["role"], "switch");
+    assert!(
+        smart["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "disabled")
+    );
+    assert!(!control_checked(&trees[0], "knowledge-set-smart"));
+    let opts = tree_keys(&trees[1]);
+    for key in [
+        "knowledge-model-off",
+        "knowledge-model-local-embed",
+        "knowledge-model-remote-embed",
+    ] {
+        assert!(opts.iter().any(|s| s == key), "{opts:?}");
+    }
+    assert!(!opts.iter().any(|s| s == "knowledge-model-local-chat"));
+    assert!(tree_has_name(&trees[2], "Remote vector"));
+    assert!(
+        tree_keys(&trees[2])
+            .iter()
+            .any(|s| s == "knowledge-set-name")
+    );
+}
+
+#[test]
+fn knowledge_chunk_filters_and_batch_selection_do_not_close_the_reader() {
+    let trees = scene_snapshots(
+        raven_rune::headless_spec(),
+        "knowledge-document",
+        serde_json::json!([
+            {"t":0.2,"type":"tap","key":"chunk-filter"},
+            {"t":0.6,"type":"tap","key":"kb-chunk_any"},
+            {"t":1.0,"type":"tap","key":"knowledge-chunk-pick-0"},
+            {"t":1.4,"type":"tap","key":"chunk-delete-selected"},
+            {"t":1.8,"type":"tap","key":"knowledge-chunk-pick-0"},
+            {"t":2.2,"type":"key","name":"Escape"}
+        ]),
+        "0.4,1.2,1.6,2.0,2.45",
+    );
+    let options = tree_keys(&trees[0]);
+    for key in ["kb-chunk_on", "kb-chunk_off_only", "kb-chunk_any"] {
+        assert!(options.iter().any(|s| s == key));
+    }
+    assert!(control_checked(&trees[1], "knowledge-chunk-pick-0"));
+    assert_eq!(
+        tree_name(&trees[2], "chunk-delete-selected").as_deref(),
+        Some("Delete, really")
+    );
+    assert!(
+        tree_keys(&trees[3])
+            .iter()
+            .any(|s| s == "knowledge-chunk-write")
+    );
+    assert!(
+        tree_keys(&trees[4])
+            .iter()
+            .any(|s| s == "knowledge-documents")
+    );
+}
+
+#[test]
+fn knowledge_recent_and_text_search_preserve_pin_order() {
+    let trees = scene_snapshots(
+        raven_rune::headless_spec(),
+        "knowledge",
+        serde_json::json!([
+            {"t":0.15,"type":"tap","key":"kb-tab_recent"},
+            {"t":0.55,"type":"tap","key":"knowledge-library-search"},
+            {"t":0.85,"type":"type","text":"DESIGN"}
+        ]),
+        "0.35,1.20",
+    );
+    let keys = tree_keys(&trees[0]);
+    let cards: Vec<_> = keys
+        .iter()
+        .filter(|key| key.starts_with("knowledge-card-"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            "knowledge-card-empty",
+            "knowledge-card-research",
+            "knowledge-card-demo"
+        ]
+    );
+    let filtered = tree_keys(&trees[1]);
+    assert!(filtered.iter().any(|s| s == "knowledge-card-research"));
+    assert!(
+        !filtered
+            .iter()
+            .any(|s| s == "knowledge-card-demo" || s == "knowledge-card-empty")
+    );
+}
+
+#[test]
+fn knowledge_restores_the_fields_without_moving_the_model() {
+    let trees = scene_snapshots(
+        raven_rune::headless_spec(),
+        "knowledge",
+        serde_json::json!([
+            {"t":0.15,"type":"tap","key":"knowledge-base-more-empty"},
+            {"t":0.5,"type":"tap","key":"knowledge-base-settings"},
+            {"t":0.85,"type":"wheel","key":"knowledge-sheet","dy":-680},
+            {"t":1.75,"type":"tap","key":"knowledge-restore"}
+        ]),
+        "0.7,2.1",
+    );
+    assert_eq!(
+        tree_value(&trees[0], "knowledge-set-chunk-size").as_deref(),
+        Some("512")
+    );
+    assert_eq!(
+        tree_value(&trees[1], "knowledge-set-chunk-size").as_deref(),
+        Some("2048")
+    );
+    assert_eq!(
+        tree_value(&trees[1], "knowledge-set-chunk-overlap").as_deref(),
+        Some("0")
+    );
+    assert!(control_checked(&trees[1], "knowledge-set-smart"));
+    assert!(
+        tree_keys(&trees[1])
+            .iter()
+            .any(|s| s == "knowledge-model-picker")
+    );
 }
