@@ -1063,7 +1063,9 @@ dependencies = [
  "rune-core",
  "rune-deflate",
  "rune-objc",
+ "rune-svg",
  "rune-vector",
+ "rune-webp",
  "rune-win32",
  "wasm-bindgen",
 ]
@@ -1340,6 +1342,7 @@ version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=68bbb641ccfa3d4f0539004b57fbacc8cc7c52cd#68bbb641ccfa3d4f0539004b57fbacc8cc7c52cd"
 dependencies = [
  "rune-core",
+ "rune-deflate",
 ]
 
 [[package]]
@@ -1483,6 +1486,11 @@ source = "git+https://github.com/anomalyco/rune?rev=68bbb641ccfa3d4f0539004b57fb
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "rune-webp"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=68bbb641ccfa3d4f0539004b57fbacc8cc7c52cd#68bbb641ccfa3d4f0539004b57fbacc8cc7c52cd"
 
 [[package]]
 name = "rune-win-com"

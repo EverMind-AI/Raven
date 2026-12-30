@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 
 pub mod app;
+pub mod brand;
 pub mod clock;
 pub mod cron;
 pub mod download;
@@ -1228,8 +1229,13 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
         ],
         poll: Some(poll),
         on_key: Some(global_key),
+        setup: Some(setup_assets),
         ..AppSpec::new("Raven Rune", (1060.0, 730.0), init, view::build)
     }
+}
+
+fn setup_assets(state: &mut State, waker: rune::Waker) {
+    state.images = Some(rune::ImageCache::new(waker));
 }
 
 fn init_state() -> State {

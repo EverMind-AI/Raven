@@ -565,6 +565,10 @@ const PREFS_TASKS_COMPLETED: &str = "raven.tasks.board.completed";
 const PREFS_SESSION_VIEW_PREFIX: &str = "raven.session.view.";
 /// The appearance the reader picked: `system`, `light` or `dark`.
 const PREFS_THEME: &str = "raven.gui.theme";
+/// The avatar style the reader picked: `material` or `flat`.
+const PREFS_AVATAR: &str = "raven.gui.avatar";
+/// Whether motion is reduced: `on` or `off`.
+const PREFS_MOTION: &str = "raven.gui.motion";
 /// How often the open task board reads its cards again, in seconds.
 const TASKS_POLL_SECONDS: f64 = 10.0;
 
@@ -5171,6 +5175,28 @@ impl Theme {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AvatarStyle {
+    Material,
+    Flat,
+}
+
+impl AvatarStyle {
+    pub fn as_pref(self) -> &'static str {
+        match self {
+            Self::Material => "material",
+            Self::Flat => "flat",
+        }
+    }
+
+    pub fn from_pref(value: &str) -> Self {
+        match value {
+            "flat" => Self::Flat,
+            _ => Self::Material,
+        }
+    }
+}
+
 pub fn theme_is_light(theme: Theme, system_dark: bool) -> bool {
     match theme {
         Theme::Light => true,
@@ -6385,6 +6411,11 @@ pub struct State {
     /// What the reader is looking for in the settings list.
     pub settings_query: TextEdit,
     pub theme: Theme,
+    pub avatar_style: AvatarStyle,
+    pub reduce_motion: bool,
+    pub images: Option<rune::ImageCache>,
+    pub assets: std::sync::Mutex<std::collections::BTreeMap<String, rune::Image>>,
+    pub hover_agent: Option<String>,
     pub language: String,
     pub general_busy: bool,
     pub usage: Option<SettingsUsage>,
@@ -7163,6 +7194,11 @@ impl Default for State {
             settings_tab: SettingsTab::General,
             settings_query: TextEdit::new(""),
             theme: Theme::System,
+            avatar_style: AvatarStyle::Material,
+            reduce_motion: false,
+            images: None,
+            assets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            hover_agent: None,
             language: "en".into(),
             general_busy: false,
             usage: None,
@@ -11751,6 +11787,12 @@ impl State {
             .as_deref()
             .map(Theme::from_pref)
             .unwrap_or(Theme::System);
+        self.avatar_style = prefs
+            .get::<String>(PREFS_AVATAR)
+            .as_deref()
+            .map(AvatarStyle::from_pref)
+            .unwrap_or(AvatarStyle::Material);
+        self.reduce_motion = prefs.get::<String>(PREFS_MOTION).as_deref() == Some("off");
         self.prefs = Some(prefs);
     }
 
@@ -14269,6 +14311,35 @@ impl State {
     pub fn use_light(&mut self) {
         self.theme = Theme::Light;
         self.save_pref(PREFS_THEME, self.theme.as_pref());
+    }
+
+    pub fn set_avatar_style(&mut self, style: AvatarStyle) {
+        self.avatar_style = style;
+        self.save_pref(PREFS_AVATAR, style.as_pref());
+    }
+
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
+        self.save_pref(PREFS_MOTION, if on { "off" } else { "on" });
+    }
+
+    pub fn motion_allowed(&self, system_reduced: bool) -> bool {
+        !self.reduce_motion && !system_reduced
+    }
+
+    pub fn append_prompt(&mut self, prompt: &str, tx: &mut Tx) {
+        let text = &self.composer.text;
+        let separator = if !text.is_empty() && !text.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let next = format!("{text}{separator}{prompt}");
+        let mut edit = TextEdit::new(next.clone());
+        edit.set_caret(next.len());
+        self.composer = edit;
+        self.composer_changed();
+        tx.focus("composer", true);
     }
 
     pub fn set_language(&mut self, language: &str) {

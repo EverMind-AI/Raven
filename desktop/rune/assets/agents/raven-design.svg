@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512" role="img" aria-label="Design">
+ <title>Design</title>
+ <g class="head">
+ <path fill="#9160F9" d="M46 23 C51 16 58 14 64 13 Q70 12 74 11 C77 10 78 11 76 14 Q73 19 68 22 Q75 22 80 19 C83 18 84 19 82 22 Q79 28 72 31 Q74 34 75 36 C90 40 92 57 83 65 C86 76 75 85 64 83 C57 89 44 89 37 83 C24 85 15 76 17 65 C7 56 11 40 24 36 C26 25 36 20 46 23Z"/>
+ <g transform="rotate(-5 50 54)"><g class="face">
+ <g class="eyes" fill="white"><path d="M30 54 q6 -11 12 0" stroke="white" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M58 54 q6 -11 12 0" stroke="white" stroke-width="5" fill="none" stroke-linecap="round"/></g>
+ <path fill="#202133" d="M44.6 60.7 Q50 59 55.4 60.7 Q57.5 61.4 56.1 63.9 L51.8 71 Q50 74 48.2 71 L43.9 63.9 Q42.5 61.4 44.6 60.7Z"/>
+ </g></g></g>
+</svg>

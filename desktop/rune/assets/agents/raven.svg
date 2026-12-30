@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512" role="img" aria-label="Raven">
+ <title>Raven</title>
+ <style>@media (prefers-color-scheme: dark) { .head > path:first-child { fill: #565970 } }</style>
+ <g class="head">
+ <path fill="#161923" d="M47 23 C 50 21 52 15 62 13 C 67 12 70 12 73 11 C 76 10 77 11 75 14 Q 73 18 67 22 Q 74 22 80 19 C 83 18 84 19 82 22 Q 79 27 74 29 C 83 35 85 43 85 55 C85 78 77 86 50 86 C24 86 15 79 15 55 C15 32 24 23 47 23Z"/>
+ <g transform="rotate(0 50 54)"><g class="face">
+ <g class="eyes" fill="white"><rect x="35.2" y="43.5" width="7.6" height="15" rx="3.8"/><rect x="57.2" y="43.5" width="7.6" height="15" rx="3.8"/></g>
+ <path fill="#8A90A5" d="M44.6 60.7 Q50 59 55.4 60.7 Q57.5 61.4 56.1 63.9 L51.8 71 Q50 74 48.2 71 L43.9 63.9 Q42.5 61.4 44.6 60.7Z"/>
+ </g></g></g>
+</svg>
