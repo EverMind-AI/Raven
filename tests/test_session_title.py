@@ -7,10 +7,25 @@ import pytest
 from raven.session.title import (
     TITLE_BUDGET,
     TITLE_DISCARD_FACTOR,
+    build_title_prompt,
     clean_model_title,
     collapse_to_line,
     extract_title,
+    title_tool_schema,
 )
+
+
+def test_prompt_and_tool_request_english_even_for_a_non_english_opening() -> None:
+    opening = "Quoi de neuf dans la version 2 ?"
+    system, user = build_title_prompt(opening, budget=17)
+    tool = title_tool_schema(budget=17)[0]["function"]
+    description = tool["parameters"]["properties"]["title"]["description"]
+
+    assert user == {"role": "user", "content": opening}
+    for instruction in (system["content"], description):
+        assert "English" in instruction
+        assert "17" in instruction
+        assert "Chinese" not in instruction
 
 
 class _Call:

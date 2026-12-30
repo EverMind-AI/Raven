@@ -146,7 +146,25 @@ async def test_a_session_a_person_already_named_is_left_alone(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_a_rename_typed_while_the_call_ran_wins(tmp_path: Path) -> None:
+async def test_mixed_script_model_title_keeps_the_saved_opening(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    provider, emitter = _Provider("Skylark 版本说明"), _Emitter()
+    opening = "Summarize the Skylark release notes"
+    task = _start(mgr, provider, emitter, text=opening)
+    assert task is not None
+    session = mgr.get_or_create("tui:name01")
+    session.add_message("user", opening)
+    mgr.save(session)
+    await task
+
+    assert provider.calls == 1
+    assert SessionManager(tmp_path).get_or_create("tui:name01").metadata["title"] == opening
+    assert [(e["type"], e["payload"]["reason"]) for _, e in emitter.events] == [("session.naming_ended", "no_title")]
+
+
+@pytest.mark.parametrize("manual_title", ["Release checklist", "发布清单"])
+@pytest.mark.asyncio
+async def test_a_rename_typed_while_the_call_ran_wins(tmp_path: Path, manual_title: str) -> None:
     """The answer is older than the rename by the time it lands, so it is
     dropped -- and nothing is emitted, or the client would paint over the name
     the person just typed."""
@@ -155,11 +173,11 @@ async def test_a_rename_typed_while_the_call_ran_wins(tmp_path: Path) -> None:
 
     task = _start(mgr, provider, emitter)
     assert task is not None
-    mgr.get_or_create("tui:name01").set_title("Release checklist")
+    mgr.get_or_create("tui:name01").set_title(manual_title)
     await task
 
     assert provider.calls == 1
-    assert mgr.get_or_create("tui:name01").metadata["title"] == "Release checklist"
+    assert mgr.get_or_create("tui:name01").metadata["title"] == manual_title
     # The call ran and came back with nothing to publish, so the client holding
     # a placeholder is told rather than left to time out.
     assert [(e["type"], e["payload"]["reason"]) for _, e in emitter.events] == [("session.naming_ended", "renamed")]

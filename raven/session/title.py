@@ -24,6 +24,7 @@ from loguru import logger
 
 from raven.i18n import zh_lexicon
 from raven.observability.purpose import purpose as _llm_purpose
+from raven.utils.text import CJK_RE
 
 TITLE_BUDGET = 24
 """Codepoints a generated title is asked (and clamped) to fit."""
@@ -103,6 +104,8 @@ def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
     if len(text) > budget * TITLE_DISCARD_FACTOR:
         logger.debug("session title: model answered {} chars, past the discard line; keeping fallback", len(text))
         return None
+    if CJK_RE.search(text):
+        return None
     return text[:budget]
 
 
@@ -118,18 +121,15 @@ def title_tool_schema(budget: int = TITLE_BUDGET) -> list[dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": _TOOL_NAME,
-                "description": "Name this conversation with one short title.",
+                "description": "Name this conversation with one short English title.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "title": {
                             "type": "string",
                             "description": (
-                                f"The conversation's title, at most {budget} characters "
-                                f"(about {budget // 2} Chinese characters). Name what the user "
-                                "wants done, in the user's own language: 'Fix the login redirect' / "
-                                f"'{zh_lexicon.TITLE_EXAMPLE}'. No quotes, no trailing punctuation, "
-                                "no 'Title:' prefix."
+                                f"Describe the user's task in English in at most {budget} characters. "
+                                "No quotes, no trailing punctuation, no 'Title:' prefix."
                             ),
                         },
                     },
@@ -153,7 +153,8 @@ def build_title_prompt(first_message: str, *, budget: int = TITLE_BUDGET) -> lis
             "content": (
                 "You name conversations. Read the user's opening message and call "
                 f"{_TOOL_NAME} with a title of at most {budget} characters that says what "
-                "they want done. Write it in the language they used. Nothing else."
+                "they want done. Always write the title in English, regardless of the "
+                "message's language. Nothing else."
             ),
         },
         {"role": "user", "content": first_message},
