@@ -14477,7 +14477,8 @@ fn archive_page(state: &State) -> El {
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
-    panel = panel.child(label("Archive", 15.0, 600.0, MUTED));
+    let heading = shared_word("gui.settings.archive.title", "Archived sessions");
+    panel = panel.child(label(heading.as_str(), 15.0, 600.0, MUTED));
     let now = crate::clock::now();
     let mut list = col()
         .key("archive-list")
@@ -14488,31 +14489,66 @@ fn archive_page(state: &State) -> El {
         .gap(6.0);
     match &state.archive {
         None => {
-            list = list.child(label(
-                if state.archive_busy {
-                    "Loading archived sessions..."
-                } else {
-                    "No archived sessions loaded."
-                },
-                14.0,
-                500.0,
-                MUTED,
-            ));
+            let loading = shared_word("gui.settings.loading", "Loading");
+            let widths = [240.0_f32, 170.0, 280.0, 200.0];
+            let mut wait = col()
+                .key("archive-wait")
+                .role("status")
+                .label(loading)
+                .w_full()
+                .gap(6.0);
+            for width in widths {
+                wait = wait.child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(10.0)
+                        .px(10.0)
+                        .py(8.0)
+                        .radius(8.0)
+                        .fill(color(PANEL))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(el().w(width).h(11.0).radius(5.0).fill(color(RAISED)))
+                        .child(el().grow(1.0).min_w(0.0))
+                        .child(el().w(64.0).h(22.0).radius(6.0).fill(color(RAISED)))
+                        .child(el().w(52.0).h(22.0).radius(6.0).fill(color(RAISED))),
+                );
+            }
+            list = list.child(wait);
         }
         Some(sessions) if sessions.is_empty() => {
-            list = list.child(label("No archived sessions yet", 13.0, 500.0, MUTED));
+            let empty_title = shared_word("gui.settings.archive.empty", "No archived sessions yet");
+            let empty_sub = shared_word(
+                "gui.settings.archive.empty_sub",
+                "Archived sessions are kept here, and any of them can be restored.",
+            );
+            list = list.child(
+                col()
+                    .key("archive-empty")
+                    .w_full()
+                    .grow(1.0)
+                    .center()
+                    .items_center()
+                    .gap(8.0)
+                    .py(28.0)
+                    .child(glyph(&icons::ARCHIVE, 28.0, FAINT))
+                    .child(label(empty_title.as_str(), 14.0, 600.0, TEXT))
+                    .child(
+                        label(empty_sub.as_str(), 12.5, 450.0, MUTED)
+                            .max_w(360.0)
+                            .wrap_anywhere(),
+                    ),
+            );
         }
         Some(sessions) => {
+            let restore_label = shared_word("gui.settings.archive.restore", "Restore");
+            let delete_label = shared_word("gui.settings.archive.delete", "Delete");
             for session in sessions {
                 let id = session.id.clone();
                 let restore = id.clone();
                 let delete = id.clone();
                 let when = crate::clock::when_label(session.updated_at, &now);
-                let detail = if when.is_empty() {
-                    session.id.clone()
-                } else {
-                    when
-                };
+                let title = session.display_title().to_owned();
                 list = list.child(
                     row()
                         .w_full()
@@ -14524,23 +14560,34 @@ fn archive_page(state: &State) -> El {
                         .fill(color(PANEL))
                         .border_sides([1.0; 4], color(RULE))
                         .child(
-                            col()
+                            row()
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .gap(2.0)
-                                .child(label(session.label(), 13.0, 550.0, TEXT).truncate())
-                                .child(label(detail.as_str(), 11.0, 450.0, MUTED).truncate()),
+                                .center_y()
+                                .gap(6.0)
+                                .child(
+                                    text(title)
+                                        .font(TextStyle::new(13.0, 550.0).lh(19.0))
+                                        .color(color(TEXT))
+                                        .min_w(0.0)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(when)
+                                        .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
+                                        .color(color(FAINT)),
+                                ),
                         )
                         .child(button(
                             &format!("archive-restore-{id}"),
-                            "Restore",
+                            restore_label.as_str(),
                             false,
                             !state.archive_busy,
                             move |s: &mut State| s.restore_session(&restore),
                         ))
                         .child(button(
                             &format!("archive-delete-{id}"),
-                            "Delete",
+                            delete_label.as_str(),
                             false,
                             !state.archive_busy,
                             move |s: &mut State| s.ask_delete_archive(&delete),
@@ -14551,7 +14598,12 @@ fn archive_page(state: &State) -> El {
     }
     panel = panel.child(list.scroll_bar_styled(overlay_bar()));
     let auto_on = crate::app::auto_archive_on(&state.settings_raw);
-    let switch_label = crate::i18n::tr("Auto-archive");
+    let auto_title = shared_word("gui.settings.archive.auto", "Auto-archive");
+    let auto_sub = shared_fill(
+        "gui.settings.archive.auto_sub",
+        "Sessions with no new message for {n} days",
+        &[("n", "30")],
+    );
     panel = panel.child(
         row()
             .key("archive-auto-row")
@@ -14568,21 +14620,13 @@ fn archive_page(state: &State) -> El {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(label("Auto-archive", 13.0, 600.0, TEXT))
-                    .child(label(
-                        crate::i18n::fill(
-                            "Sessions with no new message for {n} days",
-                            &[("n", "30")],
-                        ),
-                        11.5,
-                        450.0,
-                        MUTED,
-                    )),
+                    .child(label(auto_title.as_str(), 13.0, 600.0, TEXT))
+                    .child(label(auto_sub.as_str(), 11.5, 450.0, MUTED)),
             )
             .child(switch_control(
                 "archive-auto-switch",
                 auto_on,
-                &switch_label,
+                &auto_title,
                 !state.archive_busy,
                 move |s: &mut State| s.set_auto_archive(!auto_on),
             )),

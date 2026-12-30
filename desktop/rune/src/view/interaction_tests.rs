@@ -475,3 +475,69 @@ fn closing_the_search_dialog_returns_focus_to_its_opener() {
     assert!(!rt.state.find_open);
     assert!(focused(&rt, "composer"));
 }
+
+fn archive_names(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements()
+        .iter()
+        .filter_map(|element| element.accessible_name.clone())
+        .collect()
+}
+
+#[test]
+fn the_archive_page_names_rows_and_empty_state_like_the_web() {
+    let mut state = State::default();
+    state.demo();
+    state.settings_open = true;
+    state.settings_tab = crate::app::SettingsTab::Archive;
+    state.archive = Some(Vec::new());
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let names = archive_names(&rt);
+    for wanted in [
+        "Archived sessions",
+        "No archived sessions yet",
+        "Archived sessions are kept here, and any of them can be restored.",
+        "Auto-archive",
+        "Sessions with no new message for 30 days",
+    ] {
+        assert!(
+            names.iter().any(|name| name == wanted),
+            "the archive page lacks {wanted:?}: {names:?}"
+        );
+    }
+
+    let mut state = State::default();
+    state.demo();
+    state.settings_open = true;
+    state.settings_tab = crate::app::SettingsTab::Archive;
+    let updated_at = 1_760_000_000.0_f64;
+    let mut session = crate::protocol::Session::new("arch-1".into(), "");
+    session.preview = "Draft notes".into();
+    session.updated_at = updated_at;
+    state.archive = Some(vec![session]);
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let names = archive_names(&rt);
+    let when = crate::clock::when_label(updated_at, &crate::clock::now());
+    for wanted in ["Draft notes", when.as_str(), "Restore", "Delete"] {
+        assert!(
+            names.iter().any(|name| name == wanted),
+            "the archive row lacks {wanted:?}: {names:?}"
+        );
+    }
+
+    let mut state = State::default();
+    state.demo();
+    state.settings_open = true;
+    state.settings_tab = crate::app::SettingsTab::Archive;
+    state.archive = None;
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let wait = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("archive-wait"))
+        .expect("the archive wait");
+    assert_eq!(wait.role, "status");
+    assert_eq!(wait.label.as_deref(), Some("Loading"));
+}
