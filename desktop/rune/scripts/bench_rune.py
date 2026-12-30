@@ -40,17 +40,13 @@ FRAMES_RE = re.compile(
     r"first frame ([\d.]+) ms, frame cpu mean ([\d.]+) ms p50 ([\d.]+) "
     r"p95 ([\d.]+) max ([\d.]+), (\d+) instances"
 )
-FRAME_BUDGET_RE = re.compile(
-    r"rune: frame cpu p99 ([\d.]+) ms, over budget (\d+) of (\d+) frames"
-)
+FRAME_BUDGET_RE = re.compile(r"rune: frame cpu p99 ([\d.]+) ms, over budget (\d+) of (\d+) frames")
 LAYOUT_RE = re.compile(
     r"rune: animating frames (\d+) \(cpu p50 ([\d.]+) p95 ([\d.]+) ms\), "
     r"at-rest frames (\d+) .*?, layout nodes (\d+), glyphs (\d+)"
 )
 
-TRANSCRIPT_ID_RE = re.compile(
-    r"^(?:ask-copy|reply-copy|reply-branch|markdown|date)-(\d+)$"
-)
+TRANSCRIPT_ID_RE = re.compile(r"^(?:ask-copy|reply-copy|reply-branch|markdown|date)-(\d+)$")
 TURN_NAV_RE = re.compile(r"^turn-nav-mark-(\d+)$")
 TRAJECTORY_ROW_RE = re.compile(r"^trajectory-wf-row-(entry-\d+)$")
 TRAJECTORY_BLOCK_RE = re.compile(r"^trajectory-sec-(?!body-)(.+)$")
@@ -111,9 +107,7 @@ def run_measured(argv: list[str], env: dict[str, str], timeout_s: float) -> dict
                     os.wait4(pid, 0)
                 except ChildProcessError:
                     pass
-                raise BenchmarkError(
-                    f"timed out after {timeout_s:.0f}s: {' '.join(argv)}"
-                )
+                raise BenchmarkError(f"timed out after {timeout_s:.0f}s: {' '.join(argv)}")
             time.sleep(0.01)
         wall_ms = (time.perf_counter() - started) * 1000.0
         if sys.platform == "darwin":
@@ -249,9 +243,7 @@ def case_run(
             args += ["--snap", str(work_dir / "shot.png"), "--first-pixels"]
         if script_events is not None:
             script_path = work_dir / "script.json"
-            script_path.write_text(
-                json.dumps({"events": script_events}), encoding="utf-8"
-            )
+            script_path.write_text(json.dumps({"events": script_events}), encoding="utf-8")
             args += ["--script", str(script_path)]
         if tree_at:
             args += ["--tree-at", ",".join(tree_at)]
@@ -260,10 +252,7 @@ def case_run(
         env.pop("RUNE_INSPECT_SOCKET", None)
         result = run_measured([binary] + args, env, timeout_s)
         if result["exit_code"] != 0:
-            raise BenchmarkError(
-                f"scene {scene} exited {result['exit_code']}\n"
-                f"stderr:\n{result['stderr'][-2000:]}"
-            )
+            raise BenchmarkError(f"scene {scene} exited {result['exit_code']}\nstderr:\n{result['stderr'][-2000:]}")
         summary = parse_summary(result["stdout"], result["stderr"])
         metrics: dict = {
             "wall_ms": round(result["wall_ms"], 1),
@@ -297,12 +286,8 @@ def case_run(
             metrics["state_ms"] = round(marker.get("state_ms", 0.0), 1)
             metrics["runtime_ms"] = round(marker.get("runtime_ms", 0.0), 3)
             metrics["pixel_bytes"] = marker.get("pixel_bytes")
-            metrics["first_pixels_gpu_init_ms"] = round(
-                marker.get("gpu_init_ms", 0.0), 1
-            )
-            metrics["first_pixels_frame_cpu_ms"] = round(
-                marker.get("frame_cpu_ms", 0.0), 1
-            )
+            metrics["first_pixels_gpu_init_ms"] = round(marker.get("gpu_init_ms", 0.0), 1)
+            metrics["first_pixels_frame_cpu_ms"] = round(marker.get("frame_cpu_ms", 0.0), 1)
             metrics["readback_ms"] = round(marker.get("readback_ms", 0.0), 1)
         renderer = summary.get("renderer", "unknown")
         if tree_at:
@@ -341,17 +326,38 @@ def median_metrics(runs: list[dict]) -> dict:
             else:
                 merged[key] = value
     for key, values in numeric_keys.items():
-        if key in ("elements", "keyed_elements", "mounted_transcript_rows", "turn_nav_marks",
-                   "mounted_trajectory_rows", "mounted_trajectory_blocks",
-                   "mounted_trajectory_tabs", "mounted_block_messages",
-                   "mounted_waterfall_rows", "warnings", "frames"):
+        if key in (
+            "elements",
+            "keyed_elements",
+            "mounted_transcript_rows",
+            "turn_nav_marks",
+            "mounted_trajectory_rows",
+            "mounted_trajectory_blocks",
+            "mounted_trajectory_tabs",
+            "mounted_block_messages",
+            "mounted_waterfall_rows",
+            "warnings",
+            "frames",
+        ):
             merged[key] = int(values[0])
-        elif key in ("wall_ms", "cpu_ms", "peak_rss_mib", "headless_ms", "state_ms",
-                     "runtime_ms", "gpu_init_ms", "first_frame_ms",
-                     "frame_cpu_mean_ms", "frame_cpu_p50_ms",
-                     "frame_cpu_p95_ms", "frame_cpu_max_ms",
-                     "first_pixels_gpu_init_ms", "first_pixels_frame_cpu_ms",
-                     "readback_ms", "tree_json_kib"):
+        elif key in (
+            "wall_ms",
+            "cpu_ms",
+            "peak_rss_mib",
+            "headless_ms",
+            "state_ms",
+            "runtime_ms",
+            "gpu_init_ms",
+            "first_frame_ms",
+            "frame_cpu_mean_ms",
+            "frame_cpu_p50_ms",
+            "frame_cpu_p95_ms",
+            "frame_cpu_max_ms",
+            "first_pixels_gpu_init_ms",
+            "first_pixels_frame_cpu_ms",
+            "readback_ms",
+            "tree_json_kib",
+        ):
             merged[key] = round(statistics.median(values), 1)
         else:
             merged[key] = values[0]
@@ -361,13 +367,11 @@ def median_metrics(runs: list[dict]) -> dict:
 def script_for(kind: str) -> list[dict]:
     if kind == "transcript_scroll":
         return [
-            {"t": round(0.30 + 0.40 * step, 2), "type": "wheel", "key": "conversation", "dy": 3200}
-            for step in range(5)
+            {"t": round(0.30 + 0.40 * step, 2), "type": "wheel", "key": "conversation", "dy": 3200} for step in range(5)
         ]
     if kind == "trajectory_scroll":
         return [
-            {"t": round(0.30 + 0.30 * step, 2), "type": "wheel", "x": 180, "y": 420, "dy": -2400}
-            for step in range(5)
+            {"t": round(0.30 + 0.30 * step, 2), "type": "wheel", "x": 180, "y": 420, "dy": -2400} for step in range(5)
         ]
     raise ValueError(kind)
 
@@ -497,10 +501,7 @@ def check_case(name: str, result: dict) -> list[dict]:
             bounded,
             f"rows={[c.get('mounted_transcript_rows') for c in checkpoints]}",
         )
-        windows = {
-            tuple(c.get("transcript_ids", [])[:1] + c.get("transcript_ids", [])[-1:])
-            for c in checkpoints
-        }
+        windows = {tuple(c.get("transcript_ids", [])[:1] + c.get("transcript_ids", [])[-1:]) for c in checkpoints}
         check(
             "scrolling changes mounted rows",
             len(windows) >= 3,
@@ -536,8 +537,7 @@ def check_case(name: str, result: dict) -> list[dict]:
             f"rows={[c.get('mounted_trajectory_rows') for c in checkpoints]}",
         )
         windows = {
-            tuple(c.get("trajectory_row_ids", [])[:1] + c.get("trajectory_row_ids", [])[-1:])
-            for c in checkpoints
+            tuple(c.get("trajectory_row_ids", [])[:1] + c.get("trajectory_row_ids", [])[-1:]) for c in checkpoints
         }
         check(
             "scrolling changes mounted entries",
@@ -602,6 +602,7 @@ def format_markdown(report: dict) -> str:
     ]
     for case in report["cases"]:
         m = case["metrics"]
+
         def span(values: list[int]) -> str:
             return str(values[0]) if min(values) == max(values) else f"{min(values)}-{max(values)}"
 
@@ -610,9 +611,7 @@ def format_markdown(report: dict) -> str:
             rows = [c["mounted_trajectory_rows"] for c in checkpoints]
             blocks = [c.get("mounted_trajectory_blocks", 0) for c in checkpoints]
             tabs = [c.get("mounted_trajectory_tabs", 0) for c in checkpoints]
-            mounted = (
-                f"{span(rows)} entries / {span(blocks)} blocks / {span(tabs)} tabs"
-            )
+            mounted = f"{span(rows)} entries / {span(blocks)} blocks / {span(tabs)} tabs"
         elif checkpoints and any(c.get("mounted_transcript_rows", 0) > 0 for c in checkpoints):
             rows = [c["mounted_transcript_rows"] for c in checkpoints]
             mounted = f"{span(rows)} rows / {len(rows)} checkpoints"
@@ -633,11 +632,7 @@ def format_markdown(report: dict) -> str:
         p50 = m.get("frame_cpu_p50_ms")
         p95 = m.get("frame_cpu_p95_ms")
         pmax = m.get("frame_cpu_max_ms")
-        cpu = (
-            f"{p50:.1f} / {p95:.1f} / {pmax:.1f}"
-            if p50 is not None and p95 is not None and pmax is not None
-            else "-"
-        )
+        cpu = f"{p50:.1f} / {p95:.1f} / {pmax:.1f}" if p50 is not None and p95 is not None and pmax is not None else "-"
         first = m.get("first_pixels_frame_cpu_ms", m.get("first_frame_ms"))
         lines.append(
             "| {name} | {scene} | {renderer} | {wall} | {cpu_total} | {rss} | {first} | {cpu} | {elements} | {mounted} | {tree} |".format(
@@ -678,10 +673,7 @@ def main(argv: list[str] | None = None) -> int:
 
     binary = Path(args.binary)
     if not binary.exists():
-        parser.error(
-            f"binary not found: {binary}\n"
-            "build it first with: cargo build --locked --bin raven-rune"
-        )
+        parser.error(f"binary not found: {binary}\nbuild it first with: cargo build --locked --bin raven-rune")
     if not os.access(binary, os.X_OK):
         parser.error(f"binary is not executable: {binary}")
     if args.repeat < 1:
@@ -731,8 +723,13 @@ def main(argv: list[str] | None = None) -> int:
             if not item["passed"]:
                 failed = True
         c = merged["metrics"]
-        rows = (c.get("mounted_transcript_rows") or c.get("mounted_block_messages")
-                or c.get("mounted_trajectory_rows") or c.get("mounted_waterfall_rows") or 0)
+        rows = (
+            c.get("mounted_transcript_rows")
+            or c.get("mounted_block_messages")
+            or c.get("mounted_trajectory_rows")
+            or c.get("mounted_waterfall_rows")
+            or 0
+        )
         print(
             f"{spec['name']}: wall={c.get('wall_ms')}ms rss={c.get('peak_rss_mib')}MiB "
             f"elements={c.get('elements')} "
@@ -750,7 +747,9 @@ def main(argv: list[str] | None = None) -> int:
     print(markdown)
     print()
     total = sum(len(case["checks"]) for case in report["cases"]) + len(extra)
-    print(f"checks: {total - sum(1 for c in report['cases'] for k in c['checks'] if not k['passed']) - sum(1 for k in extra if not k['passed'])}/{total} passed")
+    print(
+        f"checks: {total - sum(1 for c in report['cases'] for k in c['checks'] if not k['passed']) - sum(1 for k in extra if not k['passed'])}/{total} passed"
+    )
     for case in report["cases"]:
         for item in case["checks"]:
             if not item["passed"]:
@@ -760,9 +759,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"FAIL {item['name']}: {item['detail']}")
 
     if args.json_out:
-        Path(args.json_out).write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        Path(args.json_out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if args.markdown_out:
         Path(args.markdown_out).write_text(markdown + "\n", encoding="utf-8")
     return 1 if failed else 0
