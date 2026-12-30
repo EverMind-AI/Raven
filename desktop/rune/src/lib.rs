@@ -546,6 +546,9 @@ fn onboard_scene(state: &mut State) {
     if let Some(options) = state.models.as_mut() {
         options.provider = "acme".into();
         options.model = "acme-chat-1".into();
+        if let Some(provider) = options.providers.iter_mut().find(|p| p.slug == "acme") {
+            provider.authenticated = true;
+        }
     }
     state.settings_raw = serde_json::json!({
         "tools": {"web": {"providers": {"serper": {"apiKey": "demo-search-key"}}}}
@@ -562,6 +565,11 @@ fn onboard_scene(state: &mut State) {
 fn onboard_full_scene(state: &mut State) {
     onboard_scene(state);
     state.onboard_full = true;
+    state.everos_roles = Some(protocol::EverosRoles {
+        available: true,
+        owned: true,
+        ..Default::default()
+    });
     state.extagents_rows = Some(
         serde_json::from_value(serde_json::json!([
             {"name":"Local agent", "preset":"local", "kind":"cli", "probe_status":"ok"},

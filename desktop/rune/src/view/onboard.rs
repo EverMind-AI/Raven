@@ -181,7 +181,7 @@ fn model_step(state: &State, layer: &mut Vec<El>) -> El {
         .models
         .iter()
         .flat_map(|options| options.providers.iter())
-        .partition(|p| p.authenticated || p.has_key);
+        .partition(|p| p.authenticated);
     let mut providers = card(shared_fill(
         "gui.settings.providers.title",
         "Providers ({n})",

@@ -17317,6 +17317,10 @@ impl State {
     }
 
     pub fn connect_role_provider(&mut self, role: &str) {
+        if self.onboard_open {
+            self.onboard_add_provider(role);
+            return;
+        }
         self.show_providers();
         if role_media_kind(role).is_some()
             && self
@@ -22566,6 +22570,8 @@ mod onboard_state_tests {
             }],
             oauth_completed_attempts: BTreeMap::new(),
         });
+        assert!(!state.onboard_model_done());
+        state.models.as_mut().unwrap().providers[0].authenticated = true;
         assert!(state.onboard_model_done());
     }
 }

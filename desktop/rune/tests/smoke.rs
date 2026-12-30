@@ -11654,6 +11654,7 @@ fn onboard_full_flow_skips_the_connector_and_requires_embedding_for_sync() {
     ] {
         assert!(keys.iter().any(|k| k == key), "{key}: {keys:?}");
     }
+    assert!(!tree_has_name(&tree, "Optional"));
     assert!(tree_has_name(&tree, "Start sync"));
     assert!(tree_has_name(&tree, "Coming soon"));
 }

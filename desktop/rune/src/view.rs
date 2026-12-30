@@ -10464,15 +10464,19 @@ fn role_row(state: &State, role: &str) -> El {
             .center_y()
             .gap(6.0)
             .child(label(role_name(role), 14.0, 600.0, TEXT))
-            .child(if role_optional(role) {
-                label("Optional", 11.0, 500.0, MUTED)
-                    .px(6.0)
-                    .py(1.0)
-                    .radius(4.0)
-                    .fill(color(BASE))
-            } else {
-                el()
-            }),
+            .child(
+                if role_optional(role)
+                    && !(state.onboard_open && state.onboard_step == 3 && role == "embedding")
+                {
+                    label("Optional", 11.0, 500.0, MUTED)
+                        .px(6.0)
+                        .py(1.0)
+                        .radius(4.0)
+                        .fill(color(BASE))
+                } else {
+                    el()
+                },
+            ),
     );
     left = left.child(label(role_use(role), 12.0, 450.0, MUTED).wrap_anywhere());
     if role == "chat" {

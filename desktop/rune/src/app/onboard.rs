@@ -72,6 +72,32 @@ impl State {
         if self.onboard_full { 4 } else { 2 }
     }
 
+    pub(super) fn onboard_add_provider(&mut self, role: &str) {
+        let mut off = self
+            .models
+            .iter()
+            .flat_map(|o| o.providers.iter())
+            .filter(|p| !p.authenticated);
+        let fit = off.clone().find(|p| {
+            if role_media_kind(role).is_some() {
+                return p.slug == "openrouter";
+            }
+            role_everos_section(role).is_some_and(|section| {
+                self.everos_roles
+                    .as_ref()
+                    .and_then(|roles| roles.supports.get(&p.slug))
+                    .is_some_and(|supported| supported.iter().any(|entry| entry == section))
+            })
+        });
+        if let Some(provider) = fit.or_else(|| off.next()) {
+            let slug = provider.slug.clone();
+            self.onboard_step = 0;
+            self.role_picker = None;
+            self.onboard_status = None;
+            self.select_provider(&slug);
+        }
+    }
+
     pub fn onboard_connect(&mut self, slug: &str) {
         let Some(p) = self
             .models
@@ -99,7 +125,7 @@ impl State {
                 && options
                     .providers
                     .iter()
-                    .any(|provider| provider.authenticated || provider.has_key)
+                    .any(|provider| provider.authenticated)
         })
     }
 
