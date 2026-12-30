@@ -498,6 +498,42 @@ pub static WS_TOGGLE: Icon = Icon {
     body: r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M14.5 4.5V19.5" stroke="currentColor" stroke-width="1.8"/>"#,
 };
 
+pub static CHEVRON_LEFT: Icon = Icon {
+    name: "chevronleft",
+    view: 24.0,
+    body: r#"<path d="M14.5 6.5 9 12l5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static LOCK: Icon = Icon {
+    name: "lock",
+    view: 24.0,
+    body: r#"<path d="M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static INSECURE: Icon = Icon {
+    name: "insecure",
+    view: 24.0,
+    body: r#"<path d="M12 5v8M12 17.5v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>"#,
+};
+
+pub static POPOUT: Icon = Icon {
+    name: "popout",
+    view: 24.0,
+    body: r#"<path d="M9 5H5v14h14v-4M14 4h6v6M20 4l-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static PACKAGE: Icon = Icon {
+    name: "package",
+    view: 24.0,
+    body: r#"<path d="M3.5 8.5 12 4l8.5 4.5v7L12 20l-8.5-4.5z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.5 8.5 12 13l8.5-4.5M12 13v7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static BOT: Icon = Icon {
+    name: "bot",
+    view: 24.0,
+    body: r#"<rect x="5" y="7" width="14" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M9 12h.01M15 12h.01M12 7V4M9 18v2M15 18v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,6 +619,12 @@ mod tests {
             ("trajectory", &TRAJECTORY),
             ("diff", &DIFF),
             ("ws_toggle", &WS_TOGGLE),
+            ("chevron_left", &CHEVRON_LEFT),
+            ("lock", &LOCK),
+            ("insecure", &INSECURE),
+            ("popout", &POPOUT),
+            ("package", &PACKAGE),
+            ("bot", &BOT),
         ]
     }
 

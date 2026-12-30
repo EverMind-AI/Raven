@@ -577,6 +577,83 @@ fn browser_watch_is_leased_while_a_started_page_shows() {
 }
 
 #[test]
+fn browser_address_routes_urls_and_searches() {
+    for value in [
+        "https://example.test/a?b=1",
+        "example.com",
+        "localhost:3000/docs",
+        "localhost",
+        "127.0.0.1:8080",
+        "docs.rs/rope",
+    ] {
+        assert!(browser_urlish(value), "{value} names a page");
+    }
+    for value in ["rust lang", "hello", "a b.com", "just words here"] {
+        assert!(!browser_urlish(value), "{value} is a search");
+    }
+    let mut state = State::default();
+    state.language = "en".into();
+    state.browser_url = TextEdit::new("rust async");
+    assert_eq!(
+        state.browser_submit_target().as_deref(),
+        Some("https://duckduckgo.com/?q=rust%20async")
+    );
+    state.language = "zh".into();
+    state.browser_url = TextEdit::new("a&b");
+    assert_eq!(
+        state.browser_submit_target().as_deref(),
+        Some("https://www.baidu.com/s?wd=a%26b")
+    );
+    state.browser_url = TextEdit::new("https://raven.evermind.ai/docs");
+    assert_eq!(
+        state.browser_submit_target().as_deref(),
+        Some("https://raven.evermind.ai/docs")
+    );
+    state.browser_url = TextEdit::new("   ");
+    assert!(state.browser_submit_target().is_none());
+}
+
+#[test]
+fn browser_updates_leave_a_focused_address_alone() {
+    let mut state = online_state();
+    state.browser_url = TextEdit::new("draft");
+    state.browser_url_focused = true;
+    state.apply(
+        Update::Browser {
+            state: serde_json::from_value(serde_json::json!({
+                "ok": true,
+                "started": true,
+                "url": "https://example.test/"
+            }))
+            .unwrap(),
+            tabs: None,
+            frame: None,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(state.browser_url.text, "draft");
+    state.browser_addr_focus(false);
+    assert_eq!(state.browser_url.text, "https://example.test/");
+    state.apply(
+        Update::Browser {
+            state: serde_json::from_value(serde_json::json!({
+                "ok": false,
+                "available": true,
+                "error": "net::ERR_FAILED"
+            }))
+            .unwrap(),
+            tabs: None,
+            frame: None,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(state.browser_error.as_deref(), Some("net::ERR_FAILED"));
+    state.apply(Update::BrowserAbsent, &mut Tx::default());
+    assert!(state.browser_absent);
+    assert!(state.browser.is_none());
+}
+
+#[test]
 fn desk_panes_move_resize_and_clamp_inside_the_desk() {
     let mut state = State::default();
     let id = state.desk_push(DeskPane {

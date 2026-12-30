@@ -8638,43 +8638,45 @@ fn the_browser_scene_shows_its_page_and_controls() {
     for key in [
         "browser-page",
         "browser-body",
+        "browser-tabs",
         "browser-stage",
+        "browser-bar",
         "browser-url",
-        "browser-open-url",
+        "browser-url-box",
         "browser-back",
         "browser-forward",
         "browser-reload",
         "browser-new-tab",
         "browser-pop-out",
         "browser-close-surface",
+        "browser-tab-0-activate",
         "browser-tab-1-activate",
         "browser-tab-0-close",
         "browser-tab-1-close",
-        "browser-ref-e1",
-        "browser-ref-e2",
-        "browser-pages",
-        "browser-page-https://raven.evermind.ai/docs",
-        "browser-page-release notes template",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the browser page has no {key}: {keys:?}"
         );
     }
+    assert!(
+        !keys.iter().any(|key| {
+            key == "browser-pages" || key.starts_with("browser-ref-") || key == "browser-open-url"
+        }),
+        "the live browser page keeps only the web client's controls: {keys:?}"
+    );
     assert_eq!(
         tree_value(&open, "browser-url").as_deref(),
         Some("https://raven.evermind.ai/docs/checks")
     );
     for said in [
-        "running | Release checks - Raven",
-        "Tabs",
-        "Page actions",
-        "Page text",
-        "Console",
-        "link Signing guide -> https://raven.evermind.ai/docs/signing",
-        "textbox Search = release checks",
-        "[info] page ready",
-        "The checklist names the source checks, the session tests and the bundle smoke test.",
+        "Release checks - Raven",
+        "Raven docs",
+        "Back",
+        "Forward",
+        "Reload",
+        "Open in a real window",
+        "Close the browser",
     ] {
         assert!(
             tree_has_name(&open, said),

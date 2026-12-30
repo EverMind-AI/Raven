@@ -14,7 +14,7 @@ use crate::app::{
 };
 use crate::protocol::{
     AgentBuild, AgentInstallReply, AgentMenu, AgentPluginList, AgentTest, AgentWrite, ApprovalList,
-    ApprovalResult, AskResult, BoardReply, BrowserFrameReply, BrowserReadReply, BrowserState,
+    ApprovalResult, AskResult, BoardReply, BrowserFrameReply, BrowserState,
     BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart,
     BugReportStatus, Cancelled, ChannelsConfigure, ChannelsQrReply, ChannelsStatus, ConfigGet,
     ConfigSet, CredentialPendingReply, CronDeleted, CronEnabled, CronList, CronRun, CronRuns,
@@ -1744,9 +1744,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         let started = state.started.unwrap_or(false);
         let headful = state.headful.unwrap_or(false);
         let mut tabs = None;
-        let mut text = None;
-        let mut refs = None;
-        let mut console = None;
         let mut frame = None;
         if started {
             let tab_reply: BrowserTabsReply = self
@@ -1754,10 +1751,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 .call("browser.tabs", json!({"action": "list"}))
                 .await?;
             tabs = tab_reply.tabs;
-            let read_reply: BrowserReadReply = self.rpc.call("browser.read", json!({})).await?;
-            text = read_reply.text;
-            refs = read_reply.refs;
-            console = read_reply.console;
             if !headful {
                 let frame_reply: BrowserFrameReply = self
                     .rpc
@@ -1766,14 +1759,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 frame = frame_reply.jpeg.as_deref().and_then(decode_browser_jpeg);
             }
         }
-        (self.notify)(Update::Browser {
-            state,
-            tabs,
-            text,
-            refs,
-            console,
-            frame,
-        });
+        (self.notify)(Update::Browser { state, tabs, frame });
         Ok(())
     }
 
@@ -1781,9 +1767,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         (self.notify)(Update::Browser {
             state,
             tabs: None,
-            text: None,
-            refs: None,
-            console: None,
             frame: None,
         });
     }
@@ -2857,7 +2840,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
-            Action::LoadBrowser => self.load_browser().await?,
+            Action::LoadBrowser => match self.load_browser().await {
+                Ok(()) => {}
+                Err(Failure::Rejected { code: -32601, .. }) => {
+                    (self.notify)(Update::BrowserAbsent);
+                }
+                Err(error) => return Err(error),
+            },
             Action::BrowserWatch { on, width, height } => {
                 let mut params = json!({"on": on, "quality": 70});
                 if on && width > 0 && height > 0 {
@@ -2901,6 +2890,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 key,
                 text,
             } => {
+                let clears_note = kind == "key" || kind == "text";
                 let mut params = json!({"kind": kind});
                 if let Some(value) = x {
                     params["x"] = json!(value);
@@ -2928,10 +2918,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 match self.rpc.call::<Value>("browser.input", params).await {
                     Ok(reply) => {
-                        if reply["ok"].as_bool() == Some(false)
-                            && let Some(error) = reply["error"].as_str()
-                        {
-                            (self.notify)(Update::BrowserStatus(error.to_owned()));
+                        if reply["ok"].as_bool() == Some(false) {
+                            if let Some(error) = reply["error"].as_str() {
+                                (self.notify)(Update::BrowserStatus(error.to_owned()));
+                            }
+                        } else if clears_note {
+                            (self.notify)(Update::BrowserClearNote);
                         }
                     }
                     Err(Failure::Rejected { .. }) => {}
@@ -2966,26 +2958,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let reply: BrowserTabsReply = self.rpc.call("browser.tabs", params).await?;
                 if reply.state.ok {
                     self.load_browser().await?;
+                } else if reply.state.available == Some(false) {
+                    self.browser_failed(reply.state);
                 } else {
-                    (self.notify)(Update::Browser {
-                        state: reply.state,
-                        tabs: reply.tabs,
-                        text: None,
-                        refs: None,
-                        console: None,
-                        frame: None,
-                    });
-                }
-            }
-            Action::BrowserClick { reference } => {
-                let reply: BrowserState = self
-                    .rpc
-                    .call("browser.input", json!({"kind": "click", "ref": reference}))
-                    .await?;
-                if reply.ok {
-                    self.load_browser().await?;
-                } else {
-                    self.browser_failed(reply);
+                    let message = reply
+                        .state
+                        .error
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or("The browser refused the tab action.")
+                        .to_owned();
+                    (self.notify)(Update::BrowserStatus(message));
                 }
             }
             Action::BrowserMode { headful } => {

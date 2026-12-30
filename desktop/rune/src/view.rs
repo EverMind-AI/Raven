@@ -45,7 +45,7 @@ use crate::clock::{self, Moment};
 use crate::cron::Freq;
 use crate::icons;
 use crate::protocol::{
-    AgentPluginRow, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow, ClarifyQuestion,
+    AgentPluginRow, Approval, BrowserTab, BugReportItem, ChannelRow, ClarifyQuestion,
     ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow, DagRunSnapshot,
     DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
     FsDirsReply, Grant, HubItem, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
@@ -2297,7 +2297,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                 }
                 // A picture is a thing to look at, so it stands above the
                 // question rather than inside it.
-                if let Some(photos) = ask_photos(state, entry) {
+                if let Some(photos) = ask_photos(state, entry, expanded) {
                     column = column.child(photos);
                 }
                 let (body, attachments) = split_attachments(&entry.text);
@@ -4092,9 +4092,99 @@ fn user_content(entry: &Entry, folded: bool, expanded: bool, ink: Color) -> El {
     content
 }
 
+/// The size a question's picture is laid out at: the web client's frame rule,
+/// capped at 280x200 and keeping the picture's own proportions.
+fn ask_photo_size(
+    state: &State,
+    path: &str,
+    known: &BTreeMap<String, (u32, u32)>,
+    square: bool,
+) -> (f32, f32) {
+    if square {
+        return (84.0, 84.0);
+    }
+    let dimensions = state
+        .pictures
+        .get(path)
+        .map(|pixels| pixels.size())
+        .or_else(|| known.get(path).copied());
+    let (width, height) = match dimensions {
+        Some((width, height)) if width > 0 && height > 0 => (width as f32, height as f32),
+        _ => (4.0, 3.0),
+    };
+    let ratio = width / height;
+    let width = width.min(280.0).min(200.0 * ratio).max(1.0);
+    (width, (width / ratio).max(1.0))
+}
+
+fn ask_photo_shot(
+    state: &State,
+    id: u64,
+    path: &str,
+    known: &BTreeMap<String, (u32, u32)>,
+    square: bool,
+    interactive: bool,
+) -> El {
+    let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+    let key = format!("ask-photo-{id}-{name}");
+    let Some(pixels) = state.pictures.get(path) else {
+        let mut chip = row()
+            .key(key)
+            .label(name.as_str())
+            .h(28.0)
+            .px(10.0)
+            .center()
+            .radius(8.0)
+            .fill(color(RAISED))
+            .border_sides([1.0; 4], color(LINE))
+            .child(label(name.as_str(), 11.5, 500.0, MUTED));
+        if interactive {
+            let target = path.to_owned();
+            chip = chip
+                .role("button")
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .hover_fill(color(HOVER))
+                .on_press(move |s: &mut State| s.desk_open_path(&target));
+        }
+        return chip;
+    };
+    let (width, height) = ask_photo_size(state, path, known, square);
+    let fit = if square {
+        SurfaceFit::Fill
+    } else {
+        SurfaceFit::Fit
+    };
+    let label_text = shared_fill("gui.img.open", "Open {name}", &[("name", name.as_str())]);
+    let mut shot = el()
+        .key(key)
+        .size(width, height)
+        .radius(if square { 12.0 } else { 10.0 })
+        .fill(color(RAISED))
+        .border_sides([1.0; 4], color(LINE))
+        .pixels_fit(pixels, fit);
+    if interactive {
+        let opened = pixels.clone();
+        let shown = name.clone();
+        shot = shot
+            .label(label_text.as_str())
+            .role("button")
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .help(label_text)
+            .on_press(move |s: &mut State| {
+                s.open_lightbox(opened.clone(), shown.clone());
+            });
+    } else {
+        shot = shot.a11y_hidden();
+    }
+    shot
+}
+
 /// The pictures a question carries: each one a button that opens it on its
-/// own, the way the web client shows them above the question.
-fn ask_photos(state: &State, entry: &Entry) -> Option<El> {
+/// own, the way the web client shows them above the question. More than
+/// three stand as a pile with a count until the reader expands them.
+fn ask_photos(state: &State, entry: &Entry, expanded: bool) -> Option<El> {
     let (_, attachments) = split_attachments(&entry.text);
     let photos: Vec<&String> = attachments
         .iter()
@@ -4103,46 +4193,60 @@ fn ask_photos(state: &State, entry: &Entry) -> Option<El> {
     if photos.is_empty() {
         return None;
     }
+    let known = crate::app::runtime_image_sizes(&entry.text);
+    let square = photos.len() > 1;
     let mut shots = row()
         .key(format!("ask-photos-{}", entry.id))
         .gap(6.0)
         .items_end();
-    for path in photos {
-        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
-        let key = format!("ask-photo-{}-{}", entry.id, name);
-        let Some(pixels) = state.pictures.get(path) else {
-            // The picture has not arrived yet, so its name stands in for it.
-            shots = shots.child(
-                row()
-                    .key(key)
-                    .label(name.as_str())
-                    .h(28.0)
-                    .px(10.0)
-                    .center()
-                    .radius(6.0)
+    if photos.len() > 3 && !expanded {
+        let first = photos[0];
+        let mut stack = col().size(84.0, 84.0);
+        stack = stack
+            .child(
+                col()
+                    .size(84.0, 84.0)
+                    .radius(12.0)
                     .fill(color(RAISED))
-                    .child(label(name.as_str(), 11.5, 500.0, MUTED)),
+                    .border_sides([1.0; 4], color(LINE))
+                    .pin(Some(8.0), Some(8.0), None, None),
+            )
+            .child(
+                col()
+                    .size(84.0, 84.0)
+                    .radius(12.0)
+                    .fill(color(RAISED))
+                    .border_sides([1.0; 4], color(LINE))
+                    .pin(Some(4.0), Some(4.0), None, None),
+            )
+            .child(ask_photo_shot(state, entry.id, first, &known, true, false));
+        let count = format!("\u{00d7}{}", photos.len());
+        let mut pile = col()
+            .key(format!("ask-photo-pile-{}", entry.id))
+            .role("button")
+            .label(shared_word("gui.att.show_all", "Show every attachment"))
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .size(84.0, 84.0)
+            .child(stack)
+            .child(
+                row()
+                    .h(18.0)
+                    .min_w(21.0)
+                    .px(5.0)
+                    .center()
+                    .radius(9.0)
+                    .fill(color(BASE).alpha(0.76))
+                    .child(mono_label(count, 11.0, 500.0, INK_ON_ACCENT))
+                    .pin(None, Some(5.0), Some(5.0), None),
             );
-            continue;
-        };
-        let opened = pixels.clone();
-        let shown = name.clone();
-        shots = shots.child(
-            el().key(key)
-                .label(name.as_str())
-                .role("button")
-                .focusable(true)
-                .cursor(rune::Cursor::Pointer)
-                .w(150.0)
-                .h(150.0)
-                .radius(10.0)
-                .fill(color(RAISED))
-                .border_sides([1.0; 4], color(LINE))
-                .pixels_fit(pixels, SurfaceFit::Fit)
-                .on_press(move |s: &mut State| {
-                    s.open_lightbox(opened.clone(), shown.clone());
-                }),
-        );
+        let id = entry.id;
+        pile = pile.on_press(move |s: &mut State| s.toggle_ask_files(id));
+        shots = shots.child(row().pr(8.0).pb(8.0).child(pile));
+    } else {
+        for path in photos {
+            shots = shots.child(ask_photo_shot(state, entry.id, path, &known, square, true));
+        }
     }
     Some(shots)
 }
@@ -4217,6 +4321,7 @@ fn ask_clip_button(id: u64, open: bool) -> El {
         .role("button")
         .label(text.as_str())
         .focusable(true)
+        .expanded(open)
         .center_y()
         .px(8.0)
         .py(2.0)
@@ -9943,7 +10048,7 @@ fn lightbox_preview(state: &State, lightbox: &Lightbox, cx: &mut Cx<State>) -> E
         crate::i18n::localize("Zoom out".into()),
         crate::i18n::localize("Fit to the window".into()),
         crate::i18n::localize("Zoom in".into()),
-        crate::i18n::localize("Close".into()),
+        shared_word("gui.img.close", "Close the image"),
     )
     .build(
         &state.lightbox_zoom,
@@ -13574,479 +13679,675 @@ fn channel_label(name: &str) -> String {
     .into()
 }
 
-fn browser_tab_row(state: &State, tab: &BrowserTab, total: usize) -> El {
-    let index = tab.index;
-    let activate_index = index;
-    let close_index = index;
-    let title = if tab.title.trim().is_empty() {
-        tab.url.as_str()
+fn browser_url_label(url: &str) -> String {
+    url.trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .to_owned()
+}
+
+fn browser_tab_name(tab: &BrowserTab) -> String {
+    if !tab.title.trim().is_empty() {
+        return tab.title.clone();
+    }
+    let shown = browser_url_label(&tab.url);
+    if shown.trim().is_empty() {
+        shared_word("gui.br.tab_blank", "New tab")
     } else {
-        tab.title.as_str()
-    };
-    let mut entry = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .px(8.0)
-        .py(5.0)
-        .radius(6.0)
-        .fill(color(if tab.active { SELECTED } else { PANEL }))
+        shown
+    }
+}
+
+fn browser_favicon(url: &str) -> El {
+    let host = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let letter = host
+        .chars()
+        .next()
+        .map(|ch| ch.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "\u{b7}".to_owned());
+    col()
+        .size(13.0, 13.0)
+        .center()
+        .radius(3.0)
+        .fill(color(RAISED))
+        .a11y_hidden()
         .child(
-            label(format!("{title}  {}", tab.url), 11.5, 450.0, MUTED)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        );
-    if tab.loading == Some(true) {
-        entry = entry.child(label("loading", 11.0, 450.0, GOLD));
-    }
-    if !tab.active {
-        entry = entry.child(button(
-            &format!("browser-tab-{index}-activate"),
-            "Activate",
-            false,
-            !state.browser_busy,
-            move |s: &mut State| s.browser_activate_tab(activate_index),
-        ));
-    }
-    if total > 1 {
-        entry = entry.child(button(
-            &format!("browser-tab-{index}-close"),
-            "Close",
-            false,
-            !state.browser_busy,
-            move |s: &mut State| s.browser_close_tab(close_index),
-        ));
-    }
-    entry
+            text(letter)
+                .font(TextStyle::new(8.5, 700.0).mono().lh(10.0))
+                .color(color(MUTED)),
+        )
 }
 
-fn browser_ref_row(state: &State, entry: &BrowserRef) -> El {
-    let reference = entry.reference.clone();
-    let mut title = format!("{} {}", entry.role, entry.name);
-    if let Some(value) = &entry.value {
-        title.push_str(&format!(" = {value}"));
+fn browser_tab_chip(tab: &BrowserTab) -> El {
+    let index = tab.index;
+    let active = tab.active;
+    let loading = tab.loading == Some(true);
+    let name = browser_tab_name(tab);
+    let title = if tab.title.trim().is_empty() {
+        tab.url.clone()
+    } else {
+        tab.title.clone()
+    };
+    let mut chip = row()
+        .key(format!("browser-tab-{index}-activate"))
+        .role("tab")
+        .label(title.as_str())
+        .help(title)
+        .focusable(true)
+        .press_on_return()
+        .max_w(200.0)
+        .min_w(0.0)
+        .shrink()
+        .h(29.0)
+        .px(7.0)
+        .pl(10.0)
+        .gap(7.0)
+        .center_y()
+        .radius(8.0)
+        .corners([8.0, 8.0, 0.0, 0.0])
+        .hover_group()
+        .hover_motion_within(hover_fade(), hover_fade());
+    if active {
+        chip = chip
+            .fill(color(INK))
+            .current(rune::Current::True)
+            .border_sides([1.0, 1.0, 0.0, 1.0], color(FOCUS_WARM));
+    } else {
+        chip = chip.hover_fill(color(RAISED));
     }
-    if let Some(href) = &entry.href {
-        title.push_str(&format!(" -> {href}"));
+    let mark = if loading {
+        spinner(10.0, AMBER)
+    } else {
+        browser_favicon(&tab.url)
+    };
+    chip = chip.child(mark).child(
+        label(
+            name.as_str(),
+            11.5,
+            450.0,
+            if active { TEXT } else { MUTED },
+        )
+        .shrink()
+        .min_w(0.0)
+        .truncate(),
+    );
+    let mut close = row()
+        .key(format!("browser-tab-{index}-close"))
+        .role("button")
+        .label(shared_word("gui.br.tab_close", "Close tab"))
+        .focusable(true)
+        .size(15.0, 15.0)
+        .center()
+        .radius(4.0)
+        .hover_fill(color(LINE))
+        .child(glyph(&icons::CLOSE, 9.0, FAINT));
+    if !active {
+        close = close
+            .group_opacity(0.0, 1.0)
+            .hover_motion_within(hover_fade(), hover_fade());
     }
-    let title: String = title.chars().take(120).collect();
-    button(
-        &format!("browser-ref-{}", entry.reference),
-        &title,
-        false,
-        !state.browser_busy && entry.disabled != Some(true),
-        move |s: &mut State| s.browser_click(&reference),
+    let close_index = index;
+    close = close.on_press(move |s: &mut State| s.browser_close_tab(close_index));
+    chip = chip.child(close);
+    if !active {
+        let activate_index = index;
+        chip = chip.on_press(move |s: &mut State| s.browser_activate_tab(activate_index));
+    }
+    chip
+}
+
+fn browser_tab_strip(tabs: &[BrowserTab]) -> El {
+    let mut row_tabs = row().items_end().gap(3.0).px(6.0).pt(6.0);
+    for tab in tabs {
+        row_tabs = row_tabs.child(browser_tab_chip(tab));
+    }
+    let add_title = shared_word("gui.br.tab_new", "New tab");
+    row_tabs = row_tabs.child(
+        row()
+            .key("browser-new-tab")
+            .role("button")
+            .label(add_title.as_str())
+            .help(add_title)
+            .focusable(true)
+            .self_center()
+            .size(24.0, 24.0)
+            .center()
+            .radius(6.0)
+            .hover_fill(color(RAISED))
+            .child(glyph(&icons::PLUS, 14.0, MUTED))
+            .on_press(|s: &mut State| s.browser_new_tab()),
+    );
+    row()
+        .key("browser-tabs")
+        .w_full()
+        .items_end()
+        .fill(color(PANEL))
+        .child(row_tabs.scroll_x().grow(1.0).min_w(0.0))
+}
+
+fn browser_icon_button(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title.as_str())
+        .help(title)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .size(28.0, 28.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(color(HOVER))
+        .press_scale(0.96)
+        .child(glyph(icon, 15.0, if enabled { MUTED } else { FAINT }));
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+fn browser_security_icon(url: &str) -> El {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https:") {
+        glyph(&icons::LOCK, 12.0, GREEN)
+    } else if lower.starts_with("http:") {
+        glyph(&icons::INSECURE, 12.0, GOLD)
+    } else {
+        glyph(&icons::SEARCH, 12.0, FAINT)
+    }
+}
+
+fn browser_bar(state: &State, strip: bool, loading: bool) -> El {
+    let started = state
+        .browser
+        .as_ref()
+        .and_then(|browser| browser.started)
+        .unwrap_or(false);
+    let can_back = state
+        .browser
+        .as_ref()
+        .and_then(|browser| browser.can_back)
+        .unwrap_or(false);
+    let can_forward = state
+        .browser
+        .as_ref()
+        .and_then(|browser| browser.can_forward)
+        .unwrap_or(false);
+    let url = state
+        .browser
+        .as_ref()
+        .and_then(|browser| browser.url.clone())
+        .unwrap_or_default();
+    let back_title = shared_word("gui.br.back", "Back");
+    let forward_title = shared_word("gui.br.forward", "Forward");
+    let reload_title = if loading {
+        shared_word("gui.br.stop", "Stop loading")
+    } else {
+        shared_word("gui.br.reload", "Reload")
+    };
+    let mut nav = row().gap(2.0).shrink();
+    nav = nav
+        .child(browser_icon_button(
+            "browser-back",
+            &icons::CHEVRON_LEFT,
+            back_title.as_str(),
+            started && can_back && !state.browser_busy,
+            |s: &mut State| s.browser_nav("back"),
+        ))
+        .child(browser_icon_button(
+            "browser-forward",
+            &icons::CHEVRON_LEFT,
+            forward_title.as_str(),
+            started && can_forward && !state.browser_busy,
+            |s: &mut State| s.browser_nav("forward"),
+        ))
+        .child(browser_icon_button(
+            "browser-reload",
+            if loading {
+                &icons::CLOSE
+            } else {
+                &icons::RELOAD
+            },
+            reload_title.as_str(),
+            started && !state.browser_busy,
+            move |s: &mut State| s.browser_nav(if loading { "stop" } else { "reload" }),
+        ));
+    let placeholder = shared_word("gui.br.url_ph", "Enter a URL");
+    let focused = state.browser_url_focused;
+    let address = text_input(
+        &state.browser_url,
+        TextStyle::new(11.5, 450.0).mono().lh(18.0),
     )
-    .w_full()
-}
-
-/// The pages the session looked at, the way the web client lists them.
-fn session_pages(state: &State) -> El {
-    let mut list = col().key("browser-pages").w_full().gap(2.0);
-    list = list.child(label("Pages this session looked at", 12.5, 650.0, TEXT));
-    for page in &state.session_pages {
-        let open = page.url.clone();
-        let key = format!("browser-page-{}", page.url);
-        let shown = page
-            .url
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .to_owned();
-        list = list.child(
-            row()
-                .key(key)
-                .role("button")
-                .label(page.url.as_str())
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(6.0)
-                .fill(color(BASE))
-                .border_sides([1.0; 4], color(RULE))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(label(shown.as_str(), 12.0, 500.0, TEXT).truncate())
-                        .child(label(
-                            if page.kind == "search" {
-                                "Searched"
-                            } else {
-                                "Fetched"
-                            },
-                            11.0,
-                            450.0,
-                            MUTED,
-                        )),
-                )
-                .on_press(move |s: &mut State| s.browser_open_page(open.clone())),
-        );
+    .key("browser-url")
+    .label(placeholder.clone())
+    .grow(1.0)
+    .min_w(0.0)
+    .h(28.0)
+    .px(0.0)
+    .color(color(TEXT))
+    .placeholder(placeholder, color(MUTED))
+    .select_all_on_focus(true)
+    .on_edit(|s: &mut State| &mut s.browser_url)
+    .on_submit(|s: &mut State, tx: &mut rune::Tx| {
+        s.browser_open_url();
+        tx.blur();
+    })
+    .on_input_key(|s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx| {
+        s.browser_addr_key(event, tx)
+    })
+    .on_focus_change(|s: &mut State, focused, _| s.browser_addr_focus(focused));
+    let url_box = row()
+        .key("browser-url-box")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(28.0)
+        .px(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(8.0)
+        .fill(color(if focused { INK } else { PANEL }))
+        .border_sides([1.0; 4], color(if focused { FOCUS_WARM } else { LINE }))
+        .child(browser_security_icon(&url))
+        .child(address);
+    let mut bar = row()
+        .key("browser-bar")
+        .w_full()
+        .px(8.0)
+        .py(7.0)
+        .gap(6.0)
+        .center_y()
+        .fill(color(INK))
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .child(nav)
+        .child(url_box);
+    if strip {
+        let popout_title = shared_word("gui.br.popout", "Open in a real window");
+        bar = bar.child(browser_icon_button(
+            "browser-pop-out",
+            &icons::POPOUT,
+            popout_title.as_str(),
+            !state.browser_busy,
+            |s: &mut State| s.browser_mode(true),
+        ));
     }
-    list
+    if started {
+        let close_title = shared_word("gui.br.close", "Close the browser");
+        bar = bar.child(browser_icon_button(
+            "browser-close-surface",
+            &icons::CLOSE,
+            close_title.as_str(),
+            !state.browser_busy,
+            State::browser_close_surface,
+        ));
+    }
+    bar
 }
 
-fn browser_page(state: &State) -> El {
-    let mut panel = col()
-        .key("browser-page")
+fn browser_progress() -> El {
+    let animated = motion_allowed();
+    let mut track = row()
+        .key("browser-progress")
+        .w_full()
+        .h(2.0)
+        .fill(Color::TRANSPARENT)
+        .clip_soft(0.0);
+    let mut bar = el().h_full().radius(2.0).fill(color(AMBER));
+    if animated {
+        bar = bar
+            .w_frac(0.34)
+            .looping(LoopSpec::slide(1.1, [-1.1, 0.0], [4.0, 0.0]).easing(Easing::LINEAR));
+    } else {
+        bar = bar.w_full().fill(color(AMBER).alpha(0.45));
+    }
+    track = track.child(bar);
+    track
+}
+
+fn browser_note_box(key: &str, title: &str, body: &str) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .padding(18.0)
+        .pt(16.0)
+        .gap(9.0)
+        .items_start()
+        .child(label(title, 13.0, 600.0, TEXT))
+        .child(label(body, 12.0, 450.0, MUTED).wrap_anywhere())
+}
+
+fn browser_session_pages(state: &State) -> Option<El> {
+    let pages: Vec<&crate::app::PageRow> = state.session_pages.iter().take(8).collect();
+    if pages.is_empty() {
+        return None;
+    }
+    let mut list = col().key("browser-pages").w_full().gap(0.0);
+    for page in pages {
+        let open = page.url.clone();
+        let shown = browser_url_label(&page.url);
+        let row_el = row()
+            .key(format!("browser-page-{}", page.url))
+            .role("button")
+            .label(page.url.as_str())
+            .focusable(true)
+            .w_full()
+            .min_w(0.0)
+            .center_y()
+            .gap(9.0)
+            .px(12.0)
+            .py(8.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+            .hover_fill(color(RAISED))
+            .child(glyph(&icons::BROWSER, 14.0, FAINT))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(label(shown.as_str(), 12.5, 450.0, TEXT).truncate())
+                    .child(
+                        text(if page.kind == "search" {
+                            shared_word("gui.ws.web_searched", "Searched")
+                        } else {
+                            shared_word("gui.ws.web_fetched", "Fetched")
+                        })
+                        .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                        .color(color(FAINT)),
+                    ),
+            )
+            .child(glyph(&icons::POPOUT, 14.0, MUTED))
+            .on_press(move |s: &mut State| s.browser_open_page(open.clone()));
+        list = list.child(row_el);
+    }
+    Some(list)
+}
+
+fn browser_idle(state: &State) -> El {
+    let title = shared_word("gui.br.idle", "No page open");
+    let body = shared_word(
+        "gui.br.idle_w",
+        "Type a URL above, or ask Raven to open one. You and Raven share this browser - either of you can click, and the other sees it.",
+    );
+    let mut note = browser_note_box("browser-idle", title.as_str(), body.as_str());
+    if let Some(error) = state
+        .browser_error
+        .as_ref()
+        .filter(|error| !error.trim().is_empty())
+    {
+        note = note.child(label(error.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+    }
+    if let Some(pages) = browser_session_pages(state) {
+        note = note.child(pages);
+    }
+    note
+}
+
+fn browser_popped(state: &State) -> El {
+    let title = shared_word("gui.br.popped", "Open in its own window");
+    let body = shared_word(
+        "gui.br.popped_w",
+        "The page is running in a real Chromium window - native scrolling and typing, and Raven keeps driving the same session. Logins carry over.",
+    );
+    let back = shared_word("gui.br.popin", "Bring it back into the panel");
+    col()
+        .key("browser-popped")
+        .w_full()
+        .padding(18.0)
+        .pt(16.0)
+        .gap(9.0)
+        .items_start()
+        .child(label(title.as_str(), 13.0, 600.0, TEXT))
+        .child(label(body.as_str(), 12.0, 450.0, MUTED).wrap_anywhere())
+        .child(button(
+            "browser-show-here",
+            back.as_str(),
+            false,
+            !state.browser_busy,
+            |s: &mut State| s.browser_mode(false),
+        ))
+}
+
+fn browser_mini_button(
+    key: &str,
+    title: &str,
+    primary: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let (bg, ink) = if !enabled {
+        (RAISED, FAINT)
+    } else if primary {
+        (GOLD, INK_ON_AMBER)
+    } else {
+        (PANEL, TEXT)
+    };
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title.as_str())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(28.0)
+        .px(11.0)
+        .center()
+        .radius(6.0)
+        .fill(color(bg))
+        .hover_fill(color(if primary { GOLD } else { HOVER }))
+        .press_scale(0.97)
+        .child(label(title.as_str(), 12.0, 600.0, ink));
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+fn browser_error_panel(state: &State, error: &str) -> El {
+    let title = shared_word("gui.br.error", "This page could not be opened");
+    let retry = shared_word("gui.plug.retry", "Retry");
+    let cancel = shared_word("gui.cancel", "Cancel");
+    let panel = col()
+        .key("browser-error")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .padding(14.0)
+        .center()
         .gap(10.0)
-        .fill(color(BASE))
+        .padding(24.0)
+        .fill(color(INK))
+        .child(label(title.as_str(), 13.5, 600.0, TEXT))
         .child(
-            row()
-                .key("browser-toolbar")
-                .w_full()
-                .center_y()
-                .justify_end()
-                .child(button(
-                    "browser-refresh",
-                    "Refresh",
-                    false,
-                    !state.browser_busy,
-                    State::refresh_browser,
-                )),
+            label(error, 12.0, 450.0, MUTED)
+                .wrap_anywhere()
+                .max_w(460.0)
+                .center(),
         );
-    if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    let actions = row()
+        .gap(8.0)
+        .child(browser_mini_button(
+            "browser-error-retry",
+            retry.as_str(),
+            true,
+            !state.browser_busy,
+            State::browser_retry,
+        ))
+        .child(browser_mini_button(
+            "browser-error-cancel",
+            cancel.as_str(),
+            false,
+            true,
+            State::browser_dismiss_error,
+        ));
+    panel.child(actions)
+}
+
+fn browser_stage(state: &State) -> El {
+    let mut stage = col()
+        .key("browser-stage")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(color(STAGE_BG))
+        .clip_soft(0.0)
+        .focusable(true)
+        .on_key(|s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx| {
+            s.browser_key_event(event, tx)
+        })
+        .on_drag(|s: &mut State, d: &mut rune::Drag, _| {
+            let Some((px, py)) = crate::app::browser_stage_point(d.x, d.y, d.w, d.h) else {
+                return;
+            };
+            match d.phase {
+                rune::Phase::Down => s.browser_pointer("down", px, py, d.clicks),
+                rune::Phase::Move => s.browser_pointer("move", px, py, 1),
+                rune::Phase::Up => {
+                    if !d.cancelled() {
+                        s.browser_pointer("up", px, py, d.clicks);
+                    }
+                }
+            }
+        })
+        .on_wheel(|s: &mut State, event: rune::WheelEvent, _| {
+            if event.dx.abs() < 0.01 && event.dy.abs() < 0.01 {
+                return false;
+            }
+            s.browser_wheel(-event.dx, -event.dy);
+            true
+        });
+    if let Some(pixels) = &state.browser_pixels {
+        stage = stage.child(el().w_full().h_full().pixels_fit(pixels, SurfaceFit::Fit));
+    } else {
+        let waiting = shared_word("gui.br.waiting", "Rendering...");
+        stage = stage.child(
+            col()
+                .key("browser-waiting")
+                .w_full()
+                .h_full()
+                .center()
+                .child(label(waiting.as_str(), 12.0, 450.0, FAINT)),
+        );
     }
+    if let Some(note) = state
+        .browser_status
+        .as_ref()
+        .filter(|note| !note.trim().is_empty())
+    {
+        stage = stage.child(
+            row()
+                .key("browser-note")
+                .pin(None, None, Some(10.0), Some(10.0))
+                .max_w(320.0)
+                .px(9.0)
+                .py(5.0)
+                .radius(7.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(LINE_SOFT))
+                .child(label(note.as_str(), 11.5, 450.0, MUTED).wrap_anywhere()),
+        );
+    }
+    stage
+}
+
+fn browser_page(state: &State) -> El {
     let mut body = col()
         .key("browser-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(12.0)
-        .scroll(ScrollSpec::default());
-    if !state.session_pages.is_empty() {
-        body = body.child(session_pages(state));
+        .gap(0.0);
+    if state.browser_absent {
+        let title = shared_word("gui.br.absent_h", "No browser on this server");
+        let message = shared_word(
+            "gui.br.absent",
+            "This server has no built-in browser; links open in your own.",
+        );
+        return col()
+            .key("browser-page")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .fill(color(INK))
+            .child(body.child(browser_note_box(
+                "browser-absent",
+                title.as_str(),
+                message.as_str(),
+            )));
     }
-    let Some(browser) = &state.browser else {
-        body = body.child(label(
-            if state.browser_busy {
-                "Reading the browser state..."
-            } else {
-                "Browser state has not been loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
-        return panel.child(body);
+    let Some(browser) = state.browser.as_ref() else {
+        return col()
+            .key("browser-page")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .fill(color(INK))
+            .child(body.child(browser_idle(state)));
     };
-
-    let available = browser.available != Some(false);
+    if browser.available == Some(false) {
+        let title = shared_word("gui.br.unavail", "The browser is not installed");
+        let message = shared_word(
+            "gui.br.unavail_w",
+            "Raven drives a real Chromium for this panel and for its browser tools. The browser runtime is not available on the gateway host.",
+        );
+        let mut note = browser_note_box("browser-unavailable", title.as_str(), message.as_str());
+        if let Some(reason) = browser
+            .reason
+            .as_ref()
+            .filter(|reason| !reason.trim().is_empty())
+        {
+            note = note.child(label(reason.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+        }
+        return col()
+            .key("browser-page")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .fill(color(INK))
+            .child(body.child(note));
+    }
     let started = browser.started.unwrap_or(false);
     let headful = browser.headful.unwrap_or(false);
     let loading = browser.loading.unwrap_or(false);
-
-    let mut facts = vec![if started {
-        "running".to_owned()
-    } else {
-        "stopped".to_owned()
-    }];
-    if headful {
-        facts.push("separate window".into());
+    let strip = started && !headful;
+    if strip {
+        let tabs = state.browser_tabs.clone().unwrap_or_default();
+        body = body.child(browser_tab_strip(&tabs));
     }
+    body = body.child(browser_bar(state, strip, loading));
     if loading {
-        facts.push("loading".into());
+        body = body.child(browser_progress());
     }
-    if state.browser_watching {
-        facts.push("live view".into());
+    if !started {
+        body = body.child(browser_idle(state));
+    } else if let Some(error) = state
+        .browser_error
+        .as_ref()
+        .filter(|error| !error.trim().is_empty())
+    {
+        body = body.child(browser_error_panel(state, error));
+    } else if headful {
+        body = body.child(browser_popped(state));
+    } else {
+        body = body.child(browser_stage(state));
     }
-    if let Some(title) = browser.title.as_ref().filter(|title| !title.is_empty()) {
-        facts.push(title.clone());
-    }
-    body = body.child(label(facts.join(" | "), 12.5, 500.0, MUTED).wrap_anywhere());
-    if let Some(url) = &browser.url {
-        body = body.child(label(url.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
-    }
-    if let Some(message) = &state.browser_status {
-        body = body.child(
-            label(
-                message.as_str(),
-                12.5,
-                500.0,
-                if browser.ok { MUTED } else { ERROR },
-            )
-            .wrap_anywhere(),
-        );
-    }
-    if !available {
-        body = body.child(label(
-            "A browser cannot be started on this gateway.",
-            15.0,
-            600.0,
-            TEXT,
-        ));
-        if let Some(reason) = &browser.reason {
-            body = body.child(label(reason.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
-        }
-        return panel.child(body);
-    }
-
-    let mut controls = row()
+    col()
+        .key("browser-page")
         .w_full()
-        .center_y()
-        .gap(6.0)
-        .child(
-            button(
-                "browser-back",
-                "Back",
-                false,
-                started && browser.can_back.unwrap_or(false) && !state.browser_busy,
-                |s: &mut State| s.browser_nav("back"),
-            )
-            .help(crate::i18n::localize("Go back".into())),
-        )
-        .child(
-            button(
-                "browser-forward",
-                "Forward",
-                false,
-                started && browser.can_forward.unwrap_or(false) && !state.browser_busy,
-                |s: &mut State| s.browser_nav("forward"),
-            )
-            .help(crate::i18n::localize("Go forward".into())),
-        )
-        .child(
-            button(
-                "browser-reload",
-                "Reload",
-                false,
-                started && !state.browser_busy,
-                |s: &mut State| s.browser_nav("reload"),
-            )
-            .help(crate::i18n::localize("Reload the page".into())),
-        );
-    if loading {
-        controls = controls.child(
-            button(
-                "browser-stop",
-                "Stop",
-                false,
-                !state.browser_busy,
-                |s: &mut State| s.browser_nav("stop"),
-            )
-            .help(crate::i18n::localize("Stop loading".into())),
-        );
-    }
-    let mut address = text_input(&state.browser_url, TextStyle::new(13.0, 450.0).lh(19.0))
-        .key("browser-url")
-        .label(crate::i18n::localize("Address".into()))
         .grow(1.0)
-        .min_w(0.0)
-        .h(34.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Enter a URL".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.browser_url)
-        .on_submit(|s: &mut State, _| s.browser_open_url());
-    if state.browser_busy {
-        address = address.disabled(true);
-    }
-    controls = controls
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .radius(6.0)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(address),
-        )
-        .child(button(
-            "browser-open-url",
-            "Open",
-            true,
-            !state.browser_busy,
-            State::browser_open_url,
-        ));
-    body = body.child(controls);
-    if started {
-        let mut extra = row().w_full().gap(6.0).child(button(
-            "browser-new-tab",
-            "New tab",
-            false,
-            !state.browser_busy,
-            State::browser_new_tab,
-        ));
-        extra = if headful {
-            extra.child(button(
-                "browser-show-here",
-                "Show here",
-                false,
-                !state.browser_busy,
-                |s: &mut State| s.browser_mode(false),
-            ))
-        } else {
-            extra.child(button(
-                "browser-pop-out",
-                "Pop out",
-                false,
-                !state.browser_busy,
-                |s: &mut State| s.browser_mode(true),
-            ))
-        };
-        extra = extra.child(button(
-            "browser-close-surface",
-            "Close browser",
-            false,
-            !state.browser_busy,
-            State::browser_close_surface,
-        ));
-        body = body.child(extra);
-    }
-
-    if started
-        && let Some(tabs) = &state.browser_tabs
-        && !tabs.is_empty()
-    {
-        body = body.child(label("Tabs", 15.0, 600.0, MUTED));
-        let mut strip = col()
-            .w_full()
-            .gap(4.0)
-            .max_h(140.0)
-            .scroll(ScrollSpec::default());
-        for tab in tabs {
-            strip = strip.child(browser_tab_row(state, tab, tabs.len()));
-        }
-        body = body.child(strip);
-    }
-
-    if started && headful {
-        body = body.child(label(
-            "The browser is showing in its own window. Use Show here to bring it back into this page.",
-            12.5,
-            500.0,
-            MUTED,
-        )
-        .wrap_anywhere());
-    } else if started {
-        let mut stage = col()
-            .key("browser-stage")
-            .w_full()
-            .h(crate::app::BROWSER_STAGE_HEIGHT)
-            .radius(8.0)
-            .fill(color(PANEL))
-            .border_sides([1.0; 4], color(RULE))
-            .focusable(true)
-            .cursor(rune::Cursor::Pointer)
-            .help(crate::i18n::localize(
-                "Click, type and scroll in the page".into(),
-            ))
-            .on_key(|s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx| {
-                s.browser_key_event(event, tx)
-            })
-            .on_drag(|s: &mut State, d: &mut rune::Drag, _| {
-                let Some((px, py)) = crate::app::browser_stage_point(d.x, d.y, d.w, d.h) else {
-                    return;
-                };
-                match d.phase {
-                    rune::Phase::Down => s.browser_pointer("down", px, py, d.clicks),
-                    rune::Phase::Move => s.browser_pointer("move", px, py, 1),
-                    rune::Phase::Up => {
-                        if !d.cancelled() {
-                            s.browser_pointer("up", px, py, d.clicks);
-                        }
-                    }
-                }
-            })
-            .on_wheel(|s: &mut State, event: rune::WheelEvent, _| {
-                if event.dx.abs() < 0.01 && event.dy.abs() < 0.01 {
-                    return false;
-                }
-                s.browser_wheel(-event.dx, -event.dy);
-                true
-            });
-        if let Some(pixels) = &state.browser_pixels {
-            stage = stage.child(el().w_full().h_full().pixels_fit(pixels, SurfaceFit::Fit));
-        } else {
-            stage = stage.child(col().w_full().h_full().center().child(label(
-                if state.browser_busy {
-                    "Capturing the page..."
-                } else {
-                    "No frame yet. Press Refresh."
-                },
-                12.5,
-                500.0,
-                MUTED,
-            )));
-        }
-        body = body.child(stage);
-    } else {
-        body = body.child(label(
-            "The browser is not running. Enter a URL above to start it.",
-            13.0,
-            500.0,
-            MUTED,
-        ));
-    }
-
-    if started
-        && let Some(refs) = &state.browser_refs
-        && !refs.is_empty()
-    {
-        body = body.child(label("Page actions", 15.0, 600.0, MUTED));
-        let mut list = col()
-            .w_full()
-            .gap(4.0)
-            .max_h(200.0)
-            .scroll(ScrollSpec::default());
-        for reference in refs.iter().take(60) {
-            list = list.child(browser_ref_row(state, reference));
-        }
-        body = body.child(list);
-    }
-
-    if started
-        && let Some(page_text) = &state.browser_text
-        && !page_text.trim().is_empty()
-    {
-        body = body.child(label("Page text", 15.0, 600.0, MUTED));
-        body = body.child(
-            col()
-                .w_full()
-                .max_h(240.0)
-                .scroll(ScrollSpec::default())
-                .padding(10.0)
-                .radius(8.0)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(
-                    text(page_text)
-                        .color(color(TEXT))
-                        .font(TextStyle::new(12.0, 450.0).lh(18.0))
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
-        );
-    }
-
-    if started
-        && let Some(console) = &state.browser_console
-        && !console.is_empty()
-    {
-        body = body.child(label("Console", 15.0, 600.0, MUTED));
-        let start = console.len().saturating_sub(20);
-        let mut lines = col()
-            .w_full()
-            .gap(2.0)
-            .max_h(120.0)
-            .scroll(ScrollSpec::default());
-        for line in &console[start..] {
-            lines = lines.child(
-                label(format!("[{}] {}", line.kind, line.text), 11.0, 450.0, MUTED).wrap_anywhere(),
-            );
-        }
-        body = body.child(lines);
-    }
-
-    panel.child(body)
+        .min_h(0.0)
+        .fill(color(INK))
+        .child(body)
 }
 
 fn duplicate_package(session: &crate::app::ImportedSession) -> El {

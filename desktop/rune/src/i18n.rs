@@ -187,6 +187,20 @@ pub fn shared(key: &str) -> Option<String> {
     )
 }
 
+/// Every spelling of a shared phrase the catalogue carries, English first.
+pub fn shared_values(key: &str) -> Vec<String> {
+    let Some(entry) = ui().by_key.get(key) else {
+        return Vec::new();
+    };
+    let mut values: Vec<String> = Vec::new();
+    for text in [entry.en.as_ref(), entry.zh.as_ref()].into_iter().flatten() {
+        if !values.contains(text) {
+            values.push(text.clone());
+        }
+    }
+    values
+}
+
 /// A shared phrase with its placeholders filled, in the reader's language.
 pub fn shared_fill(key: &str, args: &[(&str, &str)]) -> String {
     let mut out = shared(key).unwrap_or_else(|| key.to_owned());

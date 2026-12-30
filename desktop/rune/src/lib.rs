@@ -586,7 +586,7 @@ fn onboard_full_scene(state: &mut State) {
 }
 
 /// The preview scene with the browser page open on a running tab, with its
-/// frame, tabs, page actions and console to read.
+/// frame and tabs to read.
 fn browser_scene(state: &mut State) {
     state.demo();
     let url = "https://raven.evermind.ai/docs/checks";
@@ -622,36 +622,6 @@ fn browser_scene(state: &mut State) {
             loading: None,
         },
     ]);
-    state.browser_refs = Some(vec![
-        crate::protocol::BrowserRef {
-            reference: "e1".into(),
-            role: "link".into(),
-            name: "Signing guide".into(),
-            x: 120,
-            y: 340,
-            href: Some("https://raven.evermind.ai/docs/signing".into()),
-            value: None,
-            disabled: None,
-        },
-        crate::protocol::BrowserRef {
-            reference: "e2".into(),
-            role: "textbox".into(),
-            name: "Search".into(),
-            x: 240,
-            y: 64,
-            href: None,
-            value: Some("release checks".into()),
-            disabled: None,
-        },
-    ]);
-    state.browser_text = Some(
-        "The checklist names the source checks, the session tests and the bundle smoke test."
-            .into(),
-    );
-    state.browser_console = Some(vec![crate::protocol::BrowserConsoleLine {
-        kind: "info".into(),
-        text: "page ready".into(),
-    }]);
     state.browser_url = rune::TextEdit::new(url);
     state.browser_pixels = Some(browser_frame());
     state.open_browser();

@@ -44,7 +44,7 @@ use crate::clock::Moment;
 use crate::cron::{self, Freq};
 use crate::protocol::{
     AgentBuild, AgentInstallation, AgentMenu, AgentPluginMcp, AgentPluginPathProblem,
-    AgentPluginRow, AgentPluginServer, Approval, BrowserConsoleLine, BrowserRef, BrowserState,
+    AgentPluginRow, AgentPluginServer, Approval, BrowserState,
     BrowserTab, BugReportDecision, BugReportItem, BugReportItemResult, BugReportProbe, BugReportProblem,
     BugReportStatus, ChannelField, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest,
     CronJob, CronRunEntry, CronSaved, CtxParts, DagDoneFile, DagNodeDetail, DagRunRow,
@@ -1961,6 +1961,74 @@ fn is_raster_image_path(path: &std::path::Path) -> bool {
 pub const BROWSER_STAGE_WIDTH: f32 = 1000.0;
 pub const BROWSER_STAGE_HEIGHT: f32 = 340.0;
 
+/// Whether a value typed in the address bar is a URL rather than a search
+/// term: the web client's own rule.
+pub fn browser_urlish(value: &str) -> bool {
+    if let Some(index) = value.find("://") {
+        let scheme = &value[..index];
+        let mut chars = scheme.chars();
+        if chars.next().is_some_and(|ch| ch.is_ascii_alphabetic())
+            && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '-'))
+        {
+            return true;
+        }
+    }
+    if value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("localhost") {
+        let tail = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let port_ok = tail.is_empty()
+            || tail
+                .strip_prefix(':')
+                .is_some_and(|port| !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit()));
+        if port_ok {
+            return true;
+        }
+    }
+    let authority = lower.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.split(':').next().unwrap_or(authority);
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        })
+    {
+        return true;
+    }
+    labels.len() == 4
+        && labels.iter().all(|part| {
+            !part.is_empty() && part.len() <= 3 && part.chars().all(|ch| ch.is_ascii_digit())
+        })
+}
+
+fn url_encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The search engine a non-URL query is sent to, matching the web client's
+/// choice by interface language.
+pub fn browser_search_url(query: &str, chinese: bool) -> String {
+    let encoded = url_encode(query);
+    if chinese {
+        format!("https://www.baidu.com/s?wd={encoded}")
+    } else {
+        format!("https://duckduckgo.com/?q={encoded}")
+    }
+}
+
 pub fn browser_stage_point(x: f32, y: f32, w: f32, h: f32) -> Option<(f32, f32)> {
     if !(w > 0.0 && h > 0.0) {
         return None;
@@ -2064,84 +2132,163 @@ pub const PREVIEW_VERSION: &str = "1.5";
 /// names no other one.
 pub const DEFAULT_UPGRADE_COMMAND: &str = "raven upgrade";
 
-pub fn split_attachments(text: &str) -> (String, Vec<String>) {
-    let mut marker_paths: Vec<String> = Vec::new();
-    let mut kept_lines: Vec<&str> = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if (trimmed.starts_with("[Image: ") || trimmed.starts_with("[Attachment: "))
-            && trimmed.ends_with(']')
-            && let Some(start) = trimmed.find("(path: ")
+/// Every spelling of the attachment note's heading the catalogue carries,
+/// with the English constant as the last fallback.
+pub fn attachment_notes() -> Vec<String> {
+    let mut notes = crate::i18n::shared_values("gui.att.note");
+    if !notes.iter().any(|note| note == ATTACHMENT_NOTE) {
+        notes.push(ATTACHMENT_NOTE.to_owned());
+    }
+    notes
+}
+
+/// The heading the composer writes for the files a message carries, in the
+/// reader's language.
+pub fn attachment_note_word() -> String {
+    crate::i18n::shared("gui.att.note").unwrap_or_else(|| ATTACHMENT_NOTE.to_owned())
+}
+
+/// The path a runtime note line names, when the line is one.
+fn runtime_note_path(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if !(trimmed.starts_with("[Image: ") || trimmed.starts_with("[Attachment: "))
+        || !trimmed.ends_with(']')
+    {
+        return None;
+    }
+    let start = trimmed.find("(path: ")?;
+    let rest = &trimmed[start + 7..];
+    let end = rest.find(')')?;
+    let path = &rest[..end];
+    (!path.is_empty()).then_some(path)
+}
+
+/// The original dimensions the runtime notes carry for pictures they
+/// downscaled, keyed by the absolute path each note names.
+pub fn runtime_image_sizes(text: &str) -> BTreeMap<String, (u32, u32)> {
+    let mut sizes = BTreeMap::new();
+    if !text.contains("[Image: ") {
+        return sizes;
+    }
+    for line in text.split('\n') {
+        let note = line.trim();
+        if !note.starts_with("[Image: ") || !note.ends_with(']') {
+            continue;
+        }
+        let Some(start) = note.find(" (path: ") else {
+            continue;
+        };
+        let Some(end) = note.rfind(") | ") else {
+            continue;
+        };
+        if end <= start {
+            continue;
+        }
+        let rest = &note[end + 4..];
+        let Some((first, after)) = rest.split_once('x') else {
+            continue;
+        };
+        let Ok(width) = first.parse::<u32>() else {
+            continue;
+        };
+        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(height) = digits.parse::<u32>() else {
+            continue;
+        };
+        if width == 0 || height == 0 {
+            continue;
+        }
+        let mut size = (width, height);
+        if after[digits.len()..].starts_with("px, downscaled from ")
+            && let Some(tail) = after[digits.len()..].strip_prefix("px, downscaled from ")
+            && let Some((ow, oh)) = tail.split_once('x')
         {
-            let rest = &trimmed[start + 7..];
-            if let Some(end) = rest.find(')') {
-                let path = rest[..end].to_owned();
-                if !path.is_empty() {
-                    marker_paths.push(path);
-                    continue;
-                }
+            let ow_digits: String = ow.chars().take_while(char::is_ascii_digit).collect();
+            let oh_digits: String = oh.chars().take_while(char::is_ascii_digit).collect();
+            if let (Ok(ow), Ok(oh)) = (ow_digits.parse::<u32>(), oh_digits.parse::<u32>())
+                && ow > 0
+                && oh > 0
+            {
+                size = (ow, oh);
             }
         }
-        kept_lines.push(line);
+        sizes.insert(note[start + 8..end].to_owned(), size);
     }
-    let mut joined = kept_lines.join("\n");
-    while let Some(rest) = joined.strip_prefix("[image] ") {
-        joined = rest.to_owned();
+    sizes
+}
+
+/// Where a note's heading and the lines after it sit in a message.
+fn note_span(text: &str, note: &str) -> Option<(usize, usize)> {
+    if note.is_empty() {
+        return None;
     }
-    let lead = format!("\n\n{ATTACHMENT_NOTE}\n");
-    let (body, tail) = if let Some(at) = joined.rfind(&lead) {
-        (
-            joined[..at].to_owned(),
-            Some(joined[at + lead.len()..].to_owned()),
-        )
-    } else if let Some(rest) = joined.strip_prefix(&format!("{ATTACHMENT_NOTE}\n")) {
-        (String::new(), Some(rest.to_owned()))
-    } else {
-        (joined.clone(), None)
-    };
-    if let Some(tail) = tail {
-        let mut note_paths: Vec<String> = Vec::new();
-        let mut valid = true;
-        for line in tail.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some(path) = trimmed.strip_prefix("- ") {
-                note_paths.push(path.trim().to_owned());
-            } else {
-                valid = false;
-                break;
-            }
+    let lead = format!("\n\n{note}\n");
+    if let Some(at) = text.rfind(&lead) {
+        return Some((at, at + lead.len()));
+    }
+    let head = format!("{note}\n");
+    text.strip_prefix(&head).map(|_| (0, head.len()))
+}
+
+pub fn split_attachments(text: &str) -> (String, Vec<String>) {
+    let absolute: Vec<String> = text
+        .lines()
+        .filter_map(runtime_note_path)
+        .map(str::to_owned)
+        .collect();
+    let notes = attachment_notes();
+    let carried = notes.iter().any(|note| note_span(text, note).is_some());
+    if absolute.is_empty() && !carried {
+        return (text.to_owned(), Vec::new());
+    }
+    let mut joined = text
+        .lines()
+        .filter(|line| runtime_note_path(line).is_none())
+        .collect::<Vec<_>>()
+        .join("\n");
+    while let Some(rest) = joined.strip_prefix("[image]") {
+        joined = rest.trim_start().to_owned();
+    }
+    let joined = joined.trim_end_matches('\n').to_owned();
+    for note in &notes {
+        let Some((at, from)) = note_span(&joined, note) else {
+            continue;
+        };
+        let tail = &joined[from..];
+        let valid = tail
+            .split('\n')
+            .all(|line| line.trim().is_empty() || line.starts_with("- "));
+        if !valid {
+            continue;
         }
-        if valid && !note_paths.is_empty() {
-            let mut taken = vec![false; marker_paths.len()];
-            let resolved: Vec<String> = note_paths
-                .into_iter()
-                .map(|att| {
-                    let wanted = att.replace('\\', "/");
-                    let found = marker_paths.iter().enumerate().position(|(index, abs)| {
-                        if taken[index] {
-                            return false;
-                        }
-                        let absolute = abs.replace('\\', "/");
-                        absolute == wanted || absolute.ends_with(&format!("/{wanted}"))
-                    });
-                    if let Some(index) = found {
-                        taken[index] = true;
-                        marker_paths[index].clone()
-                    } else {
-                        att
+        let note_paths: Vec<String> = tail
+            .split('\n')
+            .filter(|line| line.starts_with("- "))
+            .map(|line| line[2..].trim().to_owned())
+            .collect();
+        let mut taken = vec![false; absolute.len()];
+        let resolved: Vec<String> = note_paths
+            .into_iter()
+            .map(|att| {
+                let wanted = att.replace('\\', "/");
+                let found = absolute.iter().enumerate().position(|(index, abs)| {
+                    if taken[index] {
+                        return false;
                     }
-                })
-                .collect();
-            return (body.trim_end().to_owned(), resolved);
-        }
+                    let absolute = abs.replace('\\', "/");
+                    absolute == wanted || absolute.ends_with(&format!("/{wanted}"))
+                });
+                if let Some(index) = found {
+                    taken[index] = true;
+                    absolute[index].clone()
+                } else {
+                    att
+                }
+            })
+            .collect();
+        return (joined[..at].to_owned(), resolved);
     }
-    if !marker_paths.is_empty() {
-        return (body.trim_end().to_owned(), marker_paths);
-    }
-    (text.to_owned(), Vec::new())
+    (joined, Vec::new())
 }
 
 pub fn file_size_label(size: u64) -> String {
@@ -3546,9 +3693,6 @@ pub enum Action {
         action: String,
         index: Option<u64>,
     },
-    BrowserClick {
-        reference: String,
-    },
     BrowserWatch {
         on: bool,
         width: u32,
@@ -4367,9 +4511,6 @@ pub enum Update {
     Browser {
         state: BrowserState,
         tabs: Option<Vec<BrowserTab>>,
-        text: Option<String>,
-        refs: Option<Vec<BrowserRef>>,
-        console: Option<Vec<BrowserConsoleLine>>,
         frame: Option<(u32, u32, Vec<u8>)>,
     },
     BrowserFrame {
@@ -4384,6 +4525,8 @@ pub enum Update {
         started: bool,
     },
     BrowserStatus(String),
+    BrowserClearNote,
+    BrowserAbsent,
     ExportTurns {
         title: String,
         turns: Vec<TrajectoryTurn>,
@@ -7396,17 +7539,18 @@ pub struct State {
     pub machine_problems_asked: bool,
     pub browser_open: bool,
     pub browser: Option<BrowserState>,
+    pub browser_absent: bool,
     pub browser_tabs: Option<Vec<BrowserTab>>,
-    pub browser_text: Option<String>,
-    pub browser_refs: Option<Vec<BrowserRef>>,
-    pub browser_console: Option<Vec<BrowserConsoleLine>>,
     pub browser_pixels: Option<Pixels>,
     /// The pages this session looked at, the way the web client records
     /// them: the url it fetched or the words it searched for.
     pub session_pages: Vec<PageRow>,
     pub browser_url: TextEdit,
+    pub browser_url_focused: bool,
     pub browser_busy: bool,
     pub browser_status: Option<String>,
+    pub browser_error: Option<String>,
+    pub browser_last_url: String,
     pub browser_watching: bool,
     pub browser_watch_supported: bool,
     pub browser_watch_busy: bool,
@@ -8173,15 +8317,16 @@ impl Default for State {
             machine_problems_asked: false,
             browser_open: false,
             browser: None,
+            browser_absent: false,
             browser_tabs: None,
-            browser_text: None,
-            browser_refs: None,
-            browser_console: None,
             browser_pixels: None,
             session_pages: Vec::new(),
             browser_url: TextEdit::new(""),
+            browser_url_focused: false,
             browser_busy: false,
             browser_status: None,
+            browser_error: None,
+            browser_last_url: String::new(),
             browser_watching: false,
             browser_watch_supported: true,
             browser_watch_busy: false,
@@ -8495,7 +8640,8 @@ impl State {
                 .map(|path| format!("- {path}"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            text = format!("{text}\n\n{ATTACHMENT_NOTE}\n{list}");
+            let heading = attachment_note_word();
+            text = format!("{text}\n\n{heading}\n{list}");
         }
         let (text, move_on) = self.take_move_on(&text);
         self.queues
@@ -9063,7 +9209,8 @@ impl State {
                 .map(|path| format!("- {path}"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            text = format!("{text}\n\n{ATTACHMENT_NOTE}\n{list}");
+            let heading = attachment_note_word();
+            text = format!("{text}\n\n{heading}\n{list}");
         }
         // A message about a task group names the group in its own words, so
         // the answer says which task it is about even when the board is not
@@ -16684,6 +16831,60 @@ impl State {
         }
     }
 
+    /// Whether an address typed in the browser bar names a page rather than
+    /// a search term: the web client's own rule.
+    pub fn browser_submit_target(&self) -> Option<String> {
+        let value = self.browser_url.text.trim();
+        if value.is_empty() {
+            return None;
+        }
+        if browser_urlish(value) {
+            Some(value.to_owned())
+        } else {
+            Some(browser_search_url(value, self.language == "zh"))
+        }
+    }
+
+    pub fn browser_addr_focus(&mut self, focused: bool) {
+        self.browser_url_focused = focused;
+        if !focused
+            && let Some(url) = self
+                .browser
+                .as_ref()
+                .and_then(|browser| browser.url.clone())
+            && self.browser_url.text != url
+        {
+            self.browser_url = TextEdit::new(url);
+        }
+    }
+
+    pub fn browser_addr_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if event.key == Key::Escape {
+            let url = self
+                .browser
+                .as_ref()
+                .and_then(|browser| browser.url.clone())
+                .unwrap_or_default();
+            self.browser_url = TextEdit::new(url);
+            self.browser_url_focused = false;
+            tx.blur();
+            return true;
+        }
+        false
+    }
+
+    pub fn browser_retry(&mut self) {
+        self.browser_error = None;
+        if !self.browser_last_url.is_empty() {
+            let url = std::mem::take(&mut self.browser_last_url);
+            self.browser_open_page(url);
+        }
+    }
+
+    pub fn browser_dismiss_error(&mut self) {
+        self.browser_error = None;
+    }
+
     pub fn open_browser(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
@@ -16719,12 +16920,10 @@ impl State {
         if self.browser_busy {
             return;
         }
-        let url = self.browser_url.text.trim().to_owned();
-        if url.is_empty() {
+        let Some(url) = self.browser_submit_target() else {
             return;
-        }
-        self.browser_status = Some("Opening page...".into());
-        self.browser_busy = self.dispatch(Action::BrowserOpen { url });
+        };
+        self.browser_open_page(url);
     }
 
     /// Open one page the session looked at in the gateway's browser.
@@ -16736,7 +16935,9 @@ impl State {
         if url.is_empty() {
             return;
         }
-        self.browser_status = Some("Opening page...".into());
+        self.browser_error = None;
+        self.browser_status = None;
+        self.browser_last_url = url.clone();
         self.browser_busy = self.dispatch(Action::BrowserOpen { url });
     }
 
@@ -16769,15 +16970,8 @@ impl State {
         if self.browser_busy {
             return;
         }
-        self.browser_status = Some(
-            match action {
-                "back" => "Going back...",
-                "forward" => "Going forward...",
-                "reload" => "Reloading...",
-                _ => "Stopping...",
-            }
-            .into(),
-        );
+        self.browser_error = None;
+        self.browser_status = None;
         self.browser_busy = self.dispatch(Action::BrowserNav {
             action: action.to_owned(),
         });
@@ -16787,14 +16981,7 @@ impl State {
         if self.browser_busy {
             return;
         }
-        self.browser_status = Some(
-            match action {
-                "new" => "Opening a tab...",
-                "activate" => "Switching tabs...",
-                _ => "Closing the tab...",
-            }
-            .into(),
-        );
+        self.browser_status = None;
         self.browser_busy = self.dispatch(Action::BrowserTabs {
             action: action.to_owned(),
             index,
@@ -16811,16 +16998,6 @@ impl State {
 
     pub fn browser_close_tab(&mut self, index: u64) {
         self.browser_tab_action("close", Some(index));
-    }
-
-    pub fn browser_click(&mut self, reference: &str) {
-        if self.browser_busy {
-            return;
-        }
-        self.browser_status = Some("Clicking...".into());
-        self.browser_busy = self.dispatch(Action::BrowserClick {
-            reference: reference.to_owned(),
-        });
     }
 
     pub fn browser_pointer(&mut self, kind: &str, x: f32, y: f32, count: u32) {
@@ -17223,14 +17400,7 @@ impl State {
         if self.browser_busy {
             return;
         }
-        self.browser_status = Some(
-            if headful {
-                "Moving the browser to its own window..."
-            } else {
-                "Showing the browser here..."
-            }
-            .into(),
-        );
+        self.browser_status = None;
         self.browser_busy = self.dispatch(Action::BrowserMode { headful });
     }
 
@@ -17238,7 +17408,7 @@ impl State {
         if self.browser_busy {
             return;
         }
-        self.browser_status = Some("Closing the browser...".into());
+        self.browser_status = None;
         self.browser_busy = self.dispatch(Action::CloseBrowser);
     }
 
@@ -18113,25 +18283,25 @@ impl State {
                 self.export_reason = reason;
                 self.export_session_busy = false;
             }
-            Update::Browser {
-                state,
-                tabs,
-                text,
-                refs,
-                console,
-                frame,
-            } => {
+            Update::Browser { state, tabs, frame } => {
                 let started = state.started.unwrap_or(false);
                 let headful = state.headful.unwrap_or(false);
-                if let Some(url) = &state.url
-                    && self.browser_url.text != *url
+                let shown_url = state.url.clone();
+                let next_url = shown_url.clone().unwrap_or_default();
+                if !self.browser_url_focused
+                    && self.browser_url.text != next_url
+                    && (shown_url.is_some() || !started)
                 {
-                    self.browser_url = TextEdit::new(url.clone());
+                    self.browser_url = TextEdit::new(next_url);
                 }
-                if let Some(message) = &state.error {
-                    self.browser_status = Some(message.clone());
-                } else {
-                    self.browser_status = None;
+                if let Some(message) = state
+                    .error
+                    .as_ref()
+                    .filter(|message| !message.trim().is_empty())
+                {
+                    self.browser_error = Some(message.clone());
+                } else if state.ok {
+                    self.browser_error = None;
                 }
                 if !started || headful {
                     self.browser_pixels = None;
@@ -18140,10 +18310,9 @@ impl State {
                     self.browser_pixels = Some(Pixels::from_rgba(width, height, rgba));
                 }
                 self.browser = Some(state);
+                self.browser_absent = false;
                 self.browser_tabs = tabs;
-                self.browser_text = text;
-                self.browser_refs = refs;
-                self.browser_console = console;
+                self.browser_status = None;
                 self.browser_busy = false;
             }
             Update::BrowserFrame {
@@ -18153,6 +18322,13 @@ impl State {
                 frame,
             } => {
                 let next_url = url.clone();
+                let navved = url.as_ref().is_some_and(|next| {
+                    self.browser
+                        .as_ref()
+                        .and_then(|browser| browser.url.as_ref())
+                        .map(|current| current != next)
+                        .unwrap_or(true)
+                });
                 if let Some(browser) = self.browser.as_mut() {
                     browser.ok = true;
                     browser.available = Some(true);
@@ -18167,7 +18343,11 @@ impl State {
                         browser.loading = Some(loading);
                     }
                 }
+                if navved {
+                    self.browser_status = None;
+                }
                 if let Some(url) = next_url
+                    && !self.browser_url_focused
                     && self.browser_url.text != url
                 {
                     self.browser_url = TextEdit::new(url);
@@ -18195,6 +18375,17 @@ impl State {
             Update::BrowserStatus(message) => {
                 self.browser_status = Some(message);
                 self.browser_busy = false;
+            }
+            Update::BrowserClearNote => {
+                self.browser_status = None;
+            }
+            Update::BrowserAbsent => {
+                self.browser = None;
+                self.browser_absent = true;
+                self.browser_tabs = None;
+                self.browser_pixels = None;
+                self.browser_busy = false;
+                self.browser_status = None;
             }
             Update::ExportTurns { title, turns } => {
                 if !self.export_listed {
@@ -23910,6 +24101,54 @@ mod attachment_tests {
         assert_eq!(
             split_attachments(plain),
             ("No attachments here".to_string(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn reads_every_language_of_the_attachment_note() {
+        let notes = attachment_notes();
+        let chinese = notes
+            .iter()
+            .find(|note| {
+                note.chars()
+                    .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
+            })
+            .expect("the catalogue carries a Chinese heading");
+        let text = format!("Look\n\n{chinese}\n- uploads/a.png");
+        let (body, atts) = split_attachments(&text);
+        assert_eq!(body, "Look");
+        assert_eq!(atts, vec!["uploads/a.png".to_string()]);
+    }
+
+    #[test]
+    fn strips_runtime_notes_without_a_note_and_repeated_image_markers() {
+        let stripped = "[image] [image]   the question\n[Image: a.png (path: /tmp/a.png) | 12x8px]";
+        assert_eq!(
+            split_attachments(stripped),
+            ("the question".to_string(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn reads_original_picture_dimensions_from_runtime_notes() {
+        let text = "hi\n[Image: shot.png (path: /tmp/shot.png) | 1312x732px, downscaled from 5312x2964 -- re-read it]";
+        let sizes = runtime_image_sizes(text);
+        assert_eq!(sizes.get("/tmp/shot.png"), Some(&(5312, 2964)));
+        let plain = "hi\n[Image: shot.png (path: /tmp/shot.png) | 640x480px]";
+        assert_eq!(
+            runtime_image_sizes(plain).get("/tmp/shot.png"),
+            Some(&(640, 480))
+        );
+    }
+
+    #[test]
+    fn matches_each_runtime_path_once_in_order() {
+        let text = "hi\n\n[attachments, saved in the workspace]\n- out/chart.png\n- chart.png\n[Image: a.png (path: /w/out/chart.png) | 4x4px]\n[Image: b.png (path: /w/chart.png) | 4x4px]";
+        let (body, atts) = split_attachments(text);
+        assert_eq!(body, "hi");
+        assert_eq!(
+            atts,
+            vec!["/w/out/chart.png".to_string(), "/w/chart.png".to_string()]
         );
     }
 }
