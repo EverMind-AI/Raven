@@ -10,7 +10,7 @@ impl State {
     /// Open or close the conversation's menu: the export and the report it
     /// offers, the way the web client's menu sits at the end of the header.
     pub fn toggle_export_menu(&mut self) {
-        if self.selected.is_none() {
+        if self.selected.is_none() || self.reads_imported() {
             return;
         }
         self.export_menu_open = !self.export_menu_open;
@@ -121,13 +121,15 @@ impl State {
     /// Open the export page on the flow the reader chose: the conversation
     /// exported, or a problem with it reported.
     pub fn open_export_flow(&mut self, flow: &str) {
+        if self.reads_imported() {
+            return;
+        }
         let Some(session) = self.selected.as_ref() else {
             return;
         };
         let session_id = session.id.clone();
         let title = session.label();
         self.export_open = true;
-        self.import_export_open = false;
         self.rail_more_open = false;
         self.export_menu_open = false;
         self.export_flow = flow.to_owned();

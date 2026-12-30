@@ -484,6 +484,43 @@ fn trajectory_waterfall_long_scene(state: &mut State) {
     state.open_trajectory();
 }
 
+fn import_scene(state: &mut State, running: bool, submitted: u64, failed: u64) {
+    state.demo();
+    state.import_status = Some(
+        serde_json::from_value(serde_json::json!({
+            "running":running,"total":10,"submitted":submitted,"failed":failed,
+            "platforms":["local"],"tier":"memory_files",
+            "current":{"platform":"local","sent":3,"total":6},
+            "phases":{"status":"done","errors":[]}
+        }))
+        .expect("preview import status"),
+    );
+}
+
+fn import_running_scene(state: &mut State) {
+    import_scene(state, true, 4, 0);
+}
+
+fn import_paused_scene(state: &mut State) {
+    import_scene(state, false, 4, 0);
+}
+
+fn import_finished_scene(state: &mut State) {
+    import_scene(state, false, 9, 1);
+}
+
+fn import_duplicate_scene(state: &mut State) {
+    state.demo();
+    state.apply(
+        app::Update::Imported {
+            session_key: "imported:demo".into(),
+            title: "Example".into(),
+            duplicate: true,
+        },
+        &mut rune::Tx::default(),
+    );
+}
+
 fn export_scene(state: &mut State) {
     state.demo();
     state.open_export();
@@ -1331,6 +1368,10 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("trajectory-relations", trajectory_relations_scene),
             ("trajectory-waterfall", trajectory_waterfall_scene),
             ("trajectory-waterfall-long", trajectory_waterfall_long_scene),
+            ("import-running", import_running_scene),
+            ("import-paused", import_paused_scene),
+            ("import-finished", import_finished_scene),
+            ("import-duplicate", import_duplicate_scene),
             ("export", export_scene),
             ("onboard", onboard_scene),
             ("onboard-full", onboard_full_scene),

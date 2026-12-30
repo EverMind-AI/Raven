@@ -21,12 +21,7 @@ const PHONE_TABS: [PhoneTab; 5] = [
 
 /// The tab the open page lights, or None on a page the strip does not carry.
 pub(super) fn phone_active_tab(state: &State) -> Option<PhoneTab> {
-    if state.settings_open
-        || state.import_export_open
-        || state.onboard_open
-        || state.export_open
-        || state.lightbox.is_some()
-    {
+    if state.settings_open || state.onboard_open || state.export_open || state.lightbox.is_some() {
         return None;
     }
     if state.trajectory_open || state.knowledge_open || state.dag_open {

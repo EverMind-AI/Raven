@@ -200,7 +200,7 @@ mod host {
                 let paths = match if directory {
                     choose_folder()
                 } else {
-                    choose_files()
+                    choose_files(matches!(purpose, PickPurpose::Imported))
                 } {
                     Ok(paths) => paths,
                     Err(message) => {
@@ -346,16 +346,20 @@ mod host {
     }
 
     #[cfg(target_os = "macos")]
-    fn choose_files() -> Result<Vec<PathBuf>, String> {
-        let script = concat!(
-            "set chosen to choose file with prompt \"Attach files to Raven\" ",
-            "with multiple selections allowed\n",
-            "set out to \"\"\n",
-            "repeat with f in chosen\n",
-            "set out to out & (POSIX path of f) & linefeed\n",
-            "end repeat\n",
-            "return out"
-        );
+    fn choose_files(imported: bool) -> Result<Vec<PathBuf>, String> {
+        let script = if imported {
+            "POSIX path of (choose file with prompt \"Import session\" of type {\"gz\", \"tgz\"})"
+        } else {
+            concat!(
+                "set chosen to choose file with prompt \"Attach files to Raven\" ",
+                "with multiple selections allowed\n",
+                "set out to \"\"\n",
+                "repeat with f in chosen\n",
+                "set out to out & (POSIX path of f) & linefeed\n",
+                "end repeat\n",
+                "return out"
+            )
+        };
         let output = Command::new("osascript")
             .args(["-e", script])
             .output()
@@ -367,14 +371,22 @@ mod host {
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn choose_files() -> Result<Vec<PathBuf>, String> {
+    fn choose_files(imported: bool) -> Result<Vec<PathBuf>, String> {
         match Command::new("zenity")
-            .args([
-                "--file-selection",
-                "--multiple",
-                "--separator=\n",
-                "--title=Attach files to Raven",
-            ])
+            .args(if imported {
+                &[
+                    "--file-selection",
+                    "--title=Import session",
+                    "--file-filter=*.tar.gz *.tgz",
+                ][..]
+            } else {
+                &[
+                    "--file-selection",
+                    "--multiple",
+                    "--separator=\n",
+                    "--title=Attach files to Raven",
+                ]
+            })
             .output()
         {
             Ok(output) => {
@@ -385,15 +397,25 @@ mod host {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match Command::new("kdialog")
-                    .args([
-                        "--getopenfilename",
-                        ".",
-                        "*",
-                        "--multiple",
-                        "--separate-output",
-                        "--title",
-                        "Attach files to Raven",
-                    ])
+                    .args(if imported {
+                        &[
+                            "--getopenfilename",
+                            ".",
+                            "*.tar.gz *.tgz",
+                            "--title",
+                            "Import session",
+                        ][..]
+                    } else {
+                        &[
+                            "--getopenfilename",
+                            ".",
+                            "*",
+                            "--multiple",
+                            "--separate-output",
+                            "--title",
+                            "Attach files to Raven",
+                        ]
+                    })
                     .output()
                 {
                     Ok(output) => {
@@ -414,7 +436,7 @@ mod host {
     }
 
     #[cfg(target_os = "windows")]
-    fn choose_files() -> Result<Vec<PathBuf>, String> {
+    fn choose_files(imported: bool) -> Result<Vec<PathBuf>, String> {
         let script = concat!(
             "Add-Type -AssemblyName System.Windows.Forms; ",
             "$d = New-Object System.Windows.Forms.OpenFileDialog; ",
@@ -422,8 +444,16 @@ mod host {
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ",
             "$d.FileNames -join \"`n\" }"
         );
+        let script = if imported {
+            script.replace(
+                "$d.Multiselect = $true;",
+                "$d.Filter = 'Session package|*.tar.gz;*.tgz';",
+            )
+        } else {
+            script.to_owned()
+        };
         let output = Command::new("powershell")
-            .args(["-NoProfile", "-Command", script])
+            .args(["-NoProfile", "-Command", &script])
             .output()
             .map_err(|error| format!("could not open the file picker: {error}"))?;
         if !output.status.success() {
@@ -433,7 +463,7 @@ mod host {
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
-    fn choose_files() -> Result<Vec<PathBuf>, String> {
+    fn choose_files(_imported: bool) -> Result<Vec<PathBuf>, String> {
         Err("No file chooser is available on this platform; use Path.".into())
     }
 }
@@ -568,9 +598,12 @@ mod host {
     }
 
     pub fn pick(purpose: PickPurpose, sender: UnboundedSender<Action>) {
+        let imported = matches!(purpose, PickPurpose::Imported);
         SENDER.with(|cell| *cell.borrow_mut() = Some(sender));
         let directory = matches!(purpose, PickPurpose::Knowledge { folder: true, .. });
-        let accept = if let PickPurpose::Knowledge { extensions, .. } = &purpose {
+        let accept = if imported {
+            ".tar.gz,.tgz,application/gzip,application/x-gzip".to_owned()
+        } else if let PickPurpose::Knowledge { extensions, .. } = &purpose {
             extensions.join(",")
         } else {
             String::new()
@@ -584,7 +617,6 @@ mod host {
             let element = document.create_element("input").ok()?;
             let input: HtmlInputElement = element.dyn_into().ok()?;
             input.set_type("file");
-            input.set_multiple(true);
             let _ = input.set_attribute("style", "display:none");
             document.body()?.append_child(&input).ok()?;
             let on_change = Closure::<dyn FnMut()>::new(move || {
@@ -709,7 +741,9 @@ mod host {
         });
         if let Some(input) = input {
             let _ = input.toggle_attribute_with_force("webkitdirectory", directory);
+            input.set_multiple(!imported);
             input.set_accept(&accept);
+            input.set_value("");
             let _ = input.click();
         }
     }

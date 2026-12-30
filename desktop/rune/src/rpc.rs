@@ -787,6 +787,50 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
 
     /// Send a session package to the host: the session it makes, or the one
     /// that was already there.
+    async fn send_package(&mut self, name: String, content_b64: String, force: bool) {
+        self.last_import = None;
+        (self.notify)(Update::ImportUploading(name.clone()));
+        match self.upload_imported(&name, &content_b64, force).await {
+            Ok(reply) => {
+                let duplicate = reply.status == "duplicate";
+                if duplicate {
+                    self.last_import = Some((name, content_b64));
+                }
+                (self.notify)(Update::Imported {
+                    session_key: reply.session_key,
+                    title: reply.title,
+                    duplicate,
+                });
+            }
+            Err(error) => {
+                let reason = error
+                    .data()
+                    .and_then(|d| d.get("reason"))
+                    .and_then(Value::as_str);
+                let key = match (error.code(), reason) {
+                    (Some(-32031), _) => "gui.imported.err_busy",
+                    (Some(-32030), Some("too_large")) => "gui.imported.err_too_large",
+                    (Some(-32030), Some("not_importable")) => "gui.imported.err_not_importable",
+                    (Some(-32030), Some("unsupported_version")) => "gui.imported.err_version",
+                    (Some(-32030), Some("transcript_too_large")) => "gui.imported.err_transcript",
+                    (Some(-32030), _) => "gui.imported.err_invalid",
+                    _ => "gui.imported.err_failed",
+                };
+                let message = error.message();
+                let detail = error
+                    .data()
+                    .and_then(|d| d.get("detail"))
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(&message);
+                (self.notify)(Update::ImportFailed(crate::i18n::shared_fill(
+                    key,
+                    &[("name", &name), ("detail", detail)],
+                )));
+            }
+        }
+    }
+
     async fn upload_imported(
         &mut self,
         name: &str,
@@ -1833,13 +1877,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_import_status(&mut self) -> Result<()> {
         let status: ImportStatus = self.rpc.call("import.status", json!({})).await?;
         (self.notify)(Update::ImportStatus { status });
-        Ok(())
-    }
-
-    async fn load_import(&mut self) -> Result<()> {
-        let scan: ImportScan = self.rpc.call("import.scan", json!({})).await?;
-        let status: ImportStatus = self.rpc.call("import.status", json!({})).await?;
-        (self.notify)(Update::Import { scan, status });
         Ok(())
     }
 
@@ -2993,7 +3030,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::ChannelSaved(channel_outcome(&reply, true)));
                 self.load_channels().await?;
             }
-            Action::LoadImport => self.load_import().await?,
             Action::LoadImportStatus => self.load_import_status().await?,
             Action::RunImport { platforms, tier } => {
                 let reply: ImportRun = self
@@ -3005,14 +3041,14 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     total: reply.total,
                     detail: reply.detail,
                 });
-                self.load_import().await?;
+                self.load_import_status().await?;
             }
             Action::StopImport => {
                 let reply: ImportStop = self.rpc.call("import.stop", json!({})).await?;
                 (self.notify)(Update::ImportStopped {
                     stopped: reply.stopped,
                 });
-                self.load_import().await?;
+                self.load_import_status().await?;
             }
             Action::LoadArchive => self.load_archive().await?,
             Action::SetAutoArchive { enabled } => {
@@ -5755,23 +5791,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 });
             }
             Action::UploadImported { name, content_b64 } => {
-                let reply = self.upload_imported(&name, &content_b64, false).await?;
-                self.last_import = Some((name, content_b64));
-                (self.notify)(Update::Imported {
-                    title: reply.title,
-                    duplicate: reply.status == "duplicate",
-                });
+                self.send_package(name, content_b64, false).await;
             }
             Action::ImportAgain => {
-                let Some((name, content_b64)) = self.last_import.clone() else {
-                    return Ok(());
-                };
-                let reply = self.upload_imported(&name, &content_b64, true).await?;
-                (self.notify)(Update::Imported {
-                    title: reply.title,
-                    duplicate: reply.status == "duplicate",
-                });
+                if let Some((name, content_b64)) = self.last_import.take() {
+                    self.send_package(name, content_b64, true).await;
+                } else {
+                    (self.notify)(Update::ImportFailed("Select the package again.".into()));
+                }
             }
+            Action::ForgetImported => self.last_import = None,
             Action::Revoke { approval } => {
                 let result: ApprovalResult = self
                     .rpc

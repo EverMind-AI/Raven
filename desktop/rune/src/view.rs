@@ -183,7 +183,6 @@ fn compact_dock(layout: Layout, state: &State) -> bool {
 
 fn any_page_open(state: &State) -> bool {
     state.export_open
-        || state.import_export_open
         || state.onboard_open
         || state.trajectory_open
         || state.extagents_open
@@ -1467,14 +1466,14 @@ fn import_row(state: &State) -> Option<El> {
     let entry = state.import_row()?;
     let running = matches!(entry.kind, ImportRowKind::Run | ImportRowKind::Wrap);
     let name = match entry.kind {
-        ImportRowKind::Scan => crate::i18n::tr("Looking for data to sync"),
-        ImportRowKind::Run => crate::i18n::tr("Syncing data"),
-        ImportRowKind::Paused => crate::i18n::tr("Sync paused"),
-        ImportRowKind::Done => crate::i18n::tr("Memory import finished"),
+        ImportRowKind::Scan => shared_word("gui.importSync.scan", "Looking for data to sync"),
+        ImportRowKind::Run => shared_word("gui.importSync.run", "Syncing data"),
+        ImportRowKind::Paused => shared_word("gui.importSync.paused", "Sync paused"),
+        ImportRowKind::Done => shared_word("gui.importSync.done", "Memory import finished"),
         ImportRowKind::Wrap => match entry.phase.as_ref().map(|phase| phase.kind.as_str()) {
-            Some("profile") => crate::i18n::tr("Building your profile"),
-            Some("skills") => crate::i18n::tr("Installing skills"),
-            _ => crate::i18n::tr("Syncing data"),
+            Some("profile") => shared_word("gui.importSync.profile", "Building your profile"),
+            Some("skills") => shared_word("gui.importSync.skills", "Installing skills"),
+            _ => shared_word("gui.importSync.run", "Syncing data"),
         },
     };
     let count = match entry.kind {
@@ -1486,7 +1485,11 @@ fn import_row(state: &State) -> Option<El> {
         ImportRowKind::Done => {
             if entry.failed > 0 {
                 let failed = entry.failed.to_string();
-                crate::i18n::fill("{n} did not make it", &[("n", &failed)])
+                shared_fill(
+                    "gui.importSync.failed_n",
+                    "{n} did not make it",
+                    &[("n", &failed)],
+                )
             } else {
                 String::new()
             }
@@ -1497,10 +1500,27 @@ fn import_row(state: &State) -> Option<El> {
         },
     };
     let action = match entry.kind {
-        ImportRowKind::Paused => crate::i18n::tr("Resume import"),
-        _ => crate::i18n::tr("Retry what failed"),
+        ImportRowKind::Paused => shared_word("gui.importSync.resume", "Resume import"),
+        _ => shared_word("gui.importSync.retry", "Retry what failed"),
     };
-    let ink = if entry.failed > 0 { ERROR } else { TEXT };
+    let accent = match entry.kind {
+        ImportRowKind::Paused => FAINT,
+        ImportRowKind::Done if entry.failed > 0 => ERROR,
+        ImportRowKind::Done => GREEN,
+        _ => GOLD,
+    };
+    let mut led = el().size(6.0, 6.0).radius(3.0).fill(color(accent));
+    let mut bar = el()
+        .key("import-row-progress")
+        .w_frac(entry.pct as f32 / 100.0)
+        .h_full()
+        .fill(color(accent));
+    if motion_allowed() && (running || entry.kind == ImportRowKind::Scan) {
+        led = led.looping(LoopSpec::opacity(1.4, 0.0, 0.35, 1.0));
+        if entry.kind == ImportRowKind::Scan {
+            bar = bar.looping(LoopSpec::opacity(1.4, 0.0, 0.35, 1.0));
+        }
+    }
     // A row that can be acted on is named by the action, the way a button is;
     // a row that cannot is named by what it says.
     let spoken = if entry.clickable {
@@ -1517,14 +1537,27 @@ fn import_row(state: &State) -> Option<El> {
         .focusable(entry.clickable)
         .disabled(!entry.clickable)
         .grow(1.0)
-        .gap(7.0)
+        .min_w(0.0)
+        .gap(8.0)
         .h(20.0)
         .radius(5.0)
-        .hover_fill(color(WASH))
-        .child(el().size(6.0, 6.0).radius(3.0).fill(color(GOLD)))
-        .child(label(name.as_str(), 11.5, 600.0, ink));
+        .child(led)
+        .child(
+            label(name.as_str(), 12.0, 450.0, MUTED)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
     if !count.is_empty() {
-        main = main.child(mono_label(count.as_str(), 11.0, 500.0, MUTED));
+        main = main.child(
+            mono_label(
+                count.as_str(),
+                11.0,
+                500.0,
+                if entry.failed > 0 { ERROR } else { MUTED },
+            )
+            .key("import-row-count"),
+        );
     }
     let main = if entry.clickable {
         main.on_press(State::resume_import).help(action)
@@ -1535,21 +1568,26 @@ fn import_row(state: &State) -> Option<El> {
     if running {
         line = line.child(import_row_close(
             "import-row-stop",
-            "Stop sync",
+            &shared_word("gui.importSync.stop", "Stop sync"),
             State::stop_import,
         ));
     } else if entry.kind == ImportRowKind::Done {
         line = line.child(import_row_close(
             "import-row-dismiss",
-            "Dismiss",
+            &shared_word("gui.importSync.dismiss", "Dismiss"),
             State::dismiss_import,
         ));
     }
-    let frac = (entry.pct as f32 / 100.0).clamp(0.0, 1.0);
+
     Some(
         col()
             .key("import-row")
             .role("status")
+            .px(10.0)
+            .py(7.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
             .w_full()
             .gap(5.0)
             .child(line)
@@ -1559,7 +1597,7 @@ fn import_row(state: &State) -> Option<El> {
                     .h(3.0)
                     .radius(2.0)
                     .fill(color(RULE))
-                    .child(el().w_frac(frac).h_full().fill(color(GOLD))),
+                    .child(bar),
             ),
     )
 }
@@ -1814,18 +1852,23 @@ fn rail_more_panel(state: &State) -> El {
                 s.open_knowledge();
             },
         ))
-        .child(rail_row(
-            "import-session",
-            &icons::FILE_IMPORT,
-            &shared_word("gui.nav.import", "Import session"),
-            false,
-            None,
-            |s| {
-                s.close_rail_more();
-                s.close_navigation();
-                s.show_import_export();
-            },
-        ))
+        .child(
+            rail_row(
+                "import-session",
+                &icons::FILE_IMPORT,
+                &match &state.import_upload_name {
+                    Some(name) => {
+                        shared_fill("gui.nav.importing", "Importing {name}", &[("name", name)])
+                    }
+                    None => shared_word("gui.nav.import", "Import session"),
+                },
+                false,
+                None,
+                State::pick_imported_package,
+            )
+            .disabled(state.import_upload_name.is_some())
+            .focusable(state.import_upload_name.is_none()),
+        )
 }
 
 fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
@@ -2036,7 +2079,7 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
         foot = foot.child(note);
     }
     if let Some(import) = import_row(state) {
-        foot = foot.child(import);
+        foot = foot.child(col().w_full().pb(6.0).child(import));
     }
     let settings_label = shared_word("gui.nav.set", "Settings");
     let settings_row = row()
@@ -9310,8 +9353,6 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.export_open {
         layer.push(export::export_page(state, layout));
         main_window(state, cx, layout)
-    } else if state.import_export_open {
-        import_export_page(state)
     } else if state.onboard_open {
         let (page, lang) = onboard::onboard_page(state, layout);
         layer.extend(lang);
@@ -9382,6 +9423,9 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
             .pr(layout.safe_right)
             .pb(bottom)
             .child(page);
+    }
+    if let Some(session) = &state.import_duplicate {
+        layer.push(duplicate_package(session));
     }
     rune_kit::root(page, layer)
 }
@@ -9804,7 +9848,9 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
             State::expand_rail,
         ));
     }
-    header_actions = header_actions.child(conversation_menu(state));
+    if !state.reads_imported() {
+        header_actions = header_actions.child(conversation_menu(state));
+    }
     if state.connection == Connection::Offline {
         header_actions = header_actions.child(button_with_icon(
             "reconnect",
@@ -13999,419 +14045,68 @@ fn browser_page(state: &State) -> El {
     panel.child(body)
 }
 
-fn import_export_page(state: &State) -> El {
-    let mut panel = col()
-        .key("import-export-page")
+fn duplicate_package(session: &crate::app::ImportedSession) -> El {
+    let title = shared_word("gui.imported.dup_title", "Already imported");
+    let detail = shared_fill(
+        "gui.imported.dup_body",
+        "Already imported as {title}",
+        &[("title", &session.title)],
+    );
+    let card = col()
+        .key("import-duplicate")
+        .role("dialog")
+        .label(&title)
         .w_full()
-        .h_full()
-        .padding(28.0)
+        .max_w(460.0)
         .gap(14.0)
-        .fill(color(BASE))
-        .child(page_bar(
-            "Import & export",
-            Vec::new(),
-            "import-export-close",
-            State::close_import_export,
-        ));
-    if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
-    }
-
-    let mut body = col()
-        .key("import-export-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(14.0)
-        .scroll(ScrollSpec::default());
-
-    body = body.child(label("Export", 15.0, 600.0, MUTED));
-    let selected = state
-        .selected
-        .as_ref()
-        .map_or("No session selected", Session::label);
-    let mut export = col()
-        .w_full()
-        .padding(14.0)
-        .gap(8.0)
-        .radius(10.0)
+        .radius(14.0)
+        .padding(20.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .child(
-            label(
-                "Save the open session as a Markdown transcript.",
-                13.0,
-                500.0,
-                TEXT,
-            )
-            .wrap_anywhere(),
-        )
-        .child(label(selected, 12.5, 500.0, MUTED).truncate())
-        .child(row().w_full().gap(8.0).child(button(
-            "session-export-run",
-            "Export session",
-            true,
-            state.selected.is_some() && !state.entries.is_empty() && !state.export_session_busy,
-            State::export_session,
-        )));
-    if state.export_session_busy {
-        export = export.child(label("Exporting session...", 12.5, 500.0, MUTED));
-    } else if let Some(path) = &state.export_path {
-        export = export.child(
-            label(
-                crate::i18n::fill("Saved to {path}", &[("path", &path)]),
-                12.5,
-                500.0,
-                MUTED,
-            )
-            .wrap_anywhere(),
-        );
-    } else if let Some(reason) = &state.export_reason {
-        export = export.child(label(reason.as_str(), 12.5, 500.0, ERROR).wrap_anywhere());
-    } else if state.selected.is_some() && state.entries.is_empty() {
-        export = export.child(label(
-            "Send a message before exporting this session.",
-            12.5,
-            500.0,
-            MUTED,
-        ));
-    }
-    body = body.child(export);
-
-    body = body.child(label("Trajectory package", 15.0, 600.0, MUTED));
-    let job_exists = state.trajectory_export_job.is_some();
-    let package_running = state
-        .trajectory_export_status
-        .as_ref()
-        .is_some_and(|status| status.state == "running");
-    let mut package = col()
-        .w_full()
-        .padding(14.0)
-        .gap(8.0)
-        .radius(10.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            label(
-                "Bundle every completed turn of the open session as a trajectory package.",
-                13.0,
-                500.0,
-                TEXT,
-            )
-            .wrap_anywhere(),
-        );
-    let mut package_actions = row().w_full().gap(8.0).child(button(
-        "trajectory-export-start",
-        "Export trajectory",
-        true,
-        state.selected.is_some() && !state.trajectory_export_busy,
-        State::export_trajectory,
-    ));
-    if job_exists {
-        package_actions = package_actions.child(button(
-            "trajectory-export-check",
-            "Check status",
-            false,
-            !state.trajectory_export_busy,
-            State::check_trajectory_export,
-        ));
-    }
-    if job_exists && package_running {
-        package_actions = package_actions.child(button(
-            "trajectory-export-cancel",
-            "Cancel",
-            false,
-            !state.trajectory_export_busy,
-            State::cancel_trajectory_export,
-        ));
-    }
-    package = package.child(package_actions);
-    if let Some(status) = &state.trajectory_export_status {
-        package = package.child(
-            label(
-                format!(
-                    "{} | {} | {} | {}",
-                    status.state,
-                    status.phase,
-                    status.file_name,
-                    status
-                        .size_bytes
-                        .map(file_size)
-                        .unwrap_or_else(|| "-".into())
-                ),
-                12.5,
-                500.0,
-                MUTED,
-            )
-            .wrap_anywhere(),
-        );
-        if let Some(url) = &status.download_url {
-            let link = url.clone();
-            let file_name = status.file_name.clone();
-            package = package.child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .child(
-                        text(url.as_str())
-                            .color(color(GOLD))
-                            .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
-                            .wrap_anywhere()
-                            .selectable(true)
-                            .grow(1.0)
-                            .min_w(0.0),
-                    )
-                    .child(button(
-                        "trajectory-export-download",
-                        "Download",
-                        true,
-                        true,
-                        move |s: &mut State| s.request_download(&link, &file_name),
-                    )),
-            );
-        }
-        if let Some(error) = &status.error {
-            package = package.child(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
-        }
-    }
-    if let Some(notice) = &state.trajectory_export_notice {
-        package = package.child(label(notice.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
-    }
-    if let Some(notice) = &state.download_notice {
-        package = package.child(label(notice.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
-    }
-    body = body.child(package);
-
-    body = body.child(label("Session packages", 15.0, 600.0, MUTED));
-    let mut packages = col()
-        .w_full()
-        .padding(14.0)
-        .gap(8.0)
-        .radius(10.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            label(
-                "Add a session package someone sent you: an export, a bug report or a trajectory report.",
-                13.0,
-                500.0,
-                TEXT,
-            )
-            .wrap_anywhere(),
-        )
         .child(
             row()
                 .w_full()
-                .gap(8.0)
-                .child(button_with_icon(
-                    "import-package",
-                    &icons::FILE_IMPORT,
-                    "Add a package...",
+                .center_y()
+                .child(label(&title, 15.0, 600.0, TEXT).grow(1.0))
+                .child(ghost_icon(
+                    "import-close",
+                    &icons::CLOSE,
+                    &shared_word("gui.close", "Close"),
+                    &shared_word("gui.close", "Close"),
                     true,
-                    !state.import_upload_busy,
-                    State::pick_imported_package,
+                    State::dismiss_duplicate,
+                )),
+        )
+        .child(label(&detail, 13.5, 450.0, TEXT).wrap_anywhere())
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(button(
+                    "import-again",
+                    &shared_word("gui.imported.dup_again", "Import anyway"),
+                    false,
+                    true,
+                    State::import_package_again,
+                ))
+                .child(button(
+                    "import-existing",
+                    &shared_word("gui.imported.dup_open", "Open existing"),
+                    true,
+                    true,
+                    State::open_existing_import,
                 )),
         );
-    if let Some(status) = &state.import_upload_status {
-        packages = packages.child(
-            row().w_full().gap(8.0).center_y().child(
-                label(status.as_str(), 12.5, 500.0, MUTED)
-                    .grow(1.0)
-                    .wrap_anywhere(),
-            ),
-        );
-    }
-    if state.import_again {
-        packages = packages.child(row().w_full().gap(8.0).center_y().child(button(
-            "import-package-again",
-            "Import anyway",
-            false,
-            !state.import_upload_busy,
-            State::import_package_again,
-        )));
-    }
-    body = body.child(packages);
-
-    body = body.child(label("Import", 15.0, 600.0, MUTED));
-    let running = state
-        .import_status
-        .as_ref()
-        .is_some_and(|status| status.running);
-    let mut import = col()
+    el().key("import-duplicate-veil")
+        .absolute(0.0, 0.0)
         .w_full()
-        .padding(14.0)
-        .gap(10.0)
-        .radius(10.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE));
-
-    let mut actions = row().w_full().gap(8.0).child(button(
-        "import-refresh",
-        "Refresh",
-        false,
-        !state.import_busy,
-        State::refresh_import,
-    ));
-    actions = if running {
-        actions.child(button(
-            "import-stop",
-            "Stop",
-            false,
-            !state.import_stopping && !state.import_busy,
-            State::stop_import,
-        ))
-    } else {
-        actions.child(button(
-            "import-run",
-            "Start import",
-            true,
-            !state.import_busy && !state.import_selected.is_empty(),
-            State::run_import,
-        ))
-    };
-    import = import.child(actions);
-
-    import = import.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(label("Tier", 12.5, 600.0, MUTED))
-            .child(button(
-                "import-tier-memory",
-                "Memory files",
-                state.import_tier == "memory_files",
-                true,
-                |s: &mut State| s.set_import_tier("memory_files"),
-            ))
-            .child(button(
-                "import-tier-full",
-                "Full",
-                state.import_tier == "full",
-                true,
-                |s: &mut State| s.set_import_tier("full"),
-            )),
-    );
-
-    match &state.import_scan {
-        None => {
-            import = import.child(label(
-                if state.import_busy {
-                    "Scanning import sources..."
-                } else {
-                    "Import sources have not been scanned."
-                },
-                12.5,
-                500.0,
-                MUTED,
-            ));
-        }
-        Some(scan) => {
-            if !scan.ready {
-                import = import.child(
-                    label(
-                        crate::i18n::fill(
-                            "Import is not ready: {reason}",
-                            &[("reason", &scan.reason)],
-                        ),
-                        12.5,
-                        500.0,
-                        ERROR,
-                    )
-                    .wrap_anywhere(),
-                );
-            }
-            if scan.platforms.is_empty() {
-                import = import.child(label(
-                    "No other agent platforms were found on this machine.",
-                    12.5,
-                    500.0,
-                    MUTED,
-                ));
-            } else {
-                let mut list = col().w_full().gap(6.0);
-                for entry in &scan.platforms {
-                    let name = entry.platform.clone();
-                    let selected = state
-                        .import_selected
-                        .iter()
-                        .any(|platform| platform == &entry.platform);
-                    let counts = format!(
-                        "{} conversations, {} memory files, {} skills, {}",
-                        entry.conversations,
-                        entry.memory_files,
-                        entry.skills,
-                        file_size(entry.estimated_size)
-                    );
-                    let mut row_el = row()
-                        .w_full()
-                        .center_y()
-                        .gap(10.0)
-                        .px(10.0)
-                        .py(8.0)
-                        .radius(8.0)
-                        .fill(color(BASE))
-                        .border_sides([1.0; 4], color(RULE))
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(2.0)
-                                .child(label(entry.platform.clone(), 13.0, 600.0, TEXT))
-                                .child(mono_label(counts, 11.5, 450.0, MUTED).truncate()),
-                        );
-                    row_el = row_el.child(button(
-                        &format!("import-platform-{name}"),
-                        if selected { "Selected" } else { "Add" },
-                        selected,
-                        entry.scannable && !running && !state.import_busy,
-                        move |s: &mut State| s.toggle_import_platform(&name),
-                    ));
-                    list = list.child(row_el);
-                }
-                import = import.child(list);
-            }
-        }
-    }
-
-    if let Some(status) = &state.import_status {
-        let summary = if status.total > 0 {
-            format!(
-                "{} of {} sources, {} failed",
-                status.submitted, status.total, status.failed
-            )
-        } else {
-            "No sources queued.".into()
-        };
-        import = import.child(label(
-            if status.running {
-                crate::i18n::fill("Import running: {summary}", &[("summary", &summary)])
-            } else {
-                crate::i18n::fill("Last import: {summary}", &[("summary", &summary)])
-            },
-            12.5,
-            500.0,
-            if status.running { TEXT } else { MUTED },
-        ));
-        for (platform, counts) in &status.by_platform {
-            import = import.child(label(
-                format!(
-                    "{platform}: {} of {}, {} failed",
-                    counts.submitted, counts.total, counts.failed
-                ),
-                11.5,
-                450.0,
-                MUTED,
-            ));
-        }
-    }
-
-    if let Some(notice) = &state.import_notice {
-        import = import.child(label(notice.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
-    }
-    body = body.child(import);
-    panel.child(body.scroll_bar_styled(overlay_bar()))
+        .h_full()
+        .padding(16.0)
+        .fill(color(SCRIM_DETAIL))
+        .backdrop_blur(3.0)
+        .center()
+        .child(card)
 }
 
 fn about_page(state: &State) -> El {

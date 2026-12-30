@@ -4042,40 +4042,71 @@ fn a_new_conversation_can_be_started_in_a_folder_the_host_opens() {
 }
 
 #[test]
-fn a_session_package_can_be_added_from_the_import_page() {
-    let dir = std::env::temp_dir().join(format!("raven-rune-package-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create the package directory");
-    let tree = dir.join("tree.json");
-    let script = dir.join("package.json");
-    std::fs::write(
-        &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.60, "type": "tap", "key": "import-session"}]}"#,
-    )
-    .expect("write the package script");
-    App::new(raven_rune::headless_spec())
-        .args([
-            "--scene".to_owned(),
-            "demo".to_owned(),
-            "--script".to_owned(),
-            script.to_string_lossy().into_owned(),
-            "--tree-at".to_owned(),
-            "1.20".to_owned(),
-            "--tree".to_owned(),
-            tree.to_string_lossy().into_owned(),
-        ])
-        .try_run()
-        .expect("the scripted package run must finish");
-    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the package tree");
-    let tree: serde_json::Value =
-        serde_json::from_str(&raw).expect("the package tree is valid JSON");
+fn import_session_from_more_keeps_the_conversation_in_view() {
+    let tree = flow_scene(
+        "demo",
+        serde_json::json!([
+            {"t":0.10,"type":"tap","key":"rail-more"},
+            {"t":0.60,"type":"tap","key":"import-session"}
+        ]),
+    );
     let keys = tree_keys(&tree);
-    for key in ["import-package"] {
+    assert!(keys.iter().any(|k| k == "raven-window"));
+    assert!(
+        !keys
+            .iter()
+            .any(|k| k == "import-export-page" || k == "settings-page")
+    );
+}
+
+#[test]
+fn import_sync_rail_shows_progress_and_only_the_available_actions() {
+    for (scene, name, control) in [
+        ("import-running", "Syncing data", "import-row-stop"),
+        ("import-paused", "Resume import", "import-row-main"),
+        ("import-finished", "Retry what failed", "import-row-dismiss"),
+    ] {
+        let tree = flow_scene(scene, serde_json::json!([]));
+        let keys = tree_keys(&tree);
+        for key in [
+            "import-row",
+            "import-row-count",
+            "import-row-progress",
+            control,
+        ] {
+            assert!(
+                keys.iter().any(|k| k == key),
+                "{scene}: {key} absent from {keys:?}"
+            );
+        }
         assert!(
-            keys.iter().any(|found| found == key),
-            "the import page has no {key}: {keys:?}"
+            tree_names(&tree).iter().any(|n| n.contains(name)),
+            "{scene}: {:?}",
+            tree_names(&tree)
+        );
+        assert_eq!(
+            keys.iter().any(|k| k == "import-row-stop"),
+            scene == "import-running"
+        );
+        assert_eq!(
+            keys.iter().any(|k| k == "import-row-dismiss"),
+            scene == "import-finished"
         );
     }
-    std::fs::remove_dir_all(&dir).ok();
+    let dismissed = flow_scene(
+        "import-finished",
+        serde_json::json!([{"t":0.30,"type":"tap","key":"import-row-dismiss"}]),
+    );
+    assert!(!tree_keys(&dismissed).iter().any(|k| k == "import-row"));
+}
+
+#[test]
+fn import_duplicate_package_offers_both_choices() {
+    let tree = flow_scene("import-duplicate", serde_json::json!([]));
+    let keys = tree_keys(&tree);
+    for key in ["import-existing", "import-again", "import-close"] {
+        assert!(keys.iter().any(|k| k == key), "{key}: {keys:?}");
+    }
 }
 
 #[test]

@@ -582,6 +582,7 @@ const PREFS_THEME: &str = "raven.gui.theme";
 const PREFS_AVATAR: &str = "raven.gui.avatar";
 /// Whether motion is reduced: `on` or `off`.
 const PREFS_MOTION: &str = "raven.gui.motion";
+const PREFS_IMPORT_DISMISSED: &str = "raven.importSync.dismissed";
 const PREFS_EXPORT_REPORTER: &str = "raven.gui.export.reporter";
 /// How many report items the decisions list shows per page.
 pub const EXPORT_LIST_PAGE: usize = 200;
@@ -3582,7 +3583,6 @@ pub enum Action {
     CancelTrajectoryExport {
         job_id: String,
     },
-    LoadImport,
     LoadImportStatus,
     /// Read the bases a machine holds, for the menu that points a conversation
     /// at one of them.
@@ -3781,6 +3781,7 @@ pub enum Action {
     /// Import the package again, whatever the host said about it being
     /// there already.
     ImportAgain,
+    ForgetImported,
     /// Show one file in the host's file manager, selected.
     RevealFile {
         path: String,
@@ -4360,10 +4361,6 @@ pub enum Update {
         path: Option<String>,
         reason: Option<String>,
     },
-    Import {
-        scan: ImportScan,
-        status: ImportStatus,
-    },
     ImportStatus {
         status: ImportStatus,
     },
@@ -4612,9 +4609,12 @@ pub enum Update {
         path: String,
         ok: bool,
     },
+    ImportUploading(String),
+    ImportFailed(String),
     /// What a package import left behind: the session it made, or the one
     /// that was already there.
     Imported {
+        session_key: String,
         title: String,
         duplicate: bool,
     },
@@ -6908,15 +6908,10 @@ pub struct State {
     pub trajectory_export_notice: Option<String>,
     pub trajectory_export_busy: bool,
     pub import_scan: Option<ImportScan>,
-    /// Whether the host said the package was already there, so the reader
-    /// can have it imported anyway.
-    pub import_again: bool,
-    /// What the host said about the package: imported, or already there.
-    pub import_upload_status: Option<String>,
-    pub import_upload_busy: bool,
+    pub import_upload_name: Option<String>,
+    pub import_duplicate: Option<ImportedSession>,
+    import_pending: Option<ImportedSession>,
     pub import_status: Option<ImportStatus>,
-    pub import_selected: Vec<String>,
-    pub import_tier: String,
     pub import_notice: Option<String>,
     pub import_busy: bool,
     /// The run this client watched to its end, the one the reader dismissed,
@@ -7431,7 +7426,6 @@ pub struct State {
     /// Whether the onboarding page's language menu is open.
     pub onboard_lang_open: bool,
     pub export_open: bool,
-    pub import_export_open: bool,
     /// Whether the conversation's menu stands open: what the reader can
     /// do with the conversation besides reading it.
     pub export_menu_open: bool,
@@ -7823,12 +7817,10 @@ impl Default for State {
             trajectory_export_notice: None,
             trajectory_export_busy: false,
             import_scan: None,
-            import_again: false,
-            import_upload_status: None,
-            import_upload_busy: false,
+            import_upload_name: None,
+            import_duplicate: None,
+            import_pending: None,
             import_status: None,
-            import_selected: Vec::new(),
-            import_tier: "memory_files".into(),
             import_notice: None,
             import_busy: false,
             import_followed: String::new(),
@@ -8208,7 +8200,6 @@ impl Default for State {
             onboard_search_key: TextEdit::new(""),
             onboard_lang_open: false,
             export_open: false,
-            import_export_open: false,
             export_menu_open: false,
             export_flow: "export".into(),
             export_step: "turns".into(),
@@ -8860,24 +8851,6 @@ impl State {
         }
         self.new_session_menu_open = false;
         self.dispatch(Action::PickWorkdir);
-    }
-
-    /// Open the host's file picker for a session package: the kind of
-    /// package a reader is sent, an export or a bug report.
-    pub fn pick_imported_package(&mut self) {
-        let Some(sender) = self.commands.clone() else {
-            self.import_upload_status = Some("The gateway worker is unavailable.".into());
-            return;
-        };
-        self.import_upload_status = None;
-        crate::picker::pick(crate::picker::PickPurpose::Imported, sender);
-    }
-
-    /// Import the package again, whatever the host said about it being
-    /// there already.
-    pub fn import_package_again(&mut self) {
-        self.import_upload_status = None;
-        self.import_upload_busy = self.dispatch(Action::ImportAgain);
     }
 
     /// Show one file in the host's file manager, selected.
@@ -10216,7 +10189,6 @@ impl State {
         if self.find_open {
             self.close_find();
         }
-        self.import_export_open = false;
         self.settings_open = true;
         self.settings_query = TextEdit::new("");
         self.browser_open = false;
@@ -10953,44 +10925,6 @@ impl State {
         }
     }
 
-    pub fn show_import_export(&mut self) {
-        self.open_import_export();
-    }
-
-    pub fn open_import_export(&mut self) {
-        self.nav_drawer_open = false;
-        self.rail_more_open = false;
-        if self.find_open {
-            self.close_find();
-        }
-        self.import_export_open = true;
-        self.settings_open = false;
-        self.browser_open = false;
-        self.skills_open = false;
-        self.workspace_open = false;
-        self.tasks_open = false;
-        self.dag_open = false;
-        self.memory_open = false;
-        self.knowledge_open = false;
-        self.subagents_open = false;
-        self.extagents_open = false;
-        self.trajectory_open = false;
-        if (self.import_scan.is_none() || self.import_status.is_none()) && !self.import_busy {
-            self.refresh_import();
-        }
-    }
-
-    pub fn close_import_export(&mut self) {
-        self.import_export_open = false;
-    }
-
-    pub fn refresh_import(&mut self) {
-        if self.import_busy {
-            return;
-        }
-        self.import_busy = self.dispatch(Action::LoadImport);
-    }
-
     pub fn export_session(&mut self) {
         if self.export_session_busy || self.selected.is_none() {
             return;
@@ -10998,38 +10932,6 @@ impl State {
         self.export_path = None;
         self.export_reason = None;
         self.export_session_busy = self.dispatch(Action::ExportSession);
-    }
-
-    pub fn toggle_import_platform(&mut self, platform: &str) {
-        if let Some(index) = self
-            .import_selected
-            .iter()
-            .position(|entry| entry == platform)
-        {
-            self.import_selected.remove(index);
-        } else {
-            self.import_selected.push(platform.to_owned());
-        }
-    }
-
-    pub fn set_import_tier(&mut self, tier: &str) {
-        self.import_tier = tier.to_owned();
-    }
-
-    pub fn run_import(&mut self) {
-        let running = self
-            .import_status
-            .as_ref()
-            .is_some_and(|status| status.running);
-        if self.import_busy || self.import_stopping || running || self.import_selected.is_empty() {
-            return;
-        }
-        self.import_notice = Some("Starting import...".into());
-        self.import_starting = true;
-        self.import_busy = self.dispatch(Action::RunImport {
-            platforms: self.import_selected.clone(),
-            tier: self.import_tier.clone(),
-        });
     }
 
     pub fn stop_import(&mut self) {
@@ -11072,7 +10974,7 @@ impl State {
     /// Whether the run on file can be asked for again: only when it says
     /// exactly what was asked for.
     pub fn import_resumable(status: &ImportStatus) -> bool {
-        status.tier.is_some() && !status.platforms.is_empty()
+        status.tier.as_ref().is_some_and(|tier| !tier.is_empty()) && !status.platforms.is_empty()
     }
 
     /// The row the rail draws above its foot, if there is one to draw: a run
@@ -11201,20 +11103,26 @@ impl State {
         let Some(status) = self.import_status.as_ref() else {
             return;
         };
-        if status.running || !Self::import_resumable(status) {
+        if self.import_busy
+            || self.import_stopping
+            || status.running
+            || !Self::import_resumable(status)
+        {
             return;
         }
         let platforms = status.platforms.clone();
         let tier = status.tier.clone().unwrap_or_default();
         self.import_notice = Some("Starting import...".into());
-        self.import_starting = true;
         self.import_busy = self.dispatch(Action::RunImport { platforms, tier });
+        self.import_starting = self.import_busy;
     }
 
     /// Let the finished row go.
     pub fn dismiss_import(&mut self) {
         if let Some(status) = self.import_status.as_ref() {
-            self.import_dismissed = Self::import_signature(status);
+            let signature = Self::import_signature(status);
+            self.save_pref(PREFS_IMPORT_DISMISSED, signature.as_str());
+            self.import_dismissed = signature;
         }
     }
 
@@ -11318,7 +11226,6 @@ impl State {
     pub fn open_skills(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
-        self.import_export_open = false;
         self.skills_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -12614,7 +12521,6 @@ impl State {
                 self.preview_session = None;
                 self.browser_open = false;
                 self.settings_open = false;
-                self.import_export_open = false;
                 self.rail_more_open = false;
                 self.skills_open = false;
                 self.workspace_open = false;
@@ -12679,7 +12585,6 @@ impl State {
     pub fn open_workspace(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
-        self.import_export_open = false;
         self.workspace_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -12906,7 +12811,6 @@ impl State {
     pub fn open_tasks(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
-        self.import_export_open = false;
         self.tasks_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -12949,6 +12853,9 @@ impl State {
             .map(AvatarStyle::from_pref)
             .unwrap_or(AvatarStyle::Material);
         self.reduce_motion = prefs.get::<String>(PREFS_MOTION).as_deref() == Some("off");
+        self.import_dismissed = prefs
+            .get::<String>(PREFS_IMPORT_DISMISSED)
+            .unwrap_or_default();
         self.prefs = Some(prefs);
     }
 
@@ -13329,7 +13236,6 @@ impl State {
     pub fn open_dag(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
-        self.import_export_open = false;
         self.dag_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -13431,7 +13337,6 @@ impl State {
     pub fn open_memory(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
-        self.import_export_open = false;
         self.memory_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -13652,7 +13557,6 @@ impl State {
     pub fn open_knowledge(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
-        self.import_export_open = false;
         self.knowledge_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -14371,7 +14275,6 @@ impl State {
     pub fn open_subagents(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
-        self.import_export_open = false;
         self.subagents_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -14883,7 +14786,6 @@ impl State {
     pub fn open_extagents(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
-        self.import_export_open = false;
         self.extagents_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -16785,7 +16687,6 @@ impl State {
     pub fn open_browser(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
-        self.import_export_open = false;
         self.browser_open = true;
         self.browser_watch_supported = true;
         self.settings_open = false;
@@ -17060,6 +16961,10 @@ impl State {
     /// The window shortcuts the web client's global listeners answer: find,
     /// the rail, a new conversation and settings, wherever focus is.
     pub fn global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.import_duplicate.is_some() && event.key == Key::Escape {
+            self.dismiss_duplicate();
+            return true;
+        }
         if self.onboard_open && event.key == Key::Escape {
             self.onboard_lang_open = false;
             self.onboard_vendor_menu = None;
@@ -17174,9 +17079,6 @@ impl State {
         }
         if self.export_open {
             self.close_export();
-        }
-        if self.import_export_open {
-            self.close_import_export();
         }
         if self.find_open {
             self.close_find();
@@ -17972,6 +17874,9 @@ impl State {
                 self.checking_update = false;
             }
             Update::Failed(message) => {
+                if self.import_pending.is_some() {
+                    self.finish_import(false);
+                }
                 if self.onboard_open {
                     self.onboard_status = Some(message.clone());
                 }
@@ -18052,6 +17957,7 @@ impl State {
             }
             Update::Sessions(sessions) => {
                 self.merge_sessions(sessions);
+                self.open_pending_import();
                 if let Some(selected) = &self.selected
                     && !self
                         .sessions
@@ -18731,24 +18637,6 @@ impl State {
                 self.trajectory_export_notice = Some(message);
                 self.trajectory_export_busy = false;
             }
-            Update::Import { scan, status } => {
-                if self.import_selected.is_empty() {
-                    self.import_selected = scan
-                        .platforms
-                        .iter()
-                        .filter(|entry| {
-                            entry.scannable
-                                && (entry.conversations > 0
-                                    || entry.memory_files > 0
-                                    || entry.skills > 0)
-                        })
-                        .map(|entry| entry.platform.clone())
-                        .collect();
-                }
-                self.import_scan = Some(scan);
-                self.take_import_status(status);
-                self.import_busy = false;
-            }
             Update::ImportStatus { status } => {
                 self.take_import_status(status);
             }
@@ -18765,10 +18653,7 @@ impl State {
                 self.import_starting = false;
                 self.import_busy = false;
                 if started {
-                    // A run that started is the run this client follows, and
-                    // its counts are one read away.
                     self.import_watching = true;
-                    let _ = self.dispatch(Action::LoadImportStatus);
                 }
             }
             Update::Channels {
@@ -20812,8 +20697,14 @@ impl State {
                 session,
                 messages,
                 knowledge,
-            } => self.show_session(session, Some(messages), knowledge, tx),
-            Update::Resumed(session) => self.show_session(session, None, Vec::new(), tx),
+            } => {
+                self.finish_import_if_opened(&session);
+                self.show_session(session, Some(messages), knowledge, tx);
+            }
+            Update::Resumed(session) => {
+                self.finish_import_if_opened(&session);
+                self.show_session(session, None, Vec::new(), tx);
+            }
             Update::Evicted(id) => self.evict_session(&id),
             Update::SessionEvent { session, event } => self.session_event(session, event),
             Update::Sent {
@@ -21009,20 +20900,26 @@ impl State {
                     .any(|capability| capability == "folder-dialog-v1");
                 self.host_platform = hello.platform;
             }
-            Update::Imported { title, duplicate } => {
-                self.import_upload_busy = false;
-                self.import_again = duplicate;
+            Update::ImportUploading(name) => self.import_upload_name = Some(name),
+            Update::ImportFailed(message) => {
+                self.release_import();
+                self.notify(&message);
+            }
+            Update::Imported {
+                session_key,
+                title,
+                duplicate,
+            } => {
+                let session = ImportedSession {
+                    session_key,
+                    title,
+                    duplicate,
+                };
                 if duplicate {
-                    self.import_upload_status = Some(crate::i18n::fill(
-                        "This package was already imported as \"{title}\".",
-                        &[("title", &title)],
-                    ));
+                    self.release_import();
+                    self.import_duplicate = Some(session);
                 } else {
-                    self.import_upload_status = Some(crate::i18n::fill(
-                        "Imported \"{title}\".",
-                        &[("title", &title)],
-                    ));
-                    let _ = self.dispatch(Action::Refresh);
+                    self.refresh_imported(session);
                 }
             }
             Update::WorkdirPicked { path, ok } => {
@@ -24628,7 +24525,10 @@ mod imported_read_only_tests {
 
     #[test]
     fn an_imported_conversation_cannot_be_changed() {
-        let state = imported_state();
+        let mut state = imported_state();
+        state.toggle_export_menu();
+        state.open_export();
+        assert!(!state.export_menu_open && !state.export_open);
         assert!(state.reads_imported());
         assert!(!state.can_rename());
         assert!(!state.can_send());
@@ -25760,6 +25660,8 @@ mod runtime_tests {
 }
 
 mod export;
+mod import;
+pub use import::ImportedSession;
 mod onboard;
 
 #[cfg(test)]
@@ -27515,6 +27417,21 @@ mod import_row_tests {
             "platforms": ["hermes"],
             "phases": {"status": "done", "errors": []}
         }))
+    }
+
+    #[test]
+    fn resume_reuses_the_recorded_request_and_does_not_submit_twice() {
+        let mut state = State::default();
+        let (send, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(send);
+        state.import_status = Some(finished(8, 7, 1));
+        state.resume_import();
+        state.resume_import();
+        assert_eq!(state.import_row().unwrap().kind, ImportRowKind::Scan);
+        assert!(
+            matches!(actions.try_recv(),Ok(Action::RunImport{platforms,tier}) if platforms==["hermes"] && tier=="memory_files")
+        );
+        assert!(actions.try_recv().is_err());
     }
 
     #[test]
@@ -30103,43 +30020,48 @@ mod imported_tests {
     use super::*;
 
     #[test]
-    fn a_package_the_host_imports_says_so() {
+    fn a_package_opens_only_after_the_session_list_has_refreshed() {
         let mut state = State::default();
+        state.connection = Connection::Online;
         let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
         state.commands = Some(sender);
+        let mut tx = Tx::default();
+        state.apply(Update::ImportUploading("report.tgz".into()), &mut tx);
         state.apply(
             Update::Imported {
-                title: "Bug report".into(),
+                session_key: "imported:a".into(),
+                title: "Report".into(),
                 duplicate: false,
             },
-            &mut Tx::default(),
+            &mut tx,
         );
-        assert_eq!(
-            state.import_upload_status.as_deref(),
-            Some("Imported \"Bug report\".")
+        assert!(matches!(actions.try_recv(), Ok(Action::Refresh)));
+        state.apply(
+            Update::Sessions(vec![Session::new("imported:a".into(), "Report")]),
+            &mut tx,
         );
-        assert!(!state.import_again);
-        assert!(
-            actions.try_recv().is_ok(),
-            "the rail is refreshed so the session shows under Imported"
-        );
+        assert!(matches!(actions.try_recv(),Ok(Action::Open(session)) if session.id=="imported:a"));
+        assert!(state.import_duplicate.is_none());
     }
 
     #[test]
     fn a_package_that_is_already_there_can_be_imported_anyway() {
         let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
         state.apply(
             Update::Imported {
-                title: "Bug report".into(),
+                session_key: "imported:a".into(),
+                title: "Report".into(),
                 duplicate: true,
             },
             &mut Tx::default(),
         );
-        assert_eq!(
-            state.import_upload_status.as_deref(),
-            Some("This package was already imported as \"Bug report\".")
-        );
-        assert!(state.import_again);
+        assert_eq!(state.import_duplicate.as_ref().unwrap().title, "Report");
+        assert!(actions.try_recv().is_err());
+        state.import_package_again();
+        assert!(matches!(actions.try_recv(), Ok(Action::ImportAgain)));
+        assert!(state.import_duplicate.is_none());
     }
 }
 
