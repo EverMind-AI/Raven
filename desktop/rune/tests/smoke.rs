@@ -8985,6 +8985,18 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
             "the open desk has no {key}: {keys:?}"
         );
     }
+    let [left, _, width, _] = element_rect(&open, "desk-palette").unwrap();
+    for key in [
+        "desk-tab-deliverables",
+        "desk-tab-tasks",
+        "desk-tab-changes",
+    ] {
+        let [x, _, w, _] = element_rect(&open, key).unwrap();
+        assert!(
+            x >= left && x + w <= left + width,
+            "{key} extends beyond the palette"
+        );
+    }
     for said in ["Deliverables", "Tasks", "Diff"] {
         assert!(
             tree_has_name(&open, said),

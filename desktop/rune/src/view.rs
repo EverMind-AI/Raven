@@ -9260,7 +9260,8 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
         ("tasks", "gui.ws.tasks", "Tasks", &icons::BOT),
         ("changes", "gui.ws.changes", "Diff", &icons::DIFF),
     ];
-    let mut tabs = row().items_center().gap(4.0);
+    let mut tabs = row().w_full().items_center().gap(4.0);
+    let tight = geom.w < 330.0;
     for (id, key, fallback, icon) in tabs_def {
         let selected = state.desk_tab == id;
         let word = shared_word(key, fallback);
@@ -9281,9 +9282,9 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
             .focusable(true)
             .press_on_return()
             .h(30.0)
-            .px(if compact_tab { 0.0 } else { 9.0 })
-            .pr(if compact_tab { 0.0 } else { 10.0 })
-            .gap(6.0)
+            .px(if tight { 6.0 } else { 9.0 })
+            .pr(if tight { 6.0 } else { 10.0 })
+            .gap(if tight { 4.0 } else { 6.0 })
             .center()
             .radius(15.0)
             .hit()
@@ -9299,13 +9300,19 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
         } else {
             tab = tab.child(glyph(icon, 15.0, ink));
         }
-        if !compact_tab {
-            tab = tab.child(label(
-                word.as_str(),
-                12.0,
-                if selected { 600.0 } else { 500.0 },
-                ink,
-            ));
+        if compact_tab {
+            tab = tab.w(30.0).px(0.0);
+        } else {
+            tab = tab.child(
+                label(
+                    word.as_str(),
+                    12.0,
+                    if selected { 600.0 } else { 500.0 },
+                    ink,
+                )
+                .min_w(0.0)
+                .truncate(),
+            );
             if unseen > 0 {
                 tab = tab.child(
                     row()
