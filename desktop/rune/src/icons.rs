@@ -223,6 +223,36 @@ pub static TICK: Icon = Icon {
     body: r#"<path d="M5 14.5C5 14.5 6.5 14.5 8.5 18C8.5 18 14.0588 8.83333 19 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>"#,
 };
 
+pub static ANSWER_COPY: Icon = Icon {
+    name: "answercopy",
+    view: 24.0,
+    body: r#"<rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 15H5a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 5 4h8A1.5 1.5 0 0 1 14.5 5.5V6" stroke="currentColor" stroke-width="1.5"/>"#,
+};
+
+pub static CODE_TICK: Icon = Icon {
+    name: "codetick",
+    view: 24.0,
+    body: r#"<path d="M5 12.5l4.5 4.5L19 7" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>"#,
+};
+
+pub static PAPERCLIP: Icon = Icon {
+    name: "paperclip",
+    view: 24.0,
+    body: r#"<path d="M15 7l-6.2 6.2a2.6 2.6 0 0 0 3.7 3.7L19 10a4.4 4.4 0 0 0-6.2-6.2L6 10.5a6.2 6.2 0 0 0 8.8 8.8l3.4-3.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static DECK_TEMPLATE: Icon = Icon {
+    name: "decktemplate",
+    view: 24.0,
+    body: r#"<rect x="3" y="4.5" width="18" height="12" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M8 20.5h8M12 16.5v4M7 9h6M7 12.5h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
+};
+
+pub static SEND_UP: Icon = Icon {
+    name: "sendup",
+    view: 24.0,
+    body: r#"<path d="M12 19V5M6.5 10.5 12 5l5.5 5.5" stroke="currentColor" stroke-width="2.25"/>"#,
+};
+
 pub static PIN: Icon = Icon {
     name: "pin02",
     view: 24.0,
@@ -488,6 +518,11 @@ mod tests {
             ("download", &DOWNLOAD),
             ("more", &MORE),
             ("copy", &COPY),
+            ("answer_copy", &ANSWER_COPY),
+            ("code_tick", &CODE_TICK),
+            ("paperclip", &PAPERCLIP),
+            ("deck_template", &DECK_TEMPLATE),
+            ("send_up", &SEND_UP),
             ("branch", &BRANCH),
             ("chevron_down", &CHEVRON_DOWN),
             ("arrow_down", &ARROW_DOWN),

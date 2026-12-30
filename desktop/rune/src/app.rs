@@ -9,6 +9,7 @@ pub(crate) mod html;
 pub mod knowledge;
 use knowledge::{ChunkOp, ChunkPanel};
 mod phone_bar;
+mod search;
 mod sessions;
 pub mod trajectory;
 pub use trajectory::{TrajectoryView, trajectory_visible_tabs};
@@ -547,7 +548,7 @@ pub struct TemplateEntry {
 }
 
 /// How long a copied reply says so, in seconds.
-const COPIED_FLASH_SECONDS: f64 = 2.0;
+const COPIED_FLASH_SECONDS: f64 = 1.5;
 /// How long a notice stays up: long enough to read.
 const NOTICE_SECONDS: f64 = 2.6;
 
@@ -6207,6 +6208,16 @@ pub struct SavedRule {
     pub pattern: String,
 }
 
+/// Which panel the "@" menu shows: the root rows (folder and knowledge
+/// bases), the bases list, or the folder chooser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KnowledgeMenuPanel {
+    #[default]
+    Root,
+    Bases,
+    Folder,
+}
+
 /// The new-session screen before its first message creates a conversation.
 /// Everything picked here waits until the first send promotes the draft.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -6311,6 +6322,7 @@ pub struct State {
     pub history_requested: bool,
     pub history_index: Option<usize>,
     pub history_draft: String,
+    pub plus_menu_open: bool,
     pub templates_open: bool,
     pub templates: Option<Vec<DeckTemplate>>,
     pub templates_available: bool,
@@ -6699,6 +6711,7 @@ pub struct State {
     /// that chooses them is open.
     pub knowledge_pick: Vec<String>,
     pub knowledge_menu_open: bool,
+    pub knowledge_panel: KnowledgeMenuPanel,
     pub knowledge_base: Option<String>,
     pub knowledge_docs: Option<Vec<KnowledgeDocument>>,
     /// The document whose pieces are open, and the pieces themselves.
@@ -7114,6 +7127,7 @@ impl Default for State {
             attach_open: false,
             attach_input: TextEdit::new(""),
             attach_status: None,
+            plus_menu_open: false,
             history_entries: Vec::new(),
             history_early: Vec::new(),
             history_loaded: false,
@@ -7418,6 +7432,7 @@ impl Default for State {
             knowledge_bases: None,
             knowledge_pick: Vec::new(),
             knowledge_menu_open: false,
+            knowledge_panel: KnowledgeMenuPanel::Root,
             knowledge_base: None,
             knowledge_docs: None,
             chunk_panel: ChunkPanel::default(),
@@ -7952,6 +7967,10 @@ impl State {
     pub fn toggle_model_picker(&mut self) {
         self.model_picker_open = !self.model_picker_open;
         if self.model_picker_open {
+            self.plus_menu_open = false;
+            self.knowledge_menu_open = false;
+            self.permission_menu_open = false;
+            self.context_menu_open = false;
             self.model_search = TextEdit::new("");
             if self.models.is_none() && !self.model_busy {
                 self.model_busy = self.dispatch(Action::LoadModels);
@@ -8113,7 +8132,9 @@ impl State {
         self.model_picker_open = false;
         self.model_search = TextEdit::new("");
         self.knowledge_menu_open = false;
+        self.knowledge_panel = KnowledgeMenuPanel::Root;
         self.permission_menu_open = false;
+        self.plus_menu_open = false;
         self.permission = DEFAULT_PERMISSION.to_owned();
         self.permission_busy = false;
         self.knowledge_pick.clear();
@@ -8294,7 +8315,9 @@ impl State {
                 self.draft = None;
                 self.model_picker_open = false;
                 self.knowledge_menu_open = false;
+                self.knowledge_panel = KnowledgeMenuPanel::Root;
                 self.permission_menu_open = false;
+                self.plus_menu_open = false;
             }
             let switching = !matches!(action, Action::Refresh);
             self.opening = self.dispatch(action) && switching;
@@ -8322,7 +8345,9 @@ impl State {
             self.composer = self.drafts.remove(&id).unwrap_or_default();
             self.model_picker_open = false;
             self.knowledge_menu_open = false;
+            self.knowledge_panel = KnowledgeMenuPanel::Root;
             self.permission_menu_open = false;
+            self.plus_menu_open = false;
             self.knowledge_pick.clear();
         }
         let current = std::mem::take(&mut self.entries);
@@ -8479,13 +8504,44 @@ impl State {
         crate::picker::pick(crate::picker::PickPurpose::Attachment, sender);
     }
 
-    pub fn toggle_templates(&mut self) {
-        if self.templates_open {
-            self.templates_open = false;
-            self.template_selected = None;
-            self.template_pages = None;
+    pub fn toggle_plus_menu(&mut self) {
+        self.plus_menu_open = !self.plus_menu_open;
+        if self.plus_menu_open {
+            self.knowledge_menu_open = false;
+            self.knowledge_panel = KnowledgeMenuPanel::Root;
+            self.model_picker_open = false;
+            self.permission_menu_open = false;
+            self.context_menu_open = false;
+        }
+    }
+
+    pub fn plus_pick_upload(&mut self) {
+        self.plus_menu_open = false;
+        self.pick_attachments();
+    }
+
+    pub fn plus_pick_template(&mut self) {
+        self.plus_menu_open = false;
+        self.open_templates();
+    }
+
+    /// Change the folder a draft will run in, without dropping anything the
+    /// reader has already typed or staged.
+    pub fn set_draft_workdir(&mut self, workdir: Option<String>) {
+        let Some(draft) = self.draft.as_mut() else {
+            return;
+        };
+        if self.sending {
             return;
         }
+        draft.workdir = workdir;
+        self.knowledge_menu_open = false;
+        self.knowledge_panel = KnowledgeMenuPanel::Root;
+        self.plus_menu_open = false;
+        self.revision += 1;
+    }
+
+    pub fn open_templates(&mut self) {
         self.templates_open = true;
         self.templates_status = None;
         self.template_selected = None;
@@ -8493,6 +8549,16 @@ impl State {
         if self.templates.is_none() && !self.templates_busy {
             self.refresh_templates();
         }
+    }
+
+    pub fn toggle_templates(&mut self) {
+        if self.templates_open {
+            self.templates_open = false;
+            self.template_selected = None;
+            self.template_pages = None;
+            return;
+        }
+        self.open_templates();
     }
 
     pub fn refresh_templates(&mut self) {
@@ -8999,251 +9065,6 @@ impl State {
         self.dispatch(Action::Revoke {
             approval: rule.approval_id,
         });
-    }
-
-    pub fn open_find(&mut self) {
-        self.find_open = true;
-        self.find_active = 0;
-        self.find_focus = true;
-        self.rail_more_open = false;
-    }
-
-    pub fn close_find(&mut self) {
-        self.find_open = false;
-        self.find_active = 0;
-        self.find_focus = false;
-        self.find_search_due = None;
-        self.clear_search();
-    }
-
-    pub fn toggle_find(&mut self, tx: &mut Tx) {
-        if self.find_open {
-            self.close_find();
-        } else {
-            self.open_find();
-            tx.wake_after(std::time::Duration::from_millis(16));
-        }
-    }
-
-    pub fn toggle_rail_more(&mut self) {
-        self.rail_more_open = !self.rail_more_open;
-    }
-
-    pub fn close_rail_more(&mut self) {
-        self.rail_more_open = false;
-    }
-
-    pub fn search_sessions(&mut self) {
-        let query = self.search.text.trim().to_owned();
-        if query.is_empty() {
-            self.clear_search();
-            return;
-        }
-        if self.connection == Connection::Demo {
-            self.demo_search(&query);
-            return;
-        }
-        if self.can_switch() {
-            self.searching = true;
-            if !self.dispatch(Action::Search { query }) {
-                self.searching = false;
-            }
-        }
-    }
-
-    pub fn search_item_count(&self) -> usize {
-        self.search_matches()
-            .iter()
-            .map(|entry| 1 + entry.hits.len())
-            .sum()
-    }
-
-    pub fn search_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        match &event.key {
-            rune::Key::Escape => {
-                self.close_find();
-                true
-            }
-            rune::Key::Down => {
-                self.step_search(1);
-                true
-            }
-            rune::Key::Up => {
-                self.step_search(-1);
-                true
-            }
-            rune::Key::Enter => {
-                if !self.search_term_is_current() {
-                    self.find_search_due = None;
-                    self.search_sessions();
-                } else {
-                    self.activate_search(tx);
-                }
-                true
-            }
-            rune::Key::Text(_) | rune::Key::Backspace | rune::Key::Delete => {
-                self.find_active = 0;
-                self.find_search_due = Some(self.clock_s + 0.25);
-                tx.wake_after(std::time::Duration::from_millis(300));
-                false
-            }
-            _ => false,
-        }
-    }
-
-    fn step_search(&mut self, delta: isize) {
-        let count = self.search_item_count();
-        if count == 0 {
-            self.find_active = 0;
-            return;
-        }
-        let current = self.find_active.min(count - 1) as isize;
-        self.find_active = ((current + delta).rem_euclid(count as isize)) as usize;
-    }
-
-    pub fn search_result(&self, index: usize) -> Option<SearchResultItem> {
-        let mut at = 0;
-        for entry in self.search_matches() {
-            if at == index {
-                return Some(SearchResultItem::Session(entry.session.clone()));
-            }
-            at += 1;
-            for hit in entry.hits {
-                if at == index {
-                    return Some(SearchResultItem::Hit(hit.clone()));
-                }
-                at += 1;
-            }
-        }
-        None
-    }
-
-    fn activate_search(&mut self, tx: &mut Tx) {
-        let count = self.search_item_count();
-        if count == 0 {
-            return;
-        }
-        let index = self.find_active.min(count - 1);
-        match self.search_result(index) {
-            Some(SearchResultItem::Session(session)) => self.choose_search_session(&session),
-            Some(SearchResultItem::Hit(hit)) => {
-                self.close_find();
-                self.open_hit(&hit, tx);
-            }
-            None => {}
-        }
-    }
-
-    pub fn choose_search_session(&mut self, entry: &Session) {
-        self.close_find();
-        self.close_navigation();
-        self.open(Action::Open(entry.clone()));
-    }
-
-    pub fn clear_find(&mut self) {
-        self.clear_search();
-        self.find_active = 0;
-        self.find_focus = true;
-    }
-
-    pub fn poll_find(&mut self, seconds: f64, tx: &mut Tx) -> bool {
-        let mut active = false;
-        if self.find_focus {
-            if self.find_open {
-                tx.focus("sfind", true);
-            }
-            self.find_focus = false;
-            active = true;
-        }
-        if !self.find_open {
-            self.find_search_due = None;
-            return active;
-        }
-        if let Some(due) = self.find_search_due {
-            if seconds >= due {
-                active = true;
-                self.find_search_due = None;
-                let query = self.search.text.trim().to_owned();
-                if query.is_empty() {
-                    self.clear_search_results();
-                } else if !self.search_term_is_current() {
-                    self.search_sessions();
-                }
-            } else {
-                tx.wake_after(std::time::Duration::from_secs_f64(
-                    (due - seconds).max(0.016),
-                ));
-            }
-        }
-        active |= self.searching;
-        active
-    }
-
-    fn clear_search_results(&mut self) {
-        self.hits.clear();
-        self.searched_term.clear();
-        self.searching = false;
-        self.search_truncated = false;
-    }
-
-    /// The demo answers a search with the one hit its transcript holds, so a
-    /// reader can see what a match opens.
-    fn demo_search(&mut self, query: &str) {
-        let said = "Review the release checks and flag anything that could block the build.";
-        self.hits = if said.to_lowercase().contains(&query.to_lowercase()) {
-            vec![SearchHit {
-                session_id: "demo:checks".into(),
-                text: said.into(),
-                message_index: Some(0),
-                role: Some("user".into()),
-            }]
-        } else {
-            Vec::new()
-        };
-        self.searched_term = query.to_owned();
-        self.searching = false;
-        self.search_truncated = false;
-    }
-
-    pub fn clear_search(&mut self) {
-        self.search = TextEdit::new("");
-        self.clear_search_results();
-    }
-
-    /// Whether the messages on hand answer the term in the field. A term
-    /// that has not been searched yet has no answer.
-    pub fn search_term_is_current(&self) -> bool {
-        self.searched_term == self.search.text.trim()
-    }
-
-    /// The conversations a term found: those whose name or last words carry
-    /// it, and those with a message that carries it. The web client's search
-    /// draws the same two kinds of match.
-    pub fn search_matches(&self) -> Vec<SearchMatch<'_>> {
-        let term = self.search.text.trim().to_lowercase();
-        let current = self.search_term_is_current();
-        let mut found = Vec::new();
-        for entry in &self.sessions {
-            let hits: Vec<&SearchHit> = if current {
-                self.hits
-                    .iter()
-                    .filter(|hit| hit.session_id == entry.id)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let named = !term.is_empty()
-                && (entry.label().to_lowercase().contains(&term)
-                    || entry.preview.to_lowercase().contains(&term));
-            if !named && hits.is_empty() {
-                continue;
-            }
-            found.push(SearchMatch {
-                session: entry,
-                hits,
-            });
-        }
-        found
     }
 
     /// Start renaming the conversation on screen: the name in the window's
@@ -12529,9 +12350,31 @@ impl State {
     /// changed.
     pub fn toggle_knowledge_menu(&mut self) {
         self.knowledge_menu_open = !self.knowledge_menu_open;
-        if self.knowledge_menu_open && self.knowledge_bases.is_none() {
+        self.knowledge_panel = KnowledgeMenuPanel::Root;
+        if self.knowledge_menu_open {
+            self.plus_menu_open = false;
+            self.model_picker_open = false;
+            self.permission_menu_open = false;
+            self.context_menu_open = false;
+            if self.knowledge_bases.is_none() {
+                let _ = self.dispatch(Action::LoadKnowledgeBases);
+            }
+        }
+    }
+
+    pub fn open_knowledge_bases(&mut self) {
+        self.knowledge_panel = KnowledgeMenuPanel::Bases;
+        if self.knowledge_bases.is_none() {
             let _ = self.dispatch(Action::LoadKnowledgeBases);
         }
+    }
+
+    pub fn open_knowledge_folder(&mut self) {
+        self.knowledge_panel = KnowledgeMenuPanel::Folder;
+    }
+
+    pub fn back_knowledge_menu(&mut self) {
+        self.knowledge_panel = KnowledgeMenuPanel::Root;
     }
 
     /// The tier this conversation runs in, or the one the engine starts on
@@ -12559,7 +12402,12 @@ impl State {
     /// the tiers and the other way round.
     pub fn toggle_context_menu(&mut self) {
         self.context_menu_open = !self.context_menu_open;
-        self.permission_menu_open = false;
+        if self.context_menu_open {
+            self.plus_menu_open = false;
+            self.knowledge_menu_open = false;
+            self.model_picker_open = false;
+            self.permission_menu_open = false;
+        }
     }
 
     /// Close the card the ring opens: a press outside it, or Escape.
@@ -12584,7 +12432,12 @@ impl State {
     /// nothing to ask for.
     pub fn toggle_permission_menu(&mut self) {
         self.permission_menu_open = !self.permission_menu_open;
-        self.context_menu_open = false;
+        if self.permission_menu_open {
+            self.plus_menu_open = false;
+            self.knowledge_menu_open = false;
+            self.model_picker_open = false;
+            self.context_menu_open = false;
+        }
     }
 
     /// Choose a tier. The chip moves only once the gateway has taken the
@@ -19206,9 +19059,18 @@ impl State {
             }
             Update::WorkdirPicked { path, ok } => {
                 if ok && !path.is_empty() {
-                    self.new_session_in(Some(path));
+                    if self.draft.is_some() {
+                        self.set_draft_workdir(Some(path));
+                    } else {
+                        self.new_session_in(Some(path));
+                    }
                 } else if path.is_empty() {
-                    self.new_session_menu_open = true;
+                    if self.draft.is_some() {
+                        self.knowledge_menu_open = false;
+                        self.knowledge_panel = KnowledgeMenuPanel::Root;
+                    } else {
+                        self.new_session_menu_open = true;
+                    }
                 } else {
                     self.new_session_menu_open = true;
                     self.error =
@@ -24880,6 +24742,73 @@ mod context_tests {
         assert_eq!(state.context_max, 200_000);
     }
 }
+#[cfg(test)]
+mod composer_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_dock_menus_close_each_other_and_the_at_menu_walks_its_panels() {
+        let mut state = State::default();
+        state.connection = Connection::Demo;
+        state.toggle_knowledge_menu();
+        assert!(state.knowledge_menu_open);
+        assert_eq!(state.knowledge_panel, KnowledgeMenuPanel::Root);
+        state.toggle_plus_menu();
+        assert!(state.plus_menu_open);
+        assert!(!state.knowledge_menu_open);
+        assert!(!state.permission_menu_open);
+        state.open_knowledge_bases();
+        assert_eq!(state.knowledge_panel, KnowledgeMenuPanel::Bases);
+        state.open_knowledge_folder();
+        assert_eq!(state.knowledge_panel, KnowledgeMenuPanel::Folder);
+        state.back_knowledge_menu();
+        assert_eq!(state.knowledge_panel, KnowledgeMenuPanel::Root);
+        state.toggle_plus_menu();
+        assert!(!state.plus_menu_open);
+        state.toggle_knowledge_menu();
+        assert!(state.knowledge_menu_open);
+        assert_eq!(state.knowledge_panel, KnowledgeMenuPanel::Root);
+        assert!(!state.plus_menu_open);
+        state.toggle_plus_menu();
+        assert!(state.plus_menu_open);
+        state.plus_pick_template();
+        assert!(!state.plus_menu_open);
+        assert!(state.templates_open);
+    }
+
+    #[test]
+    fn a_draft_changes_folder_without_losing_its_words() {
+        let mut state = State::default();
+        state.connection = Connection::Demo;
+        state.draft = Some(Draft::default());
+        state.composer = TextEdit::new("Keep these words.");
+        state.set_draft_workdir(Some("/work/raven".into()));
+        assert_eq!(
+            state
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.workdir.as_deref()),
+            Some("/work/raven")
+        );
+        assert_eq!(state.composer.text, "Keep these words.");
+        state.apply(
+            Update::WorkdirPicked {
+                path: "/work/notes".into(),
+                ok: true,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.workdir.as_deref()),
+            Some("/work/notes")
+        );
+        assert_eq!(state.composer.text, "Keep these words.");
+    }
+}
+
 #[cfg(test)]
 mod workdir_tests {
     use super::*;

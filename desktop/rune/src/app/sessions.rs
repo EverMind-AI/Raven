@@ -74,7 +74,9 @@ impl State {
             self.model_picker_open = false;
             self.model_search = TextEdit::new("");
             self.knowledge_menu_open = false;
+            self.knowledge_panel = KnowledgeMenuPanel::Root;
             self.permission_menu_open = false;
+            self.plus_menu_open = false;
             self.tier_mode = None;
             self.tier_options.clear();
             self.effort = None;

@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Color, Cx, El, GrowthSpec, HasPopup, Icon, LoopSpec, Pixels, ScrollSpec, SurfaceFit, TextEdit,
-    TextStyle, Transition, col, el, row, text, text_input,
+    Anim, Color, Curve, Cx, Easing, El, GrowthSpec, HasPopup, Icon, LoopSpec, Pixels, ScrollSpec,
+    SurfaceFit, TextEdit, TextStyle, Transition, col, el, row, text, text_input,
 };
 use rune_kit::{CodeFrame, Kit, Markdown, ScrollBar};
 use serde_json::{Map, Value};
@@ -21,18 +21,18 @@ use crate::app::trajectory;
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, AgentGridEntry, AvatarStyle, ChannelEdit, ChannelQrPhase,
     ChannelShown, ChannelTab, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
-    DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn,
-    PERMISSION_TIERS, Role, RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab,
-    State, SubagentOrb, SubagentsTab, TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH,
-    TaskBoardView, TasksView, Theme, TrajectoryView, UpgradeCard, agent_last_test_title,
-    agent_test_press_label, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
-    channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
-    is_image_path, looks_binary, remedy_command, remedy_lead, remedy_why, role_clearable,
-    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
-    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
-    role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
-    tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
-    web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind, KnowledgeAddKind, KnowledgeMenuPanel,
+    Lightbox, MoveOn, PERMISSION_TIERS, Role, RoleValue, SavedRule, SearchMatch, SettingsTab,
+    SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, TRAJECTORY_CHILD_CHUNK,
+    TRAJECTORY_JSON_OPEN_DEPTH, TaskBoardView, TasksView, Theme, TrajectoryView, UpgradeCard,
+    agent_last_test_title, agent_test_press_label, ask_is_clipped, channel_console_url,
+    channel_edit_groups, channel_foot, channel_line, channel_scan_login, channel_shown,
+    chat_context_pin, chat_effort, chat_iter_cap, is_image_path, looks_binary, remedy_command,
+    remedy_lead, remedy_why, role_clearable, role_everos_missing, role_everos_section,
+    role_follows_chat, role_kind, role_locked, role_media_kind, role_name, role_offered_models,
+    role_optional, role_provider_name, role_providers, role_use, role_value, role_visible,
+    split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor,
+    web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::{self, Moment};
 use crate::cron::Freq;
@@ -205,6 +205,13 @@ fn light_mode() -> bool {
 
 pub(crate) fn motion_allowed() -> bool {
     MOTION.load(Ordering::Relaxed)
+}
+
+fn hover_fade() -> Anim {
+    Anim::new(Curve::tween(
+        if motion_allowed() { 0.12 } else { 0.0 },
+        Easing::EASE_OUT,
+    ))
 }
 
 fn label(value: impl Into<String>, size: f32, weight: f32, ink: Tone) -> El {
@@ -450,7 +457,8 @@ fn agent_mark_el(
 ) -> El {
     if let Some(file) = crate::brand::mark_file(preset, own, agent) {
         if own && activity != "still" {
-            let moving = activity == "live" || (activity == "hover" && hovered);
+            let moving =
+                motion_allowed() && (activity == "live" || (activity == "hover" && hovered));
             if let Some(pixels) =
                 crate::brand::avatar_image(state, file, state.avatar_style, moving, size)
             {
@@ -620,13 +628,20 @@ fn glyph(icon: &'static Icon, size: f32, ink: Tone) -> El {
 }
 
 fn spinner(size: f32, ink: Tone) -> El {
-    rune::icon(&icons::LOADING, size)
-        .color(color(ink))
-        .looping(LoopSpec::rotation(1.1))
+    let icon = glyph(&icons::LOADING, size, ink);
+    if motion_allowed() {
+        icon.looping(LoopSpec::rotation(1.1))
+    } else {
+        icon
+    }
 }
 
 fn appear() -> Transition {
-    Transition::offset(0.0, -4.0).combined(Transition::opacity())
+    if motion_allowed() {
+        Transition::offset(0.0, -4.0).combined(Transition::opacity())
+    } else {
+        Transition::none()
+    }
 }
 
 /// A square button that carries only its mark: the name and the tooltip keep
@@ -862,11 +877,7 @@ fn session_row(state: &State, entry: &Session) -> El {
             format!("session-state-{}", entry.id)
         };
         let dot = match signal {
-            "run" => el()
-                .size(6.0, 6.0)
-                .radius(3.0)
-                .fill(color(GOLD))
-                .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0)),
+            "run" => el().size(6.0, 6.0).radius(3.0).fill(color(GOLD)),
             "done" => el()
                 .size(6.0, 6.0)
                 .radius(3.0)
@@ -877,8 +888,12 @@ fn session_row(state: &State, entry: &Session) -> El {
                 .size(6.0, 6.0)
                 .radius(3.0)
                 .fill(color(SKY))
-                .border_sides([2.0; 4], color(SKY).alpha(0.30))
-                .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0)),
+                .border_sides([2.0; 4], color(SKY).alpha(0.30)),
+        };
+        let dot = if matches!(signal, "run" | "ask") && motion_allowed() {
+            dot.looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0))
+        } else {
+            dot
         };
         item = item.child(dot.key(key).label(word.as_str()).help(word));
     }
@@ -1566,17 +1581,11 @@ fn import_row_close(key: &str, title: &str, action: impl Fn(&mut State) + 'stati
 
 /// The folder a conversation runs in, said once beside its title: the engine
 /// cannot move a conversation once it has started, so the folder cannot change
-/// any more, but which folder it is stays worth knowing. A conversation
-/// without one says so, rather than leaving the reader to guess whether the
-/// tag failed to draw.
+/// any more, but which folder it is stays worth knowing. A draft has no tag;
+/// its folder is chosen from the composer's "@" menu.
 fn workdir_tag(state: &State) -> Option<El> {
-    let dir = if let Some(session) = state.selected.as_ref() {
-        session.workdir.as_deref().unwrap_or("").trim()
-    } else if let Some(draft) = state.draft.as_ref() {
-        draft.workdir.as_deref().unwrap_or("").trim()
-    } else {
-        return None;
-    };
+    let session = state.selected.as_ref()?;
+    let dir = session.workdir.as_deref().unwrap_or("").trim();
     let (name, title) = if dir.is_empty() {
         (
             crate::i18n::tr("Default folder"),
@@ -1585,22 +1594,36 @@ fn workdir_tag(state: &State) -> Option<El> {
     } else {
         (workdir_base(dir).to_owned(), dir.to_owned())
     };
+    let is_default = dir.is_empty();
     let spoken = crate::i18n::fill("Workspace: {label}", &[("label", &name)]);
+    let mut tag = row()
+        .key("workdir-tag")
+        .label(spoken.as_str())
+        .gap(5.0)
+        .center_y()
+        .py(2.0)
+        .pr(8.0)
+        .pl(if is_default { 2.0 } else { 8.0 })
+        .radius(6.0);
+    if !is_default {
+        tag = tag.fill(color(SURFACE));
+    }
     Some(
-        row()
-            .key("workdir-tag")
-            .label(spoken.as_str())
-            .gap(5.0)
-            .center_y()
-            .max_w(180.0)
-            .shrink()
-            .child(glyph(&icons::FOLDER, 12.0, FAINT))
-            .child(
-                mono_label(name.as_str(), 11.0, 400.0, FAINT)
-                    .shrink()
-                    .truncate(),
+        tag.child(glyph(
+            &icons::FOLDER,
+            12.0,
+            if is_default { FAINT } else { MUTED },
+        ))
+        .child(
+            label(
+                name.as_str(),
+                11.5,
+                450.0,
+                if is_default { FAINT } else { MUTED },
             )
-            .help(title),
+            .truncate(),
+        )
+        .help(title),
     )
 }
 
@@ -2186,6 +2209,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
         .unwrap_or((false, 0, Vec::new(), Vec::new()));
     let tool_open = state.tool_open.contains(&entry.id);
     let pictures = row_pictures(state, entry);
+    let code_copied = state.code_copied_block(&entry.id.to_string());
     let now = crate::clock::now();
     rune::memo(
         format!(
@@ -2196,7 +2220,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
         (
             (entry.text.len(), light_mode()),
             live,
-            copied,
+            (copied, code_copied),
             session.as_deref(),
             open,
             clip,
@@ -2209,7 +2233,13 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
         ),
         || {
             if entry.role == Role::User {
-                let mut column = col().w_full().items_end().gap(7.0);
+                let runtime = entry.runtime.as_ref();
+                let mut column = col()
+                    .w_full()
+                    .items_end()
+                    .gap(6.0)
+                    .hover_group()
+                    .hover_motion_within(hover_fade(), hover_fade());
                 if let Some(line) = date_line(entry.when, previous.as_ref(), &now) {
                     column = column.child(
                         col()
@@ -2219,33 +2249,51 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .child(mono_label(&line, 11.0, 450.0, MUTED)),
                     );
                 }
-                match entry.runtime.as_ref() {
-                    Some(turn) => column = column.child(runtime_chip(turn)),
-                    None => column = column.child(label("You", 12.0, 600.0, MUTED)),
-                }
                 // A picture is a thing to look at, so it stands above the
                 // question rather than inside it.
                 if let Some(photos) = ask_photos(state, entry) {
                     column = column.child(photos);
                 }
-                if !entry.text.trim().is_empty() {
-                    let body = split_attachments(&entry.text).0;
+                let (body, attachments) = split_attachments(&entry.text);
+                let has_body = !body.trim().is_empty();
+                let has_files = attachments.iter().any(|path| !is_image_path(path));
+                if runtime.is_some() || has_body || has_files {
                     let clipped = ask_is_clipped(body.trim());
-                    let bubble = col()
+                    let auto = runtime.is_some();
+                    let pad_y = if has_files {
+                        12.0
+                    } else {
+                        (40.0 - BODY_LINE) / 2.0
+                    };
+                    let ink = if auto {
+                        color(CHAT_INK)
+                    } else {
+                        color(BUBBLE_ME_FG)
+                    };
+                    let mut bubble = col()
                         .key(format!("bubble-{}", entry.id))
                         .max_w_frac(BUBBLE_MAX)
                         .px(12.0)
-                        .py((40.0 - BODY_LINE) / 2.0)
+                        .py(pad_y)
                         .radius(CARD_R)
-                        .fill(color(BUBBLE_ME))
-                        .child(user_content(entry, clipped && !clip, expanded));
+                        .gap(6.0);
+                    if auto {
+                        bubble = auto_bubble(bubble);
+                    } else {
+                        bubble = bubble.fill(color(BUBBLE_ME));
+                    }
+                    if let Some(turn) = runtime {
+                        bubble = bubble.child(runtime_chip(turn));
+                    }
+                    if has_body || has_files {
+                        bubble = bubble.child(user_content(entry, clipped && !clip, expanded, ink));
+                    }
                     column = column.child(bubble);
                     if clipped {
                         column = column.child(ask_clip_button(entry.id, clip));
                     }
-                    column = column.child(ask_foot(entry, copied, &now));
                 }
-                column
+                column.child(ask_foot(entry, copied, &now).group_opacity(0.0, 1.0))
             } else if entry.role == Role::Thinking {
                 thinking_entry_card(entry)
             } else if entry.role == Role::Tool {
@@ -2263,45 +2311,52 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                 let answer_id = entry.id;
                 let paths = crate::app::PathIndex::of(state);
                 let code_surface = answer_id.to_string();
-                let code_copied = state.code_copied_block(&code_surface);
                 let host_local = state.host_is_local;
-                col()
+                let card = col()
                     .w_full()
-                    .gap(12.0)
                     .padding(16.0)
+                    .gap(12.0)
                     .radius(CARD_R)
                     .fill(color(CARD_GLASS))
                     .box_shadow(glass_edge())
                     .box_shadow(glass_rim())
-                    .box_shadow(glass_shadow())
-                    .child(label("Raven", 13.0, 650.0, GOLD))
+                    .box_shadow(glass_shadow());
+                let card = card.child(
+                    Markdown::new(&entry.text)
+                        .key(format!("markdown-{}", entry.id))
+                        .streaming(live)
+                        .selectable(true)
+                        .wrap_code(true)
+                        .input_transform(chip_transform(host_local))
+                        .code_link(color(LINK), move |code: &str| paths.target(code))
+                        .code_frame(code_copy_frame(code_surface.clone(), code_copied))
+                        .code_frame_key((light_mode(), code_surface, code_copied))
+                        .link_pill(move |url| path_pill(url, host_local))
+                        .link_pill_key((light_mode(), host_local))
+                        .link_targets(move |url| crate::app::link_visible(url, host_local))
+                        .link_help(crate::app::link_help)
+                        .link_help_key(())
+                        .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
+                            open_prose(s, url, tx)
+                        })
+                        .render(&prose(&kit)),
+                );
+                col()
+                    .w_full()
+                    .gap(6.0)
+                    .hover_group()
+                    .hover_motion_within(hover_fade(), hover_fade())
+                    .child(card)
                     .child(
-                        Markdown::new(&entry.text)
-                            .key(format!("markdown-{}", entry.id))
-                            .streaming(live)
-                            .selectable(true)
-                            .wrap_code(true)
-                            .input_transform(chip_transform(host_local))
-                            .code_link(color(LINK), move |code: &str| paths.target(code))
-                            .code_frame(code_copy_frame(code_surface.clone(), code_copied))
-                            .code_frame_key((light_mode(), code_surface, code_copied))
-                            .link_pill(move |url| path_pill(url, host_local))
-                            .link_pill_key((light_mode(), host_local))
-                            .link_targets(move |url| crate::app::link_visible(url, host_local))
-                            .link_help(crate::app::link_help)
-                            .link_help_key(())
-                            .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
-                                open_prose(s, url, tx)
-                            })
-                            .render(&prose(&kit)),
+                        reply_foot(
+                            entry,
+                            copied,
+                            session.clone(),
+                            !state.reads_imported(),
+                            &now,
+                        )
+                        .group_opacity(0.0, 1.0),
                     )
-                    .child(reply_foot(
-                        entry,
-                        copied,
-                        session.clone(),
-                        !state.reads_imported(),
-                        &now,
-                    ))
                     .on_secondary_press(
                         move |s: &mut State, point: rune::PointerPress, _tx: &mut rune::Tx| {
                             s.open_ctx_menu(answer_id, point.x, point.y);
@@ -2359,37 +2414,43 @@ fn reply_foot(
     now: &crate::clock::Moment,
 ) -> El {
     let id = entry.id;
-    let mut acts = row()
-        .gap(8.0)
-        .child(copy_button(id, "reply-copy", entry.text.clone(), copied));
+    let mut acts = row().center_y().gap(1.0).child(answer_copy_button(
+        id,
+        "reply-copy",
+        entry.text.clone(),
+        copied,
+    ));
     if session.is_some() && branchable {
+        let title = shared_word("gui.answer.branch", "Branch into a new session");
         acts = acts.child(
             row()
                 .key(format!("reply-branch-{id}"))
                 .role("button")
-                .label(crate::i18n::localize("Branch".into()))
+                .label(title.as_str())
+                .help(title)
                 .focusable(true)
-                .h(22.0)
-                .px(7.0)
-                .gap(5.0)
-                .radius(6.0)
-                .hover_fill(color(WASH))
-                .child(glyph(&icons::BRANCH, 12.0, MUTED))
-                .child(label("Branch", 11.0, 550.0, MUTED))
+                .hover_group()
+                .hover_motion_within(hover_fade(), hover_fade())
+                .size(27.0, 27.0)
+                .center()
+                .radius(7.0)
+                .hover_fill(color(SURFACE))
+                .child(glyph(&icons::BRANCH, 15.0, FAINT).group_color(color(CHAT_INK)))
                 .on_press(|s: &mut State, _tx: &mut rune::Tx| {
                     s.branch_session();
                 }),
         );
     }
+    let mut foot = row().center_y().gap(8.0).ml(-5.0).child(acts);
     if let Some(when) = entry.when {
-        acts = acts.child(mono_label(
+        foot = foot.child(mono_label(
             crate::clock::stamp(&when, now).as_str(),
             10.5,
             450.0,
-            MUTED,
+            FAINT,
         ));
     }
-    acts
+    foot
 }
 
 /// The line between two questions that are far apart: when the reader came
@@ -2417,16 +2478,60 @@ fn date_line(when: Option<Moment>, previous: Option<&Moment>, now: &Moment) -> O
 /// words.
 fn ask_foot(entry: &Entry, copied: bool, now: &crate::clock::Moment) -> El {
     let body = split_attachments(&entry.text).0;
-    let mut foot = row().gap(8.0);
+    let mut foot = row().center_y().gap(8.0).mr(-5.0);
     if let Some(when) = entry.when {
         foot = foot.child(mono_label(
             crate::clock::stamp(&when, now).as_str(),
             10.5,
             450.0,
-            MUTED,
+            FAINT,
         ));
     }
-    foot.child(copy_button(entry.id, "ask-copy", body, copied))
+    if !body.trim().is_empty() {
+        foot = foot.child(answer_copy_button(entry.id, "ask-copy", body, copied));
+    }
+    foot
+}
+
+/// The icon-only copy button of a message foot: its verb lives in the hover
+/// pill, and the pill flashes Copied for a moment after the press.
+fn answer_copy_button(id: u64, prefix: &str, text: String, copied: bool) -> El {
+    let copy_word = shared_word("gui.answer.copy", "Copy");
+    let copied_word = shared_word("gui.answer.copied", "Copied");
+    let tip = if copied {
+        copied_word.clone()
+    } else {
+        copy_word.clone()
+    };
+    row()
+        .key(format!("{prefix}-{id}"))
+        .role("button")
+        .label(copy_word)
+        .help(tip)
+        .focusable(true)
+        .hover_group()
+        .hover_motion_within(hover_fade(), hover_fade())
+        .size(27.0, 27.0)
+        .center()
+        .radius(7.0)
+        .hover_fill(color(SURFACE))
+        .child(glyph(&icons::ANSWER_COPY, 15.0, FAINT).group_color(color(CHAT_INK)))
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+            let text = text.clone();
+            tx.copy_then(
+                text,
+                move |s: &mut State, res: Result<(), rune::CopyError>, tx: &mut rune::Tx| {
+                    if res.is_ok() {
+                        s.copied = Some(id);
+                        s.copied_at = Some(s.clock_s);
+                        tx.wake_after_key(
+                            rune::WakeKey::new(1),
+                            std::time::Duration::from_millis(1500),
+                        );
+                    }
+                },
+            );
+        })
 }
 
 /// The button that copies a row's words.
@@ -2467,53 +2572,55 @@ fn copy_button(id: u64, prefix: &str, text: String, copied: bool) -> El {
         })
 }
 
-/// Gives every fenced block its own Copy button and names its language,
-/// the way the web client's code cards carry both. `surface` names the
-/// prose on screen, so only the block copied on it shows the tick.
+/// Gives every fenced block its own copy button, the way the web client's
+/// code cards carry one; a fence that names its language gets the header
+/// strip and the `< LANG >` caption, a bare fence keeps the button floating
+/// over its top corner. `surface` names the prose on screen, so only the
+/// block copied on it shows the tick.
 fn code_copy_frame(
     surface: String,
     copied: Option<usize>,
 ) -> impl Fn(El, &CodeFrame<'_>) -> El + 'static {
     move |card, frame| {
         let index = frame.index;
-        let source = frame.source.to_owned();
         let is_copied = copied == Some(index);
-        let title = if is_copied { "Copied" } else { "Copy" };
-        let ink = if is_copied { GREEN } else { MUTED };
-        let mut head = row()
-            .key(format!("code-head-{index}"))
-            .w_full()
-            .center_y()
-            .gap(8.0);
-        if let Some(language) = frame.language {
-            head = head.child(
-                text(format!("< {} >", language.to_uppercase()))
-                    .font(TextStyle::new(11.5, 500.0).mono().lh(18.0))
-                    .color(color(MUTED)),
-            );
-        }
-        let press_surface = surface.clone();
-        head = head.child(el().grow(1.0)).child(
-            row()
-                .key(format!("code-copy-{surface}-{index}"))
+        let copy_word = shared_word("gui.code.copy", "Copy");
+        let copied_word = shared_word("gui.code.copied", "Copied");
+        let surface_for_button = surface.clone();
+        let make_button = move || {
+            let tip = if is_copied {
+                copied_word.clone()
+            } else {
+                copy_word.clone()
+            };
+            let source = frame.source.to_owned();
+            let press_surface = surface_for_button.clone();
+            let mut button = row()
+                .key(format!("code-copy-{surface_for_button}-{index}"))
                 .role("button")
-                .label(crate::i18n::localize(title.into()))
+                .label(copy_word.clone())
+                .help(tip)
                 .focusable(true)
-                .h(22.0)
-                .px(7.0)
-                .gap(5.0)
-                .radius(6.0)
-                .hover_fill(color(WASH))
-                .child(glyph(
-                    if is_copied {
-                        &icons::TICK
-                    } else {
-                        &icons::COPY
-                    },
-                    12.0,
-                    ink,
-                ))
-                .child(label(title, 11.0, 550.0, ink))
+                .hover_group()
+                .hover_motion_within(hover_fade(), hover_fade())
+                .size(26.0, 26.0)
+                .center()
+                .radius(7.0);
+            if !is_copied {
+                button = button.hover_fill(color(INK).alpha(0.55));
+            }
+            let icon = if is_copied {
+                &icons::CODE_TICK
+            } else {
+                &icons::ANSWER_COPY
+            };
+            let mut mark =
+                rune::icon(icon, 13.0).color(if is_copied { color(MOSS) } else { color(FAINT) });
+            if !is_copied {
+                mark = mark.group_color(color(CHAT_INK));
+            }
+            button
+                .child(mark)
                 .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
                     let surface = press_surface.clone();
                     tx.copy_then(
@@ -2526,19 +2633,48 @@ fn code_copy_frame(
                                 s.code_copied_at = Some(s.clock_s);
                                 tx.wake_after_key(
                                     rune::WakeKey::new(1),
-                                    std::time::Duration::from_millis(2100),
+                                    std::time::Duration::from_millis(1500),
                                 );
                             }
                         },
                     );
-                }),
-        );
-        col()
-            .key(format!("code-block-{index}"))
-            .w_full()
-            .gap(4.0)
-            .child(head)
-            .child(card)
+                })
+        };
+        match frame
+            .language
+            .map(str::trim)
+            .filter(|language| !language.is_empty())
+        {
+            Some(language) => {
+                let header = row()
+                    .key(format!("code-head-{index}"))
+                    .w_full()
+                    .h(40.0)
+                    .center_y()
+                    .pl(16.0)
+                    .pr(7.0)
+                    .fill(color(CHAT_HEAD))
+                    .border_sides([0.5, 0.5, 0.0, 0.5], color(CHAT_RULE))
+                    .corners([12.0, 12.0, 0.0, 0.0])
+                    .child(
+                        text(format!("< {} >", language.to_uppercase()))
+                            .font(TextStyle::new(13.0, 500.0).mono().lh(26.0))
+                            .color(color(CHAT_FILE_INK)),
+                    )
+                    .child(el().grow(1.0))
+                    .child(make_button());
+                col()
+                    .key(format!("code-block-{index}"))
+                    .w_full()
+                    .child(header)
+                    .child(card.corners([0.0, 0.0, 12.0, 12.0]))
+            }
+            None => col()
+                .key(format!("code-block-{index}"))
+                .w_full()
+                .child(card)
+                .child(make_button().pin(None, Some(6.0), Some(6.0), None)),
+        }
     }
 }
 
@@ -3876,7 +4012,7 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
     card
 }
 
-fn user_content(entry: &Entry, folded: bool, expanded: bool) -> El {
+fn user_content(entry: &Entry, folded: bool, expanded: bool, ink: Color) -> El {
     let (body, attachments) = split_attachments(&entry.text);
     // The pictures stand on their own above the question; what is left are
     // the files, which head the sentence the way they headed the draft.
@@ -3886,18 +4022,20 @@ fn user_content(entry: &Entry, folded: bool, expanded: bool) -> El {
         .collect();
     let mut content = col().w_full().gap(6.0);
     if !files.is_empty() {
+        let mut tray = row().w_full().flex_wrap().gap(6.0);
         if files.len() > 2 && !expanded {
-            content = content.child(ask_files_button(entry.id, files.len()));
+            tray = tray.child(ask_files_button(entry.id, files.len()));
         } else {
             for (index, path) in files.iter().enumerate() {
-                content = content.child(attachment_chip(entry.id, index, path));
+                tray = tray.child(attachment_chip(entry.id, index, path));
             }
         }
+        content = content.child(tray);
     }
     if !body.trim().is_empty() {
         let mut body_text = text(body.trim().to_owned())
             .font(TextStyle::new(FS_BODY, 400.0).lh(BODY_LINE))
-            .color(color(BUBBLE_ME_FG))
+            .color(ink)
             .wrap_anywhere()
             .selectable(true);
         if folded {
@@ -3921,7 +4059,7 @@ fn ask_photos(state: &State, entry: &Entry) -> Option<El> {
     }
     let mut shots = row()
         .key(format!("ask-photos-{}", entry.id))
-        .gap(8.0)
+        .gap(6.0)
         .items_end();
     for path in photos {
         let name = path.rsplit('/').next().unwrap_or(path).to_owned();
@@ -3936,7 +4074,7 @@ fn ask_photos(state: &State, entry: &Entry) -> Option<El> {
                     .px(10.0)
                     .center()
                     .radius(6.0)
-                    .fill(color(BASE))
+                    .fill(color(RAISED))
                     .child(label(name.as_str(), 11.5, 500.0, MUTED)),
             );
             continue;
@@ -3951,8 +4089,9 @@ fn ask_photos(state: &State, entry: &Entry) -> Option<El> {
                 .cursor(rune::Cursor::Pointer)
                 .w(150.0)
                 .h(150.0)
-                .radius(8.0)
-                .fill(color(BASE))
+                .radius(10.0)
+                .fill(color(RAISED))
+                .border_sides([1.0; 4], color(LINE))
                 .pixels_fit(pixels, SurfaceFit::Fit)
                 .on_press(move |s: &mut State| {
                     s.open_lightbox(opened.clone(), shown.clone());
@@ -3976,27 +4115,22 @@ fn attachment_chip(id: u64, index: usize, path: &str) -> El {
         .role("button")
         .label(name.as_str())
         .focusable(true)
-        .w_full()
+        .max_w(240.0)
         .center_y()
         .gap(6.0)
-        .px(8.0)
-        .py(4.0)
-        .radius(6.0)
+        .px(10.0)
+        .py(3.0)
+        .radius(8.0)
         .fill(color(BUBBLE_ATT))
         .hover_fill(color(BUBBLE_ATT_ON))
         .transition(appear())
-        .child(glyph(&icons::FILE_01, 12.0, BUBBLE_ATT_INK))
+        .child(glyph(&icons::FILE_01, 14.0, BUBBLE_ATT_INK))
         .child(
-            label(name.as_str(), 12.0, 600.0, BUBBLE_ATT_INK)
+            label(name.as_str(), 12.0, 450.0, BUBBLE_ATT_INK)
                 .shrink()
                 .truncate(),
         )
-        .child(
-            mono_label(path, 10.5, 450.0, BUBBLE_ATT_INK)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        )
+        .help(path)
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
             s.desk_open_path(&target);
         })
@@ -4004,19 +4138,21 @@ fn attachment_chip(id: u64, index: usize, path: &str) -> El {
 
 /// The button that shows every file a question carries.
 fn ask_files_button(id: u64, count: usize) -> El {
-    let text = format!("{count} {}", crate::i18n::tr("files"));
+    let text = crate::i18n::shared_fill("gui.att.n_files", &[("n", &count.to_string())]);
     row()
         .key(format!("ask-files-{id}"))
         .role("button")
-        .label(crate::i18n::localize("Show every attachment".into()))
+        .label(shared_word("gui.att.show_all", "Show every attachment"))
         .focusable(true)
-        .h(22.0)
-        .px(7.0)
-        .gap(5.0)
-        .radius(6.0)
-        .hover_fill(color(BUBBLE_ATT))
-        .child(glyph(&icons::FILE_01, 12.0, BUBBLE_ATT_INK))
-        .child(label(text.as_str(), 12.0, 550.0, BUBBLE_ATT_INK))
+        .center_y()
+        .gap(6.0)
+        .px(10.0)
+        .py(3.0)
+        .radius(8.0)
+        .fill(color(BUBBLE_ATT))
+        .hover_fill(color(BUBBLE_ATT_ON))
+        .child(glyph(&icons::FILE_01, 14.0, BUBBLE_ATT_INK))
+        .child(label(text.as_str(), 12.0, 450.0, BUBBLE_ATT_INK))
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
             s.toggle_ask_files(id);
         })
@@ -4026,21 +4162,21 @@ fn ask_files_button(id: u64, count: usize) -> El {
 /// back to what the transcript shows at once.
 fn ask_clip_button(id: u64, open: bool) -> El {
     let text = if open {
-        "Collapse"
+        shared_word("gui.ask.collapse", "Collapse")
     } else {
-        "Show full message"
+        shared_word("gui.ask.expand", "Show full message")
     };
     row()
         .key(format!("ask-clip-{id}"))
         .role("button")
-        .label(crate::i18n::localize(text.into()))
+        .label(text.as_str())
         .focusable(true)
-        .h(22.0)
-        .px(7.0)
-        .gap(5.0)
+        .center_y()
+        .px(8.0)
+        .py(2.0)
         .radius(6.0)
-        .hover_fill(color(WASH))
-        .child(label(text, 12.0, 550.0, MUTED))
+        .hover_fill(color(SURFACE))
+        .child(label(text.as_str(), 12.0, 450.0, MUTED))
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
             s.toggle_ask_clip(id);
         })
@@ -5580,9 +5716,8 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
         .padding(12.0)
         .gap(7.0)
         .items_start()
-        .radius(CARD_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
+        .radius(CARD_R);
+    card = auto_bubble(card)
         .child(
             row()
                 .gap(7.0)
@@ -5720,17 +5855,30 @@ fn runtime_origin_title(origin: &str) -> &str {
 }
 
 fn runtime_chip(turn: &crate::app::RuntimeTurn) -> El {
-    let title = runtime_origin_title(&turn.origin);
-    let mut chip = row()
+    let key = format!("gui.deleg.by_{}", turn.origin);
+    let title =
+        crate::i18n::shared(&key).unwrap_or_else(|| runtime_origin_title(&turn.origin).to_owned());
+    let label_text = if turn.note.trim().is_empty() {
+        title
+    } else {
+        format!("{} \u{b7} {}", title, turn.note.trim())
+    };
+    row()
         .key(format!("runtime-chip-{}", turn.id))
+        .w_fit()
+        .max_w_full()
         .gap(6.0)
         .center_y()
-        .child(glyph(&icons::CLOCK, 12.0, GOLD))
-        .child(label(title, 11.5, 600.0, GOLD));
-    if !turn.note.trim().is_empty() {
-        chip = chip.child(label(turn.note.as_str(), 11.0, 450.0, MUTED));
-    }
-    chip
+        .px(9.0)
+        .py(3.0)
+        .radius(8.0)
+        .fill(color(RAISED))
+        .child(rune::icon(&icons::CLOCK, 12.0).color(color(AMBER)))
+        .child(
+            text(label_text)
+                .font(TextStyle::new(12.0, 500.0).lh(18.0))
+                .color(color(MUTED)),
+        )
 }
 
 fn model_chip_label(state: &State) -> String {
@@ -5915,85 +6063,119 @@ fn model_picker(state: &State) -> El {
     )))
 }
 
+fn queue_icon_button(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(title.as_str())
+        .help(title)
+        .focusable(true)
+        .hover_group()
+        .size(22.0, 22.0)
+        .center()
+        .radius(5.0)
+        .hover_fill(color(RAISED))
+        .child(
+            rune::icon(icon, 13.0)
+                .color(color(FAINT))
+                .group_color(color(CHAT_INK)),
+        )
+        .on_press(action)
+}
+
 fn queued_rows(state: &State) -> Option<El> {
     let session = state.selected.as_ref().map(|entry| entry.id.as_str());
     let queue = state.queued_for(session);
     if queue.is_empty() {
         return None;
     }
+    let edit_title = shared_word("gui.q.edit", "Edit");
+    let remove_title = shared_word("gui.q.remove", "Remove");
     let mut list = col()
         .key("queued-messages")
         .w_full()
         .gap(3.0)
+        .pl(18.0)
+        .pr(18.0)
+        .pt(12.0)
         .transition(appear());
     for (index, item) in queue.iter().enumerate() {
-        let text = &item.text;
+        let queued_text = &item.text;
+        let edit_index = index;
+        let remove_index = index;
         if state.queue_edit_index == Some(index) {
-            let editor = text_input(&state.queue_edit_text, TextStyle::new(12.5, 450.0).lh(18.0))
+            let editor = text_input(&state.queue_edit_text, TextStyle::new(12.0, 450.0).lh(18.0))
                 .key("queue-edit")
                 .label(crate::i18n::localize("Edit queued message".into()))
                 .grow(1.0)
                 .min_w(0.0)
-                .h(32.0)
-                .px(8.0)
+                .h(24.0)
+                .px(6.0)
+                .py(2.0)
+                .radius(5.0)
+                .fill(color(INK))
+                .border_sides([1.0; 4], color(MUTED))
                 .color(color(TEXT))
+                .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
                 .on_edit(|s: &mut State| &mut s.queue_edit_text)
-                .on_submit(|s: &mut State, _| s.commit_queue_edit());
+                .on_submit(|s: &mut State, _| s.commit_queue_edit())
+                .on_input_key(|s: &mut State, event: &rune::KeyEvent, _| {
+                    if event.key == rune::Key::Escape {
+                        s.cancel_queue_edit();
+                        true
+                    } else {
+                        false
+                    }
+                });
             list = list.child(
                 row()
                     .w_full()
                     .center_y()
-                    .gap(6.0)
-                    .padding(5.0)
-                    .radius(6.0)
-                    .fill(color(BASE))
-                    .border_sides([1.0; 4], color(RULE))
+                    .gap(8.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], color(FAINT))
+                    .pl(9.0)
+                    .py(2.0)
                     .child(editor)
-                    .child(button(
-                        &format!("queue-save-{index}"),
-                        "Save",
-                        true,
-                        true,
-                        State::commit_queue_edit,
-                    ))
-                    .child(button(
-                        &format!("queue-cancel-{index}"),
-                        "Cancel",
-                        false,
-                        true,
-                        State::cancel_queue_edit,
+                    .child(queue_icon_button(
+                        &format!("queue-remove-{index}"),
+                        &icons::CLOSE,
+                        &remove_title,
+                        move |s: &mut State| s.remove_queued(remove_index),
                     )),
             );
         } else {
-            let edit_index = index;
-            let remove_index = index;
             list = list.child(
                 row()
                     .w_full()
                     .center_y()
-                    .gap(6.0)
-                    .padding(6.0)
-                    .radius(6.0)
-                    .fill(color(BASE))
-                    .border_sides([1.0; 4], color(RULE))
+                    .gap(8.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], color(FAINT))
+                    .pl(9.0)
+                    .py(2.0)
                     .child(
-                        label(text.as_str(), 12.0, 450.0, MUTED)
+                        text(queued_text.clone())
+                            .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+                            .color(color(MUTED))
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate(),
                     )
-                    .child(button(
+                    .child(queue_icon_button(
                         &format!("queue-edit-{index}"),
-                        "Edit",
-                        false,
-                        true,
+                        &icons::PENCIL_EDIT,
+                        &edit_title,
                         move |s: &mut State| s.begin_edit_queued(edit_index),
                     ))
-                    .child(button(
+                    .child(queue_icon_button(
                         &format!("queue-remove-{index}"),
-                        "Remove",
-                        false,
-                        true,
+                        &icons::CLOSE,
+                        &remove_title,
                         move |s: &mut State| s.remove_queued(remove_index),
                     )),
             );
@@ -6025,73 +6207,250 @@ fn retry_button(state: &State) -> El {
     control
 }
 
-/// The bases a conversation may search: the reader's choice, and the only
-/// way material reaches the search tool, so a model cannot reach what nobody
-/// offered it.
-fn knowledge_menu(state: &State) -> El {
-    let mut panel = col()
-        .key("knowledge-menu")
-        .w_full()
-        .padding(10.0)
-        .gap(7.0)
+fn popover_panel(key: &str, width: f32) -> El {
+    let ink = color(INK);
+    let edge = color(LINE).alpha(0.55);
+    col()
+        .key(key)
+        .w(width)
+        .self_start()
+        .padding(4.0)
+        .gap(1.0)
         .radius(POPOVER_R)
-        .fill(color(PAPER))
-        .box_shadow(popover_shadow(light_mode()))
-        .border_sides([1.0; 4], color(RULE))
-        .transition(appear());
-    let Some(bases) = state.knowledge_bases.as_ref() else {
-        return panel.child(label(
-            crate::i18n::tr("Reading the bases..."),
-            12.5,
-            500.0,
-            MUTED,
-        ));
-    };
-    if bases.is_empty() {
-        return panel.child(label(
-            crate::i18n::tr("No knowledge bases yet"),
-            12.5,
-            500.0,
-            MUTED,
-        ));
-    }
-    for base in bases {
-        let id = base.id.clone();
-        let picked = state.knowledge_pick.contains(&id);
-        let documents = base.documents.to_string();
-        panel = panel.child(
-            row()
-                .key(format!("knowledge-base-{id}"))
-                .role("menuitemcheckbox")
-                .checked(picked)
-                .label(base.name.as_str())
-                .focusable(true)
-                .w_full()
-                .gap(9.0)
-                .h(24.0)
-                .px(6.0)
-                .radius(5.0)
-                .hover_fill(color(WASH))
-                .child(if picked {
-                    glyph(&icons::TICK, 13.0, GOLD)
-                } else {
-                    el().size(13.0, 13.0)
-                })
-                .child(
-                    label(base.name.as_str(), 12.5, 600.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(label(
-                    crate::i18n::fill("{n} documents", &[("n", &documents)]),
-                    11.5,
-                    500.0,
-                    MUTED,
-                ))
-                .on_press(move |s: &mut State| s.toggle_knowledge_base(&id)),
+        .backdrop_blur(rune::BackdropBlur::new(20.0).saturate(1.4))
+        .fill(Color::TRANSPARENT)
+        .gradient(ink.alpha(0.86), ink.alpha(0.76))
+        .border_sides([1.0; 4], edge)
+        .box_shadow(rune::Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 0.0,
+            spread: 0.0,
+            color: Color::WHITE.alpha(0.09),
+            inset: true,
+        })
+        .box_shadow(rune::Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 2.0,
+            spread: 0.0,
+            color: Color::BLACK.alpha(0.06),
+            inset: false,
+        })
+        .box_shadow(rune::Shadow {
+            x: 0.0,
+            y: 10.0,
+            blur: 24.0,
+            spread: -12.0,
+            color: Color::BLACK.alpha(0.20),
+            inset: false,
+        })
+        .box_shadow(rune::Shadow {
+            x: 0.0,
+            y: 24.0,
+            blur: 56.0,
+            spread: -22.0,
+            color: Color::BLACK.alpha(0.30),
+            inset: false,
+        })
+        .transition(appear())
+}
+
+fn popover_row(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    trailing: Option<String>,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let mut control = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .w_full()
+        .center_y()
+        .gap(9.0)
+        .px(9.0)
+        .py(7.0)
+        .radius(8.0)
+        .hover_fill(color(TEXT).alpha(0.07))
+        .child(rune::icon(icon, 15.0).color(color(MUTED)))
+        .child(
+            label(title, 13.0, 500.0, TEXT)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    if let Some(trailing) = trailing {
+        control = control.child(
+            text(trailing)
+                .font(TextStyle::new(11.0, 450.0).lh(16.0))
+                .color(color(FAINT)),
         );
     }
-    panel
+    control.on_press(action)
+}
+
+fn popover_back_row(title: &str, action: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key("knowledge-menu-back")
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .px(9.0)
+        .py(7.0)
+        .radius(8.0)
+        .hover_fill(color(TEXT).alpha(0.07))
+        .child(label("\u{2039}", 13.0, 450.0, MUTED))
+        .child(
+            label(title, 13.0, 500.0, MUTED)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .on_press(action)
+}
+
+fn menu_note(text_value: String) -> El {
+    label(text_value, 11.5, 450.0, MUTED)
+        .px(9.0)
+        .py(7.0)
+        .wrap_anywhere()
+}
+
+fn knowledge_menu(state: &State) -> El {
+    let mut panel = popover_panel("knowledge-menu", 240.0);
+    match state.knowledge_panel {
+        KnowledgeMenuPanel::Root => {
+            if let Some(draft) = state.draft.as_ref() {
+                let dir = draft.workdir.as_deref().unwrap_or("").trim();
+                let (label_text, title_text) = if dir.is_empty() {
+                    (
+                        shared_word("gui.wd.none", "Default folder"),
+                        crate::i18n::tr("Work in the default folder"),
+                    )
+                } else {
+                    (workdir_base(dir).to_owned(), dir.to_owned())
+                };
+                panel = panel.child(
+                    popover_row(
+                        "at-folder-row",
+                        &icons::FOLDER,
+                        &shared_word("gui.at.folder", "Folder"),
+                        Some(label_text),
+                        State::open_knowledge_folder,
+                    )
+                    .help(title_text),
+                );
+            }
+            let picked = state.knowledge_pick.len();
+            let trailing = (picked > 0).then(|| picked.to_string());
+            panel.child(popover_row(
+                "knowledge-bases-row",
+                &icons::KNOWLEDGE,
+                &shared_word("gui.at.bases", "Knowledge bases"),
+                trailing,
+                State::open_knowledge_bases,
+            ))
+        }
+        KnowledgeMenuPanel::Bases => {
+            let bases_title = shared_word("gui.at.bases", "Knowledge bases");
+            panel = panel.child(popover_back_row(&bases_title, State::back_knowledge_menu));
+            let Some(bases) = state.knowledge_bases.as_ref() else {
+                return panel.child(menu_note(shared_word(
+                    "gui.at.loading",
+                    "Reading the bases...",
+                )));
+            };
+            if bases.is_empty() {
+                return panel.child(menu_note(shared_word(
+                    "gui.at.no_bases",
+                    "No knowledge bases yet",
+                )));
+            }
+            for base in bases {
+                let id = base.id.clone();
+                let picked = state.knowledge_pick.contains(&id);
+                let documents = base.documents.to_string();
+                let count = crate::i18n::shared_fill("gui.at.documents", &[("n", &documents)]);
+                panel = panel.child(
+                    row()
+                        .key(format!("knowledge-base-{id}"))
+                        .role("menuitemcheckbox")
+                        .checked(picked)
+                        .label(base.name.as_str())
+                        .focusable(true)
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .px(9.0)
+                        .py(7.0)
+                        .radius(8.0)
+                        .hover_fill(color(TEXT).alpha(0.07))
+                        .child(if picked {
+                            rune::icon(&icons::TICK, 11.0).color(color(AMBER))
+                        } else {
+                            el().size(11.0, 11.0)
+                        })
+                        .child(
+                            label(base.name.as_str(), 13.0, 500.0, TEXT)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            text(count)
+                                .font(TextStyle::new(11.0, 450.0).lh(16.0))
+                                .color(color(FAINT)),
+                        )
+                        .on_press(move |s: &mut State| s.toggle_knowledge_base(&id)),
+                );
+            }
+            panel
+        }
+        KnowledgeMenuPanel::Folder => {
+            let folder_title = shared_word("gui.at.folder", "Folder");
+            panel = panel.child(popover_back_row(&folder_title, State::back_knowledge_menu));
+            let default_title = shared_word("gui.wd.none", "Default folder");
+            panel = panel.child(popover_row(
+                "at-folder-default",
+                &icons::FOLDER,
+                &default_title,
+                None,
+                |s: &mut State| s.set_draft_workdir(None),
+            ));
+            for dir in state.recent_workdirs() {
+                let name = workdir_base(&dir).to_owned();
+                let path = dir.clone();
+                let taken = dir.clone();
+                panel = panel.child(
+                    popover_row(
+                        &format!("at-folder-{name}"),
+                        &icons::FOLDER,
+                        &name,
+                        None,
+                        move |s: &mut State| s.set_draft_workdir(Some(taken.clone())),
+                    )
+                    .help(path),
+                );
+            }
+            if state.folder_dialog {
+                let open_title = shared_word("gui.wd.open", "Choose a local folder...");
+                panel = panel.child(popover_row(
+                    "at-folder-open",
+                    &icons::FOLDER,
+                    &open_title,
+                    None,
+                    State::pick_workdir,
+                ));
+            }
+            panel
+        }
+    }
 }
 
 /// The tier a conversation runs in, and the menu of tiers the chip opens: the
@@ -6158,71 +6517,129 @@ fn permission_menu(state: &State) -> El {
     ))
 }
 
-/// The chip that says which tier a conversation runs in. The name is on the
-/// chip, and the accessible name says what the name is about.
-fn permission_chip(state: &State, compact: bool) -> El {
+/// The chip that says which tier a conversation runs in: its glyph alone in
+/// the bar, with the mode's name in the hover pill and the accessible name.
+fn permission_chip(state: &State) -> El {
     let tier = state.permission_tier();
     let name = crate::i18n::tr(tier.name);
     let aria = crate::i18n::fill("Permission: {mode}", &[("mode", &name)]);
-    let ink = if tier.risk { ERROR } else { TEXT };
+    let open = state.permission_menu_open;
+    let ink = if tier.risk {
+        color(CLAY)
+    } else {
+        color(RAIL_INK)
+    };
     let mut control = row()
         .key("permission-chip")
         .role("button")
         .label(aria.as_str())
+        .help(name)
+        .has_popup(HasPopup::Menu)
+        .expanded(open)
         .focusable(true)
-        .h(36.0)
-        .px(if compact { 10.0 } else { 13.0 })
-        .gap(7.0)
+        .h(32.0)
+        .pl(11.0)
+        .pr(9.0)
+        .gap(6.0)
+        .center_y()
         .center()
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .hover_fill(color(WASH))
-        .press_fill(color(SELECTED))
-        .press_scale(0.97)
-        .child(glyph(perm_icon(tier.id), 15.0, ink));
-    if !compact {
-        control = control.child(label(name.as_str(), 13.0, 600.0, ink).truncate());
+        .hover_fill(color(TEXT).alpha(0.05))
+        .child(rune::icon(perm_icon(tier.id), 14.0).color(ink));
+    if open {
+        control = control.fill(color(TEXT).alpha(0.05));
     }
-    control
-        .help(crate::i18n::tr(tier.sub))
-        .on_press(State::toggle_permission_menu)
+    control.on_press(State::toggle_permission_menu)
 }
 
-/// The chip that names the model. The name is cut when the bar is tight: a
-/// name that runs over its neighbours is worth less than a shorter one, and
-/// the model can be read in full from the picker.
+fn current_model_id(state: &State) -> String {
+    if let Some((model, _)) = state.draft.as_ref().and_then(|draft| draft.model.as_ref()) {
+        return model.clone();
+    }
+    state
+        .models
+        .as_ref()
+        .map(|options| options.model.clone())
+        .unwrap_or_default()
+}
+
+fn current_provider_slug(state: &State) -> String {
+    if let Some((_, provider)) = state.draft.as_ref().and_then(|draft| draft.model.as_ref()) {
+        return provider.clone();
+    }
+    state
+        .models
+        .as_ref()
+        .map(|options| options.provider.clone())
+        .unwrap_or_default()
+}
+
+fn current_provider_mark(state: &State) -> El {
+    let model = current_model_id(state);
+    let slug = current_provider_slug(state);
+    if let Some(options) = &state.models {
+        let short = model.rsplit('/').next().unwrap_or(&model);
+        let found = options
+            .providers
+            .iter()
+            .find(|provider| !slug.is_empty() && provider.slug == slug)
+            .or_else(|| {
+                options.providers.iter().find(|provider| {
+                    provider
+                        .models
+                        .iter()
+                        .any(|candidate| candidate == &model || candidate == short)
+                })
+            });
+        if let Some(provider) = found {
+            return provider_mark(state, &provider.name, &provider.slug, 16.0);
+        }
+    }
+    el().size(16.0, 16.0)
+}
+
+/// The chip that names the model, in the session segment beside the
+/// permission glyph and the context ring.
 fn model_chip(state: &State, compact: bool) -> El {
     let title = model_chip_label(state);
+    let current = current_model_id(state);
     let open = state.model_picker_open;
-    let (bg, hover, ink) = if open {
-        (GO, GO_HOVER, GO_INK)
+    let tip = if current.is_empty() {
+        title.clone()
     } else {
-        (PANEL, WASH, TEXT)
+        current
     };
     let mut control = row()
         .key("model-chip")
         .role("button")
         .label(title.as_str())
+        .help(tip)
+        .has_popup(HasPopup::Listbox)
+        .expanded(open)
         .focusable(true)
-        .h(36.0)
-        .px(if compact { 10.0 } else { 13.0 })
-        .center()
-        .radius(CTL_R)
-        .fill(color(bg))
-        .hover_fill(color(hover))
-        .press_fill(color(if open { GO_PRESS } else { SELECTED }))
-        .press_scale(0.97)
+        .h(32.0)
+        .pl(10.0)
+        .pr(8.0)
+        .gap(6.0)
+        .center_y()
+        .hover_fill(color(COMPOSER_HOVER))
+        .press_fill(color(COMPOSER_HOVER))
         .shrink()
         .min_w(0.0)
-        .child(label(title.as_str(), 13.0, 600.0, ink).truncate());
+        .child(current_provider_mark(state))
+        .child(
+            text(title)
+                .font(TextStyle::new(13.0, 450.0).lh(18.0))
+                .color(color(COMPOSER_INK))
+                .truncate(),
+        )
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(color(RAIL_QUIET)));
     if compact {
         control = control.max_w(150.0);
     }
-    control
-        .help(crate::i18n::localize(
-            "Choose model, mode and reasoning effort".into(),
-        ))
-        .on_press(State::toggle_model_picker)
+    if open {
+        control = control.fill(color(COMPOSER_HOVER));
+    }
+    control.on_press(State::toggle_model_picker)
 }
 
 /// The colour the ring and its number take: quiet while the window has
@@ -6302,14 +6719,14 @@ fn context_ring_body(pct: u32) -> String {
 
 /// The ring, drawn once a window is known: one drawn from a guessed
 /// denominator would look measured, and it is not.
-fn context_ring(state: &State) -> Option<El> {
+fn context_ring(state: &State, ink: Color) -> Option<El> {
     if state.context_max == 0 {
         return None;
     }
     let pct = state.context_pct();
     let body = context_ring_body(pct);
     let icon = rune::Icon::from_restricted_svg(format!("context-{pct}"), &body).ok()?;
-    Some(rune::icon(icon, 14.0).color(color(context_ink(pct))))
+    Some(rune::icon(icon, 14.0).color(ink))
 }
 
 /// A count of tokens, said the way the web client says one: 175.6k, 4.2k, 940.
@@ -6329,27 +6746,49 @@ fn fmt_tokens(n: u64) -> String {
 /// the ring says it, because a ring alone reads as a loading spinner. The
 /// sentence the hover pill and the accessible name share is one string, so a
 /// mouse and a screen reader are told the same thing.
-fn context_chip(state: &State, compact: bool) -> Option<El> {
-    let ring = context_ring(state)?;
+fn context_chip(state: &State, show_number: bool) -> Option<El> {
     let pct = state.context_pct();
+    let ink = if pct >= 90 {
+        color(CLAY)
+    } else if pct >= 70 {
+        color(theme::GOLD)
+    } else {
+        color(MUTED)
+    };
+    let ring = context_ring(state, ink)?;
     let used = fmt_tokens(state.context_used);
     let max = fmt_tokens(state.context_max);
-    let tip = crate::i18n::fill(
-        "Context {used}/{max} {pct}%",
+    let tip = crate::i18n::shared_fill(
+        "gui.ctx.tip",
         &[("used", &used), ("max", &max), ("pct", &pct.to_string())],
     );
     let mut control = row()
         .key("context-chip")
         .role("button")
         .label(tip.as_str())
+        .help(tip)
+        .has_popup(HasPopup::Dialog)
+        .expanded(state.context_menu_open)
         .focusable(true)
-        .gap(if compact { 0.0 } else { 5.0 })
+        .h(32.0)
+        .pl(9.0)
+        .pr(12.0)
+        .gap(6.0)
         .center_y()
+        .center()
+        .hover_fill(color(TEXT).alpha(0.05))
         .child(ring);
-    if !compact {
-        control = control.child(label(&format!("{pct}%"), 11.5, 600.0, context_ink(pct)));
+    if show_number {
+        control = control.child(
+            text(format!("{pct}%"))
+                .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
+                .color(ink),
+        );
     }
-    Some(control.help(tip).on_press(State::toggle_context_menu))
+    if state.context_menu_open {
+        control = control.fill(color(TEXT).alpha(0.05));
+    }
+    Some(control.on_press(State::toggle_context_menu))
 }
 
 #[cfg(test)]
@@ -7231,12 +7670,23 @@ fn composer_grip(state: &State) -> El {
     row()
         .key("composer-grip")
         .pin(Some(0.0), Some(0.0), Some(0.0), None)
-        .h(7.0)
+        .h(12.0)
         .justify_center()
+        .center_y()
         .hit()
+        .hover_group()
         .cursor(rune::Cursor::ResizeRow)
-        .help(crate::i18n::localize("Drag to resize the composer".into()))
-        .child(el().w(34.0).h(2.0).radius(1.0).fill(color(RULE)))
+        .help(shared_word(
+            "gui.composer.resize",
+            "Drag to resize the composer",
+        ))
+        .child(
+            el().w(32.0)
+                .h(3.0)
+                .radius(1.5)
+                .fill(color(COMPOSER_LINE))
+                .group_fill(color(COMPOSER_PH)),
+        )
         .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
             if d.phase == rune::Phase::Down {
                 d.set_data_rect([start, 0.0, 0.0, 0.0]);
@@ -7247,19 +7697,331 @@ fn composer_grip(state: &State) -> El {
         })
 }
 
-fn composer_working(state: &State, pending: usize) -> bool {
-    !state.tools.is_empty()
-        || state.opening
-        || state.stopping
-        || state.running
-        || state.sending
-        || pending > 0
+fn plus_menu() -> El {
+    let mut panel = popover_panel("plus-menu", 220.0);
+    panel = panel.child(popover_row(
+        "plus-upload",
+        &icons::PAPERCLIP,
+        &shared_word("gui.plus.upload", "Upload files"),
+        None,
+        State::plus_pick_upload,
+    ));
+    panel.child(popover_row(
+        "plus-template",
+        &icons::DECK_TEMPLATE,
+        &shared_word("gui.plus.template", "Pick a deck template"),
+        None,
+        State::plus_pick_template,
+    ))
+}
+
+fn dock_toggle_button(
+    key: &str,
+    title: &str,
+    open: bool,
+    body: El,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let mut control = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .help(title)
+        .has_popup(HasPopup::Dialog)
+        .expanded(open)
+        .focusable(true)
+        .size(32.0, 32.0)
+        .center()
+        .radius(16.0)
+        .hover_fill(color(COMPOSER_HOVER))
+        .child(body);
+    if open {
+        control = control.fill(color(COMPOSER_HOVER));
+    }
+    control.on_press(action)
+}
+
+fn plus_toggle_button(state: &State) -> El {
+    let open = state.plus_menu_open;
+    let title = shared_word("gui.plus.add", "Add");
+    let body = rune::icon(if open { &icons::CLOSE } else { &icons::PLUS }, 18.0).color(if open {
+        color(COMPOSER_INK)
+    } else {
+        color(MUTED)
+    });
+    dock_toggle_button("plus-toggle", &title, open, body, State::toggle_plus_menu)
+}
+
+fn at_toggle_button(state: &State) -> El {
+    let open = state.knowledge_menu_open;
+    let title = shared_word("gui.at.point", "What this is about");
+    let picked = state.knowledge_pick.len();
+    let mut control = row()
+        .key("knowledge-toggle")
+        .role("button")
+        .label(title.as_str())
+        .help(title)
+        .has_popup(HasPopup::Dialog)
+        .expanded(open)
+        .focusable(true)
+        .size(32.0, 32.0)
+        .center()
+        .radius(16.0)
+        .hover_fill(color(COMPOSER_HOVER))
+        .child(
+            text("@")
+                .font(TextStyle::new(17.0, 450.0).lh(22.0))
+                .color(if picked > 0 {
+                    color(AMBER)
+                } else if open {
+                    color(COMPOSER_INK)
+                } else {
+                    color(MUTED)
+                }),
+        );
+    if picked > 0 {
+        control = control.child(
+            el().key("knowledge-count")
+                .a11y_hidden()
+                .pin(None, Some(-1.0), Some(-2.0), None)
+                .min_w(13.0)
+                .h(13.0)
+                .px(3.0)
+                .radius(7.0)
+                .fill(color(AMBER))
+                .center()
+                .child(
+                    text(picked.to_string())
+                        .font(TextStyle::new(9.5, 600.0).mono().lh(13.0))
+                        .color(color(INK)),
+                ),
+        );
+    }
+    if open {
+        control = control.fill(color(COMPOSER_HOVER));
+    }
+    control.on_press(State::toggle_knowledge_menu)
+}
+
+fn attachment_tray(state: &State) -> Option<El> {
+    if state.attachments.is_empty() {
+        return None;
+    }
+    let mut tray = row()
+        .key("attachments")
+        .w_full()
+        .flex_wrap()
+        .items_start()
+        .gap(10.0)
+        .px(18.0)
+        .pt(16.0);
+    for (index, attachment) in state.attachments.iter().enumerate() {
+        let remove_index = index;
+        let remove_title =
+            crate::i18n::shared_fill("gui.att.remove", &[("name", attachment.name.as_str())]);
+        let remove_button = row()
+            .key(format!("attach-remove-{index}"))
+            .role("button")
+            .label(remove_title.clone())
+            .help(remove_title)
+            .focusable(true)
+            .hover_group()
+            .size(18.0, 18.0)
+            .center()
+            .radius(6.0)
+            .hover_fill(color(RAISED))
+            .child(
+                rune::icon(&icons::CLOSE, 10.0)
+                    .color(color(FAINT))
+                    .group_color(color(CHAT_INK)),
+            )
+            .on_press(move |s: &mut State| s.remove_attachment(remove_index));
+        if let Some(pixels) = state.pictures.get(&attachment.path) {
+            let shown = attachment.name.clone();
+            let opened = pixels.clone();
+            let picture = el()
+                .key(format!("attach-picture-{index}"))
+                .role("button")
+                .label(shown.as_str())
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .absolute(0.0, 0.0)
+                .size(64.0, 64.0)
+                .radius(8.0)
+                .pixels_fit(pixels, SurfaceFit::Fill)
+                .on_press(move |s: &mut State| {
+                    s.open_lightbox(opened.clone(), shown.clone());
+                });
+            let remove_overlay = row()
+                .key(format!("attach-remove-{index}"))
+                .role("button")
+                .label(crate::i18n::shared_fill(
+                    "gui.att.remove",
+                    &[("name", attachment.name.as_str())],
+                ))
+                .help(crate::i18n::shared_fill(
+                    "gui.att.remove",
+                    &[("name", attachment.name.as_str())],
+                ))
+                .focusable(true)
+                .hover_group()
+                .pin(None, Some(3.0), Some(3.0), None)
+                .size(20.0, 20.0)
+                .center()
+                .radius(6.0)
+                .fill(color(INK).alpha(0.72))
+                .child(
+                    rune::icon(&icons::CLOSE, 11.0)
+                        .color(color(TEXT))
+                        .group_color(color(CHAT_INK)),
+                )
+                .on_press(move |s: &mut State| s.remove_attachment(remove_index));
+            let tile = el().size(64.0, 64.0).child(picture).child(remove_overlay);
+            tray = tray.child(tile);
+        } else {
+            let tip = if attachment.uploading {
+                format!(
+                    "{} \u{b7} {}",
+                    attachment.name,
+                    crate::i18n::shared("gui.att.uploading")
+                        .unwrap_or_else(|| "Uploading...".into())
+                )
+            } else if let Some(size) = attachment.size {
+                format!("{} \u{b7} {}", attachment.name, file_size(size))
+            } else {
+                attachment.name.clone()
+            };
+            let mut chip = row()
+                .key(format!("attach-file-{index}"))
+                .center_y()
+                .gap(4.0)
+                .pl(4.0)
+                .pr(6.0)
+                .h(22.0)
+                .radius(6.0)
+                .fill(color(ATT_BG))
+                .help(tip)
+                .child(rune::icon(&icons::FILE_01, 14.0).color(color(MUTED)))
+                .child(
+                    label(attachment.name.as_str(), 13.0, 450.0, TEXT)
+                        .max_w(100.0)
+                        .truncate(),
+                );
+            if attachment.uploading {
+                chip = chip.child(
+                    text(
+                        crate::i18n::shared("gui.att.uploading")
+                            .unwrap_or_else(|| "Uploading...".into()),
+                    )
+                    .font(TextStyle::new(10.5, 450.0).mono().lh(14.0))
+                    .color(color(FAINT)),
+                );
+            }
+            chip = chip.child(remove_button);
+            tray = tray.child(chip);
+        }
+    }
+    Some(tray)
+}
+
+fn send_button(state: &State) -> El {
+    let send_word = shared_word("gui.send", "Send");
+    let stop_word = shared_word("gui.stop", "Stop");
+    if state.sending || state.stopping {
+        return row()
+            .key("send")
+            .role("button")
+            .label(stop_word.clone())
+            .help(stop_word)
+            .focusable(false)
+            .disabled(true)
+            .size(32.0, 32.0)
+            .center()
+            .radius(16.0)
+            .fill(color(SEND_ON))
+            .child(spinner(18.0, SEND_ON_INK));
+    }
+    let running = state.running;
+    let stoppable = running && state.can_switch() && state.turn.is_some();
+    if stoppable {
+        return row()
+            .key("send")
+            .role("button")
+            .label(stop_word.clone())
+            .help(stop_word)
+            .focusable(true)
+            .size(32.0, 32.0)
+            .center()
+            .radius(16.0)
+            .fill(color(SEND_ON))
+            .child(el().size(10.0, 10.0).radius(2.0).fill(color(SEND_ON_INK)))
+            .on_press(State::stop);
+    }
+    let enabled = if running {
+        state.can_inject() || state.can_queue()
+    } else {
+        state.can_send()
+    };
+    let ink = if enabled {
+        color(SEND_ON_INK)
+    } else {
+        color(SEND_OFF_INK)
+    };
+    let control = row()
+        .key("send")
+        .role("button")
+        .label(send_word.clone())
+        .help(send_word)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .size(32.0, 32.0)
+        .center()
+        .radius(16.0)
+        .fill(if enabled {
+            color(SEND_ON)
+        } else {
+            color(SEND_OFF)
+        });
+    let control = control.child(rune::icon(&icons::SEND_UP, 16.0).color(ink));
+    if enabled {
+        control.on_press(State::send)
+    } else {
+        control
+    }
+}
+
+fn dock_segment(state: &State, dock_width: f32, compact: bool) -> El {
+    let mut seg = row()
+        .key("chrome-seg")
+        .h(32.0)
+        .center_y()
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(color(COMPOSER_HOVER))
+        .border_sides([0.5; 4], color(COMPOSER_LINE))
+        .mr(8.0)
+        .shrink()
+        .min_w(0.0);
+    if dock_width >= 280.0 {
+        seg = seg
+            .child(permission_chip(state))
+            .child(el().w(1.0).h(14.0).fill(color(COMPOSER_LINE)));
+    }
+    seg = seg.child(model_chip(state, compact));
+    if dock_width >= 320.0 {
+        if let Some(chip) = context_chip(state, dock_width >= 480.0) {
+            seg = seg
+                .child(el().w(1.0).h(14.0).fill(color(COMPOSER_LINE)))
+                .child(chip);
+        }
+    }
+    seg
 }
 
 fn composer(state: &State, limit: f32, layout: Layout) -> El {
     let narrow = layout.narrow();
     let compact = compact_dock(layout, state);
-    let dock_width = layout.chat_width(state) - GUTTER * 2.0;
+    let dock_width = (layout.chat_width(state) - GUTTER * 2.0).clamp(0.0, COLUMN);
     let typing = layout.keyboard > 0.5;
     let mut footer = col()
         .key("composer-area")
@@ -7403,19 +8165,22 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
                 .wrap_anywhere(),
         );
     }
-    let mut editor = text_input(&state.composer, TextStyle::new(FS_BODY, 400.0).lh(22.0))
+    let placeholder = if state.selected.is_some() {
+        shared_word(
+            "gui.composer.ph_session",
+            "Continue the conversation\u{2026}",
+        )
+    } else {
+        shared_word("gui.composer_ph", "What can I help you with today?")
+    };
+    let mut editor = text_input(&state.composer, TextStyle::new(FS_BODY, 400.0).lh(26.0))
         .key("composer")
         .on_focus_change(|s: &mut State, focused, _| s.composer_focused = focused)
         .label(crate::i18n::localize("Message to Raven".into()))
         .w_full()
-        .min_h(state.composer_height.min(limit))
-        .px(10.0)
-        .py(7.0)
+        .min_h(state.composer_height.min(limit).max(52.0))
         .color(color(COMPOSER_INK))
-        .placeholder(
-            crate::i18n::localize("Message Raven".into()),
-            color(COMPOSER_PH),
-        )
+        .placeholder(placeholder, color(COMPOSER_PH))
         .reveal_caret_on_focus(true);
     if state.connection == Connection::Online {
         editor = editor
@@ -7433,67 +8198,9 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     } else {
         editor = editor.disabled(true);
     }
-    let pending = state.attachments_pending();
-    let working = composer_working(state, pending);
-    let note = if let Some(tool) = state.tools.values().next() {
-        crate::i18n::tr("Running {tool}").replace("{tool}", &tool.name)
-    } else if state.opening {
-        crate::i18n::localize("Opening session".into())
-    } else if state.stopping {
-        crate::i18n::localize("Stopping turn".into())
-    } else if state.running {
-        crate::i18n::localize("Turn in progress".into())
-    } else if state.sending {
-        crate::i18n::localize("Sending message".into())
-    } else if pending == 1 {
-        crate::i18n::localize("Uploading 1 attachment".into())
-    } else if pending > 1 {
-        crate::i18n::tr("Uploading {pending} attachments")
-            .replace("{pending}", &pending.to_string())
-    } else if state.attachments.len() == 1 {
-        crate::i18n::localize("1 attachment staged".into())
-    } else if state.attachments.len() > 1 {
-        crate::i18n::tr("{count} attachments staged")
-            .replace("{count}", &state.attachments.len().to_string())
-    } else {
-        crate::i18n::localize("Return to send".into())
-    };
-    let primary = if state.running {
-        row()
-            .gap(8.0)
-            .child(button(
-                "stop",
-                "Stop",
-                false,
-                state.can_switch() && state.turn.is_some(),
-                State::stop,
-            ))
-            .child(button(
-                "queue",
-                "Queue",
-                false,
-                state.can_queue(),
-                State::queue_message,
-            ))
-            .child(button(
-                "inject",
-                "Inject",
-                true,
-                state.can_inject(),
-                State::send,
-            ))
-    } else {
-        button("send", "Send", true, state.can_send(), State::send)
-    };
-    let note_el = label(note, 12.0, 500.0, MUTED)
-        .key("composer-note")
-        .shrink_by(4.0)
-        .truncate();
     let mut panel = col()
         .key("composer-panel")
         .w_full()
-        .padding(8.0)
-        .gap(5.0)
         .radius(COMPOSER_R)
         .backdrop_blur(50.0)
         .fill(color(if state.drop_active {
@@ -7518,13 +8225,32 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
                 COMPOSER_LINE
             }),
         );
+    if state.drop_active {
+        panel = panel.box_shadow(rune::Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: 0.0,
+            spread: 1.0,
+            color: color(GOLD),
+            inset: false,
+        });
+    }
     panel = panel.child(composer_grip(state));
     if state.drop_active {
-        panel = panel.child(label("Drop files to attach", 12.0, 600.0, GOLD));
+        panel = panel.child(
+            label("Drop files to attach", 12.0, 600.0, GOLD)
+                .px(18.0)
+                .pt(10.0),
+        );
     }
     let slash_rows = composer_slash_rows(&state.composer.text);
     if !slash_rows.is_empty() {
-        let mut list = col().w_full().gap(4.0).transition(appear());
+        let mut list = col()
+            .w_full()
+            .gap(4.0)
+            .px(10.0)
+            .pt(8.0)
+            .transition(appear());
         for (command, help) in slash_rows {
             list = list.child(
                 button(
@@ -7539,151 +8265,56 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         }
         panel = panel.child(list);
     }
-    if state.model_picker_open {
-        panel = panel.child(model_picker(state));
-    }
-    if state.knowledge_menu_open {
-        panel = panel.child(knowledge_menu(state));
-    }
-    if state.permission_menu_open {
-        panel = panel.child(permission_menu(state));
-    }
-    if state.templates_open {
-        panel = panel.child(templates_panel(state));
-    }
-    if state.attach_open {
-        let mut path_input = text_input(&state.attach_input, TextStyle::new(13.0, 450.0).lh(19.0))
-            .key("attach-path")
-            .label(crate::i18n::localize("Attachment path".into()))
-            .w_full()
-            .h(34.0)
-            .px(9.0)
-            .color(color(TEXT))
-            .placeholder(
-                crate::i18n::localize("File path on the gateway host".into()),
-                color(MUTED),
-            )
-            .on_edit(|s: &mut State| &mut s.attach_input)
-            .on_submit(|s: &mut State, _| s.add_attachment());
-        if state.connection != Connection::Online {
-            path_input = path_input.disabled(true);
-        }
+    if state.plus_menu_open {
         panel = panel.child(
             col()
                 .w_full()
-                .gap(4.0)
-                .transition(appear())
-                .child(label("Attach by path", 12.0, 600.0, MUTED))
-                .child(
-                    col()
-                        .w_full()
-                        .radius(6.0)
-                        .fill(color(BASE))
-                        .border_sides([1.0; 4], color(RULE))
-                        .child(path_input),
-                )
-                .child(
-                    label(
-                        "Enter an absolute path or one relative to the workspace. The file must exist on the gateway host; use Attach to upload a local file instead.",
-                        11.0,
-                        450.0,
-                        MUTED,
-                    )
-                    .wrap_anywhere(),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .justify_end()
-                        .gap(6.0)
-                        .child(button(
-                            "attach-cancel",
-                            "Cancel",
-                            false,
-                            true,
-                            State::cancel_attach,
-                        ))
-                        .child(button(
-                            "attach-add",
-                            "Add",
-                            true,
-                            true,
-                            State::add_attachment,
-                        )),
-                ),
+                .px(10.0)
+                .pt(8.0)
+                .items_start()
+                .child(plus_menu()),
+        );
+    }
+    if state.model_picker_open {
+        panel = panel.child(col().w_full().px(10.0).pt(8.0).child(model_picker(state)));
+    }
+    if state.knowledge_menu_open {
+        panel = panel.child(
+            col()
+                .w_full()
+                .px(10.0)
+                .pt(8.0)
+                .items_start()
+                .child(knowledge_menu(state)),
+        );
+    }
+    if state.permission_menu_open {
+        panel = panel.child(
+            col()
+                .w_full()
+                .px(10.0)
+                .pt(8.0)
+                .child(permission_menu(state)),
+        );
+    }
+    if state.templates_open {
+        panel = panel.child(
+            col()
+                .w_full()
+                .px(10.0)
+                .pt(8.0)
+                .child(templates_panel(state)),
         );
     }
     if let Some(status) = &state.attach_status {
-        panel = panel.child(label(status.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
+        panel = panel.child(
+            label(status.as_str(), 12.0, 500.0, ERROR)
+                .px(18.0)
+                .pt(8.0)
+                .wrap_anywhere(),
+        );
     }
-    if !state.attachments.is_empty() {
-        let mut tray = col()
-            .w_full()
-            .gap(3.0)
-            .max_h(110.0)
-            .scroll(ScrollSpec::default());
-        for (index, attachment) in state.attachments.iter().enumerate() {
-            let remove_index = index;
-            let mut item = row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .px(6.0)
-                .py(3.0)
-                .radius(5.0)
-                .fill(color(BASE))
-                .border_sides([1.0; 4], color(RULE));
-            // A picture waiting to go says what it looks like, and pressing
-            // it opens it on its own.
-            if let Some(pixels) = state.pictures.get(&attachment.path) {
-                let shown = attachment.name.clone();
-                let opened = pixels.clone();
-                item = item.child(
-                    el().key(format!("attach-picture-{index}"))
-                        .role("button")
-                        .label(shown.as_str())
-                        .focusable(true)
-                        .cursor(rune::Cursor::Pointer)
-                        .size(38.0, 38.0)
-                        .radius(5.0)
-                        .pixels_fit(pixels, SurfaceFit::Fill)
-                        .on_press(move |s: &mut State| {
-                            s.open_lightbox(opened.clone(), shown.clone());
-                        }),
-                );
-            }
-            item = item
-                .child(
-                    label(attachment.name.as_str(), 12.0, 600.0, TEXT)
-                        .shrink()
-                        .truncate(),
-                )
-                .child(
-                    label(
-                        if attachment.uploading {
-                            "uploading...".to_owned()
-                        } else if let Some(size) = attachment.size {
-                            format!("{} ({})", attachment.path, file_size(size))
-                        } else {
-                            attachment.path.clone()
-                        },
-                        10.5,
-                        450.0,
-                        if attachment.uploading { GOLD } else { MUTED },
-                    )
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate(),
-                )
-                .child(button(
-                    &format!("attach-remove-{index}"),
-                    "Remove",
-                    false,
-                    true,
-                    move |s: &mut State| s.remove_attachment(remove_index),
-                ));
-            tray = tray.child(item);
-        }
+    if let Some(tray) = attachment_tray(state) {
         panel = panel.child(tray);
     }
     if let Some(rows) = queued_rows(state) {
@@ -7692,132 +8323,35 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     panel = panel
         .child(
             col()
-                .key("draft-scroll")
                 .w_full()
-                .max_h(93.0)
-                .scroll(ScrollSpec::default())
-                .child(editor),
+                .px(18.0)
+                .pt(if typing { 8.0 } else { 16.0 })
+                .child(
+                    col()
+                        .key("draft-scroll")
+                        .w_full()
+                        .max_h(limit)
+                        .scroll(ScrollSpec::default())
+                        .child(editor),
+                ),
         )
         .child({
-            let left_actions = row()
+            row()
+                .w_full()
                 .center_y()
-                .gap(if dock_width <= SMALL { 4.0 } else { 8.0 })
-                .min_w(0.0)
-                .child(
-                    button(
-                        "attach-pick",
-                        "Attach",
-                        false,
-                        true,
-                        State::pick_attachments,
-                    )
-                    .help(crate::i18n::localize("Pick local files to attach".into())),
-                )
-                .child(
-                    button(
-                        "attach-toggle",
-                        "Path",
-                        state.attach_open,
-                        true,
-                        State::toggle_attach,
-                    )
-                    .help(crate::i18n::localize(
-                        "Attach a file already on the gateway host".into(),
-                    )),
-                )
-                .child(
-                    button(
-                        "templates-toggle",
-                        "Templates",
-                        state.templates_open,
-                        true,
-                        State::toggle_templates,
-                    )
-                    .help(crate::i18n::localize("Choose a deck template".into())),
-                )
-                .child(
-                    button(
-                        "knowledge-toggle",
-                        "@",
-                        state.knowledge_menu_open,
-                        true,
-                        State::toggle_knowledge_menu,
-                    )
-                    .help(crate::i18n::localize(
-                        "Choose the knowledge bases this conversation may search".into(),
-                    )),
-                )
-                .child(if state.knowledge_pick.is_empty() {
-                    el().size(0.0, 0.0)
-                } else {
-                    label(state.knowledge_pick.len().to_string(), 11.5, 600.0, GOLD)
-                })
-                // What the composer is doing, said with the actions on
-                // the left: the web client's bar keeps its meter there
-                // and gives the right of the bar to the chips that say
-                // what runs the session.
-                .child(if working {
-                    row()
-                        .center_y()
-                        .gap(6.0)
-                        .child(spinner(12.0, GOLD))
-                        .child(note_el)
-                } else if compact {
-                    el().size(0.0, 0.0)
-                } else {
-                    note_el
-                });
-            if narrow || dock_width <= SMALL {
-                let chips = row()
-                    .center_y()
-                    .gap(6.0)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .child(permission_chip(state, true))
-                    .child(model_chip(state, true))
-                    .child(if let Some(chip) = context_chip(state, true) {
-                        chip
-                    } else {
-                        el().size(0.0, 0.0)
-                    });
-                col()
-                    .w_full()
-                    .gap(8.0)
-                    .px(3.0)
-                    .child(left_actions.w_full().flex_wrap())
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .gap(8.0)
-                            .child(chips)
-                            .child(primary),
-                    )
-            } else {
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .px(3.0)
-                    .gap(10.0)
-                    .child(left_actions.grow(1.0))
-                    .child(
-                        row()
-                            .center_y()
-                            .gap(8.0)
-                            .child(permission_chip(state, compact))
-                            .child(model_chip(state, compact))
-                            .child(if let Some(chip) = context_chip(state, compact) {
-                                chip
-                            } else {
-                                el().size(0.0, 0.0)
-                            })
-                            .child(primary),
-                    )
-            }
+                .gap(2.0)
+                .pt(10.0)
+                .pr(12.0)
+                .pb(12.0)
+                .pl(10.0)
+                .child(plus_toggle_button(state))
+                .child(at_toggle_button(state))
+                .child(el().grow(1.0))
+                .child(dock_segment(state, dock_width, compact))
+                .child(send_button(state))
         });
-    let mut dock = footer.child(panel.key("composer-panel"));
-    if state.selected.is_none() && state.entries.is_empty() {
+    let mut dock = footer.child(panel);
+    if is_fresh(state) {
         dock = dock.child(quick_tasks(state));
     }
     dock

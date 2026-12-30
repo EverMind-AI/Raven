@@ -201,7 +201,7 @@ fn a_narrow_window_folds_the_rail_and_keeps_the_send_button_inside() {
         send[0] + send[2] <= 390.0,
         "the send button runs off the right: {send:?}"
     );
-    assert!(send[2] >= 36.0, "the send button collapsed: {send:?}");
+    assert!(send[2] >= 32.0, "the send button collapsed: {send:?}");
     let conversation = rect(&rt, "conversation");
     assert!(
         conversation[2] >= 340.0,

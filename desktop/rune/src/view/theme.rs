@@ -260,6 +260,16 @@ pub(super) fn modal_shadow(light: bool) -> Vec<rune::Shadow> {
     }
 }
 
+pub(super) fn auto_bubble(bubble: El) -> El {
+    bubble
+        .fill(color(INK).alpha(0.66))
+        .backdrop_blur(rune::BackdropBlur::new(14.0).saturate(1.3))
+        .box_shadow(rune::Shadow {
+            inset: true,
+            ..shadow(0.0, 0.0, 1.0, color(RING_2))
+        })
+}
+
 pub(super) fn glass_edge() -> rune::Shadow {
     rune::Shadow {
         inset: true,
@@ -334,6 +344,10 @@ pub(super) fn overlay_bar() -> ScrollBarStyle {
 pub(super) fn prose(kit: &Kit) -> MarkdownStyle {
     use rune_kit::syntax::Syntax;
     MarkdownStyle::from_kit(kit)
+        .text(color(CHAT_INK))
+        .heading_color(color(CHAT_INK))
+        .heading_font(1, TextStyle::new(FS_HEAD, 600.0).lh(22.0))
+        .heading_margin(1, 20.0, 12.0)
         .body_font(TextStyle::new(FS_BODY, 400.0).lh(BODY_LINE))
         .paragraph_margin(0.0, 8.0)
         .heading_font(2, TextStyle::new(FS_HEAD, 600.0).lh(22.0))
@@ -341,17 +355,26 @@ pub(super) fn prose(kit: &Kit) -> MarkdownStyle {
         .heading_margin(2, 20.0, 12.0)
         .heading_margin(3, 16.0, 8.0)
         .strong_weight(650.0)
-        .list(18.0, 2.0)
+        .list(18.0, 4.0)
+        .list_margin(8.0, 8.0)
+        .list_nested_indent(16.0, 16.0)
+        .list_nested_margin(3.0, 1.0)
+        .list_bullet_color(color(FAINT))
+        .list_number_color(color(FAINT))
         .list_item_line_height(BODY_LINE)
         .link(color(LINK))
-        .link_underline(color(LINK))
+        .link_underline(color(LINK).alpha(0.45))
         .quote(color(LINE), 2.0, 13.0, color(MUTED))
-        .rule(color(LINE))
+        .quote_margin(10.0, 10.0)
+        .rule(Color::TRANSPARENT)
+        .rule_margin(14.0, 14.0)
         .inline_code_font(FS_CODE / FS_BODY, 400.0)
         .inline_code_bg(color(RAISED))
         .inline_code_pad(5.0)
         .code_block_font(TextStyle::new(FS_DENSE, 400.0).mono().lh(25.2))
         .code_block(color(CHAT_HEAD), color(CHAT_RULE))
+        .code_block_text(color(CHAT_INK))
+        .code_margin(16.0, 16.0)
         .code_block_radius(CARD_R)
         .code_block_padding(16.0, 10.0)
         .code_scroll_bar(overlay_bar().horizontal())
@@ -369,6 +392,8 @@ pub(super) fn prose(kit: &Kit) -> MarkdownStyle {
         .table_column_rules(Some(color(CHAT_RULE)))
         .table_outline(Some(color(CHAT_RULE)))
         .table_cell_padding(16.0, 7.0)
+        .table_full_width(true)
+        .table_margin(16.0, 16.0)
         .table_radius(CARD_R)
 }
 

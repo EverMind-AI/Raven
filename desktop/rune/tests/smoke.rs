@@ -39,7 +39,14 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
     ),
     (
         "0.52",
-        &["session-rail", "session-demo:plan", "notice-6", "fold-11"],
+        &[
+            "session-rail",
+            "session-demo:plan",
+            "notice-6",
+            "fold-11",
+            "reply-copy-9",
+            "reply-branch-9",
+        ],
         &["session-delete-demo:plan", "session-menu-panel-demo:plan"],
     ),
     (
@@ -61,8 +68,6 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         &[
             "conversation",
             "messages",
-            "reply-copy-9",
-            "reply-branch-9",
             "ask-clip-10",
             "ask-files-10",
             "date-10",
@@ -3678,7 +3683,7 @@ fn a_picture_the_reader_sent_stands_above_the_question() {
     let script = dir.join("ask-photo.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-demo:plan"}, {"t": 0.60, "type": "wheel", "dy": 700, "x": 400, "y": 120}, {"t": 1.00, "type": "tap", "key": "ask-photo-12-build-failure.png"}]}"#,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-demo:plan"}, {"t": 0.60, "type": "wheel", "dy": 700, "x": 400, "y": 80}, {"t": 1.00, "type": "tap", "key": "ask-photo-12-build-failure.png"}]}"#,
     )
     .expect("write the ask photo script");
     App::new(raven_rune::headless_spec())
@@ -4168,10 +4173,11 @@ fn the_composer_bar_leaves_the_model_room_to_be_read() {
         model[2] >= 60.0,
         "the model chip has no room for its name: {model:?}"
     );
-    let note = element_rect(&tree, "composer-note").expect("the note has a box");
+    let plus = element_rect(&tree, "plus-toggle").expect("the add button has a box");
+    let at = element_rect(&tree, "knowledge-toggle").expect("the at button has a box");
     assert!(
-        note[0] < model[0],
-        "the note is not with the actions on the left: {note:?} against {model:?}"
+        plus[0] < at[0] && at[0] < model[0],
+        "the actions do not sit left of the session segment: {plus:?} {at:?} {model:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -4894,7 +4900,7 @@ fn a_tool_call_can_be_copied() {
     let script = dir.join("tool-copy.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-copy-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-copy-8"}]}"#,
     )
     .expect("write the tool copy script");
     App::new(raven_rune::headless_spec())
@@ -4965,7 +4971,7 @@ fn a_command_says_how_it_ended() {
     let script = dir.join("exit-code.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
     )
     .expect("write the exit code script");
     App::new(raven_rune::headless_spec())
@@ -5112,7 +5118,7 @@ fn a_tool_call_says_what_it_did() {
     let script = dir.join("tool-verb.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}]}"#,
     )
     .expect("write the tool verb script");
     App::new(raven_rune::headless_spec())
@@ -5193,7 +5199,7 @@ fn a_tool_call_detail_opens_and_closes() {
     let script = dir.join("tool-detail.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
     )
     .expect("write the tool detail script");
     App::new(raven_rune::headless_spec())
@@ -5566,7 +5572,7 @@ fn a_link_in_the_answer_opens_the_file_it_hands_over() {
     // before it presses the link.
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}, {"t": 0.70, "type": "tap", "key": "/work/raven/release.csv"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}, {"t": 0.40, "type": "wheel", "dy": -120, "x": 600, "y": 300}, {"t": 0.80, "type": "tap", "key": "/work/raven/release.csv"}]}"#,
     )
     .expect("write the answer file script");
     App::new(raven_rune::headless_spec())
@@ -5576,7 +5582,7 @@ fn a_link_in_the_answer_opens_the_file_it_hands_over() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.20".to_owned(),
+            "1.30".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -9158,12 +9164,11 @@ fn the_phone_landscape_fits_the_shell_and_the_composer() {
         "the transcript is squeezed in the landscape window: {conversation:?}"
     );
     for key in [
-        "attach-pick",
-        "attach-toggle",
-        "templates-toggle",
+        "plus-toggle",
         "knowledge-toggle",
         "permission-chip",
         "model-chip",
+        "send",
     ] {
         let control = element_rect(&tree, key)
             .unwrap_or_else(|| panic!("the landscape composer has no {key}"));
@@ -9481,16 +9486,23 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
     std::fs::write(
         &script,
         r#"{"events": [
-            {"t": 0.10, "type": "tap", "key": "model-chip"},
-            {"t": 0.35, "type": "tap", "key": "model-acme-acme-chat-2"},
-            {"t": 0.55, "type": "tap", "key": "permission-chip"},
-            {"t": 0.80, "type": "tap", "key": "permission-tier-full"},
-            {"t": 1.00, "type": "tap", "key": "knowledge-toggle"},
-            {"t": 1.25, "type": "tap", "key": "knowledge-base-demo"},
-            {"t": 1.45, "type": "tap", "key": "knowledge-toggle"},
-            {"t": 1.60, "type": "tap", "key": "model-chip"},
-            {"t": 1.85, "type": "tap", "key": "tier-high"},
-            {"t": 2.05, "type": "tap", "key": "effort-low"}
+            {"t": 0.10, "type": "tap", "key": "knowledge-toggle"},
+            {"t": 0.30, "type": "tap", "key": "at-folder-row"},
+            {"t": 0.50, "type": "tap", "key": "knowledge-menu-back"},
+            {"t": 0.70, "type": "tap", "key": "knowledge-bases-row"},
+            {"t": 0.90, "type": "tap", "key": "knowledge-menu-back"},
+            {"t": 1.10, "type": "tap", "key": "knowledge-toggle"},
+            {"t": 1.30, "type": "tap", "key": "model-chip"},
+            {"t": 1.60, "type": "tap", "key": "model-acme-acme-chat-2"},
+            {"t": 1.80, "type": "tap", "key": "permission-chip"},
+            {"t": 2.10, "type": "tap", "key": "permission-tier-full"},
+            {"t": 2.30, "type": "tap", "key": "knowledge-toggle"},
+            {"t": 2.50, "type": "tap", "key": "knowledge-bases-row"},
+            {"t": 2.70, "type": "tap", "key": "knowledge-base-demo"},
+            {"t": 2.90, "type": "tap", "key": "knowledge-toggle"},
+            {"t": 3.10, "type": "tap", "key": "model-chip"},
+            {"t": 3.40, "type": "tap", "key": "tier-high"},
+            {"t": 3.60, "type": "tap", "key": "effort-low"}
         ]}"#,
     )
     .expect("write the draft scene script");
@@ -9501,7 +9513,7 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.05,0.50,0.95,1.40,2.35".to_owned(),
+            "0.25,0.45,1.75,2.25,2.85,3.85".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -9520,6 +9532,9 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
         "permission-chip",
         "welcome-flock",
         "quick-tasks",
+        "knowledge-menu",
+        "at-folder-row",
+        "knowledge-bases-row",
     ] {
         assert!(
             initial_keys.iter().any(|found| found == key),
@@ -9534,7 +9549,20 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
         !initial_keys.iter().any(|found| found == "workdir-tag"),
         "the fresh header hides its folder tag: {initial_keys:?}"
     );
-    let matched = read(1);
+    assert_eq!(
+        tree_name(&initial, "at-folder-row").as_deref(),
+        Some("Folder"),
+        "the at menu names the folder row"
+    );
+    let folder = read(1);
+    let folder_keys = tree_keys(&folder);
+    for key in ["at-folder-default", "at-folder-open", "knowledge-menu-back"] {
+        assert!(
+            folder_keys.iter().any(|found| found == key),
+            "the folder panel has no {key}: {folder_keys:?}"
+        );
+    }
+    let matched = read(2);
     assert_eq!(
         tree_name(&matched, "model-chip").as_deref(),
         Some("acme-chat-2"),
@@ -9546,7 +9574,7 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
             .any(|found| found == "model-picker"),
         "picking a model closes the picker"
     );
-    let permitted = read(2);
+    let permitted = read(3);
     assert!(
         tree_name(&permitted, "permission-chip")
             .as_deref()
@@ -9554,7 +9582,7 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
         "the staged permission moves the chip: {:?}",
         tree_name(&permitted, "permission-chip")
     );
-    let knowledge = read(3);
+    let knowledge = read(4);
     let accessibility = knowledge
         .get("accessibility")
         .expect("the tree carries accessibility nodes");
@@ -9574,7 +9602,7 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
         states.iter().any(|state| *state == "checked"),
         "the staged base is ticked: {states:?}"
     );
-    let staged = read(4);
+    let staged = read(5);
     let staged_keys = tree_keys(&staged);
     for key in ["model-picker", "tier-high", "effort-low"] {
         assert!(
