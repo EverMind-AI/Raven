@@ -248,11 +248,11 @@ fn busy_text(ms: i64) -> String {
 }
 
 fn busy_cell(text: String, strong: bool) -> El {
-    row().w(90.0).pr(14.0).justify_end().child(
+    row().w(76.0).pr(14.0).justify_end().child(
         label(
             text.as_str(),
-            11.5,
-            450.0,
+            12.5,
+            400.0,
             if strong { TEXT } else { MUTED },
         )
         .truncate(),
@@ -1044,7 +1044,7 @@ fn head_row(state: &State, gutter: f32, track: f32, view: Viewport) -> El {
         label_col = label_col.child(el().grow(1.0));
     }
     label_col = label_col.child(
-        row().w(90.0).pr(14.0).justify_end().child(
+        row().w(76.0).pr(14.0).justify_end().child(
             label(
                 tw("gui.trajectory.busy", "BUSY").as_str(),
                 10.5,
@@ -1309,19 +1309,32 @@ fn agent_row(
                 .min_w(0.0)
                 .gap(1.0)
                 .justify_center()
-                .child(label(name.as_str(), 13.0, 600.0, TEXT).truncate())
-                .child(label(parts.join(" \u{00b7} ").as_str(), 10.5, 400.0, FAINT).truncate()),
+                .child(
+                    label(name.as_str(), 15.0, 600.0, TEXT)
+                        .font(TextStyle::new(15.0, 600.0).lh(17.25))
+                        .truncate(),
+                )
+                .child(
+                    label(parts.join(" \u{00b7} ").as_str(), 11.0, 400.0, FAINT)
+                        .font(TextStyle::new(11.0, 400.0).lh(12.65))
+                        .truncate(),
+                ),
         );
     } else {
         label_col = label_col.child(
-            label(name.as_str(), 13.5, 600.0, TEXT)
+            label(name.as_str(), 16.0, 600.0, TEXT)
+                .font(TextStyle::new(16.0, 600.0).lh(20.8))
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
         );
     }
     if main && let Some(model_name) = agent_model(agent_data) {
-        label_col = label_col.child(label(model_name.as_str(), 10.5, 400.0, FAINT).truncate());
+        label_col = label_col.child(
+            label(model_name.as_str(), 13.5, 400.0, FAINT)
+                .max_w(0.42 * gutter)
+                .truncate(),
+        );
     }
     label_col = label_col.child(busy_cell(busy_text(busy_ms), main));
     let mut track_col = col().w(track).h(ROW);
@@ -1493,7 +1506,7 @@ fn turn_row(
             14.0,
             FAINT,
         ))
-        .child(label(name.as_str(), 12.5, 450.0, TEXT));
+        .child(label(name.as_str(), 15.0, 400.0, TEXT).font(TextStyle::new(15.0, 400.0).lh(19.5)));
     if turn_data.failure {
         label_col = label_col.child(failure_dot());
     }
@@ -1501,7 +1514,7 @@ fn turn_row(
         && !preview.trim().is_empty()
     {
         label_col = label_col.child(
-            label(preview.as_str(), 10.5, 400.0, FAINT)
+            label(preview.as_str(), 13.5, 400.0, FAINT)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -1518,8 +1531,9 @@ fn turn_row(
         );
         label_col = label_col.child(
             label(said.as_str(), 10.5, 500.0, WF_FROM_FG)
-                .px(6.0)
-                .h(18.0)
+                .font(TextStyle::new(10.5, 500.0).lh(10.5))
+                .px(7.0)
+                .py(3.0)
                 .radius(6.0)
                 .fill(color(WF_FROM_BG))
                 .border(1.0, color(WF_FROM_LINE))
@@ -1620,7 +1634,8 @@ fn span_row(
         .center_y()
         .child(el().size(8.0, 8.0).radius(2.0).fill(color(fill)));
     label_col = label_col.child(
-        label(name.as_str(), 12.5, 450.0, TEXT)
+        label(name.as_str(), 15.0, 400.0, TEXT)
+            .font(TextStyle::new(15.0, 400.0).lh(19.5))
             .grow(1.0)
             .min_w(0.0)
             .truncate(),
@@ -1630,7 +1645,7 @@ fn span_row(
     }
     if let Some(subject) = subject {
         label_col = label_col.child(
-            label(subject.as_str(), 10.5, 400.0, FAINT)
+            label(subject.as_str(), 13.5, 400.0, FAINT)
                 .max_w((gutter * 0.42).max(60.0))
                 .truncate(),
         );
@@ -1638,10 +1653,11 @@ fn span_row(
     if is_slowest {
         let said = tw("gui.trajectory.slowest", "slowest");
         label_col = label_col.child(
-            label(said.as_str(), 10.0, 600.0, WF_SLOW_FG)
-                .px(6.0)
-                .h(18.0)
-                .radius(5.0)
+            label(said.as_str(), 10.5, 600.0, WF_SLOW_FG)
+                .font(TextStyle::new(10.5, 600.0).lh(10.5))
+                .px(7.0)
+                .py(4.0)
+                .radius(6.0)
                 .fill(color(WF_SLOW_BG)),
         );
     }
@@ -1776,7 +1792,8 @@ fn fold_row(state: &State, display: &DisplayRow, gutter: f32, track: f32) -> El 
         ))
         .child(stack)
         .child(
-            label(label_text.as_str(), 12.5, 500.0, MUTED)
+            label(label_text.as_str(), 15.0, 500.0, MUTED)
+                .font(TextStyle::new(15.0, 500.0).lh(19.5))
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),

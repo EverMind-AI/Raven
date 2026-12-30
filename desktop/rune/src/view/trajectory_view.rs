@@ -11,7 +11,9 @@ use crate::app::{TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH};
 use crate::protocol::TrajectoryDetail;
 
 const TAG_TEXT: f32 = 11.0;
-const PANE_TEXT: f32 = 12.0;
+const PANE_TEXT: f32 = 12.5;
+const TRAJ_GLASS: Tone = Tone::rgba(0xffffff, 0.85, 0x222222, 0.58);
+const TRAJ_EDGE: Tone = Tone::rgba(0xffffff, 0.72, 0xffffff, 0.07);
 
 fn tw(key: &str, fallback: &str) -> String {
     shared_word(key, fallback)
@@ -2397,7 +2399,9 @@ fn details_pane(state: &State, detail: Option<&TrajectoryDetail>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .padding(12.0)
+        .px(14.0)
+        .pt(12.0)
+        .pb(20.0)
         .gap(10.0);
     if let Some(detail) = detail {
         if state.trajectory_detail_unstable {
@@ -2528,11 +2532,20 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
         .radius(14.0)
         .fill(color(PAPER))
         .border_sides([1.0; 4], color(RULE))
-        .shadow(
-            10.0,
-            30.0,
-            Tone::rgba(0x000000, 0.16, 0x000000, 0.35).resolve(light_mode()),
-        )
+        .box_shadows_slice(&[
+            shadow(
+                16.0,
+                42.0,
+                0.0,
+                Tone::rgba(0x000000, 0.16, 0x000000, 0.16).resolve(light_mode()),
+            ),
+            shadow(
+                1.0,
+                1.0,
+                0.0,
+                Tone::rgba(0x000000, 0.04, 0x000000, 0.04).resolve(light_mode()),
+            ),
+        ])
         .clip_rounded(14.0);
     if !narrow {
         let moved = state.trajectory_card_place.is_some();
@@ -2958,19 +2971,18 @@ fn crash_panel(fault: &str) -> El {
 
 pub(super) fn trajectory_page(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     let compact = layout.width <= SPLIT_COMPACT;
-    let padding = if compact { 14.0 } else { 28.0 };
+    let padding = 14.0;
     let page_width = (layout.width - 2.0 * padding).max(240.0);
     let title = tw("gui.trajectory.show", "Trajectory");
     let mut panel = col()
         .key("trajectory-page")
         .w_full()
         .h_full()
-        .padding(padding)
-        .gap(if compact { 7.0 } else { 12.0 })
         .fill(color(PAGE));
     let header = row()
         .w_full()
-        .min_h(33.0)
+        .min_h(38.0)
+        .px(padding)
         .center_y()
         .justify_between()
         .child(label(title.as_str(), FS_PAGE, 600.0, TEXT))
@@ -2996,38 +3008,86 @@ pub(super) fn trajectory_page(state: &State, cx: &mut Cx<State>, layout: Layout)
                 )),
         );
     panel = panel.child(header);
+    let mut island = col()
+        .key("trajectory-island")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(color(TRAJ_GLASS))
+        .border_sides([1.0; 4], color(TRAJ_EDGE))
+        .backdrop_blur(rune::BackdropBlur::new(22.0).saturate(1.25))
+        .box_shadow(rune::Shadow {
+            inset: true,
+            ..shadow(
+                1.0,
+                0.0,
+                0.0,
+                Color::WHITE.alpha(if light_mode() { 0.55 } else { 0.06 }),
+            )
+        })
+        .box_shadow(shadow(
+            24.0,
+            60.0,
+            -38.0,
+            Tone::rgba(0x1f2328, 0.38, 0x000000, 1.0).resolve(light_mode()),
+        ));
     if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+        island = island.child(
+            label(error, 13.0, 500.0, ERROR)
+                .px(20.0)
+                .pt(8.0)
+                .wrap_anywhere(),
+        );
     }
     if state.selected.is_none() {
-        return panel.child(label(
-            "Open a session to see its trajectory.",
-            13.0,
-            500.0,
-            MUTED,
-        ));
+        let empty =
+            label("Open a session to see its trajectory.", 13.0, 500.0, MUTED).padding(20.0);
+        panel = panel.child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .px(padding)
+                .pb(padding)
+                .pt(6.0)
+                .child(island.child(empty)),
+        );
+        return panel;
     }
     if let Some(status) = trajectory_status_line(state) {
-        panel = panel.child(status);
+        island = island.child(status.px(20.0).pt(6.0).pb(4.0));
     }
     let Some(entries) = &state.trajectory_entries else {
-        if let Some(fault) = &state.trajectory_fault {
-            return panel.child(crash_panel(fault));
-        }
-        return panel.child(label(
-            if state.trajectory_busy {
-                "Loading trajectory..."
-            } else {
-                "No trajectory loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
+        let inside = if let Some(fault) = &state.trajectory_fault {
+            crash_panel(fault).padding(14.0)
+        } else {
+            label(
+                if state.trajectory_busy {
+                    "Loading trajectory..."
+                } else {
+                    "No trajectory loaded."
+                },
+                14.0,
+                500.0,
+                MUTED,
+            )
+            .padding(20.0)
+        };
+        panel = panel.child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .px(padding)
+                .pb(padding)
+                .pt(6.0)
+                .child(island.child(inside)),
+        );
+        return panel;
     };
-    let estimated_body =
-        (layout.visible_height() - 2.0 * padding - 33.0 - if compact { 7.0 } else { 12.0 })
-            .max(180.0);
+    let estimated_body = (layout.visible_height() - 38.0 - 6.0 - padding - 38.0).max(180.0);
     let measured = cx.layout_size("trajectory-body");
     let area_width = measured
         .map(|size| size[0])
@@ -3037,16 +3097,20 @@ pub(super) fn trajectory_page(state: &State, cx: &mut Cx<State>, layout: Layout)
         .map(|size| size[1])
         .filter(|height| *height > 0.0)
         .unwrap_or(estimated_body);
-    let mut body = col()
-        .key("trajectory-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .fill(color(PAGE));
+    let mut body = col().key("trajectory-body").w_full().grow(1.0).min_h(0.0);
     body = body.child(super::waterfall::waterfall(state, area_width, area_height));
     if let Some(card) = details_card(state, area_width, area_height) {
         body = body.child(card);
     }
-    let _ = entries;
-    panel.child(body)
+    let _ = (entries, compact);
+    island = island.child(body);
+    let frame = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(padding)
+        .pb(padding)
+        .pt(6.0)
+        .child(island);
+    panel.child(frame)
 }
