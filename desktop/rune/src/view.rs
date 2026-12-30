@@ -108,13 +108,30 @@ impl Layout {
         self.safe_top + TOPBAR_HEIGHT
     }
 
-    fn chat_width(self, state: &State) -> f32 {
+    fn main_width(self, state: &State) -> f32 {
         let rail = if !self.narrow() && state.rail_open {
             state.rail_width
         } else {
             0.0
         };
         (self.width - self.safe_left - self.safe_right - rail).max(0.0)
+    }
+
+    fn workspace_width(self, state: &State) -> f32 {
+        if self.narrow() {
+            self.width
+        } else {
+            (self.main_width(state) - 300.0).clamp(320.0, 421.0)
+        }
+    }
+
+    fn chat_width(self, state: &State) -> f32 {
+        let width = self.main_width(state);
+        if workspace_pane_open(state) {
+            (width - self.workspace_width(state)).max(0.0)
+        } else {
+            width
+        }
     }
 
     fn visible_height(self) -> f32 {
@@ -158,16 +175,14 @@ fn compact_dock(layout: Layout, state: &State) -> bool {
 
 fn any_page_open(state: &State) -> bool {
     state.export_open
+        || state.import_export_open
         || state.onboard_open
-        || state.browser_open
         || state.trajectory_open
         || state.extagents_open
-        || state.subagents_open
         || state.knowledge_open
         || state.memory_open
         || state.dag_open
         || state.tasks_open
-        || state.workspace_open
         || state.skill_detail_open
         || state.tool_detail_open
         || state.plugin_detail_open
@@ -197,6 +212,190 @@ fn label(value: impl Into<String>, size: f32, weight: f32, ink: Tone) -> El {
         .font(TextStyle::new(size, weight).lh(size + 6.0))
         .color(color(ink))
         .help_when_truncated(value)
+}
+
+/// A word from the shared catalogue under its key, in the reader's language.
+fn shared_word(key: &str, fallback: &str) -> String {
+    crate::i18n::shared(key).unwrap_or_else(|| fallback.to_owned())
+}
+
+/// A composed sentence from the shared catalogue under its key.
+fn shared_fill(key: &str, fallback: &str, args: &[(&str, &str)]) -> String {
+    if crate::i18n::shared(key).is_none() {
+        return fallback.to_owned();
+    }
+    crate::i18n::shared_fill(key, args)
+}
+
+/// The product mark, drawn from the repository's own PNG.
+fn raven_mark(size: f32) -> El {
+    static MARK: std::sync::OnceLock<rune::Pixels> = std::sync::OnceLock::new();
+    let pixels = MARK.get_or_init(|| {
+        let (width, height, rgba) =
+            crate::rpc::decode_image_bytes(include_bytes!("../assets/raven.png"))
+                .expect("valid raven mark");
+        rune::Pixels::from_rgba(width, height, rgba)
+    });
+    el().size(size, size).pixels_fit(pixels, SurfaceFit::Fit)
+}
+
+/// A quiet square icon button, the way the header chores are drawn.
+fn ghost_icon(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    help: &str,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .size(28.0, 28.0)
+        .center()
+        .radius(8.0)
+        .press_scale(0.96)
+        .child(glyph(icon, 16.0, MUTED))
+        .help(help.to_owned());
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+/// A compact segmented control: the selected half sits on raised paper.
+fn segmented_control(key: &str, items: Vec<El>) -> El {
+    let mut bar = row()
+        .key(key)
+        .h(32.0)
+        .padding(2.0)
+        .gap(2.0)
+        .center_y()
+        .radius(8.0)
+        .fill(color(RAIL))
+        .border_sides([1.0; 4], color(RULE));
+    for item in items {
+        bar = bar.child(item);
+    }
+    bar
+}
+
+/// One choice of a segmented control.
+fn segmented_item(
+    key: &str,
+    title: &str,
+    selected: bool,
+    icon: Option<&'static Icon>,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let ink = if selected { TEXT } else { MUTED };
+    let mut control = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .checked(selected)
+        .focusable(true)
+        .h(28.0)
+        .px(10.0)
+        .gap(5.0)
+        .center()
+        .radius(6.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .press_scale(0.98);
+    if let Some(icon) = icon {
+        control = control.child(glyph(icon, 14.0, ink));
+    }
+    control = control.child(label(
+        title,
+        13.0,
+        if selected { 600.0 } else { 450.0 },
+        ink,
+    ));
+    control.on_press(action)
+}
+
+/// The title row every module page starts with: 18/600 at the left, what the
+/// page offers beside it on the right, and its close mark.
+fn page_bar(
+    title: &str,
+    end: Vec<El>,
+    close_key: &str,
+    close_action: impl Fn(&mut State) + 'static,
+) -> El {
+    let bar = row()
+        .key("page-bar")
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(12.0)
+        .child(
+            label(title, FS_PAGE, 600.0, TEXT)
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        );
+    let mut end_row = row().center_y().gap(12.0);
+    for item in end {
+        end_row = end_row.child(item);
+    }
+    end_row = end_row.child(ghost_icon(
+        close_key,
+        &icons::CLOSE,
+        &shared_word("gui.close", "Close"),
+        &shared_word("gui.close", "Close"),
+        true,
+        close_action,
+    ));
+    bar.child(end_row)
+}
+
+/// One tab of a segmented tab strip: the strip's selected tab reads as the
+/// current one.
+fn segmented_tab(
+    key: &str,
+    title: &str,
+    selected: bool,
+    icon: Option<&'static Icon>,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let ink = if selected { TEXT } else { MUTED };
+    let mut control = row()
+        .key(key)
+        .role("tab")
+        .label(title)
+        .checked(selected)
+        .focusable(true)
+        .h(28.0)
+        .px(10.0)
+        .gap(5.0)
+        .center()
+        .radius(6.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .press_scale(0.98);
+    if let Some(icon) = icon {
+        control = control.child(glyph(icon, 14.0, ink));
+    }
+    control = control.child(label(
+        title,
+        13.0,
+        if selected { 600.0 } else { 450.0 },
+        ink,
+    ));
+    control.on_press(action)
 }
 
 fn provider_monogram(name: &str, slug: &str) -> String {
@@ -303,6 +502,34 @@ fn caption_button(
     }
 }
 
+/// A caption-only button whose action needs the host.
+fn caption_button_tx(
+    key: &str,
+    title: &str,
+    enabled: bool,
+    action: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let title = title.as_str();
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(20.0)
+        .px(6.0)
+        .center()
+        .radius(5.0)
+        .hover_fill(color(WASH))
+        .child(label(title, 10.5, 600.0, MUTED));
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
 /// A menu item: a compact button, so a row of them fits inside the rail.
 fn menu_button(key: &str, title: &str, action: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
     let title = crate::i18n::localize(title.to_owned());
@@ -369,42 +596,51 @@ fn icon_button(
     }
 }
 
-/// A rail nav row: the mark and the caption, sized for the narrow column.
-fn rail_nav_button(
+/// A rail nav row: a transparent line of the same shape as a session row.
+fn rail_row(
     key: &str,
     icon: &'static Icon,
     title: &str,
-    action: impl Fn(&mut State) + 'static,
-) -> El {
-    rail_nav_button_badge(key, icon, title, None, action)
-}
-
-/// The same row with a count on it: what waits on the reader is said on the
-/// row that says where it waits, the way the web client's rail says it.
-fn rail_nav_button_badge(
-    key: &str,
-    icon: &'static Icon,
-    title: &str,
+    current: bool,
     badge: Option<El>,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
-    let title = crate::i18n::localize(title.to_owned());
+    let title = title.to_owned();
     let mut control = row()
         .key(key)
         .role("button")
         .label(title.as_str())
         .focusable(true)
-        .h(34.0)
-        .min_w(0.0)
-        .shrink()
-        .px(5.0)
-        .gap(5.0)
-        .center()
-        .radius(CTL_R)
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .fill(if current {
+            color(RAIL_ON)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover_fill(color(RAIL_HOVER))
-        .press_scale(0.97)
-        .child(glyph(icon, 14.0, TEXT))
-        .child(label(title, FS_RAIL, 500.0, RAIL_INK).shrink().truncate());
+        .press_scale(0.99)
+        .child(glyph(icon, 16.0, if current { TEXT } else { MUTED }))
+        .child(
+            label(
+                title.as_str(),
+                FS_RAIL,
+                if current { 500.0 } else { 400.0 },
+                if current { RAIL_INK_ON } else { RAIL_INK },
+            )
+            .grow(1.0)
+            .shrink()
+            .truncate(),
+        );
+    if current {
+        control = control
+            .current(rune::Current::True)
+            .border_sides([3.0, 0.0, 0.0, 0.0], color(GOLD));
+    }
     if let Some(badge) = badge {
         control = control.child(badge);
     }
@@ -418,7 +654,11 @@ fn rail_badge(count: usize) -> Option<El> {
     if count == 0 {
         return None;
     }
-    let name = crate::i18n::fill("{n} need you", &[("n", &count.to_string())]);
+    let name = shared_fill(
+        "gui.tasks.page.badge",
+        "{n} need you",
+        &[("n", &count.to_string())],
+    );
     Some(
         row()
             .key("rail-badge")
@@ -475,16 +715,15 @@ fn session_row(state: &State, entry: &Session) -> El {
         .is_some_and(|current| current.id == entry.id);
     let enabled = state.can_open() && !selected;
     let id = entry.id.clone();
-    let pinned = entry.pinned;
     let editing = state.rail_edit.as_deref() == Some(id.as_str());
     let menu_open = state.rail_menu.as_deref() == Some(id.as_str());
     let deleting = state.rail_delete.as_deref() == Some(id.as_str());
     let title: El = if editing {
-        text_input(&state.rail_edit_text, TextStyle::new(13.0, 450.0))
+        text_input(&state.rail_edit_text, TextStyle::new(14.0, 450.0))
             .key(format!("session-rename-{id}"))
             .label(crate::i18n::localize("Session title".into()))
             .grow(1.0)
-            .h(30.0)
+            .h(28.0)
             .px(8.0)
             .color(color(TEXT))
             .on_edit(|s: &mut State| &mut s.rail_edit_text)
@@ -500,15 +739,32 @@ fn session_row(state: &State, entry: &Session) -> El {
         .shrink()
         .truncate()
     };
+    let asking = state.waiting_in(&entry.id);
+    let unread = if selected {
+        None
+    } else {
+        state.unread(&entry.id)
+    };
+    let signal = if asking {
+        Some("ask")
+    } else if entry.running {
+        Some("run")
+    } else if unread == Some(crate::app::Unread::Failed) {
+        Some("err")
+    } else if unread == Some(crate::app::Unread::Done) {
+        Some("done")
+    } else {
+        None
+    };
     let mut item = row()
         .key(format!("session-{}", entry.id))
         .role("button")
         .label(entry.label())
         .focusable(enabled)
-        .h(38.0)
+        .h(32.0)
         .center_y()
-        .gap(9.0)
-        .px(10.0)
+        .gap(8.0)
+        .px(8.0)
         .w_full()
         .radius(CTL_R)
         .fill(if selected {
@@ -517,41 +773,47 @@ fn session_row(state: &State, entry: &Session) -> El {
             Color::TRANSPARENT
         })
         .hover_fill(color(if selected { RAIL_ON } else { RAIL_HOVER }))
-        .child(if entry.running {
-            el().size(5.0, 5.0)
-                .radius(3.0)
-                .fill(color(GREEN))
-                .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0))
-        } else {
-            el().size(5.0, 5.0)
-                .radius(3.0)
-                .fill(color(if selected { GOLD } else { RULE }))
-        })
+        .hover_group()
         .child(title);
     if selected {
-        item = item.current(rune::Current::True);
+        item = item
+            .current(rune::Current::True)
+            .border_sides([3.0, 0.0, 0.0, 0.0], color(GOLD));
     }
-    if pinned {
-        item = item.child(glyph(&icons::PIN, 11.0, GOLD));
-    }
-    // A turn blocked on a question is still a running turn: the row says so,
-    // because the reader is looking at the rail for the conversations that
-    // are waiting on them.
-    if state.waiting_in(&entry.id) {
-        item = item.child(
-            label("Waiting on you", 10.5, 550.0, GOLD).key(format!("session-waiting-{}", entry.id)),
-        );
-    } else if !selected
-        && !entry.running
-        && let Some(unread) = state.unread(&entry.id)
-    {
-        let (word, ink) = if unread == crate::app::Unread::Failed {
-            ("Failed", ERROR)
-        } else {
-            ("Done", GREEN)
+    if let Some(signal) = signal {
+        let word = match signal {
+            "ask" => shared_word("gui.sess.asking", "Waiting on you"),
+            "run" => shared_word("gui.sess.running", "Working"),
+            "err" => shared_word("gui.sess.failed", "Failed"),
+            _ => shared_word("gui.sess.finished", "Finished, unread"),
         };
-        item =
-            item.child(label(word, 10.5, 550.0, ink).key(format!("session-unread-{}", entry.id)));
+        let key = if signal == "ask" {
+            format!("session-waiting-{}", entry.id)
+        } else if matches!(signal, "err" | "done") {
+            format!("session-unread-{}", entry.id)
+        } else {
+            format!("session-state-{}", entry.id)
+        };
+        let dot = match signal {
+            "run" => el()
+                .size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(GOLD))
+                .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0)),
+            "done" => el()
+                .size(6.0, 6.0)
+                .radius(3.0)
+                .fill(Color::TRANSPARENT)
+                .border_sides([1.5; 4], color(GREEN)),
+            "err" => el().size(6.0, 6.0).radius(3.0).fill(color(ERROR)),
+            _ => el()
+                .size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(SKY))
+                .border_sides([2.0; 4], color(SKY).alpha(0.30))
+                .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0)),
+        };
+        item = item.child(dot.key(key).label(word.as_str()).help(word));
     }
     if enabled {
         let entry = entry.clone();
@@ -564,7 +826,7 @@ fn session_row(state: &State, entry: &Session) -> El {
         });
     }
     let menu_id = id.clone();
-    let more = crate::i18n::localize("More".to_owned());
+    let more = shared_word("gui.sess.more", "More");
     item = item.child(
         row()
             .key(format!("session-menu-{id}"))
@@ -575,6 +837,8 @@ fn session_row(state: &State, entry: &Session) -> El {
             .center()
             .radius(6.0)
             .hover_fill(color(WASH))
+            .group_opacity(0.0, 1.0)
+            .help(more)
             .child(glyph(&icons::MORE, 13.0, MUTED))
             .on_press(move |s: &mut State| s.toggle_row_menu(&menu_id)),
     );
@@ -685,22 +949,40 @@ fn rail_groups(state: &State) -> El {
     col()
         .key("rail-groups")
         .w_full()
-        .gap(10.0)
-        .child(rail_group(state, "pinned", "Pinned", &pinned, None))
+        .gap(2.0)
+        .child(rail_group(
+            state,
+            "pinned",
+            &shared_word("gui.rail.pinned", "Pinned"),
+            &pinned,
+            None,
+        ))
         .child(rail_group(
             state,
             "cron",
-            "From cron",
+            &shared_word("gui.rail.from_cron", "Scheduled"),
             &cron,
             Some(caption_button(
                 "rail-cron-manage",
-                "Manage",
+                &shared_word("gui.rail.manage", "Manage"),
                 true,
                 State::open_cron,
             )),
         ))
-        .child(rail_group(state, "recent", "Recent", &recent, None))
-        .child(rail_group(state, "imported", "Imported", &imported, None))
+        .child(rail_group(
+            state,
+            "recent",
+            &shared_word("gui.rail.recent", "Recent"),
+            &recent,
+            None,
+        ))
+        .child(rail_group(
+            state,
+            "imported",
+            &shared_word("gui.rail.imported", "Imported"),
+            &imported,
+            None,
+        ))
 }
 
 /// One group of the rail: a heading that folds the rows away, and the rows
@@ -713,14 +995,14 @@ fn rail_group(
     rows: &[&Session],
     action: Option<El>,
 ) -> El {
-    let mut block = col().key(format!("rail-group-{group}")).w_full().gap(3.0);
+    let mut block = col().key(format!("rail-group-{group}")).w_full().gap(2.0);
     if rows.is_empty() {
         if !matches!(group, "cron" | "recent") {
             return block;
         }
-        return block.child(rail_group_heading(state, group, title, action));
+        return block.child(rail_group_heading(state, group, title, action, true));
     }
-    block = block.child(rail_group_heading(state, group, title, action));
+    block = block.child(rail_group_heading(state, group, title, action, false));
     if state.rail_group_folded(group) {
         return block;
     }
@@ -742,10 +1024,29 @@ fn rail_group(
 
 /// A group heading: the name, a caret that folds the rows away, and the one
 /// action the group carries.
-fn rail_group_heading(state: &State, group: &str, title: &str, action: Option<El>) -> El {
+fn rail_group_heading(
+    state: &State,
+    group: &str,
+    title: &str,
+    action: Option<El>,
+    empty: bool,
+) -> El {
     let folded = state.rail_group_folded(group);
-    let title = crate::i18n::localize(title.to_owned());
-    let caret = rune::icon(&icons::CHEVRON_DOWN, 12.0)
+    if empty {
+        let mut heading = row()
+            .key(format!("rail-group-{group}-fold"))
+            .w_full()
+            .h(28.0)
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .child(label(title, 12.0, 400.0, MUTED).grow(1.0));
+        if let Some(action) = action {
+            heading = heading.child(action);
+        }
+        return heading;
+    }
+    let caret = rune::icon(&icons::CHEVRON_DOWN, 16.0)
         .color(color(MUTED))
         .icon_rotation(if folded {
             -std::f32::consts::FRAC_PI_2
@@ -755,17 +1056,19 @@ fn rail_group_heading(state: &State, group: &str, title: &str, action: Option<El
     let mut heading = row()
         .key(format!("rail-group-{group}-fold"))
         .role("button")
-        .label(title.as_str())
+        .label(title)
+        .expanded(!folded)
         .focusable(true)
         .w_full()
-        .h(24.0)
-        .px(9.0)
-        .gap(5.0)
+        .h(28.0)
+        .px(8.0)
+        .gap(4.0)
         .center_y()
-        .radius(6.0)
+        .radius(8.0)
         .hover_fill(color(WASH))
+        .child(label(title, 12.0, 400.0, MUTED))
         .child(caret)
-        .child(group_label(&title));
+        .child(el().grow(1.0));
     if let Some(action) = action {
         heading = heading.child(action);
     }
@@ -776,9 +1079,13 @@ fn rail_group_heading(state: &State, group: &str, title: &str, action: Option<El
 /// The row that opens the tail of a group that keeps its rows to a number.
 fn rail_group_more(group: &str, hidden: usize, expanded: bool) -> El {
     let title = if expanded {
-        "Collapse".to_owned()
+        shared_word("gui.rail.collapse", "Collapse")
     } else {
-        crate::i18n::fill("Show {hidden} more", &[("hidden", &hidden.to_string())])
+        shared_fill(
+            "gui.rail.expand_rest",
+            "Show {n} more",
+            &[("n", &hidden.to_string())],
+        )
     };
     let group = group.to_owned();
     caption_button(
@@ -791,11 +1098,11 @@ fn rail_group_more(group: &str, hidden: usize, expanded: bool) -> El {
 
 /// One message a term found: who said it and what they said. The
 /// conversation it belongs to is the heading above it.
-fn hit_row(hit: &SearchHit) -> El {
+fn hit_row(hit: &SearchHit, selected: bool) -> El {
     let snippet: String = hit.text.chars().take(160).collect();
     let who = match hit.role.as_deref() {
-        Some("user") => crate::i18n::localize("You".into()),
-        Some("assistant") => crate::i18n::localize("Raven".into()),
+        Some("user") => shared_word("gui.find.role_user", "You"),
+        Some("assistant") => shared_word("gui.find.role_assistant", "Raven"),
         _ => String::new(),
     };
     let found = hit.clone();
@@ -804,99 +1111,110 @@ fn hit_row(hit: &SearchHit) -> El {
     } else {
         format!("{}: {snippet}", who)
     };
-    let mut words = row().w_full().gap(6.0);
+    let mut words = row().w_full().gap(8.0).center_y();
     if !who.is_empty() {
-        words = words.child(label(who.as_str(), 11.0, 600.0, GOLD));
+        words = words.child(label(who.as_str(), 11.0, 500.0, FAINT));
     }
     words = words.child(
-        label(snippet.as_str(), 11.5, 450.0, MUTED)
+        label(snippet.as_str(), 12.0, 450.0, MUTED)
             .grow(1.0)
             .min_w(0.0)
             .wrap_anywhere(),
     );
-    col()
+    let mut row = col()
         .key(format!(
             "hit-{}-{}",
             hit.session_id,
             hit.message_index.unwrap_or_default()
         ))
-        .role("button")
+        .role("option")
         .label(name)
+        .checked(selected)
         .focusable(true)
         .w_full()
-        .px(9.0)
-        .py(7.0)
-        .gap(3.0)
-        .radius(CTL_R)
-        .fill(Color::TRANSPARENT)
+        .px(16.0)
+        .py(10.0)
+        .pl(28.0)
+        .gap(2.0)
+        .radius(0.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover_fill(color(WASH))
-        .child(words)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_hit(&found, tx))
+        .child(words);
+    row = row.on_press(move |s: &mut State, tx: &mut rune::Tx| {
+        s.close_find();
+        s.open_hit(&found, tx);
+    });
+    row
 }
 
 /// One conversation in the search results: its name, how many of its
 /// messages matched, and the last words it carries. Clicking it opens the
 /// conversation, the way the web client's does.
-fn search_session_row(entry: &Session, messages: usize) -> El {
+fn search_session_row(entry: &Session, messages: usize, selected: bool) -> El {
     let title = entry.label();
-    let mut head = row().w_full().gap(6.0).center_y();
+    let mut head = row().w_full().gap(8.0).center_y();
     head = head.child(
-        label(title, 12.5, 600.0, TEXT)
+        label(title, 13.5, if selected { 500.0 } else { 450.0 }, TEXT)
             .grow(1.0)
             .min_w(0.0)
             .truncate(),
     );
     if messages > 0 {
         let count = messages.to_string();
-        head = head.child(label(
-            crate::i18n::fill("{n} messages", &[("n", &count)]).as_str(),
-            11.0,
-            500.0,
-            MUTED,
-        ));
+        let text = shared_fill("gui.find.hits", "{n} messages", &[("n", &count)]);
+        head = head.child(label(text.as_str(), 11.0, 500.0, FAINT));
     }
     let mut block = col()
         .key(format!("search-session-{}", entry.id))
-        .role("button")
+        .role("option")
         .label(title)
+        .checked(selected)
         .focusable(true)
         .w_full()
-        .px(9.0)
-        .py(6.0)
-        .gap(3.0)
-        .radius(CTL_R)
-        .fill(Color::TRANSPARENT)
+        .px(16.0)
+        .py(10.0)
+        .gap(2.0)
+        .radius(0.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover_fill(color(WASH))
         .child(head);
     if !entry.preview.trim().is_empty() {
-        block = block.child(label(entry.preview.as_str(), 11.0, 450.0, MUTED).truncate());
+        block = block.child(label(entry.preview.as_str(), 12.0, 450.0, MUTED).truncate());
     }
     let opened = entry.clone();
     block.on_press(move |s: &mut State| {
-        s.close_navigation();
-        s.open(Action::Open(opened.clone()));
+        s.choose_search_session(&opened);
     })
 }
 
 /// What the search says when it found nothing: the emptiness of the term,
 /// or the hint that the search has not run yet.
-fn search_empty_text(state: &State) -> &'static str {
+fn search_empty_text(state: &State) -> String {
     if state.search_term_is_current() {
-        "No conversation matches that."
+        shared_word("gui.find.empty", "No conversation matches that.")
     } else {
-        "Return to search"
+        "Return to search".to_owned()
     }
 }
 
 /// The line that says what the search found: how many conversations carry the
 /// term and how many of their messages do.
-fn search_count_text(state: &State, matches: &[SearchMatch]) -> String {
-    if state.searching && matches.is_empty() {
-        return "Searching messages...".to_owned();
+fn search_count_text(_state: &State, matches: &[SearchMatch]) -> String {
+    if _state.searching && matches.is_empty() {
+        return shared_word("gui.find.searching", "Searching messages...");
     }
     let sessions = matches.len();
     let messages: usize = matches.iter().map(|entry| entry.hits.len()).sum();
-    crate::i18n::fill(
+    shared_fill(
+        "gui.find.count_hits",
         "{sessions} conversations, {hits} messages",
         &[
             ("sessions", &sessions.to_string()),
@@ -906,14 +1224,155 @@ fn search_count_text(state: &State, matches: &[SearchMatch]) -> String {
 }
 
 fn search_count(state: &State, matches: &[SearchMatch]) -> El {
-    label(
-        search_count_text(state, matches).as_str(),
-        11.0,
-        500.0,
-        MUTED,
-    )
-    .key("search-count")
-    .px(9.0)
+    let value = search_count_text(state, matches);
+    text(value.clone())
+        .font(TextStyle::new(11.0, 500.0).mono().lh(16.0))
+        .color(color(FAINT))
+        .key("search-count")
+        .px(16.0)
+        .py(8.0)
+}
+
+/// The session search dialog: the card the magnifier and Cmd+K raise over
+/// the window, with the field, the count and the matches beneath it.
+fn search_dialog(state: &State, layout: Layout) -> El {
+    let search_title = shared_word("gui.search_sessions", "Search sessions");
+    let query = state.search.text.trim().to_owned();
+    let matches = state.search_matches();
+    let total = state.search_item_count();
+    let at = if total == 0 {
+        0
+    } else {
+        state.find_active.min(total - 1)
+    };
+    let mut items: Vec<El> = Vec::new();
+    let mut active_key = String::new();
+    let mut index = 0usize;
+    for entry in &matches {
+        let key = format!("search-session-{}", entry.session.id);
+        if index == at {
+            active_key = key;
+        }
+        items.push(search_session_row(
+            entry.session,
+            entry.hits.len(),
+            index == at,
+        ));
+        index += 1;
+        for hit in &entry.hits {
+            let key = format!(
+                "hit-{}-{}",
+                hit.session_id,
+                hit.message_index.unwrap_or_default()
+            );
+            if index == at {
+                active_key = key;
+            }
+            items.push(hit_row(hit, index == at));
+            index += 1;
+        }
+    }
+    let showing = !query.is_empty() && !items.is_empty();
+    let mut field = text_input(&state.search, TextStyle::new(14.0, 450.0))
+        .key("sfind")
+        .role("combobox")
+        .label(search_title.clone())
+        .has_popup(rune::HasPopup::Listbox)
+        .auto_complete(rune::AutoComplete::List)
+        .expanded(showing)
+        .controls("find-list")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(44.0)
+        .px(0.0)
+        .color(color(TEXT))
+        .placeholder(search_title.clone(), color(FAINT))
+        .on_edit(|s: &mut State| &mut s.search)
+        .on_input_key(|s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx| {
+            s.search_key(event, tx)
+        });
+    if showing && !active_key.is_empty() {
+        field = field.active_descendant(active_key);
+    }
+    let clear_title = shared_word("gui.clear_search", "Clear search");
+    let clear = row()
+        .key("sclr")
+        .role("button")
+        .label(clear_title.as_str())
+        .focusable(true)
+        .size(24.0, 24.0)
+        .center()
+        .radius(4.0)
+        .hover_fill(color(WASH))
+        .help(clear_title)
+        .child(glyph(&icons::CLOSE, 14.0, FAINT))
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+            s.clear_find();
+            tx.wake_after(std::time::Duration::from_millis(16));
+        });
+    let field_row = row()
+        .key("find-field")
+        .w_full()
+        .h(44.0)
+        .px(16.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
+        .child(glyph(&icons::SEARCH, 16.0, FAINT))
+        .child(field);
+    let field_row = if !query.is_empty() {
+        field_row.child(clear)
+    } else {
+        field_row
+    };
+    let width = (layout.width - 32.0).max(280.0).min(640.0);
+    let mut card = col()
+        .key("find-card")
+        .role("dialog")
+        .label(search_title.clone())
+        .w(width)
+        .max_w(width)
+        .radius(12.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .modal(true, |s: &mut State| s.close_find())
+        .child(field_row);
+    if !query.is_empty() {
+        card = card.child(search_count(state, &matches));
+        if items.is_empty() {
+            if !state.searching && state.search_term_is_current() {
+                let empty = search_empty_text(state);
+                card = card.child(
+                    col()
+                        .key("search-empty")
+                        .w_full()
+                        .padding(24.0)
+                        .items_center()
+                        .child(label(empty.as_str(), 12.5, 450.0, MUTED)),
+                );
+            }
+        } else {
+            let list_h = (layout.height * 0.60).clamp(160.0, 416.0);
+            let list = col()
+                .key("find-list")
+                .role("listbox")
+                .label(search_title)
+                .w_full()
+                .max_h(list_h)
+                .scroll(ScrollSpec::default())
+                .gap(0.0)
+                .children(items);
+            card = card.child(list);
+        }
+    }
+    el().key("find-veil")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(color(SCRIM_DETAIL))
+        .backdrop_blur(3.0)
+        .center()
+        .child(card)
 }
 
 /// The rail's import row: one line saying what the import is doing, the
@@ -1237,144 +1696,284 @@ fn update_note(state: &State) -> Option<El> {
     )
 }
 
+fn rail_more_panel(state: &State) -> El {
+    let more_title = shared_word("gui.nav.more", "More");
+    col()
+        .key("rail-more-panel")
+        .role("dialog")
+        .label(more_title)
+        .w_full()
+        .padding(6.0)
+        .gap(2.0)
+        .radius(12.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .transition(appear())
+        .child(rail_row(
+            "knowledge",
+            &icons::KNOWLEDGE,
+            &shared_word("gui.nav.knowledge", "Knowledge"),
+            state.knowledge_open,
+            None,
+            |s| {
+                s.close_rail_more();
+                s.close_navigation();
+                s.open_knowledge();
+            },
+        ))
+        .child(rail_row(
+            "import-session",
+            &icons::FILE_IMPORT,
+            &shared_word("gui.nav.import", "Import session"),
+            false,
+            None,
+            |s| {
+                s.close_rail_more();
+                s.close_navigation();
+                s.show_import_export();
+            },
+        ))
+}
+
 fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
-    let (status, dot) = match state.connection {
-        Connection::Connecting => ("Connecting to Raven", GOLD),
-        Connection::Online => ("Local gateway connected", GREEN),
-        Connection::Offline => ("Gateway disconnected", ERROR),
-        Connection::Demo => ("Preview data", MUTED),
+    let close_title = if drawer {
+        shared_word("gui.close", "Close")
+    } else {
+        shared_word("gui.collapse_rail", "Collapse sidebar")
+    };
+    let collapse_action: fn(&mut State) = if drawer {
+        State::close_navigation
+    } else {
+        State::collapse_rail
     };
     let collapse = if drawer {
-        icon_button(
+        ghost_icon(
             "phone-nav-close",
             &icons::CLOSE,
-            "Close navigation",
-            false,
+            &close_title,
+            &close_title,
             true,
-            State::close_navigation,
+            collapse_action,
         )
     } else {
-        icon_button(
+        ghost_icon(
             "rail-collapse",
-            &icons::SESSIONS,
-            "Collapse sidebar",
-            false,
+            &icons::RAIL_TOGGLE,
+            &close_title,
+            &close_title,
             true,
-            State::collapse_rail,
+            collapse_action,
         )
     };
-    let header = row()
+    let search_title = shared_word("gui.search_sessions", "Search sessions");
+    let search = row()
+        .key("rail-search")
+        .role("button")
+        .label(search_title.as_str())
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(8.0)
+        .press_scale(0.96)
+        .child(glyph(&icons::SEARCH, 16.0, MUTED))
+        .help(search_title.clone())
+        .help_keys([rune::HelpKey::cmd(), rune::HelpKey::text("K")])
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_find(tx));
+    let top = row()
+        .key("rail-top")
         .w_full()
+        .h(64.0 + layout.safe_top)
+        .pt(20.0 + layout.safe_top)
+        .pb(16.0)
+        .px(12.0)
+        .gap(4.0)
         .center_y()
-        .justify_between()
-        .child(group_label("Sessions"))
-        .child(row().gap(4.0).child(collapse).child(button_with_icon(
-            "refresh",
-            &icons::RELOAD,
-            "Refresh",
-            false,
-            state.can_switch(),
-            |s| s.open(Action::Refresh),
-        )));
-    let mut search = text_input(&state.search, TextStyle::new(FS_RAIL, 400.0))
-        .key("session-search")
-        .label(crate::i18n::localize("Search messages".into()))
+        .child(
+            row()
+                .key("rail-wordmark")
+                .gap(6.0)
+                .center_y()
+                .grow(1.0)
+                .child(raven_mark(24.0))
+                .child(
+                    text("RAVEN".to_owned())
+                        .font(TextStyle::new(14.0, 600.0).lh(20.0))
+                        .color(color(TEXT)),
+                ),
+        )
+        .child(collapse)
+        .child(search);
+
+    let draft_current = state.selected.is_none() && !any_page_open(state);
+    let mut nav = col()
+        .key("rail-nav")
+        .w_full()
+        .px(8.0)
+        .pt(8.0)
+        .pb(4.0)
+        .gap(4.0)
+        .child(rail_row(
+            "new-session",
+            &icons::PLUS,
+            &shared_word("gui.new_task", "New session"),
+            draft_current,
+            None,
+            |s| {
+                s.close_rail_more();
+                s.toggle_new_session_menu();
+            },
+        ))
+        .child(rail_row(
+            "agents",
+            &icons::AGENTS_GLYPH,
+            &shared_word("gui.nav.hub", "Connectors"),
+            state.extagents_open,
+            None,
+            |s| {
+                s.close_rail_more();
+                s.open_extagents();
+            },
+        ))
+        .child(rail_row(
+            "skills",
+            &icons::TOOLS,
+            &shared_word("gui.nav.skills_tools", "Skills & Tools"),
+            state.skills_open
+                || state.skill_detail_open
+                || state.tool_detail_open
+                || state.plugin_detail_open
+                || state.mcp_detail_open,
+            None,
+            |s| {
+                s.close_rail_more();
+                s.open_skills();
+            },
+        ))
+        .child(rail_row(
+            "memory",
+            &icons::MEMORY,
+            &shared_word("gui.nav.mem", "Memory"),
+            state.memory_open,
+            None,
+            |s| {
+                s.close_rail_more();
+                s.open_memory();
+            },
+        ))
+        .child(rail_row(
+            "tasks",
+            &icons::TASKS,
+            &shared_word("gui.nav.tasks_board", "Task Board"),
+            state.tasks_open,
+            rail_badge(state.desk_needing_you()),
+            |s| {
+                s.close_rail_more();
+                s.open_tasks();
+            },
+        ));
+    let more_title = shared_word("gui.nav.more", "More");
+    let more_current = state.knowledge_open;
+    let mut more = row()
+        .key("rail-more")
+        .role("button")
+        .label(more_title.as_str())
+        .expanded(state.rail_more_open)
+        .has_popup(rune::HasPopup::Menu)
+        .controls("rail-more-panel")
+        .focusable(true)
         .w_full()
         .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(
-            crate::i18n::localize("Search messages".into()),
-            color(MUTED),
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .fill(if more_current {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(glyph(
+            &icons::LAYERS,
+            16.0,
+            if more_current { TEXT } else { MUTED },
+        ))
+        .child(
+            label(
+                more_title.as_str(),
+                14.0,
+                if more_current { 500.0 } else { 400.0 },
+                TEXT,
+            )
+            .grow(1.0)
+            .shrink()
+            .truncate(),
         )
-        .on_edit(|s: &mut State| &mut s.search)
-        .on_submit(|s: &mut State, _| s.search_sessions());
-    if !state.can_open() {
-        search = search.disabled(true);
+        .on_press(State::toggle_rail_more);
+    if more_current {
+        more = more
+            .current(rune::Current::True)
+            .border_sides([3.0, 0.0, 0.0, 0.0], color(GOLD));
+    }
+    nav = nav.child(more);
+    if state.rail_more_open {
+        nav = nav.child(rail_more_panel(state));
     }
 
-    let query = state.search.text.trim();
-    let matches = state.search_matches();
     let short = layout.visible_height() - layout.safe_top - layout.safe_bottom < 700.0;
-    let mut list = col()
+    let list = col()
         .key("session-list")
         .w_full()
         .grow(1.0)
         .min_h(if short { 96.0 } else { 0.0 })
+        .px(8.0)
+        .pb(8.0)
         .scroll(ScrollSpec::default())
-        .gap(4.0);
-    if query.is_empty() {
-        list = list.child(rail_groups(state));
-    } else {
-        let mut rows = Vec::new();
-        for entry in &matches {
-            rows.push(search_session_row(entry.session, entry.hits.len()));
-            for hit in &entry.hits {
-                rows.push(hit_row(hit));
-            }
-        }
-        if state.search_term_is_current() || state.searching {
-            list = list.child(search_count(state, &matches));
-        }
-        if rows.is_empty() {
-            list = list.child(
-                label(search_empty_text(state), 12.0, 500.0, MUTED)
-                    .px(9.0)
-                    .py(7.0),
-            );
-        } else {
-            list = list.children(rows);
-        }
-        if state.search_truncated {
-            list = list.child(
-                label("More matches not shown", 11.0, 450.0, MUTED)
-                    .px(9.0)
-                    .py(5.0),
-            );
-        }
-    }
+        .gap(2.0)
+        .child(rail_groups(state));
 
-    let mut panels = col().w_full().gap(8.0);
-    if !query.is_empty() {
-        panels = panels.child(button(
-            "search-clear",
-            "Clear search",
-            false,
-            true,
-            State::clear_search,
-        ));
+    let mut foot = col()
+        .key("rail-foot")
+        .w_full()
+        .px(8.0)
+        .pt(16.0)
+        .pb(16.0 + layout.safe_bottom)
+        .gap(2.0);
+    if let Some(note) = update_note(state) {
+        foot = foot.child(note);
     }
-    if state.confirm_delete {
-        panels = panels.child(
-            col()
-                .w_full()
-                .padding(8.0)
-                .gap(6.0)
-                .radius(CTL_R)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(label("Delete this session?", 12.0, 600.0, TEXT))
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .child(
-                            button("delete-cancel", "Cancel", false, true, State::cancel_delete)
-                                .grow(1.0),
-                        )
-                        .child(
-                            button(
-                                "delete-confirm",
-                                "Delete",
-                                false,
-                                state.can_switch(),
-                                State::confirm_delete,
-                            )
-                            .grow(1.0),
-                        ),
-                ),
-        );
+    if let Some(import) = import_row(state) {
+        foot = foot.child(import);
     }
+    let settings_label = shared_word("gui.nav.set", "Settings");
+    let settings_row = row()
+        .key("settings")
+        .role("button")
+        .label(settings_label.as_str())
+        .focusable(true)
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .hover_fill(color(WASH))
+        .help(settings_label.clone())
+        .help_keys([rune::HelpKey::cmd(), rune::HelpKey::text(",")])
+        .child(glyph(&icons::GEAR, 16.0, TEXT))
+        .child(
+            label(settings_label.as_str(), 14.0, 400.0, TEXT)
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            text("\u{2318},".to_owned())
+                .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                .color(color(FAINT)),
+        )
+        .on_press(State::open_settings);
+    foot = foot.child(settings_row);
 
     let mut rail = col()
         .key("session-rail")
@@ -1382,189 +1981,20 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
         .label(crate::i18n::localize("Sessions".into()))
         .w(width)
         .h_full()
-        .padding(16.0)
-        .pt(16.0 + layout.safe_top)
-        .pb(16.0 + layout.safe_bottom)
-        .gap(14.0)
+        .gap(0.0)
         .fill(color(if drawer { PAPER } else { RAIL }))
-        .child(
-            label("Raven", 26.0, 650.0, TEXT).font(
-                TextStyle::new(26.0, 650.0)
-                    .family(rune::Family::Named(SERIF))
-                    .lh(32.0),
-            ),
-        )
-        .child(
-            button_with_icon(
-                "new-session",
-                &icons::PLUS,
-                "New session",
-                true,
-                state.can_open(),
-                State::toggle_new_session_menu,
-            )
-            .w_full(),
-        );
-    if short {
-        rail = rail.scroll(ScrollSpec::default());
-    }
-    // The engine takes a working directory when the conversation is created
-    // and never again, so the folder is chosen before the conversation is.
+        .child(top)
+        .child(nav);
     if state.new_session_menu_open {
         rail = rail.child(new_session_menu(state));
     }
-    rail = rail.child(header);
-    // While the reader is searching, the rail shows what the term found
-    // rather than the conversation on screen, so the row that renames or
-    // deletes that conversation steps aside.
-    if query.is_empty() {
-        rail = rail.child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    button(
-                        "rename-session",
-                        "Rename",
-                        false,
-                        state.selected.is_some() && state.can_rename() && state.renaming.is_none(),
-                        State::begin_rename,
-                    )
-                    .grow(1.0),
-                )
-                .child(
-                    button(
-                        "delete-session",
-                        "Delete",
-                        false,
-                        state.selected.is_some() && state.can_switch(),
-                        State::ask_delete,
-                    )
-                    .grow(1.0),
-                ),
-        );
-    }
     rail = rail
-        .child(search)
-        .child(panels)
         .child(list.scroll_bar_styled(overlay_bar()))
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    rail_nav_button("browser", &icons::BROWSER, "Browser", State::open_browser)
-                        .grow(1.0),
-                )
-                .child(
-                    rail_nav_button(
-                        "trajectory",
-                        &icons::PIN,
-                        "Trajectory",
-                        State::open_trajectory,
-                    )
-                    .grow(1.0),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    rail_nav_button(
-                        "agents",
-                        &icons::AGENTS_GLYPH,
-                        "Agents",
-                        State::open_extagents,
-                    )
-                    .grow(1.0),
-                )
-                .child(
-                    rail_nav_button(
-                        "subagents",
-                        &icons::AGENTS,
-                        "Subagents",
-                        State::open_subagents,
-                    )
-                    .grow(1.0),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    rail_nav_button(
-                        "knowledge",
-                        &icons::KNOWLEDGE,
-                        "Knowledge",
-                        State::open_knowledge,
-                    )
-                    .grow(1.0),
-                )
-                .child(
-                    rail_nav_button("memory", &icons::MEMORY, "Memory", State::open_memory)
-                        .grow(1.0),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(rail_nav_button("dag", &icons::LAYERS, "DAG", State::open_dag).grow(1.0))
-                .child(
-                    rail_nav_button_badge(
-                        "tasks",
-                        &icons::TASKS,
-                        "Tasks",
-                        rail_badge(state.desk_needing_you()),
-                        State::open_tasks,
-                    )
-                    .grow(1.0),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    rail_nav_button(
-                        "workspace",
-                        &icons::FOLDER,
-                        "Workspace",
-                        State::open_workspace,
-                    )
-                    .grow(1.0),
-                )
-                .child(
-                    rail_nav_button(
-                        "skills",
-                        &icons::TOOLS,
-                        "Skills & Tools",
-                        State::open_skills,
-                    )
-                    .grow(1.0),
-                ),
-        );
-    // A newer release is the server's news, and the foot is where the web
-    // client puts it.
-    if let Some(note) = update_note(state) {
-        rail = rail.child(note);
+        .child(foot);
+    if short {
+        rail = rail.scroll(ScrollSpec::default());
     }
-    // The import outlives the page that started it, so the rail keeps it:
-    // a run in flight, and a run that stopped short of its own request.
-    if let Some(import) = import_row(state) {
-        rail = rail.child(import);
-    }
-    rail.child(rail_nav_button("settings", &icons::GEAR, "Settings", State::open_settings).w_full())
-        .child(
-            row()
-                .h(25.0)
-                .center_y()
-                .gap(8.0)
-                .child(el().size(7.0, 7.0).radius(4.0).fill(color(dot)))
-                .child(label(status, 12.0, 500.0, MUTED)),
-        )
+    rail
 }
 
 fn message(state: &State, position: usize) -> El {
@@ -8159,11 +8589,11 @@ fn export_page(state: &State) -> El {
                     .child(label("Export", FS_PAGE, 600.0, TEXT))
                     .child(export_step_strip(state, &steps)),
             )
-            .child(icon_button(
+            .child(ghost_icon(
                 "export-close",
                 &icons::CLOSE,
-                "Close",
-                false,
+                &shared_word("gui.close", "Close"),
+                &shared_word("gui.close", "Close"),
                 true,
                 State::close_export,
             )),
@@ -9505,18 +9935,16 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         lightbox_preview(state, lightbox, cx)
     } else if state.export_open {
         export_page(state)
+    } else if state.import_export_open {
+        import_export_page(state)
     } else if state.onboard_open {
         let (page, lang) = onboard_page(state);
         layer.extend(lang);
         page
-    } else if state.browser_open {
-        browser_page(state)
     } else if state.trajectory_open {
         trajectory_page(state, layout.width)
     } else if state.extagents_open {
         extagents_page(state)
-    } else if state.subagents_open {
-        subagents_page(state)
     } else if state.knowledge_open {
         knowledge_page(state)
     } else if state.memory_open {
@@ -9525,8 +9953,6 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         dag_page(state, cx)
     } else if state.tasks_open {
         tasks_page(state, cx)
-    } else if state.workspace_open {
-        workspace_page(state)
     } else if state.skill_detail_open {
         skill_detail_page(state)
     } else if state.tool_detail_open {
@@ -9537,8 +9963,6 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         mcp_detail_page(state)
     } else if state.skills_open {
         skills_page(state, layout)
-    } else if state.settings_open {
-        settings_page(state, layout)
     } else {
         // The answer's own menu hangs over the window it belongs to.
         layer.extend(ctx_menu_layer(state, light));
@@ -9563,6 +9987,12 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         }
         main_window(state, cx, layout)
     };
+    if state.settings_open && state.upgrade_card.is_none() {
+        layer.push(settings_modal(state, layout));
+    }
+    if state.find_open && state.upgrade_card.is_none() {
+        layer.push(search_dialog(state, layout));
+    }
     if state.lightbox.is_none()
         && full_page_open(state)
         && (layout.narrow() || layout.keyboard > 0.5)
@@ -9714,8 +10144,150 @@ fn desk_button(state: &State, compact: bool) -> El {
     control.help(name).on_press(State::toggle_desk)
 }
 
+fn workspace_pane_open(state: &State) -> bool {
+    state.workspace_open || state.browser_open || state.subagents_open
+}
+
+fn view_switch(chat_active: bool) -> El {
+    let chat_label = shared_word("gui.trajectory.back", "Session");
+    let traj_label = shared_word("gui.trajectory.show", "Trajectory");
+    let chat_btn = row()
+        .key("chat-view-btn")
+        .role("button")
+        .label(chat_label.as_str())
+        .checked(chat_active)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(color(WASH))
+        .help(chat_label)
+        .child(glyph(
+            &icons::BUBBLE_CHAT,
+            15.0,
+            if chat_active { TEXT } else { MUTED },
+        ))
+        .on_press(State::close_trajectory);
+    let traj_btn = row()
+        .key("traj-view-btn")
+        .role("button")
+        .label(traj_label.as_str())
+        .checked(!chat_active)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(color(WASH))
+        .help(traj_label)
+        .child(glyph(
+            &icons::TRAJECTORY,
+            15.0,
+            if chat_active { MUTED } else { TEXT },
+        ))
+        .on_press(State::open_trajectory);
+    row()
+        .key("view-switch")
+        .role("group")
+        .label(shared_word("gui.nav.tabs", "Views"))
+        .gap(2.0)
+        .center_y()
+        .child(chat_btn)
+        .child(traj_btn)
+}
+
+fn workspace_pane(state: &State, layout: Layout) -> El {
+    let width = layout.workspace_width(state);
+    let changes_label = shared_word("gui.ws.changes", "Diff");
+    let files_label = shared_word("gui.skillsTools.hub.files", "Files");
+    let browser_label = shared_word("gui.ws.browser", "Browser");
+    let agents_label = shared_word("gui.ws.agents", "Subagents");
+    let tabs = segmented_control(
+        "workspace-tabs",
+        vec![
+            segmented_tab(
+                "workspace-tab-changes",
+                changes_label.as_str(),
+                state.workspace_open && state.workspace_tab == "changes",
+                Some(&icons::DIFF),
+                |s: &mut State| {
+                    s.open_workspace();
+                    s.workspace_show_tab("changes");
+                },
+            ),
+            segmented_tab(
+                "workspace-tab-files",
+                files_label.as_str(),
+                state.workspace_open && state.workspace_tab != "changes",
+                Some(&icons::FOLDER),
+                |s: &mut State| {
+                    s.open_workspace();
+                    s.workspace_show_tab("files");
+                },
+            ),
+            segmented_tab(
+                "ws-tab-browser",
+                browser_label.as_str(),
+                state.browser_open,
+                Some(&icons::BROWSER),
+                State::open_browser,
+            ),
+            segmented_tab(
+                "ws-tab-agents",
+                agents_label.as_str(),
+                state.subagents_open,
+                Some(&icons::AGENTS),
+                State::open_subagents,
+            ),
+        ],
+    )
+    .role("tablist")
+    .grow(1.0);
+    let close_label = shared_word("gui.collapse_ws", "Collapse workspace");
+    let close = row()
+        .key("ws-close")
+        .role("button")
+        .label(close_label.as_str())
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(color(WASH))
+        .help(close_label)
+        .child(glyph(&icons::CLOSE, 16.0, MUTED))
+        .on_press(State::toggle_workspace_pane);
+    let header = row()
+        .key("ws-top")
+        .w_full()
+        .h(54.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
+        .child(tabs)
+        .child(close);
+    let body = if state.browser_open {
+        browser_page(state)
+    } else if state.subagents_open {
+        subagents_page(state)
+    } else {
+        workspace_page(state, layout)
+    };
+    col()
+        .key("ws-pane")
+        .w(width)
+        .h_full()
+        .gap(0.0)
+        .fill(color(BASE))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(RULE))
+        .child(header)
+        .child(body)
+}
+
 fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     let narrow = layout.narrow();
+    if narrow && workspace_pane_open(state) {
+        return workspace_pane(state, layout);
+    }
     let composer_limit = (layout.visible_height() * 0.5).max(crate::app::COMPOSER_HEIGHT);
     let title = match (&state.selected, &state.draft) {
         (Some(session), _) => session.label().to_owned(),
@@ -9799,9 +10371,44 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
                 ),
         )
         .child(heading);
-    let mut header_actions = row()
-        .gap(if narrow { 6.0 } else { 8.0 })
-        .child(desk_button(state, narrow));
+    let mut header_actions = row().gap(if narrow { 6.0 } else { 8.0 }).center_y();
+    let compact_header = narrow || layout.width < 760.0;
+    if !narrow && layout.width >= 820.0 && state.selected.is_some() {
+        header_actions = header_actions.child(view_switch(true));
+    }
+    header_actions = header_actions.child(desk_button(state, compact_header));
+    let ws_open = workspace_pane_open(state);
+    let ws_label = shared_word(
+        if ws_open {
+            "gui.collapse_ws"
+        } else {
+            "gui.expand_ws"
+        },
+        if ws_open {
+            "Collapse workspace"
+        } else {
+            "Expand workspace"
+        },
+    );
+    header_actions = header_actions.child(
+        row()
+            .key("ws-toggle")
+            .role("button")
+            .label(ws_label.as_str())
+            .expanded(ws_open)
+            .focusable(true)
+            .size(36.0, 36.0)
+            .center()
+            .radius(8.0)
+            .hover_fill(color(WASH))
+            .help(ws_label)
+            .child(glyph(
+                &icons::WS_TOGGLE,
+                16.0,
+                if ws_open { TEXT } else { MUTED },
+            ))
+            .on_press(State::toggle_workspace_pane),
+    );
     if !narrow && !state.rail_open {
         // The rail folded away leaves nothing behind it, so the button that
         // brings it back stands in the window's own header.
@@ -9869,6 +10476,9 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
         .on_drop_hover(|s: &mut State, over, _tx: &mut rune::Tx| s.drop_active = over);
     if !narrow && state.rail_open {
         root = root.child(rail_grip(state));
+    }
+    if workspace_pane_open(state) {
+        root = root.child(workspace_pane(state, layout));
     }
     if state.desk_open {
         if state.desk_solo.is_none() {
@@ -10467,9 +11077,9 @@ fn roles_page(state: &State) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .padding(28.0)
+        .padding(20.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PANEL));
     panel = panel.child(
         col()
             .gap(4.0)
@@ -11612,9 +12222,9 @@ fn providers_page(state: &State) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .padding(28.0)
+        .padding(20.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PANEL));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -11674,109 +12284,152 @@ fn providers_page(state: &State) -> El {
 struct SettingsSection {
     tab: SettingsTab,
     key: &'static str,
-    title: &'static str,
+    label_key: &'static str,
+    label_fallback: &'static str,
+    desc_key: &'static str,
+    desc_fallback: &'static str,
+    group: usize,
     icon: &'static Icon,
 }
 
-const SETTINGS_PREFERENCES: [SettingsSection; 2] = [
+const SETTINGS_GROUPS: [(&str, &str); 3] = [
+    ("gui.settings.nav.preferences", "Preferences and usage"),
+    ("gui.settings.nav.capabilities", "Models and capabilities"),
+    ("gui.settings.nav.maintenance", "Maintenance and info"),
+];
+
+const SETTINGS_SECTIONS: [SettingsSection; 7] = [
     SettingsSection {
         tab: SettingsTab::General,
         key: "settings-nav-general",
-        title: "General",
+        label_key: "gui.settings.nav.general",
+        label_fallback: "General",
+        desc_key: "gui.settings.nav.general_desc",
+        desc_fallback: "Choose the interface language and appearance.",
+        group: 0,
         icon: &icons::SETTINGS,
     },
     SettingsSection {
         tab: SettingsTab::Usage,
         key: "settings-nav-usage",
-        title: "Usage",
+        label_key: "gui.settings.nav.usage",
+        label_fallback: "Usage",
+        desc_key: "gui.settings.nav.usage_desc",
+        desc_fallback: "Review model requests, token usage, and estimated costs.",
+        group: 0,
         icon: &icons::USAGE,
     },
-];
-
-const SETTINGS_CAPABILITIES: [SettingsSection; 4] = [
     SettingsSection {
         tab: SettingsTab::Providers,
         key: "settings-nav-providers",
-        title: "Providers",
+        label_key: "gui.settings.nav.provider",
+        label_fallback: "Model providers",
+        desc_key: "gui.settings.nav.provider_desc",
+        desc_fallback: "Connect providers and manage their endpoints and models.",
+        group: 1,
         icon: &icons::CUBE,
     },
     SettingsSection {
         tab: SettingsTab::Model,
         key: "settings-nav-models",
-        title: "Models",
+        label_key: "gui.settings.nav.model",
+        label_fallback: "Model settings",
+        desc_key: "gui.settings.nav.model_desc",
+        desc_fallback: "Assign models to conversations, memory, and media tools.",
+        group: 1,
         icon: &icons::MODEL_SETTINGS,
     },
     SettingsSection {
         tab: SettingsTab::Cron,
         key: "settings-nav-cron",
-        title: "Cron",
+        label_key: "gui.settings.nav.cron",
+        label_fallback: "Schedules",
+        desc_key: "gui.settings.nav.cron_desc",
+        desc_fallback: "Create and manage scheduled tasks.",
+        group: 1,
         icon: &icons::CLOCK,
     },
     SettingsSection {
-        tab: SettingsTab::Connections,
-        key: "settings-nav-connections",
-        title: "Connections",
-        icon: &icons::PLUG,
-    },
-];
-
-const SETTINGS_MAINTENANCE: [SettingsSection; 3] = [
-    SettingsSection {
         tab: SettingsTab::Archive,
         key: "settings-nav-archive",
-        title: "Archive",
+        label_key: "gui.settings.nav.archive",
+        label_fallback: "Archive",
+        desc_key: "gui.settings.nav.archive_desc",
+        desc_fallback: "Review archived conversations and manage automatic archiving.",
+        group: 2,
         icon: &icons::ARCHIVE,
-    },
-    SettingsSection {
-        tab: SettingsTab::ImportExport,
-        key: "settings-nav-import-export",
-        title: "Import/Export",
-        icon: &icons::EXCHANGE,
     },
     SettingsSection {
         tab: SettingsTab::About,
         key: "settings-nav-about",
-        title: "About",
+        label_key: "gui.settings.nav.about",
+        label_fallback: "About",
+        desc_key: "gui.settings.nav.about_desc",
+        desc_fallback: "View the Raven version, updates, and project information.",
+        group: 2,
         icon: &icons::INFO,
     },
 ];
 
+fn settings_section(tab: SettingsTab) -> &'static SettingsSection {
+    SETTINGS_SECTIONS
+        .iter()
+        .find(|section| section.tab == tab)
+        .unwrap_or(&SETTINGS_SECTIONS[0])
+}
+
 fn settings_nav_row(state: &State, section: &SettingsSection) -> El {
     let active = state.settings_tab == section.tab;
-    let title = crate::i18n::localize(section.title.to_owned());
-    let control = row()
+    let title = shared_word(section.label_key, section.label_fallback);
+    let mut control = row()
         .key(section.key)
         .role("button")
         .label(title.as_str())
         .focusable(true)
         .w_full()
         .h(34.0)
-        .px(9.0)
+        .px(10.0)
         .gap(9.0)
         .center_y()
-        .radius(CTL_R)
+        .radius(8.0)
         .fill(if active {
             color(SETTINGS_NAV_ON)
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(color(PANEL))
-        .child(glyph(section.icon, 16.0, if active { GOLD } else { MUTED }))
-        .child(label(
-            section.title,
-            13.0,
-            if active { 620.0 } else { 500.0 },
-            if active { GOLD } else { TEXT },
-        ));
+        .hover_fill(color(WASH))
+        .child(glyph(
+            section.icon,
+            16.0,
+            if active { GOLD } else { SETTINGS_NAV_ICO },
+        ))
+        .child(
+            label(
+                title.as_str(),
+                14.0,
+                if active { 600.0 } else { 450.0 },
+                if active { TEXT } else { MUTED },
+            )
+            .grow(1.0)
+            .truncate(),
+        );
+    if active {
+        control = control
+            .current(rune::Current::True)
+            .border_sides([3.0, 0.0, 0.0, 0.0], color(GOLD));
+    }
     let tab = section.tab;
     control.on_press(move |s: &mut State| s.show_settings_tab(tab))
 }
 
-fn settings_nav_group(state: &State, title: &str, sections: &[SettingsSection]) -> Option<El> {
+fn settings_nav_group(state: &State, group: usize, sections: &[SettingsSection]) -> Option<El> {
     let needle = settings_needle(state);
+    let (group_key, group_fallback) = SETTINGS_GROUPS[group];
+    let group_title = shared_word(group_key, group_fallback);
     let shown: Vec<&SettingsSection> = sections
         .iter()
-        .filter(|section| settings_matches(section, title, &needle))
+        .filter(|section| section.group == group)
+        .filter(|section| settings_matches(section, &group_title, &needle))
         .collect();
     if shown.is_empty() {
         return None;
@@ -11785,7 +12438,7 @@ fn settings_nav_group(state: &State, title: &str, sections: &[SettingsSection]) 
         col()
             .w_full()
             .gap(2.0)
-            .child(group_label(title).px(9.0))
+            .child(group_label(group_title.as_str()).px(10.0).py(4.0))
             .children(shown.iter().map(|section| settings_nav_row(state, section))),
     )
 }
@@ -11795,38 +12448,49 @@ fn settings_needle(state: &State) -> String {
     state.settings_query.text.trim().to_lowercase()
 }
 
-/// Whether a section is one of the ones the reader is looking for: its name
-/// or the group it sits in, in either language.
+/// Whether a section is one of the ones the reader is looking for: its name,
+/// its description or the group it sits in, in either language.
 fn settings_matches(section: &SettingsSection, group: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
+    let label = shared_word(section.label_key, section.label_fallback).to_lowercase();
+    let desc = shared_word(section.desc_key, section.desc_fallback).to_lowercase();
+    let group = group.to_lowercase();
+    let group_local = crate::i18n::localize(group.clone()).to_lowercase();
     let words = [
-        section.title.to_lowercase(),
-        crate::i18n::localize(section.title.to_owned()).to_lowercase(),
-        group.to_lowercase(),
-        crate::i18n::localize(group.to_owned()).to_lowercase(),
+        label,
+        section.label_fallback.to_lowercase(),
+        desc,
+        section.desc_fallback.to_lowercase(),
+        group.clone(),
+        group_local,
     ];
     words.iter().any(|word| word.contains(needle))
 }
 
 /// The box the reader types in to narrow the settings list.
 fn settings_search(state: &State) -> El {
-    let hint = crate::i18n::localize("Find a setting".into());
-    let field = text_input(&state.settings_query, TextStyle::new(12.5, 450.0).lh(18.0))
+    let hint = shared_word("gui.settings.nav.search", "Find a setting");
+    let field = text_input(&state.settings_query, TextStyle::new(13.0, 450.0).lh(18.0))
         .key("settings-search")
         .label(hint.clone())
-        .w_full()
-        .h(30.0)
-        .px(9.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
         .color(color(TEXT))
-        .placeholder(hint, color(MUTED))
+        .placeholder(hint, color(FAINT))
         .on_edit(|s: &mut State| &mut s.settings_query);
-    col()
+    row()
         .w_full()
-        .radius(CTL_R)
+        .h(32.0)
+        .px(9.0)
+        .gap(7.0)
+        .center_y()
+        .radius(8.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
+        .child(glyph(&icons::SEARCH, 14.0, FAINT))
         .child(field)
 }
 
@@ -11835,108 +12499,163 @@ fn settings_nav(state: &State) -> El {
         .key("settings-nav")
         .w(236.0)
         .h_full()
-        .padding(20.0)
-        .gap(14.0)
+        .gap(0.0)
         .fill(color(SNAV_BG))
-        .child(label("Settings", 20.0, 600.0, TEXT))
+        .border_sides([0.0, 1.0, 0.0, 0.0], color(RULE))
+        .child(row().h(58.0).px(18.0).center_y().child(label(
+            shared_word("gui.page.set", "Settings").as_str(),
+            16.0,
+            600.0,
+            TEXT,
+        )));
+    let mut items = col()
+        .key("settings-nav-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pl(12.0)
+        .pr(8.0)
+        .pb(16.0)
+        .gap(10.0)
+        .scroll(ScrollSpec::default())
         .child(settings_search(state));
     let mut groups = 0;
-    for (title, sections) in [
-        ("Preferences", &SETTINGS_PREFERENCES[..]),
-        ("Capabilities", &SETTINGS_CAPABILITIES[..]),
-        ("Maintenance", &SETTINGS_MAINTENANCE[..]),
-    ] {
-        if let Some(group) = settings_nav_group(state, title, sections) {
-            nav = nav.child(group);
+    for group in 0..SETTINGS_GROUPS.len() {
+        if let Some(block) = settings_nav_group(state, group, &SETTINGS_SECTIONS) {
+            items = items.child(block);
             groups += 1;
         }
     }
     if groups == 0 {
-        nav = nav.child(
-            label("No matching sections", 12.0, 500.0, MUTED)
+        items = items.child(
+            label("No settings match", 13.0, 450.0, MUTED)
                 .key("settings-nav-empty")
+                .px(10.0)
+                .py(4.0)
                 .w_full()
                 .wrap_anywhere(),
         );
     }
-    nav.child(el().w_full().grow(1.0)).child(icon_button(
-        "settings-close",
-        &icons::CLOSE,
-        "Close",
-        false,
-        true,
-        State::close_settings,
-    ))
+    nav = nav.child(items.scroll_bar_styled(overlay_bar()));
+    nav
 }
 
-fn settings_page(state: &State, layout: Layout) -> El {
-    let content = match state.settings_tab {
+fn settings_content(state: &State) -> El {
+    match state.settings_tab {
         SettingsTab::General => general_page(state),
         SettingsTab::Usage => usage_page(state),
         SettingsTab::Cron => cron_page(state),
         SettingsTab::Archive => archive_page(state),
         SettingsTab::Model => settings(state),
         SettingsTab::Providers => providers_page(state),
-        SettingsTab::Connections => connections_page(state),
-        SettingsTab::ImportExport => import_export_page(state),
         SettingsTab::About => about_page(state),
-    };
-    let compact = layout.width <= SETTINGS_COMPACT;
-    let (width, height) = if compact {
-        (layout.width * 0.96, layout.visible_height() * 0.92)
+    }
+}
+
+/// The settings dialog: a modal over the window, 1240x820 on a wide screen
+/// and the whole window below the fold.
+fn settings_modal(state: &State, layout: Layout) -> El {
+    let full = layout.narrow() || layout.width <= SETTINGS_COMPACT;
+    let width = if full {
+        layout.width
     } else {
-        (
-            (layout.width * 0.92).min(1240.0),
-            (layout.visible_height() * 0.90).min(820.0),
-        )
+        1240.0_f32.min(layout.width * 0.92)
     };
-    let sheet = row()
+    let height = if full {
+        layout.visible_height()
+    } else {
+        820.0_f32.min(layout.visible_height() * 0.90)
+    };
+    let section = settings_section(state.settings_tab);
+    let title = shared_word(section.label_key, section.label_fallback);
+    let desc = shared_word(section.desc_key, section.desc_fallback);
+    let close_title = shared_word("gui.close", "Close");
+    let close = row()
+        .key("settings-close")
+        .role("button")
+        .label(close_title.as_str())
+        .focusable(true)
+        .size(34.0, 34.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(color(WASH))
+        .help(close_title)
+        .child(glyph(&icons::CLOSE, 16.0, MUTED))
+        .on_press(State::close_settings);
+    let header = row()
+        .key("settings-header")
+        .w_full()
+        .center_y()
+        .gap(12.0)
+        .px(24.0)
+        .pt(15.0)
+        .pb(13.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(label(title.as_str(), 20.0, 600.0, TEXT).truncate())
+                .child(label(desc.as_str(), 12.5, 450.0, MUTED).wrap_anywhere()),
+        )
+        .child(close);
+    let body = col()
+        .key("settings-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(settings_content(state))
+        .scroll_bar_styled(overlay_bar());
+    let main = col()
+        .key("settings-main")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(0.0)
+        .child(header)
+        .child(body);
+    let card = row()
         .key("settings-shell")
-        .size(width, height)
-        .max_w_full()
-        .max_h_full()
-        .radius(MODAL_R)
-        .clip_rounded(MODAL_R)
+        .role("dialog")
+        .label(shared_word("gui.page.set", "Settings"))
+        .modal(true, State::close_settings)
+        .w(width)
+        .h(height)
+        .radius(if full { 0.0 } else { MODAL_R })
+        .clip_rounded(if full { 0.0 } else { MODAL_R })
         .fill(color(SET_PAPER))
         .box_shadows_slice(&modal_shadow(light_mode()))
         .border_sides([1.0; 4], color(SET_RULE))
-        .child(
-            settings_nav(state)
-                .scroll(ScrollSpec::default())
-                .scroll_bar_styled(overlay_bar()),
-        )
-        .child(el().w(1.0).h_full().fill(color(SET_RULE)))
-        .child(content);
-    col()
+        .child(settings_nav(state))
+        .child(main);
+    el().key("settings-veil")
+        .absolute(0.0, 0.0)
         .w_full()
         .h_full()
+        .fill(color(SCRIM_DETAIL))
+        .backdrop_blur(3.0)
         .center()
-        .child(wash(layout))
-        .child(
-            el().absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .fill(color(SCRIM_DETAIL)),
-        )
-        .child(sheet)
+        .child(card)
 }
 
 #[cfg(test)]
 mod settings_search_tests {
-    use super::{SETTINGS_CAPABILITIES, SETTINGS_PREFERENCES, settings_matches, settings_needle};
+    use super::{SETTINGS_SECTIONS, settings_matches, settings_needle};
     use crate::app::State;
     use rune::TextEdit;
 
     #[test]
     fn a_setting_is_found_by_the_words_the_reader_types() {
         assert!(settings_matches(
-            &SETTINGS_PREFERENCES[1],
-            "Preferences",
+            &SETTINGS_SECTIONS[1],
+            "Preferences and usage",
             "usage"
         ));
         assert!(!settings_matches(
-            &SETTINGS_PREFERENCES[1],
-            "Preferences",
+            &SETTINGS_SECTIONS[1],
+            "Preferences and usage",
             "cron"
         ));
     }
@@ -11944,22 +12663,31 @@ mod settings_search_tests {
     #[test]
     fn a_group_is_found_by_its_own_name() {
         assert!(settings_matches(
-            &SETTINGS_CAPABILITIES[0],
-            "Capabilities",
+            &SETTINGS_SECTIONS[2],
+            "Models and capabilities",
             "capabilit"
         ));
         assert!(!settings_matches(
-            &SETTINGS_CAPABILITIES[0],
-            "Capabilities",
+            &SETTINGS_SECTIONS[2],
+            "Models and capabilities",
             "preference"
+        ));
+    }
+
+    #[test]
+    fn a_setting_is_found_by_its_description() {
+        assert!(settings_matches(
+            &SETTINGS_SECTIONS[4],
+            "Models and capabilities",
+            "scheduled"
         ));
     }
 
     #[test]
     fn an_empty_search_leaves_every_setting_in_the_list() {
         assert!(settings_matches(
-            &SETTINGS_PREFERENCES[0],
-            "Preferences",
+            &SETTINGS_SECTIONS[0],
+            "Preferences and usage",
             ""
         ));
     }
@@ -12016,21 +12744,22 @@ fn theme_preview(theme: Theme) -> El {
 fn theme_card(
     state: &State,
     theme: Theme,
-    name: &'static str,
-    key: &'static str,
+    name: &str,
+    key: &str,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
     let selected = state.theme == theme;
     col()
         .key(key)
-        .role("button")
-        .label(crate::i18n::localize(name.to_owned()))
+        .role("radio")
+        .label(name)
         .checked(selected)
         .focusable(true)
-        .w(190.0)
-        .padding(10.0)
-        .gap(8.0)
-        .radius(10.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(12.0)
+        .gap(12.0)
+        .radius(12.0)
         .fill(color(if selected { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
         .hover_fill(color(WASH))
@@ -12041,12 +12770,12 @@ fn theme_card(
                 .w_full()
                 .center_y()
                 .gap(8.0)
-                .child(label(name, 12.5, 600.0, if selected { TEXT } else { MUTED }).grow(1.0))
-                .child(el().size(7.0, 7.0).radius(3.5).fill(color(if selected {
-                    GOLD
-                } else {
-                    RULE
-                }))),
+                .px(2.0)
+                .child(label(name, 13.0, 500.0, TEXT).grow(1.0).truncate())
+                .child(el().size(14.0, 14.0).radius(7.0).border_sides(
+                    [if selected { 4.0 } else { 1.5 }; 4],
+                    color(if selected { GOLD } else { RULE }),
+                )),
         )
         .on_press(action)
 }
@@ -12054,115 +12783,106 @@ fn theme_card(
 fn general_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-general-page")
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .padding(28.0)
-        .gap(14.0)
-        .fill(color(BASE));
+        .w_full()
+        .gap(26.0)
+        .pt(4.0);
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
-    panel = panel.child(label("General", 15.0, 600.0, MUTED));
+    let language_title = shared_word("gui.settings.general.language", "Language");
+    let language_sub = shared_word(
+        "gui.settings.general.language_sub",
+        "Choose the language the interface uses.",
+    );
+    let zh_label = shared_word("gui.settings.general.lang_zh", "Chinese");
+    let en_label = shared_word("gui.settings.general.lang_en", "English");
     let language = row()
+        .key("settings-general-language")
         .w_full()
         .center_y()
-        .justify_between()
+        .gap(20.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(label(language_title.as_str(), 14.0, 500.0, TEXT))
+                .child(label(language_sub.as_str(), 13.0, 450.0, FAINT)),
+        )
+        .child(segmented_control(
+            "language-seg",
+            vec![
+                segmented_item(
+                    "language-zh",
+                    zh_label.as_str(),
+                    state.language == "zh",
+                    None,
+                    |s: &mut State| {
+                        if !s.general_busy {
+                            s.set_language("zh");
+                        }
+                    },
+                ),
+                segmented_item(
+                    "language-en",
+                    en_label.as_str(),
+                    state.language == "en",
+                    None,
+                    |s: &mut State| {
+                        if !s.general_busy {
+                            s.set_language("en");
+                        }
+                    },
+                ),
+            ],
+        ));
+    let theme_title = shared_word("gui.settings.general.theme", "Appearance");
+    let theme_sub = shared_word(
+        "gui.settings.general.theme_sub",
+        "Choose a theme or match your system settings.",
+    );
+    let theme_system = shared_word("gui.settings.general.theme_system", "System");
+    let theme_light = shared_word("gui.settings.general.theme_light", "Light");
+    let theme_dark = shared_word("gui.settings.general.theme_dark", "Dark");
+    let theme = col()
+        .key("settings-general-theme")
+        .w_full()
+        .gap(12.0)
         .child(
             col()
                 .gap(3.0)
-                .child(label("Language", 14.0, 600.0, TEXT))
-                .child(label(
-                    "Changes Raven's reply language and the interface language.",
-                    12.0,
-                    450.0,
-                    MUTED,
-                )),
+                .child(label(theme_title.as_str(), 14.0, 500.0, TEXT))
+                .child(label(theme_sub.as_str(), 13.0, 450.0, FAINT)),
         )
         .child(
             row()
-                .gap(8.0)
-                .child(button(
-                    "language-en",
-                    "English",
-                    state.language == "en",
-                    !state.general_busy,
-                    |s| s.set_language("en"),
-                ))
-                .child(button(
-                    "language-zh",
-                    "Chinese",
-                    state.language == "zh",
-                    !state.general_busy,
-                    |s| s.set_language("zh"),
-                )),
-        );
-    let theme = col()
-        .w_full()
-        .gap(8.0)
-        .child(label("Theme", 14.0, 600.0, TEXT))
-        .child(label(
-            "Follow the operating system appearance, or force Light or Dark.",
-            12.0,
-            450.0,
-            MUTED,
-        ))
-        .child(
-            row()
+                .w_full()
                 .gap(12.0)
-                .pt(4.0)
+                .role("radiogroup")
+                .label(theme_title.as_str())
                 .child(theme_card(
                     state,
                     Theme::System,
-                    "System",
+                    theme_system.as_str(),
                     "theme-system",
                     State::use_system,
                 ))
                 .child(theme_card(
                     state,
                     Theme::Light,
-                    "Light",
+                    theme_light.as_str(),
                     "theme-light",
                     State::use_light,
                 ))
                 .child(theme_card(
                     state,
                     Theme::Dark,
-                    "Dark",
+                    theme_dark.as_str(),
                     "theme-dark",
                     State::use_dark,
                 )),
         );
-    panel = panel
-        .child(language)
-        .child(el().w_full().h(1.0).fill(color(RULE)))
-        .child(theme)
-        .child(el().w_full().h(1.0).fill(color(RULE)))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    col()
-                        .gap(3.0)
-                        .child(label("Setup", 14.0, 600.0, TEXT))
-                        .child(label(
-                            "Reopen the first-run wizard to connect a provider or a search vendor.",
-                            12.0,
-                            450.0,
-                            MUTED,
-                        )),
-                )
-                .child(button(
-                    "general-onboard",
-                    "Setup wizard",
-                    false,
-                    true,
-                    State::open_onboard,
-                )),
-        );
-    panel
+    panel.child(language).child(theme)
 }
 
 fn money(value: Option<f64>) -> String {
@@ -12243,9 +12963,9 @@ fn usage_page(state: &State) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .padding(28.0)
+        .padding(20.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PANEL));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -13085,9 +13805,9 @@ fn cron_page(state: &State) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .padding(28.0)
+        .padding(20.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PANEL));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -13136,9 +13856,9 @@ fn archive_page(state: &State) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .padding(28.0)
+        .padding(20.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PANEL));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -13406,22 +14126,21 @@ fn channel_tab_chip(
 
 fn connections_page(state: &State) -> El {
     let mut panel = col()
-        .key("settings-connections-page")
+        .key("connections-page")
+        .w_full()
         .grow(1.0)
         .min_w(0.0)
-        .h_full()
-        .padding(28.0)
-        .gap(14.0)
-        .fill(color(BASE));
+        .min_h(0.0)
+        .gap(12.0);
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
     panel = panel.child(
         row()
+            .key("connections-bar")
             .w_full()
             .center_y()
-            .justify_between()
-            .child(label("Connections", 15.0, 600.0, MUTED))
+            .justify_end()
             .child(button(
                 "channels-refresh",
                 "Refresh",
@@ -13770,37 +14489,25 @@ fn browser_page(state: &State) -> El {
     let mut panel = col()
         .key("browser-page")
         .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(12.0)
-        .fill(color(PAGE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .min_h(33.0)
-            .center_y()
-            .justify_between()
-            .child(label("Browser", FS_PAGE, 600.0, TEXT))
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(button(
-                        "browser-refresh",
-                        "Refresh",
-                        false,
-                        !state.browser_busy,
-                        State::refresh_browser,
-                    ))
-                    .child(icon_button(
-                        "browser-close-page",
-                        &icons::CLOSE,
-                        "Close",
-                        false,
-                        true,
-                        State::close_browser,
-                    )),
-            ),
-    );
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(14.0)
+        .gap(10.0)
+        .fill(color(BASE))
+        .child(
+            row()
+                .key("browser-toolbar")
+                .w_full()
+                .center_y()
+                .justify_end()
+                .child(button(
+                    "browser-refresh",
+                    "Refresh",
+                    false,
+                    !state.browser_busy,
+                    State::refresh_browser,
+                )),
+        );
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -14140,13 +14847,18 @@ fn browser_page(state: &State) -> El {
 
 fn import_export_page(state: &State) -> El {
     let mut panel = col()
-        .key("settings-import-export-page")
-        .grow(1.0)
-        .min_w(0.0)
+        .key("import-export-page")
+        .w_full()
         .h_full()
         .padding(28.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(BASE))
+        .child(page_bar(
+            "Import & export",
+            Vec::new(),
+            "import-export-close",
+            State::close_import_export,
+        ));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -14554,9 +15266,9 @@ fn about_page(state: &State) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .padding(28.0)
+        .padding(20.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PANEL));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -15420,23 +16132,16 @@ fn skills_page(state: &State, layout: Layout) -> El {
         .padding(28.0)
         .gap(14.0)
         .fill(color(PAGE));
-    let mut bar = row().w_full().min_h(33.0).center_y().gap(12.0).child(
-        label("Skills & Tools", FS_PAGE, 600.0, TEXT)
-            .grow(1.0)
-            .shrink()
-            .truncate(),
-    );
-    if layout.width > COMPACT {
-        bar = bar.child(skills_tab_row(state));
-    }
-    panel = panel.child(bar.child(icon_button(
+    panel = panel.child(page_bar(
+        shared_word("gui.skillsTools.title", "Skills & Tools").as_str(),
+        if layout.width > COMPACT {
+            vec![skills_tab_row(state)]
+        } else {
+            Vec::new()
+        },
         "skills-close",
-        &icons::CLOSE,
-        "Close",
-        false,
-        true,
         State::close_skills,
-    )));
+    ));
     if layout.width <= COMPACT {
         panel = panel.child(skills_tab_row(state));
     }
@@ -15455,68 +16160,46 @@ fn skills_page(state: &State, layout: Layout) -> El {
     panel
 }
 
-fn page_tab(
-    key: &str,
-    icon: &'static Icon,
-    title: &str,
-    active: bool,
-    enabled: bool,
-    action: impl Fn(&mut State) + 'static,
-) -> El {
-    let mut tab = icon_button(key, icon, title, false, enabled, action)
-        .size(30.0, 30.0)
-        .fill(if active {
-            color(SEG_ON)
-        } else {
-            Color::TRANSPARENT
-        });
-    if active {
-        tab = tab
-            .current(rune::Current::True)
-            .shadow(1.0, 2.0, color(RING_2));
-    }
-    tab
-}
-
 fn skills_tab_row(state: &State) -> El {
-    row()
-        .key("skills-tabs")
-        .gap(2.0)
-        .padding(3.0)
-        .radius(CARD_R)
-        .fill(color(RAISED))
-        .child(page_tab(
-            "skills-tab-skills",
-            &icons::AI_CONTENT,
-            "Skills",
-            state.skills_tab == SkillsTab::Skills,
-            true,
-            |s: &mut State| s.set_skills_tab(SkillsTab::Skills),
-        ))
-        .child(page_tab(
-            "skills-tab-tools",
-            &icons::TOOLS,
-            "Tools",
-            state.skills_tab == SkillsTab::Tools,
-            true,
-            |s: &mut State| s.set_skills_tab(SkillsTab::Tools),
-        ))
-        .child(page_tab(
-            "skills-tab-mcp",
-            &icons::PLUG,
-            "MCP",
-            state.skills_tab == SkillsTab::Mcp,
-            true,
-            |s: &mut State| s.set_skills_tab(SkillsTab::Mcp),
-        ))
-        .child(page_tab(
-            "skills-tab-plugins",
-            &icons::PLUGINS,
-            "Plugins",
-            state.skills_tab == SkillsTab::Plugins,
-            true,
-            |s: &mut State| s.set_skills_tab(SkillsTab::Plugins),
-        ))
+    let skills_label = shared_word("gui.skillsTools.tabs.skills", "Skills");
+    let tools_label = shared_word("gui.skillsTools.tabs.tools", "Tools");
+    let mcp_label = shared_word("gui.skillsTools.tabs.mcp", "MCP");
+    let plugins_label = shared_word("gui.skillsTools.tabs.plugins", "Plugins");
+    let aria = shared_word("gui.skillsTools.tabs.aria", "Skills & Tools sections");
+    let bar = segmented_control(
+        "skills-tabs",
+        vec![
+            segmented_tab(
+                "skills-tab-skills",
+                skills_label.as_str(),
+                state.skills_tab == SkillsTab::Skills,
+                Some(&icons::AI_CONTENT),
+                |s: &mut State| s.set_skills_tab(SkillsTab::Skills),
+            ),
+            segmented_tab(
+                "skills-tab-tools",
+                tools_label.as_str(),
+                state.skills_tab == SkillsTab::Tools,
+                Some(&icons::TOOLS),
+                |s: &mut State| s.set_skills_tab(SkillsTab::Tools),
+            ),
+            segmented_tab(
+                "skills-tab-mcp",
+                mcp_label.as_str(),
+                state.skills_tab == SkillsTab::Mcp,
+                Some(&icons::PLUG),
+                |s: &mut State| s.set_skills_tab(SkillsTab::Mcp),
+            ),
+            segmented_tab(
+                "skills-tab-plugins",
+                plugins_label.as_str(),
+                state.skills_tab == SkillsTab::Plugins,
+                Some(&icons::PLUGINS),
+                |s: &mut State| s.set_skills_tab(SkillsTab::Plugins),
+            ),
+        ],
+    );
+    bar.role("tablist").label(aria)
 }
 
 fn project_folder_menu(state: &State) -> El {
@@ -18698,6 +19381,18 @@ fn reveal_label(platform: &str) -> &'static str {
     }
 }
 
+fn html_open_button(state: &State, path: &str) -> El {
+    let open = path.to_owned();
+    caption_button_tx(
+        "workspace-html-open",
+        "Open in browser",
+        state.can_switch(),
+        move |s: &mut State, tx: &mut rune::Tx| {
+            s.open_workspace_file_in_browser(&open, tx);
+        },
+    )
+}
+
 /// The card an HTML file wears where the client cannot draw a page: the
 /// source view still shows its markup, and this says where it can be seen.
 fn html_page_note(state: &State, path: &str) -> El {
@@ -18721,36 +19416,25 @@ fn html_page_note(state: &State, path: &str) -> El {
         .child(html_open_button(state, path))
 }
 
-fn html_open_button(state: &State, path: &str) -> El {
-    let open = path.to_owned();
-    button_tx(
-        "workspace-html-open",
-        "Open in browser",
-        false,
-        state.can_switch(),
-        move |s: &mut State, tx: &mut rune::Tx| {
-            s.open_workspace_file_in_browser(&open, tx);
-        },
-    )
-}
-
 fn html_preview(state: &State, path: &str) -> El {
     #[cfg(target_arch = "wasm32")]
     let note = "Static preview. Scripts and external resources are disabled.";
     #[cfg(not(target_arch = "wasm32"))]
     let note = "Text and basic formatting only. Scripts and external resources are disabled.";
-    let controls = row()
+    let open = path.to_owned();
+    let controls = col()
         .key("workspace-html-note")
         .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(
-            label(note, 12.0, 450.0, MUTED)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap_anywhere(),
-        )
-        .child(html_open_button(state, path));
+        .gap(4.0)
+        .child(label(note, 11.5, 450.0, MUTED).w_full().wrap_anywhere())
+        .child(caption_button_tx(
+            "workspace-html-open",
+            "Open in browser",
+            state.can_switch(),
+            move |s: &mut State, tx: &mut rune::Tx| {
+                s.open_workspace_file_in_browser(&open, tx);
+            },
+        ));
     let body = if let Some(problem) = state.workspace_html.problem {
         label(problem, 13.0, 500.0, MUTED)
             .key("workspace-html-unavailable")
@@ -19064,24 +19748,21 @@ fn preview_header(state: &State, path: &str) -> El {
                         col()
                     },
                 )
-                .child(button_tx(
+                .child(caption_button_tx(
                     "workspace-copy",
                     "Copy path",
-                    false,
                     state.can_switch(),
                     move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
                 ))
-                .child(button(
+                .child(caption_button(
                     "workspace-reveal",
                     reveal_label(&state.host_platform),
-                    false,
                     state.can_switch(),
                     move |s: &mut State| s.reveal_file(reveal.clone()),
                 ))
-                .child(button(
+                .child(caption_button(
                     "workspace-open",
                     open_label.as_str(),
-                    false,
                     state.can_switch(),
                     move |s: &mut State| s.open_file(open.clone()),
                 ))
@@ -19506,13 +20187,11 @@ fn document_outline(headings: &[crate::app::MarkdownHeading]) -> El {
 }
 
 /// The folders the host holds: the files in the folder the reader is in.
-fn workspace_file_list(state: &State) -> El {
+fn workspace_file_list(state: &State, list_h: f32) -> El {
     let mut files = col()
         .key("workspace-files")
-        .w_frac(0.375)
-        .max_w(380.0)
-        .min_w(0.0)
-        .h_full()
+        .w_full()
+        .max_h(list_h)
         .scroll(ScrollSpec::default())
         .gap(2.0);
     let Some(entries) = &state.workspace_entries else {
@@ -19605,11 +20284,11 @@ fn workspace_file_list(state: &State) -> El {
 
 /// The files the session changed: one row for each, the way the web client
 /// lists them.
-fn workspace_changes(state: &State) -> El {
+fn workspace_changes(state: &State, list_h: f32) -> El {
     let mut list = col()
         .key("workspace-changes")
-        .w(380.0)
-        .h_full()
+        .w_full()
+        .max_h(list_h)
         .scroll(ScrollSpec::default())
         .gap(2.0);
     if state.desk_changes.is_empty() {
@@ -19800,30 +20479,16 @@ fn change_header(state: &State, path: &str) -> El {
         )
 }
 
-fn workspace_page(state: &State) -> El {
+fn workspace_page(state: &State, layout: Layout) -> El {
+    let list_h = if layout.height < 620.0 { 96.0 } else { 280.0 };
     let mut panel = col()
         .key("workspace-page")
         .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(14.0)
-        .fill(color(PAGE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .min_h(33.0)
-            .center_y()
-            .justify_between()
-            .child(label("Workspace", FS_PAGE, 600.0, TEXT))
-            .child(icon_button(
-                "workspace-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_workspace,
-            )),
-    );
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(14.0)
+        .gap(10.0)
+        .fill(color(BASE));
     if let Some(error) = &state.error {
         panel = panel.child(
             label(error, 13.0, 500.0, ERROR)
@@ -19831,26 +20496,6 @@ fn workspace_page(state: &State) -> El {
                 .wrap_anywhere(),
         );
     }
-    panel = panel.child(
-        row()
-            .key("workspace-tabs")
-            .w_full()
-            .gap(8.0)
-            .child(button(
-                "workspace-tab-changes",
-                "Changes",
-                state.workspace_tab == "changes",
-                true,
-                |s: &mut State| s.workspace_show_tab("changes"),
-            ))
-            .child(button(
-                "workspace-tab-files",
-                "Files",
-                state.workspace_tab != "changes",
-                true,
-                |s: &mut State| s.workspace_show_tab("files"),
-            )),
-    );
     if state.workspace_tab != "changes" {
         let path_label = if state.workspace_path.is_empty() {
             "/".to_owned()
@@ -19886,9 +20531,12 @@ fn workspace_page(state: &State) -> El {
     }
     let changes = state.workspace_tab == "changes";
     let (list, mut preview) = if changes {
-        (workspace_changes(state), workspace_change_view(state))
+        (
+            workspace_changes(state, list_h),
+            workspace_change_view(state),
+        )
     } else {
-        (workspace_file_list(state), workspace_preview(state))
+        (workspace_file_list(state, list_h), workspace_preview(state))
     };
     let apps = state.open_with_apps();
     let shown = if changes {
@@ -19912,14 +20560,14 @@ fn workspace_page(state: &State) -> El {
         preview = preview.child(open_with_menu(state, path.as_str(), apps));
     }
     panel = panel.child(
-        row()
+        col()
             .key("workspace-body")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .gap(18.0)
+            .gap(10.0)
             .child(list)
-            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(el().w_full().h(1.0).fill(color(RULE)))
             .child(preview),
     );
     if let Some(status) = &state.workspace_status {
@@ -21220,43 +21868,36 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         .padding(28.0)
         .gap(14.0)
         .fill(color(PAGE));
-    let title = crate::i18n::shared("gui.tasks.page.title").unwrap_or_else(|| "Tasks".into());
-    panel = panel.child(
-        row()
-            .w_full()
-            .min_h(33.0)
-            .center_y()
-            .justify_between()
-            .child(label(title.as_str(), FS_PAGE, 600.0, TEXT))
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(page_tab(
+    let title = shared_word("gui.page.tasks_board", "Task Board");
+    let groups_label = crate::i18n::localize("Groups".into());
+    let tasks_label = crate::i18n::localize("Tasks".into());
+    panel = panel.child(page_bar(
+        title.as_str(),
+        vec![
+            segmented_control(
+                "tasks-view-tabs",
+                vec![
+                    segmented_tab(
                         "tasks-view-groups",
-                        &icons::TASKS,
-                        "Groups",
+                        groups_label.as_str(),
                         state.tasks_view == TasksView::Groups,
-                        true,
+                        Some(&icons::TASKS),
                         |s| s.set_tasks_view(TasksView::Groups),
-                    ))
-                    .child(page_tab(
+                    ),
+                    segmented_tab(
                         "tasks-view-tasks",
-                        &icons::LIST_VIEW,
-                        "Tasks",
+                        tasks_label.as_str(),
                         state.tasks_view == TasksView::Tasks,
-                        true,
+                        Some(&icons::LIST_VIEW),
                         |s| s.set_tasks_view(TasksView::Tasks),
-                    ))
-                    .child(icon_button(
-                        "tasks-close",
-                        &icons::CLOSE,
-                        "Close",
-                        false,
-                        true,
-                        State::close_tasks,
-                    )),
-            ),
-    );
+                    ),
+                ],
+            )
+            .role("tablist"),
+        ],
+        "tasks-close",
+        State::close_tasks,
+    ));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -21797,22 +22438,7 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
         .padding(if compact { 16.0 } else { 28.0 })
         .gap(if compact { 8.0 } else { 14.0 })
         .fill(color(PAGE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .min_h(33.0)
-            .center_y()
-            .justify_between()
-            .child(label("DAG", FS_PAGE, 600.0, TEXT))
-            .child(icon_button(
-                "dag-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_dag,
-            )),
-    );
+    panel = panel.child(page_bar("DAG", Vec::new(), "dag-close", State::close_dag));
     if let Some(error) = &state.error {
         panel = panel.child(
             label(error, 13.0, 500.0, ERROR)
@@ -23383,7 +24009,12 @@ fn memory_page(state: &State, layout: Layout) -> El {
                 .min_h(33.0)
                 .center_y()
                 .justify_between()
-                .child(label("Memory", FS_PAGE, 600.0, TEXT))
+                .child(label(
+                    shared_word("gui.page.memory", "Memory").as_str(),
+                    FS_PAGE,
+                    600.0,
+                    TEXT,
+                ))
                 .child(close),
         );
         if let Some(switch) = memory_source_switch(state) {
@@ -23391,12 +24022,12 @@ fn memory_page(state: &State, layout: Layout) -> El {
         }
         panel = panel.child(header);
     } else {
-        let mut header = row()
-            .w_full()
-            .min_h(33.0)
-            .center_y()
-            .justify_between()
-            .child(label("Memory", FS_PAGE, 600.0, TEXT));
+        let mut header = row().w_full().center_y().justify_between().child(label(
+            shared_word("gui.page.memory", "Memory").as_str(),
+            FS_PAGE,
+            600.0,
+            TEXT,
+        ));
         let mut end = row().center_y().gap(10.0);
         if let Some(switch) = memory_source_switch(state) {
             end = end.child(switch);
@@ -23535,1198 +24166,6 @@ fn memory_page(state: &State, layout: Layout) -> El {
     panel.child(body.child(main))
 }
 
-fn knowledge_base_row(state: &State, base: &KnowledgeBase) -> El {
-    let selected = state.knowledge_base.as_deref() == Some(base.id.as_str());
-    let id = base.id.clone();
-    let mut item = row()
-        .key(format!("kb-{}", base.id))
-        .role("button")
-        .label(base.name.as_str())
-        .focusable(true)
-        .h(44.0)
-        .center_y()
-        .gap(8.0)
-        .px(9.0)
-        .w_full()
-        .radius(CTL_R)
-        .fill(if selected {
-            color(SELECTED)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(color(WASH))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    label(
-                        base.name.as_str(),
-                        12.5,
-                        550.0,
-                        if selected { TEXT } else { MUTED },
-                    )
-                    .truncate(),
-                )
-                .child(label(
-                    crate::i18n::fill(
-                        "{docs} docs / {chunks} chunks",
-                        &[
-                            ("docs", &base.documents.to_string()),
-                            ("chunks", &base.chunks.to_string()),
-                        ],
-                    ),
-                    10.5,
-                    450.0,
-                    MUTED,
-                )),
-        );
-    if base.pinned {
-        item = item.child(label("\u{25c6}", 11.0, 600.0, GOLD));
-    }
-    if base.starred {
-        item = item.child(label("\u{2605}", 12.0, 600.0, GOLD));
-    }
-    item = item.on_press(move |s: &mut State| s.select_knowledge_base(&id));
-    item
-}
-
-fn knowledge_doc_row(state: &State, doc: &KnowledgeDocument) -> El {
-    let ink = if doc.status == "indexed" {
-        GREEN
-    } else if doc.status == "failed" {
-        ERROR
-    } else {
-        MUTED
-    };
-    let reindex_key = format!("knowledge-doc-reindex-{}", doc.id);
-    let delete_key = format!("knowledge-doc-delete-{}", doc.id);
-    let move_key = format!("knowledge-doc-move-{}", doc.id);
-    let chunks_key = format!("knowledge-doc-chunks-{}", doc.id);
-    let doc_id = doc.id.clone();
-    let doc_for_delete = doc.id.clone();
-    let doc_for_move = doc.id.clone();
-    let doc_for_chunks = doc.id.clone();
-    let busy = state.knowledge_busy;
-    let mut panel = col()
-        .key(format!("knowledge-doc-{}", doc.id))
-        .w_full()
-        .padding(9.0)
-        .gap(2.0)
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    label(doc.source.as_str(), 12.5, 550.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(label(doc.status.as_str(), 10.5, 600.0, ink))
-                .child(caption_button(&move_key, "Move", !busy, move |s| {
-                    s.open_knowledge_move(&doc_for_move);
-                }))
-                .child(caption_button(&chunks_key, "Chunks", !busy, move |s| {
-                    s.open_knowledge_chunks(&doc_for_chunks);
-                }))
-                .child(caption_button(&reindex_key, "Rebuild", !busy, move |s| {
-                    s.reindex_knowledge_doc(&doc_id);
-                }))
-                .child(caption_button(&delete_key, "Delete", !busy, move |s| {
-                    s.ask_delete_knowledge_doc(&doc_for_delete);
-                })),
-        )
-        .child(label(
-            format!(
-                "{} / {} chunks / {}",
-                doc.media_type,
-                doc.chunk_count,
-                file_size(doc.size)
-            ),
-            10.5,
-            450.0,
-            MUTED,
-        ));
-    if state.knowledge_doc_delete.as_deref() == Some(doc.id.as_str()) {
-        let cancel_key = format!("knowledge-doc-delete-cancel-{}", doc.id);
-        let confirm_key = format!("knowledge-doc-delete-confirm-{}", doc.id);
-        panel = panel.child(
-            row()
-                .key(format!("knowledge-doc-delete-confirm-row-{}", doc.id))
-                .w_full()
-                .center_y()
-                .gap(6.0)
-                .pt(4.0)
-                .child(
-                    label("Delete this document?", 11.5, 500.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(button(
-                    &cancel_key,
-                    "Cancel",
-                    false,
-                    !busy,
-                    State::cancel_delete_knowledge_doc,
-                ))
-                .child(button(
-                    &confirm_key,
-                    "Delete",
-                    true,
-                    !busy,
-                    State::confirm_delete_knowledge_doc,
-                )),
-        );
-    }
-    if !doc.error.is_empty() {
-        panel = panel.child(label(doc.error.as_str(), 11.0, 450.0, ERROR).wrap_anywhere());
-    }
-    if !doc.warning.is_empty() {
-        panel = panel.child(label(doc.warning.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
-    }
-    panel
-}
-
-fn knowledge_create_form(state: &State) -> El {
-    let can_create = !state.knowledge_new_name.text.trim().is_empty() && !state.knowledge_busy;
-    let name = text_input(&state.knowledge_new_name, TextStyle::new(12.5, 450.0))
-        .key("knowledge-new-name")
-        .label(crate::i18n::localize("Name".into()))
-        .w(220.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Name".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_new_name)
-        .on_submit(|s: &mut State, _| s.create_knowledge_base());
-    let desc = text_input(&state.knowledge_new_desc, TextStyle::new(12.5, 450.0))
-        .key("knowledge-new-desc")
-        .label(crate::i18n::localize("Description".into()))
-        .grow(1.0)
-        .min_w(0.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Description".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_new_desc)
-        .on_submit(|s: &mut State, _| s.create_knowledge_base());
-    col()
-        .key("knowledge-create-form")
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label("New knowledge base", 13.0, 600.0, TEXT))
-        .child(row().w_full().gap(8.0).center_y().child(name).child(desc))
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(switch_control(
-                    "knowledge-new-noembed",
-                    state.knowledge_new_no_embed,
-                    "Create without an embedding model",
-                    !state.knowledge_busy,
-                    State::toggle_knowledge_no_embed,
-                ))
-                .child(label(
-                    "Create without an embedding model",
-                    12.0,
-                    500.0,
-                    MUTED,
-                )),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(
-                    "knowledge-create-submit",
-                    "Create",
-                    true,
-                    can_create,
-                    State::create_knowledge_base,
-                ))
-                .child(button(
-                    "knowledge-create-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_create,
-                )),
-        )
-}
-
-fn knowledge_add_note_form(state: &State) -> El {
-    let can_add = !state.knowledge_note_title.text.trim().is_empty()
-        && !state.knowledge_note_text.text.trim().is_empty()
-        && !state.knowledge_busy;
-    let title = text_input(&state.knowledge_note_title, TextStyle::new(12.5, 450.0))
-        .key("knowledge-note-title")
-        .label(crate::i18n::localize("Title".into()))
-        .w(200.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Title".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_note_title)
-        .on_submit(|s: &mut State, _| s.submit_knowledge_note());
-    let body = text_input(&state.knowledge_note_text, TextStyle::new(12.5, 450.0))
-        .key("knowledge-note-text")
-        .label(crate::i18n::localize("Note text".into()))
-        .grow(1.0)
-        .min_w(0.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Note text".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_note_text)
-        .on_submit(|s: &mut State, _| s.submit_knowledge_note());
-    col()
-        .key("knowledge-note-form")
-        .w_full()
-        .padding(10.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label("Add note", 12.5, 600.0, TEXT))
-        .child(row().w_full().gap(8.0).center_y().child(title).child(body))
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(
-                    "knowledge-note-submit",
-                    "Add",
-                    true,
-                    can_add,
-                    State::submit_knowledge_note,
-                ))
-                .child(button(
-                    "knowledge-note-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_add,
-                )),
-        )
-}
-
-fn knowledge_add_url_form(state: &State) -> El {
-    let can_add = !state.knowledge_url.text.trim().is_empty() && !state.knowledge_busy;
-    let url = text_input(&state.knowledge_url, TextStyle::new(12.5, 450.0))
-        .key("knowledge-url")
-        .label(crate::i18n::localize("URL".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder("https://example.com/page", color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_url)
-        .on_submit(|s: &mut State, _| s.submit_knowledge_url());
-    col()
-        .key("knowledge-url-form")
-        .w_full()
-        .padding(10.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label("Add URL", 12.5, 600.0, TEXT))
-        .child(url)
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(
-                    "knowledge-url-submit",
-                    "Add",
-                    true,
-                    can_add,
-                    State::submit_knowledge_url,
-                ))
-                .child(button(
-                    "knowledge-url-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_add,
-                )),
-        )
-}
-
-fn knowledge_embedding_menu(state: &State, base: &KnowledgeBase) -> El {
-    let mut menu = col().w_full().gap(4.0);
-    if base.chunks > 0 {
-        return menu.child(label(kb_word("set_embed_help"), 11.5, 450.0, MUTED).wrap_anywhere());
-    }
-    let (provider, model) = state
-        .knowledge_embedding
-        .as_ref()
-        .map(|(p, m)| (p.as_str(), m.as_str()))
-        .unwrap_or((&base.embedding_provider, &base.embedding_model));
-    let mut choices = row().w_full().flex_wrap().gap(6.0).child(button(
-        "knowledge-model-off",
-        &kb_word("set_embed_none"),
-        model.is_empty(),
-        !state.knowledge_busy,
-        |s| s.knowledge_embedding = Some(Default::default()),
-    ));
-    for account in role_providers(state, "chat") {
-        for id in &account.models {
-            let Some(meta) = account
-                .model_labels
-                .get(id)
-                .filter(|meta| meta.kind == "embedding")
-            else {
-                continue;
-            };
-            let name = if meta.label.is_empty() {
-                id
-            } else {
-                &meta.label
-            };
-            let label = format!("{} / {name}", account.name);
-            let selected = id == model && account.slug == provider;
-            let pair = (account.slug.clone(), id.clone());
-            choices = choices.child(
-                button(
-                    &format!("knowledge-model-{}-{id}", account.slug),
-                    &label,
-                    selected,
-                    !state.knowledge_busy,
-                    move |s| s.knowledge_embedding = Some(pair.clone()),
-                )
-                .checked(selected),
-            );
-        }
-    }
-    menu = menu.child(label(kb_word("set_embed_free"), 11.5, 450.0, MUTED).wrap_anywhere());
-    menu.child(
-        col()
-            .w_full()
-            .max_h(94.0)
-            .scroll(ScrollSpec::default())
-            .child(choices),
-    )
-}
-
-fn knowledge_settings_form(state: &State, base: &KnowledgeBase) -> El {
-    let busy = state.knowledge_busy;
-    let can_save = !state.knowledge_set_name.text.trim().is_empty() && !busy;
-    let field = |title: &'static str, input: El| {
-        col()
-            .gap(3.0)
-            .child(label(title, 11.0, 500.0, MUTED))
-            .child(input)
-    };
-    let name = text_input(&state.knowledge_set_name, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-name")
-        .label(crate::i18n::localize("Name".into()))
-        .w(220.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Name".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_name)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let desc = text_input(&state.knowledge_set_desc, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-desc")
-        .label(crate::i18n::localize("Description".into()))
-        .grow(1.0)
-        .min_w(0.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Description".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_desc)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let top_k = text_input(&state.knowledge_set_top_k, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-top-k")
-        .label(crate::i18n::localize("Top K".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_top_k)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let chunk_size = text_input(&state.knowledge_set_chunk_size, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-chunk-size")
-        .label(crate::i18n::localize("Chunk size".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_chunk_size)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let chunk_overlap = text_input(
-        &state.knowledge_set_chunk_overlap,
-        TextStyle::new(12.5, 450.0),
-    )
-    .key("knowledge-set-chunk-overlap")
-    .label(crate::i18n::localize("Chunk overlap".into()))
-    .w_full()
-    .h(32.0)
-    .px(9.0)
-    .color(color(TEXT))
-    .on_edit(|s: &mut State| &mut s.knowledge_set_chunk_overlap)
-    .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let table = text_input(&state.knowledge_set_table, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-table")
-        .label(crate::i18n::localize("Table context".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_table)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let image = text_input(&state.knowledge_set_image, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-image")
-        .label(crate::i18n::localize("Image context".into()))
-        .w_full()
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_image)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let separator = text_input(&state.knowledge_set_separator, TextStyle::new(12.5, 450.0))
-        .key("knowledge-set-separator")
-        .label(crate::i18n::localize("Separator".into()))
-        .w(220.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .on_edit(|s: &mut State| &mut s.knowledge_set_separator)
-        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
-    let model = if base.embedding_model.is_empty() {
-        "No embedding model"
-    } else {
-        base.embedding_model.as_str()
-    };
-    col()
-        .key("knowledge-settings-form")
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(label("Base settings", 13.0, 600.0, TEXT).grow(1.0))
-                .child(label("Embedding model", 11.0, 500.0, MUTED))
-                .child(label(model, 12.0, 500.0, TEXT)),
-        )
-        .child(knowledge_embedding_menu(state, base))
-        .child(row().w_full().gap(8.0).center_y().child(name).child(desc))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(col().w(72.0).child(field("Top K", top_k)))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(field("Chunk size", chunk_size)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(field("Chunk overlap", chunk_overlap)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(field("Table context", table)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(field("Image context", image)),
-                )
-                .child(col().w(150.0).child(field("Separator", separator))),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(
-                    "knowledge-settings-save",
-                    "Save",
-                    true,
-                    can_save,
-                    State::save_knowledge_settings,
-                ))
-                .child(button(
-                    "knowledge-settings-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_settings,
-                )),
-        )
-}
-
-fn knowledge_folder_row(state: &State, id: &str, name: &str, count: u64, selected: bool) -> El {
-    let key = if id.is_empty() {
-        "knowledge-folder-root".to_owned()
-    } else {
-        format!("knowledge-folder-{id}")
-    };
-    let target = id.to_owned();
-    let weight = if selected { 600.0 } else { 450.0 };
-    let ink = if selected { TEXT } else { MUTED };
-    let pick = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .h(30.0)
-        .center_y()
-        .gap(6.0)
-        .px(6.0)
-        .radius(6.0)
-        .hover_fill(color(WASH))
-        .child(
-            label(name.to_owned(), 12.0, weight, ink)
-                .grow(1.0)
-                .truncate(),
-        )
-        .child(mono_label(count.to_string(), 10.5, 500.0, MUTED))
-        .on_press(move |s: &mut State| s.select_knowledge_folder(&target));
-    let mut item = row()
-        .key(key)
-        .w_full()
-        .center_y()
-        .gap(2.0)
-        .radius(6.0)
-        .fill(if selected {
-            color(SELECTED)
-        } else {
-            Color::TRANSPARENT
-        })
-        .child(pick);
-    if !id.is_empty() {
-        let delete_key = format!("knowledge-folder-delete-{id}");
-        let folder_id = id.to_owned();
-        item = item.child(caption_button(
-            &delete_key,
-            "Delete",
-            !state.knowledge_busy,
-            move |s: &mut State| s.delete_knowledge_folder(&folder_id),
-        ));
-    }
-    item
-}
-
-fn knowledge_folder_tree(state: &State) -> El {
-    let busy = state.knowledge_busy;
-    let mut tree = col()
-        .key("knowledge-folders")
-        .w(190.0)
-        .h_full()
-        .min_h(0.0)
-        .gap(4.0)
-        .scroll(ScrollSpec::default());
-    tree = tree.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(6.0)
-            .child(label("Folders", 12.0, 600.0, MUTED).grow(1.0))
-            .child(caption_button(
-                "knowledge-folder-new",
-                "New folder",
-                !busy,
-                State::start_knowledge_folder_naming,
-            ))
-            .child(caption_button(
-                "knowledge-folder-hide",
-                "Hide folders",
-                true,
-                State::toggle_knowledge_tree,
-            )),
-    );
-    if state.knowledge_folder_naming {
-        let can_add = !state.knowledge_folder_name.text.trim().is_empty() && !busy;
-        let input = text_input(&state.knowledge_folder_name, TextStyle::new(12.0, 450.0))
-            .key("knowledge-folder-name")
-            .label(crate::i18n::localize("Folder name".into()))
-            .w_full()
-            .h(30.0)
-            .px(8.0)
-            .color(color(TEXT))
-            .placeholder(crate::i18n::localize("Folder name".into()), color(MUTED))
-            .on_edit(|s: &mut State| &mut s.knowledge_folder_name)
-            .on_submit(|s: &mut State, _| s.submit_knowledge_folder());
-        tree = tree.child(input).child(
-            row()
-                .gap(6.0)
-                .child(button(
-                    "knowledge-folder-create",
-                    "Add",
-                    true,
-                    can_add,
-                    State::submit_knowledge_folder,
-                ))
-                .child(button(
-                    "knowledge-folder-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::cancel_knowledge_folder_naming,
-                )),
-        );
-    }
-    let root_count = state.knowledge_docs.as_ref().map_or(0, |docs| {
-        docs.iter().filter(|doc| doc.folder_id.is_empty()).count() as u64
-    });
-    tree = tree.child(knowledge_folder_row(
-        state,
-        "",
-        "Root",
-        root_count,
-        state.knowledge_folder.is_empty(),
-    ));
-    if let Some(folders) = &state.knowledge_folders {
-        for folder in folders {
-            tree = tree.child(knowledge_folder_row(
-                state,
-                &folder.id,
-                &folder.name,
-                folder.documents,
-                state.knowledge_folder == folder.id,
-            ));
-        }
-    }
-    tree
-}
-
-fn knowledge_move_option(state: &State, id: &str, name: &str, current: bool) -> El {
-    let target = id.to_owned();
-    let mut item = row()
-        .key(format!("knowledge-move-{id}"))
-        .role("button")
-        .label(name.to_owned())
-        .focusable(!state.knowledge_busy)
-        .disabled(state.knowledge_busy)
-        .w_full()
-        .h(28.0)
-        .px(8.0)
-        .center_y()
-        .gap(6.0)
-        .radius(5.0)
-        .fill(if current {
-            color(SELECTED)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(color(WASH))
-        .child(
-            label(
-                name.to_owned(),
-                12.0,
-                if current { 600.0 } else { 450.0 },
-                if current { GOLD } else { TEXT },
-            )
-            .grow(1.0)
-            .truncate(),
-        );
-    if current {
-        item = item.child(label("Current", 10.5, 600.0, GOLD));
-    }
-    if state.knowledge_busy {
-        item
-    } else {
-        item.on_press(move |s: &mut State| s.submit_knowledge_move(&target))
-    }
-}
-
-fn knowledge_move_sheet(state: &State) -> Option<El> {
-    let doc_id = state.knowledge_move_doc.as_deref()?;
-    let doc = state
-        .knowledge_docs
-        .as_ref()?
-        .iter()
-        .find(|doc| doc.id == doc_id)?;
-    let busy = state.knowledge_busy;
-    let mut sheet = col()
-        .key("knowledge-move-sheet")
-        .w_full()
-        .padding(10.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(label("Move document", 12.5, 600.0, TEXT).grow(1.0))
-                .child(caption_button(
-                    "knowledge-move-cancel",
-                    "Cancel",
-                    true,
-                    State::close_knowledge_move,
-                )),
-        );
-    let mut list = col().w_full().gap(2.0);
-    list = list.child(knowledge_move_option(
-        state,
-        "root",
-        "Root",
-        doc.folder_id.is_empty(),
-    ));
-    if let Some(folders) = &state.knowledge_folders {
-        for folder in folders {
-            list = list.child(knowledge_move_option(
-                state,
-                &folder.id,
-                &folder.name,
-                doc.folder_id == folder.id,
-            ));
-        }
-    }
-    sheet = sheet.child(list);
-    if state.knowledge_move_naming {
-        let can_create = !state.knowledge_move_folder_name.text.trim().is_empty() && !busy;
-        let input = text_input(
-            &state.knowledge_move_folder_name,
-            TextStyle::new(12.0, 450.0),
-        )
-        .key("knowledge-move-folder-name")
-        .label(crate::i18n::localize("Folder name".into()))
-        .w_full()
-        .h(30.0)
-        .px(8.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Folder name".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.knowledge_move_folder_name)
-        .on_submit(|s: &mut State, _| s.submit_knowledge_move_folder());
-        sheet = sheet.child(input).child(
-            row()
-                .gap(6.0)
-                .child(button(
-                    "knowledge-move-folder-create",
-                    "Create and move",
-                    true,
-                    can_create,
-                    State::submit_knowledge_move_folder,
-                ))
-                .child(button(
-                    "knowledge-move-folder-cancel",
-                    "Cancel",
-                    false,
-                    true,
-                    State::close_knowledge_move,
-                )),
-        );
-    } else {
-        sheet = sheet.child(caption_button(
-            "knowledge-move-new-folder",
-            "New folder",
-            !busy,
-            State::start_knowledge_move_naming,
-        ));
-    }
-    Some(sheet)
-}
-
-fn knowledge_hit_row(hit: &KnowledgeHit) -> El {
-    col()
-        .w_full()
-        .padding(9.0)
-        .gap(3.0)
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    label(hit.source.as_str(), 12.0, 600.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(label(
-                    format!("{:.3} {}", hit.score, hit.retrieval),
-                    10.5,
-                    450.0,
-                    MUTED,
-                )),
-        )
-        .child(label(hit.text.as_str(), 11.5, 450.0, MUTED).wrap_anywhere())
-}
-
-fn knowledge_page(state: &State) -> El {
-    let mut panel = col()
-        .key("knowledge-page")
-        .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(14.0)
-        .fill(color(PAGE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .min_h(33.0)
-            .center_y()
-            .justify_between()
-            .child(label("Knowledge", FS_PAGE, 600.0, TEXT))
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(button(
-                        "knowledge-new-base",
-                        "New base",
-                        false,
-                        !state.knowledge_busy,
-                        State::open_knowledge_create,
-                    ))
-                    .child(icon_button(
-                        "knowledge-close",
-                        &icons::CLOSE,
-                        "Close",
-                        false,
-                        true,
-                        State::close_knowledge,
-                    )),
-            ),
-    );
-    if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
-    }
-    if let Some(status) = &state.knowledge_status {
-        panel = panel.child(label(
-            if status.configured {
-                crate::i18n::fill(
-                    "Embedding: {model} ({provider})",
-                    &[("model", &status.model), ("provider", &status.provider)],
-                )
-            } else {
-                "No embedding model configured.".to_string()
-            },
-            12.0,
-            450.0,
-            MUTED,
-        ));
-    }
-    if state.knowledge_base_create_open {
-        panel = panel.child(knowledge_create_form(state));
-    }
-    let Some(bases) = &state.knowledge_bases else {
-        return panel.child(label(
-            if state.knowledge_busy {
-                "Loading knowledge bases..."
-            } else {
-                "No knowledge bases loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
-    };
-    let mut list = col()
-        .key("knowledge-bases")
-        .w(300.0)
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .gap(3.0);
-    let mut tabs = row().w_full().gap(4.0).flex_wrap();
-    for (tab, key) in [
-        (BaseTab::All, "tab_all"),
-        (BaseTab::Recent, "tab_recent"),
-        (BaseTab::Starred, "tab_starred"),
-    ] {
-        tabs = tabs.child(knowledge_option(
-            key,
-            state.knowledge_tab == tab,
-            true,
-            move |s| s.knowledge_tab = tab,
-        ));
-    }
-    list = list.child(tabs);
-    let visible = state.visible_bases();
-    if visible.is_empty() {
-        let empty = if state.knowledge_tab == BaseTab::Starred {
-            kb_word("none_starred")
-        } else {
-            "No knowledge bases.".into()
-        };
-        list = list.child(label(empty, 12.0, 450.0, MUTED));
-    }
-    for base in visible {
-        list = list.child(knowledge_base_row(state, base));
-    }
-    let detail = match state
-        .knowledge_base
-        .as_deref()
-        .and_then(|id| bases.iter().find(|base| base.id == id))
-    {
-        Some(_) if state.knowledge_chunk_document.is_some() => knowledge_chunks_panel(state),
-        Some(base) => {
-            let mut head = row().w_full().center_y().gap(8.0).flex_wrap().child(
-                label(base.name.as_str(), 16.0, 620.0, TEXT)
-                    .grow(1.0)
-                    .truncate(),
-            );
-            if state.knowledge_base_delete.as_deref() == Some(base.id.as_str()) {
-                let title = crate::i18n::fill("Delete {name}?", &[("name", base.name.as_str())]);
-                head = head.child(
-                    row()
-                        .key("knowledge-base-delete-confirm")
-                        .gap(6.0)
-                        .center_y()
-                        .child(label(title.as_str(), 12.0, 600.0, TEXT))
-                        .child(label(
-                            "This removes its documents and chunks.",
-                            11.5,
-                            450.0,
-                            MUTED,
-                        ))
-                        .child(button(
-                            "knowledge-base-delete-cancel",
-                            "Cancel",
-                            false,
-                            !state.knowledge_busy,
-                            State::cancel_delete_knowledge_base,
-                        ))
-                        .child(button(
-                            "knowledge-base-delete-sure",
-                            "Delete",
-                            true,
-                            !state.knowledge_busy,
-                            State::confirm_delete_knowledge_base,
-                        )),
-                );
-            } else {
-                let (star, pin) = (!base.starred, !base.pinned);
-                let star_id = base.id.clone();
-                let pin_id = base.id.clone();
-                head = head
-                    .child(caption_button(
-                        "knowledge-star",
-                        &kb_word(if star { "star" } else { "unstar" }),
-                        !state.knowledge_busy,
-                        move |s| s.mark_base(&star_id, BaseMark::Star(star)),
-                    ))
-                    .child(caption_button(
-                        "knowledge-pin",
-                        &kb_word(if pin { "pin" } else { "unpin" }),
-                        !state.knowledge_busy,
-                        move |s| s.mark_base(&pin_id, BaseMark::Pin(pin)),
-                    ))
-                    .child(button(
-                        "knowledge-base-settings",
-                        "Settings",
-                        false,
-                        !state.knowledge_busy,
-                        State::open_knowledge_settings,
-                    ))
-                    .child(button(
-                        "knowledge-base-delete",
-                        "Delete base",
-                        false,
-                        !state.knowledge_busy,
-                        State::ask_delete_knowledge_base,
-                    ));
-            }
-            let mut detail = col()
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .gap(8.0)
-                .child(head);
-            if !base.description.is_empty() {
-                detail = detail
-                    .child(label(base.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
-            }
-            if state.knowledge_settings_open {
-                detail = detail.child(knowledge_settings_form(state, base));
-            }
-            detail = detail.child(
-                row()
-                    .gap(8.0)
-                    .child(button(
-                        "knowledge-add-file",
-                        "Add file",
-                        false,
-                        !state.knowledge_busy && !state.knowledge_add_file_busy,
-                        State::pick_knowledge_document,
-                    ))
-                    .child(button(
-                        "knowledge-add-note",
-                        "Add note",
-                        false,
-                        !state.knowledge_busy,
-                        |s: &mut State| s.open_knowledge_add(KnowledgeAddKind::Note),
-                    ))
-                    .child(button(
-                        "knowledge-add-url",
-                        "Add URL",
-                        false,
-                        !state.knowledge_busy,
-                        |s: &mut State| s.open_knowledge_add(KnowledgeAddKind::Url),
-                    ))
-                    .child(button(
-                        "knowledge-folders-toggle",
-                        if state.knowledge_tree_open {
-                            "Hide folders"
-                        } else {
-                            "Folders"
-                        },
-                        false,
-                        true,
-                        State::toggle_knowledge_tree,
-                    )),
-            );
-            match state.knowledge_add_kind {
-                Some(KnowledgeAddKind::Note) => {
-                    detail = detail.child(knowledge_add_note_form(state));
-                }
-                Some(KnowledgeAddKind::Url) => {
-                    detail = detail.child(knowledge_add_url_form(state));
-                }
-                None => {}
-            }
-            if let Some(status) = &state.knowledge_add_file_status {
-                detail = detail.child(label(status.as_str(), 11.5, 500.0, MUTED).wrap_anywhere());
-            }
-            if let Some(sheet) = knowledge_move_sheet(state) {
-                detail = detail.child(sheet);
-            }
-            let mut search = text_input(&state.knowledge_query, TextStyle::new(12.5, 450.0))
-                .key("knowledge-search")
-                .label(crate::i18n::localize("Search this base".into()))
-                .w_full()
-                .h(32.0)
-                .px(9.0)
-                .color(color(TEXT))
-                .placeholder(
-                    crate::i18n::localize("Search this base".into()),
-                    color(MUTED),
-                )
-                .on_edit(|s: &mut State| &mut s.knowledge_query)
-                .on_submit(|s: &mut State, _| s.search_knowledge());
-            if state.knowledge_busy {
-                search = search.disabled(true);
-            }
-            detail = detail.child(search);
-            let mut content = col()
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .gap(5.0);
-            if let Some(hits) = &state.knowledge_hits {
-                content = content.child(label(
-                    crate::i18n::fill("{count} hits", &[("count", &hits.len().to_string())]),
-                    12.0,
-                    500.0,
-                    MUTED,
-                ));
-                if hits.is_empty() {
-                    content = content.child(label("No hits.", 12.0, 450.0, MUTED));
-                }
-                for hit in hits {
-                    content = content.child(knowledge_hit_row(hit));
-                }
-            } else {
-                match &state.knowledge_docs {
-                    Some(docs) => {
-                        let shown: Vec<&KnowledgeDocument> = docs
-                            .iter()
-                            .filter(|doc| {
-                                if state.knowledge_folder.is_empty() {
-                                    doc.folder_id.is_empty()
-                                } else {
-                                    doc.folder_id == state.knowledge_folder
-                                }
-                            })
-                            .collect();
-                        content = content.child(label(
-                            crate::i18n::fill(
-                                "{count} documents",
-                                &[("count", &shown.len().to_string())],
-                            ),
-                            12.0,
-                            500.0,
-                            MUTED,
-                        ));
-                        if shown.is_empty() {
-                            content = content.child(label(
-                                if docs.is_empty() {
-                                    "No documents in this base."
-                                } else {
-                                    "No documents in this folder."
-                                },
-                                12.0,
-                                450.0,
-                                MUTED,
-                            ));
-                        }
-                        for doc in shown {
-                            content = content.child(knowledge_doc_row(state, doc));
-                        }
-                    }
-                    None => {
-                        content = content.child(label(
-                            if state.knowledge_busy {
-                                "Loading documents..."
-                            } else {
-                                "No documents loaded."
-                            },
-                            12.0,
-                            450.0,
-                            MUTED,
-                        ));
-                    }
-                }
-            }
-            let mut body = row().w_full().grow(1.0).min_h(0.0).gap(12.0);
-            if state.knowledge_tree_open {
-                body = body
-                    .child(knowledge_folder_tree(state))
-                    .child(el().w(1.0).h_full().fill(color(RULE)));
-            }
-            body = body.child(content);
-            detail = detail.child(body);
-            detail
-        }
-        None => {
-            col()
-                .grow(1.0)
-                .center()
-                .child(label("Select a knowledge base", 13.0, 500.0, MUTED))
-        }
-    };
-    panel.child(
-        row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(18.0)
-            .child(list)
-            .child(el().w(1.0).h_full().fill(color(RULE)))
-            .child(detail),
-    )
-}
-
 fn subagent_row(state: &State, call: &SubagentCall) -> El {
     let selected = state.subagent_selected.as_deref() == Some(call.id.as_str());
     let id = call.id.clone();
@@ -24808,26 +24247,11 @@ fn subagents_page(state: &State) -> El {
     let mut panel = col()
         .key("subagents-page")
         .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(14.0)
-        .fill(color(PAGE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .min_h(33.0)
-            .center_y()
-            .justify_between()
-            .child(label("Subagents", FS_PAGE, 600.0, TEXT))
-            .child(icon_button(
-                "subagents-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_subagents,
-            )),
-    );
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(14.0)
+        .gap(10.0)
+        .fill(color(BASE));
     panel = panel.child(subagents_tab_row(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
@@ -24873,8 +24297,8 @@ fn subagent_calls_body(state: &State) -> El {
     ));
     let mut list = col()
         .key("subagent-calls")
-        .w(380.0)
-        .h_full()
+        .w_full()
+        .max_h(220.0)
         .scroll(ScrollSpec::default())
         .gap(3.0);
     if calls.is_empty() {
@@ -24982,13 +24406,13 @@ fn subagent_calls_body(state: &State) -> El {
         )),
     };
     panel.child(
-        row()
+        col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .gap(18.0)
+            .gap(10.0)
             .child(list)
-            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(el().w_full().h(1.0).fill(color(RULE)))
             .child(detail),
     )
 }
@@ -25065,8 +24489,8 @@ fn subagent_instances_body(state: &State) -> El {
     };
     let mut list = col()
         .key("subagent-instances")
-        .w(380.0)
-        .h_full()
+        .w_full()
+        .max_h(220.0)
         .scroll(ScrollSpec::default())
         .gap(3.0);
     list = list.child(instance_new_row(state));
@@ -25103,13 +24527,13 @@ fn subagent_instances_body(state: &State) -> El {
         ));
     }
     panel.child(
-        row()
+        col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .gap(18.0)
+            .gap(10.0)
             .child(list)
-            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(el().w_full().h(1.0).fill(color(RULE)))
             .child(instance_detail_view(state)),
     )
 }
@@ -27887,6 +27311,61 @@ fn machines_page(state: &State) -> El {
 }
 
 fn extagents_page(state: &State) -> El {
+    let title = shared_word("gui.nav.hub", "Connectors");
+    let agents_label = shared_word("gui.hub.agents", "Agents");
+    let channels_label = shared_word("gui.hub.channels", "Channels");
+    let machines_label = shared_word("gui.hub.machines", "Machines");
+    let tabs = segmented_control(
+        "extagents-tabs",
+        vec![
+            segmented_tab(
+                "extagents-tab-agents",
+                agents_label.as_str(),
+                state.extagents_tab == ExtAgentsTab::Agents,
+                None,
+                |s: &mut State| s.set_extagents_tab(ExtAgentsTab::Agents),
+            ),
+            segmented_tab(
+                "extagents-tab-channels",
+                channels_label.as_str(),
+                state.extagents_tab == ExtAgentsTab::Channels,
+                None,
+                |s: &mut State| s.set_extagents_tab(ExtAgentsTab::Channels),
+            ),
+            segmented_tab(
+                "extagents-tab-machines",
+                machines_label.as_str(),
+                state.extagents_tab == ExtAgentsTab::Machines,
+                None,
+                |s: &mut State| s.set_extagents_tab(ExtAgentsTab::Machines),
+            ),
+        ],
+    )
+    .role("tablist");
+    let refresh_enabled = match state.extagents_tab {
+        ExtAgentsTab::Agents => !state.extagents_busy,
+        ExtAgentsTab::Channels => !state.channels_busy,
+        ExtAgentsTab::Machines => !state.machines_busy,
+    };
+    let refresh_action: fn(&mut State) = match state.extagents_tab {
+        ExtAgentsTab::Agents => State::refresh_extagents,
+        ExtAgentsTab::Channels => State::refresh_channels,
+        ExtAgentsTab::Machines => State::refresh_machines,
+    };
+    let refresh_label = shared_word("gui.skillsTools.hub.refresh", "Refresh");
+    let refresh = row()
+        .key("extagents-refresh")
+        .role("button")
+        .label(refresh_label.as_str())
+        .focusable(refresh_enabled)
+        .disabled(!refresh_enabled)
+        .h(28.0)
+        .px(10.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(color(WASH))
+        .child(label(refresh_label.as_str(), 12.5, 500.0, MUTED))
+        .on_press(refresh_action);
     let mut panel = col()
         .key("extagents-page")
         .w_full()
@@ -27894,61 +27373,30 @@ fn extagents_page(state: &State) -> El {
         .padding(28.0)
         .gap(14.0)
         .fill(color(PAGE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .min_h(33.0)
-            .center_y()
-            .justify_between()
-            .child(label("Agents", FS_PAGE, 600.0, TEXT))
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(button(
-                        "extagents-refresh",
-                        "Refresh",
-                        false,
-                        if state.extagents_tab == ExtAgentsTab::Agents {
-                            !state.extagents_busy
-                        } else {
-                            !state.machines_busy
-                        },
-                        if state.extagents_tab == ExtAgentsTab::Agents {
-                            State::refresh_extagents as fn(&mut State)
-                        } else {
-                            State::refresh_machines as fn(&mut State)
-                        },
-                    ))
-                    .child(icon_button(
-                        "extagents-close",
-                        &icons::CLOSE,
-                        "Close",
-                        false,
-                        true,
-                        State::close_extagents,
-                    )),
-            ),
-    );
-    panel = panel.child(
-        row()
-            .key("extagents-tabs")
-            .w_full()
-            .gap(8.0)
-            .child(button(
-                "extagents-tab-agents",
-                "Agents",
-                state.extagents_tab == ExtAgentsTab::Agents,
-                true,
-                |s: &mut State| s.set_extagents_tab(ExtAgentsTab::Agents),
-            ))
-            .child(button(
-                "extagents-tab-machines",
-                "Machines",
-                state.extagents_tab == ExtAgentsTab::Machines,
-                true,
-                |s: &mut State| s.set_extagents_tab(ExtAgentsTab::Machines),
-            )),
-    );
+    panel = panel.child(page_bar(
+        title.as_str(),
+        vec![tabs, refresh],
+        "extagents-close",
+        State::close_extagents,
+    ));
+    let sub = match state.extagents_tab {
+        ExtAgentsTab::Agents => shared_word(
+            "gui.page.agents_sub",
+            "Raven coordinates the agents you connect: it delegates tasks, orchestrates the work and brings the results together.",
+        ),
+        ExtAgentsTab::Channels => shared_word(
+            "gui.page.conn_sub",
+            "Raven joins the chat apps you already use, so you can hand it work and get results back from WeChat, Feishu, Telegram and more.",
+        ),
+        ExtAgentsTab::Machines => shared_word(
+            "gui.page.machines_sub",
+            "The machines Raven can hand work to besides this computer: register one, put the node on it, then pick it when an agent is connected.",
+        ),
+    };
+    panel = panel.child(label(sub.as_str(), 12.5, 450.0, MUTED).wrap_anywhere());
+    if state.extagents_tab == ExtAgentsTab::Channels {
+        return panel.child(connections_page(state));
+    }
     if state.extagents_tab == ExtAgentsTab::Machines {
         return panel.child(machines_page(state));
     }
@@ -29160,10 +28608,17 @@ fn trajectory_page(state: &State, width: f32) -> El {
             .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label("Trajectory", FS_PAGE, 600.0, TEXT))
+            .child(label(
+                shared_word("gui.trajectory.show", "Trajectory").as_str(),
+                FS_PAGE,
+                600.0,
+                TEXT,
+            ))
             .child(
                 row()
                     .gap(8.0)
+                    .center_y()
+                    .child(view_switch(false))
                     .child(
                         button_tx(
                             "trajectory-list-view",
@@ -29855,7 +29310,7 @@ fn channel_guide_row(name: &str) -> Option<El> {
 }
 
 mod knowledge;
-use knowledge::{kb_word, knowledge_chunks_panel, knowledge_option};
+use knowledge::knowledge_page;
 
 #[cfg(test)]
 mod memory_pane_tests;

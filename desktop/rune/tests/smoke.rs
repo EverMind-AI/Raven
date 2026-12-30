@@ -118,18 +118,14 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
     (
         "2.55",
         &[
-            "settings-connections-page",
-            "channel-tabs",
-            "channel-tab-all",
-            "channel-tab-on",
-            "channel-tab-off",
-            "channels-list",
-            "channel-toggle-slack",
-            "channel-signin-weixin",
-            "channel-toggle-qq",
-            "channel-configure-telegram",
+            "settings-general-page",
+            "language-zh",
+            "language-en",
+            "theme-system",
+            "theme-light",
+            "theme-dark",
         ],
-        &[],
+        &["connections-page", "settings-import-export-page"],
     ),
     (
         "2.77",
@@ -152,7 +148,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         &[],
     ),
     ("3.55", &["raven-window", "session-rail", "settings"], &[]),
-    ("3.80", &["browser-page", "browser-close-page"], &[]),
+    ("3.80", &["browser-page", "ws-close"], &[]),
     ("4.05", &["raven-window", "session-rail"], &[]),
     (
         "4.27",
@@ -226,7 +222,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         "5.92",
         &[
             "workspace-page",
-            "workspace-close",
+            "ws-close",
             "workspace-tabs",
             "workspace-tab-changes",
             "workspace-tab-files",
@@ -257,7 +253,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         &[],
     ),
     (
-        "7.50",
+        "7.61",
         &[
             "knowledge-page",
             "knowledge-new-base",
@@ -281,12 +277,12 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         ],
         &[],
     ),
-    ("8.02", &["dag-page", "dag-close"], &[]),
+    ("8.08", &["dag-page", "dag-close"], &[]),
     (
-        "8.52",
+        "8.68",
         &[
             "subagents-page",
-            "subagents-close",
+            "ws-close",
             "subagents-tabs",
             "subagents-tab-calls",
             "subagents-tab-instances",
@@ -294,7 +290,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         &[],
     ),
     (
-        "8.87",
+        "8.94",
         &["raven-window", "session-rail"],
         &["subagents-page"],
     ),
@@ -1157,7 +1153,7 @@ fn the_knowledge_base_settings_form_opens_from_the_detail_page() {
     let script = dir.join("knowledge.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.15, "type": "tap", "key": "knowledge"}, {"t": 0.60, "type": "tap", "key": "knowledge-base-settings"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.32, "type": "tap", "key": "knowledge"}, {"t": 0.60, "type": "tap", "key": "knowledge-base-settings"}]}"#,
     )
     .expect("write the knowledge script");
     App::new(raven_rune::headless_spec())
@@ -1346,7 +1342,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
     let script = dir.join("instances.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.25, "type": "tap", "key": "instance-forget-ask"}, {"t": 2.10, "type": "tap", "key": "instance-mode-toggle"}, {"t": 2.70, "type": "tap", "key": "instance-new-toggle"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.25, "type": "tap", "key": "instance-forget-ask"}, {"t": 2.10, "type": "tap", "key": "instance-mode-toggle"}, {"t": 2.70, "type": "tap", "key": "instance-new-toggle"}]}"#,
     )
     .expect("write the instances script");
     App::new(raven_rune::headless_spec())
@@ -1498,7 +1494,7 @@ fn a_file_can_be_sent_to_an_instance() {
     let script = dir.join("instance-file.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.20, "type": "tap", "key": "instance-attach"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.20, "type": "tap", "key": "instance-attach"}]}"#,
     )
     .expect("write the instance file script");
     App::new(raven_rune::headless_spec())
@@ -1543,7 +1539,7 @@ fn an_instance_can_be_watched_in_the_desk() {
     let script = dir.join("desk-instance.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.05, "type": "tap", "key": "instance-open-desk"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.05, "type": "tap", "key": "instance-open-desk"}]}"#,
     )
     .expect("write the desk instance script");
     App::new(raven_rune::headless_spec())
@@ -1590,29 +1586,20 @@ fn a_returning_conversation_restores_its_desk_and_selected_graph_run() {
         std::env::temp_dir().join(format!("raven-rune-session-restore-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the session restore directory");
     let tree = dir.join("tree.json");
-    let script = dir.join("session-restore.json");
-    std::fs::write(
-        &script,
-        r#"{"events": [{"t": 0.50, "type": "tap", "key": "dag"}]}"#,
-    )
-    .expect("write the session restore script");
     App::new(raven_rune::headless_spec())
         .args([
             "--scene".to_owned(),
             "session-restore".to_owned(),
-            "--script".to_owned(),
-            script.to_string_lossy().into_owned(),
-            "--tree-at".to_owned(),
-            "0.30,1.20".to_owned(),
+            "--at".to_owned(),
+            "0.30".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
-        .expect("the scripted session restore run must finish");
-    let restored: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the restored desk tree"),
-    )
-    .expect("the restored desk tree is valid JSON");
+        .expect("the session restore run must finish");
+    let restored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&tree).expect("read the restored desk tree"))
+            .expect("the restored desk tree is valid JSON");
     let keys = tree_keys(&restored);
     for key in ["desk-palette", "desk-panes"] {
         assert!(
@@ -1638,8 +1625,20 @@ fn a_returning_conversation_restores_its_desk_and_selected_graph_run() {
         panes >= 2,
         "the restored desk should hold two panes: {keys:?}"
     );
+    let dag_tree = dir.join("dag.json");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "session-restore-dag".to_owned(),
+            "--at".to_owned(),
+            "0.30".to_owned(),
+            "--tree".to_owned(),
+            dag_tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the restored graph run must finish");
     let dag: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the restored graph tree"),
+        &std::fs::read_to_string(&dag_tree).expect("read the restored graph tree"),
     )
     .expect("the restored graph tree is valid JSON");
     let keys = tree_keys(&dag);
@@ -1666,7 +1665,7 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
     let script = dir.join("channels.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.20, "type": "tap", "key": "channel-tab-off"}, {"t": 1.95, "type": "tap", "key": "channel-tab-on"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.20, "type": "tap", "key": "channel-tab-off"}, {"t": 1.95, "type": "tap", "key": "channel-tab-on"}]}"#,
     )
     .expect("write the channels script");
     App::new(raven_rune::headless_spec())
@@ -1687,7 +1686,7 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
         serde_json::from_str(&all_raw).expect("the all tree is valid JSON");
     let all_keys = tree_keys(&all_tree);
     for key in [
-        "settings-connections-page",
+        "connections-page",
         "channel-tabs",
         "channel-tab-all",
         "channel-tab-on",
@@ -1742,7 +1741,7 @@ fn the_configure_form_points_at_the_console_where_the_keys_are_made() {
     let script = dir.join("guide.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.05, "type": "tap", "key": "channel-configure-telegram"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.05, "type": "tap", "key": "channel-configure-telegram"}]}"#,
     )
     .expect("write the guide script");
     App::new(raven_rune::headless_spec())
@@ -1784,7 +1783,7 @@ fn the_mail_form_splits_receiving_from_sending() {
     let script = dir.join("mail.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.05, "type": "tap", "key": "channel-configure-email"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.05, "type": "tap", "key": "channel-configure-email"}]}"#,
     )
     .expect("write the mail script");
     App::new(raven_rune::headless_spec())
@@ -1825,7 +1824,7 @@ fn the_knowledge_page_shows_the_pieces_of_a_document() {
     let script = dir.join("chunks.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}]}"#,
     )
     .expect("write the chunks script");
     App::new(raven_rune::headless_spec())
@@ -1873,7 +1872,7 @@ fn a_piece_can_be_written_by_hand_and_corrected() {
     let script = dir.join("chunk-write.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-chunk-write"}, {"t": 1.95, "type": "tap", "key": "knowledge-chunk-edit-0"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-chunk-write"}, {"t": 1.95, "type": "tap", "key": "knowledge-chunk-edit-0"}]}"#,
     )
     .expect("write the chunk write script");
     App::new(raven_rune::headless_spec())
@@ -1931,7 +1930,7 @@ fn removing_a_piece_of_a_document_asks_first() {
     let script = dir.join("chunk.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.45, "type": "tap", "key": "knowledge-chunk-delete-0"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.45, "type": "tap", "key": "knowledge-chunk-delete-0"}]}"#,
     )
     .expect("write the chunk script");
     App::new(raven_rune::headless_spec())
@@ -1972,7 +1971,7 @@ fn the_sign_in_panel_walks_through_the_three_steps() {
     let script = dir.join("qr.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.05, "type": "tap", "key": "channel-signin-weixin"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.05, "type": "tap", "key": "channel-signin-weixin"}]}"#,
     )
     .expect("write the sign-in script");
     App::new(raven_rune::headless_spec())
@@ -2017,7 +2016,7 @@ fn an_instance_can_be_told_what_to_do() {
     let script = dir.join("chat.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 0.95, "focus_key": "instance-input"}, {"t": 1.15, "type": "type", "text": "Any blockers?"}, {"t": 1.80, "type": "tap", "key": "instance-send"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 0.95, "focus_key": "instance-input"}, {"t": 1.15, "type": "type", "text": "Any blockers?"}, {"t": 1.80, "type": "tap", "key": "instance-send"}]}"#,
     )
     .expect("write the instance chat script");
     App::new(raven_rune::headless_spec())
@@ -2061,7 +2060,7 @@ fn a_trajectory_block_can_be_read_in_full() {
     let script = dir.join("trajectory-block.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "trajectory"}, {"t": 0.70, "type": "tap", "key": "trajectory-block-open-block-1"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "traj-view-btn"}, {"t": 0.70, "type": "tap", "key": "trajectory-block-open-block-1"}]}"#,
     )
     .expect("write the trajectory block script");
     App::new(raven_rune::headless_spec())
@@ -2105,7 +2104,7 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
     let script = dir.join("trajectory-body.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}]}"#,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}]}"#,
     )
     .expect("write the trajectory body script");
     App::new(raven_rune::headless_spec())
@@ -2716,7 +2715,7 @@ fn the_settings_list_is_narrowed_by_what_the_reader_types() {
     let script = dir.join("settings-search.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.50, "type": "focus_key", "focus_key": "settings-search"}, {"t": 0.70, "type": "type", "text": "cron"}, {"t": 1.40, "type": "type", "text": "zzz"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.50, "type": "focus_key", "focus_key": "settings-search"}, {"t": 0.70, "type": "type", "text": "schedul"}, {"t": 1.40, "type": "type", "text": "zzz"}]}"#,
     )
     .expect("write the settings search script");
     App::new(raven_rune::headless_spec())
@@ -2753,6 +2752,11 @@ fn the_settings_list_is_narrowed_by_what_the_reader_types() {
     assert!(
         keys.iter().any(|found| found == "settings-nav-empty"),
         "the empty settings tree has no note: {keys:?}"
+    );
+    assert!(
+        tree_has_name(&empty, "No settings match"),
+        "the empty settings note does not say so: {:?}",
+        tree_names(&empty)
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -2857,7 +2861,7 @@ fn the_pages_of_a_document_can_be_read() {
     let script = dir.join("knowledge-pages.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-pages-toggle"}, {"t": 1.90, "type": "tap", "key": "knowledge-page-next"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.30, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-pages-toggle"}, {"t": 1.90, "type": "tap", "key": "knowledge-page-next"}]}"#,
     )
     .expect("write the knowledge pages script");
     App::new(raven_rune::headless_spec())
@@ -2945,7 +2949,7 @@ fn a_document_shows_its_headings_and_a_press_goes_to_one() {
     let script = dir.join("outline.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.60, "type": "tap", "key": "outline-2"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.60, "type": "tap", "key": "outline-2"}]}"#,
     )
     .expect("write the outline script");
     App::new(raven_rune::headless_spec())
@@ -2995,7 +2999,7 @@ fn a_search_hit_opens_the_conversation_at_the_message_it_matched() {
     let script = dir.join("search-jump.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-search"}, {"t": 0.60, "type": "type", "text": "release"}, {"t": 1.00, "type": "key", "name": "Enter"}, {"t": 1.60, "type": "tap", "key": "hit-demo:checks-0"}]}"#,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "rail-search"}, {"t": 0.60, "type": "type", "text": "release"}, {"t": 1.00, "type": "key", "name": "Enter"}, {"t": 1.60, "type": "tap", "key": "hit-demo:checks-0"}]}"#,
     )
     .expect("write the search jump script");
     App::new(raven_rune::headless_spec())
@@ -3005,22 +3009,17 @@ fn a_search_hit_opens_the_conversation_at_the_message_it_matched() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.40,2.40".to_owned(),
+            "0.10,1.40,2.40".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the scripted search jump run must finish");
-    let found: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the found tree"),
+    let reading: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the reading tree"),
     )
-    .expect("the found tree is valid JSON");
-    let found_keys = tree_keys(&found);
-    assert!(
-        found_keys.iter().any(|key| key == "hit-demo:checks-0"),
-        "the search lists the message it matched: {found_keys:?}"
-    );
-    let accessibility = found
+    .expect("the reading tree is valid JSON");
+    let accessibility = reading
         .get("accessibility")
         .expect("the tree carries accessibility nodes");
     let last = a11y_node(accessibility, "turn-nav-mark-21").expect("the last turn's mark is there");
@@ -3029,8 +3028,17 @@ fn a_search_hit_opens_the_conversation_at_the_message_it_matched() {
         Some("true"),
         "the reader is at the end of the conversation before the hit is opened"
     );
+    let found: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the found tree"),
+    )
+    .expect("the found tree is valid JSON");
+    let found_keys = tree_keys(&found);
+    assert!(
+        found_keys.iter().any(|key| key == "hit-demo:checks-0"),
+        "the search lists the message it matched: {found_keys:?}"
+    );
     let opened: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the opened tree"),
+        &std::fs::read_to_string(dir.join("tree.2.json")).expect("read the opened tree"),
     )
     .expect("the opened tree is valid JSON");
     let accessibility = opened
@@ -3054,7 +3062,7 @@ fn the_search_counts_what_it_found() {
     let script = dir.join("search-count.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-search"}, {"t": 0.60, "type": "type", "text": "release"}, {"t": 1.00, "type": "key", "name": "Enter"}]}"#,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "rail-search"}, {"t": 0.60, "type": "type", "text": "release"}, {"t": 1.00, "type": "key", "name": "Enter"}]}"#,
     )
     .expect("write the search count script");
     App::new(raven_rune::headless_spec())
@@ -3453,7 +3461,7 @@ fn a_node_of_a_graph_can_be_read_in_full() {
     let script = dir.join("dag-node.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "dag"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "delivery-open-21"}]}"#,
     )
     .expect("write the dag node script");
     App::new(raven_rune::headless_spec())
@@ -3499,7 +3507,7 @@ fn the_graph_of_a_run_shows_its_nodes_in_the_layers_they_belong_to() {
     let script = dir.join("dag-graph.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "dag"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "delivery-open-21"}]}"#,
     )
     .expect("write the dag graph script");
     App::new(raven_rune::headless_spec())
@@ -3625,7 +3633,7 @@ fn the_graph_of_a_run_can_be_zoomed_into() {
     let script = dir.join("dag-zoom.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.20, "type": "tap", "key": "dag"}, {"t": 0.60, "focus_key": "dag-canvas"}, {"t": 0.80, "type": "key", "name": "+"}, {"t": 1.00, "type": "key", "name": "+"}]}"#,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "delivery-open-21"}, {"t": 0.60, "focus_key": "dag-canvas"}, {"t": 0.80, "type": "key", "name": "+"}, {"t": 1.00, "type": "key", "name": "+"}]}"#,
     )
     .expect("write the dag zoom script");
     App::new(raven_rune::headless_spec())
@@ -3849,7 +3857,7 @@ fn a_session_package_can_be_added_from_the_import_page() {
     let script = dir.join("package.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-import-export"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-more"}, {"t": 0.60, "type": "tap", "key": "import-session"}]}"#,
     )
     .expect("write the package script");
     App::new(raven_rune::headless_spec())
@@ -3886,7 +3894,7 @@ fn a_workspace_file_can_be_shown_on_the_host() {
     let script = dir.join("reveal.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}]}"#,
     )
     .expect("write the reveal script");
     App::new(raven_rune::headless_spec())
@@ -3928,7 +3936,7 @@ fn a_workspace_path_can_be_copied() {
     let script = dir.join("copy.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}]}"#,
     )
     .expect("write the copy script");
     App::new(raven_rune::headless_spec())
@@ -3964,7 +3972,7 @@ fn a_markdown_file_is_read_as_prose_in_the_workspace() {
     let script = dir.join("prose.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}]}"#,
     )
     .expect("write the prose script");
     App::new(raven_rune::headless_spec())
@@ -4266,7 +4274,7 @@ fn a_code_file_in_the_workspace_is_read_as_its_lines() {
     let script = dir.join("code.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/main.rs"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/main.rs"}]}"#,
     )
     .expect("write the code script");
     App::new(raven_rune::headless_spec())
@@ -4302,7 +4310,7 @@ fn a_picture_in_the_workspace_is_drawn() {
     let script = dir.join("picture.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/diagram.png"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/diagram.png"}]}"#,
     )
     .expect("write the picture script");
     App::new(raven_rune::headless_spec())
@@ -4339,7 +4347,7 @@ fn a_workspace_file_can_be_handed_to_an_application() {
     let script = dir.join("apps.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}]}"#,
     )
     .expect("write the apps script");
     App::new(raven_rune::headless_spec())
@@ -4375,7 +4383,7 @@ fn the_application_a_reader_picks_is_remembered_for_that_kind_of_file() {
     let script = dir.join("remembered.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}, {"t": 0.50, "type": "tap", "key": "open-with-keynote"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}, {"t": 0.50, "type": "tap", "key": "open-with-keynote"}]}"#,
     )
     .expect("write the remembered script");
     App::new(raven_rune::headless_spec())
@@ -4411,7 +4419,7 @@ fn the_browser_page_lists_the_pages_the_session_looked_at() {
     let script = dir.join("pages.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "browser"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-browser"}]}"#,
     )
     .expect("write the pages script");
     App::new(raven_rune::headless_spec())
@@ -4451,7 +4459,7 @@ fn a_file_the_client_cannot_draw_wears_its_own_card() {
     let script = dir.join("undrawn.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/bundle.bin"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/bundle.bin"}]}"#,
     )
     .expect("write the undrawn script");
     App::new(raven_rune::headless_spec())
@@ -4488,7 +4496,7 @@ fn a_pdf_is_drawn_one_page_at_a_time() {
     let script = dir.join("pdf-pages.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/guide.pdf"}, {"t": 0.60, "type": "tap", "key": "workspace-page-next"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/guide.pdf"}, {"t": 0.60, "type": "tap", "key": "workspace-page-next"}]}"#,
     )
     .expect("write the pdf pages script");
     App::new(raven_rune::headless_spec())
@@ -4545,7 +4553,7 @@ fn an_html_file_switches_between_static_preview_and_source() {
     let script = dir.join("html-page.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/report.html"}, {"t": 0.70, "type": "tap", "key": "workspace-source"}, {"t": 1.20, "type": "tap", "key": "workspace-source"}, {"t": 1.60, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/report.html"}, {"t": 0.70, "type": "tap", "key": "workspace-source"}, {"t": 1.20, "type": "tap", "key": "workspace-source"}, {"t": 1.60, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
     )
     .expect("write the html page script");
     App::new(raven_rune::headless_spec())
@@ -4610,6 +4618,7 @@ fn a_long_html_preview_scrolls_and_a_script_only_page_offers_source() {
         &script,
         r#"{"events": [
             {"t": 0.30, "type": "wheel", "key": "workspace-html-scroll", "dy": -4000},
+            {"t": 0.60, "type": "wheel", "key": "workspace-files", "dy": -200},
             {"t": 0.90, "type": "tap", "key": "fs-/work/raven/report.html"},
             {"t": 1.40, "type": "tap", "key": "workspace-source"}
         ]}"#,
@@ -4670,7 +4679,7 @@ fn a_json_file_folds_its_tree_from_the_keyboard() {
     let script = dir.join("json-folds.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/config.json"}, {"t": 0.70, "type": "focus_key", "focus_key": "json-node-root.0"}, {"t": 0.90, "type": "key", "name": "Enter"}, {"t": 1.20, "type": "key", "name": " "}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.45, "type": "wheel", "key": "workspace-files", "dy": -600}, {"t": 0.75, "type": "tap", "key": "fs-/work/raven/config.json"}, {"t": 1.15, "type": "focus_key", "focus_key": "json-node-root.0"}, {"t": 1.35, "type": "key", "name": "Enter"}, {"t": 1.65, "type": "key", "name": " "}]}"#,
     )
     .expect("write the json folds script");
     App::new(raven_rune::headless_spec())
@@ -4680,7 +4689,7 @@ fn a_json_file_folds_its_tree_from_the_keyboard() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.60,1.10,1.60".to_owned(),
+            "1.05,1.55,1.95".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -4724,7 +4733,7 @@ fn a_long_code_file_asks_before_showing_the_rest() {
     let script = dir.join("code-more.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/long.rs"}, {"t": 0.70, "type": "focus_key", "focus_key": "code-lines-more"}, {"t": 0.90, "type": "key", "name": "Enter"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.45, "type": "wheel", "key": "workspace-files", "dy": -600}, {"t": 0.75, "type": "tap", "key": "fs-/work/raven/long.rs"}, {"t": 1.15, "type": "focus_key", "focus_key": "code-lines-more"}, {"t": 1.35, "type": "key", "name": "Enter"}]}"#,
     )
     .expect("write the code more script");
     App::new(raven_rune::headless_spec())
@@ -4734,7 +4743,7 @@ fn a_long_code_file_asks_before_showing_the_rest() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.60,1.10".to_owned(),
+            "1.05,1.55".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -4807,7 +4816,7 @@ fn the_workspace_lists_the_files_the_session_changed() {
     let script = dir.join("changes.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-tab-changes"}, {"t": 0.50, "type": "tap", "key": "workspace-change-/work/raven/main.rs"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "workspace-tab-changes"}, {"t": 0.50, "type": "tap", "key": "workspace-change-/work/raven/main.rs"}]}"#,
     )
     .expect("write the workspace changes script");
     App::new(raven_rune::headless_spec())
@@ -5231,7 +5240,7 @@ fn a_change_can_show_the_file_it_names() {
     let script = dir.join("show-file.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-tab-changes"}, {"t": 0.50, "type": "tap", "key": "workspace-change-/work/raven/main.rs"}, {"t": 1.30, "type": "tap", "key": "workspace-change-file"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "workspace-tab-changes"}, {"t": 0.50, "type": "tap", "key": "workspace-change-/work/raven/main.rs"}, {"t": 1.30, "type": "tap", "key": "workspace-change-file"}]}"#,
     )
     .expect("write the show file script");
     App::new(raven_rune::headless_spec())
@@ -5645,7 +5654,7 @@ fn a_document_collects_its_notes_at_the_end() {
     let script = dir.join("document-notes.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
     )
     .expect("write the document notes script");
     App::new(raven_rune::headless_spec())
@@ -5706,7 +5715,7 @@ fn a_link_in_a_document_points_at_a_heading_of_that_document() {
     let script = dir.join("document-anchor.json");
     std::fs::write(
         &script,
-        r##"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.60, "type": "tap", "key": "#install"}]}"##,
+        r##"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.60, "type": "tap", "key": "#install"}]}"##,
     )
     .expect("write the document anchor script");
     App::new(raven_rune::headless_spec())
@@ -7167,7 +7176,7 @@ fn the_window_shortcut_keys_work_wherever_focus_is() {
     );
     let found = read(2);
     assert!(
-        states(&found, "session-search")
+        states(&found, "sfind")
             .iter()
             .any(|state| state == "focused"),
         "the search field has the focus: {:?}",
@@ -7388,7 +7397,7 @@ fn the_failure_stands_over_the_window_when_the_gateway_is_gone() {
     let script = dir.join("failure-bar.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "settings"}, {"t": 0.70, "type": "tap", "key": "settings-nav-connections"}]}"#,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "agents"}, {"t": 0.70, "type": "tap", "key": "extagents-tab-channels"}]}"#,
     )
     .expect("write the failure bar script");
     App::new(raven_rune::headless_spec())
@@ -7591,7 +7600,7 @@ fn a_trajectory_page_offers_the_next_page_and_says_what_the_index_said() {
     let script = dir.join("trajectory-paged.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}]}"#,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}]}"#,
     )
     .expect("write the paged trajectory script");
     App::new(raven_rune::headless_spec())
@@ -7660,7 +7669,7 @@ fn a_trajectory_that_cannot_be_read_offers_a_retry() {
     let script = dir.join("trajectory-fault.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}]}"#,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}]}"#,
     )
     .expect("write the faulted trajectory script");
     App::new(raven_rune::headless_spec())
@@ -7898,7 +7907,7 @@ fn a_long_trajectory_mounts_only_the_rows_on_screen() {
     let script = dir.join("trajectory-long.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}, {"t": 0.80, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 0.95, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.10, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.25, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.40, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.55, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.70, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.85, "type": "wheel", "x": 180, "y": 420, "dy": -2000}]}"#,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}, {"t": 0.80, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 0.95, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.10, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.25, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.40, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.55, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.70, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.85, "type": "wheel", "x": 180, "y": 420, "dy": -2000}]}"#,
     )
     .expect("write the long trajectory script");
     App::new(raven_rune::headless_spec())
@@ -7965,7 +7974,7 @@ fn a_trajectory_relation_block_links_to_a_row_the_list_holds() {
     let script = dir.join("trajectory-relations.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}]}"#,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}]}"#,
     )
     .expect("write the relations trajectory script");
     App::new(raven_rune::headless_spec())
@@ -8021,7 +8030,7 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
     let script = dir.join("trajectory-fold.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}, {"t": 1.10, "type": "tap", "key": "trajectory-json-fold-block-1"}]}"#,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}, {"t": 1.10, "type": "tap", "key": "trajectory-json-fold-block-1"}]}"#,
     )
     .expect("write the fold trajectory script");
     App::new(raven_rune::headless_spec())
@@ -8191,7 +8200,7 @@ fn the_browser_scene_shows_its_page_and_controls() {
     let script = dir.join("browser.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.90, "type": "tap", "key": "browser-close-page"}]}"#,
+        r#"{"events": [{"t": 0.90, "type": "tap", "key": "ws-close"}]}"#,
     )
     .expect("write the browser script");
     App::new(raven_rune::headless_spec())
@@ -9847,5 +9856,216 @@ fn the_wide_chat_shares_a_column_and_repaints_its_messages_in_light_mode() {
                 && e["textStyle"]["lineHeight"] == 27.0
         }));
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_shell_keeps_the_react_navigation_and_settings_shape() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-shell-shape-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the shell shape directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("shell-shape.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "settings"},
+            {"t": 0.40, "type": "tap", "key": "settings-close"},
+            {"t": 0.70, "type": "tap", "key": "rail-more"},
+            {"t": 1.00, "type": "tap", "key": "rail-more"},
+            {"t": 1.30, "type": "tap", "key": "rail-search"},
+            {"t": 1.65, "type": "key", "name": "Escape"},
+            {"t": 1.95, "type": "tap", "key": "ws-toggle"}
+        ]}"#,
+    )
+    .expect("write the shell shape script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.05,0.35,0.85,1.55,2.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the shell shape run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read the shell shape tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the shell shape tree is valid JSON")
+    };
+    let rail = read(0);
+    let keys = tree_keys(&rail);
+    for key in [
+        "session-rail",
+        "rail-wordmark",
+        "rail-search",
+        "rail-collapse",
+        "new-session",
+        "agents",
+        "skills",
+        "memory",
+        "tasks",
+        "rail-more",
+        "settings",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the rail has no {key}: {keys:?}"
+        );
+    }
+    for key in [
+        "browser",
+        "trajectory",
+        "dag",
+        "workspace",
+        "subagents",
+        "knowledge",
+        "rename-session",
+        "delete-session",
+    ] {
+        assert!(
+            !keys.iter().any(|found| found == key),
+            "the rail still carries the old {key}: {keys:?}"
+        );
+    }
+    let accessibility = rail
+        .get("accessibility")
+        .expect("the rail tree carries accessibility nodes");
+    let current = a11y_node(accessibility, "session-demo:checks")
+        .expect("the open conversation is in the rail");
+    assert_eq!(
+        current.get("current").and_then(serde_json::Value::as_str),
+        Some("true"),
+        "the open conversation is marked current"
+    );
+    assert!(
+        element_help(&rail, "rail-search")
+            .unwrap_or_default()
+            .contains("Search sessions"),
+        "the search button has no tooltip"
+    );
+    assert!(
+        element_help(&rail, "settings")
+            .unwrap_or_default()
+            .contains("Settings"),
+        "the foot row has no settings tooltip"
+    );
+
+    let settings = read(1);
+    let keys = tree_keys(&settings);
+    for key in [
+        "settings-shell",
+        "settings-header",
+        "settings-nav",
+        "settings-nav-list",
+        "settings-nav-general",
+        "settings-nav-usage",
+        "settings-nav-providers",
+        "settings-nav-models",
+        "settings-nav-cron",
+        "settings-nav-archive",
+        "settings-nav-about",
+        "language-seg",
+        "language-zh",
+        "language-en",
+        "theme-system",
+        "theme-light",
+        "theme-dark",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the settings dialog has no {key}: {keys:?}"
+        );
+    }
+    for key in [
+        "settings-nav-connections",
+        "settings-nav-import-export",
+        "general-onboard",
+    ] {
+        assert!(
+            !keys.iter().any(|found| found == key),
+            "the settings dialog still carries {key}: {keys:?}"
+        );
+    }
+    let shell = element_rect(&settings, "settings-shell").expect("the settings modal has a box");
+    let nav = element_rect(&settings, "settings-nav").expect("the settings nav has a box");
+    assert!(
+        (nav[2] - 236.0).abs() < 1.0,
+        "the settings nav is not 236 wide: {nav:?}"
+    );
+    assert!(
+        (shell[2] - 975.2).abs() < 1.0 && (shell[3] - 657.0).abs() < 1.0,
+        "the settings modal is not sized to the window: {shell:?}"
+    );
+    let accessibility = settings
+        .get("accessibility")
+        .expect("the settings tree carries accessibility nodes");
+    let current = a11y_node(accessibility, "settings-nav-general")
+        .expect("the general section is in the settings nav");
+    assert_eq!(
+        current.get("current").and_then(serde_json::Value::as_str),
+        Some("true"),
+        "the open settings section is marked current"
+    );
+
+    let more = read(2);
+    let keys = tree_keys(&more);
+    for key in ["rail-more-panel", "knowledge", "import-session"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the More group has no {key}: {keys:?}"
+        );
+    }
+
+    let find = read(3);
+    let keys = tree_keys(&find);
+    for key in ["find-card", "sfind", "find-field"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the search dialog has no {key}: {keys:?}"
+        );
+    }
+    let card = element_rect(&find, "find-card").expect("the search card has a box");
+    assert!(
+        (card[2] - 640.0).abs() < 1.0,
+        "the search card is not 640 wide: {card:?}"
+    );
+    let accessibility = find
+        .get("accessibility")
+        .expect("the search tree carries accessibility nodes");
+    let field = a11y_node(accessibility, "sfind").expect("the search field is accessible");
+    assert!(
+        field
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|role| role.contains("combo")),
+        "the search field is not a combobox: {field:?}"
+    );
+
+    let ws = read(4);
+    let keys = tree_keys(&ws);
+    for key in [
+        "ws-pane",
+        "workspace-tabs",
+        "workspace-tab-changes",
+        "workspace-tab-files",
+        "ws-tab-browser",
+        "ws-tab-agents",
+        "ws-close",
+        "workspace-page",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the workspace pane has no {key}: {keys:?}"
+        );
+    }
+    let pane = element_rect(&ws, "ws-pane").expect("the workspace pane has a box");
+    assert!(
+        (pane[2] - 421.0).abs() < 1.0,
+        "the workspace pane is not 421 wide: {pane:?}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

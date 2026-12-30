@@ -265,6 +265,8 @@ impl State {
 
     pub fn open_trajectory(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.trajectory_open = true;
         self.browser_open = false;
         self.settings_open = false;

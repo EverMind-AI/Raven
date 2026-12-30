@@ -17129,6 +17129,8 @@
     "Get a plan that includes it, then press {button}.": "打开下面的链接升级套餐，然后点「{button}」。",
     "Run the command below to see what's wrong, fix it, then press {button}.": "运行下面的命令查看问题，改好后点「{button}」。",
     "Fix its config file, then press {button}.": "改好它的配置文件后点「{button}」。",
-    "Expand the original error below to see why, then press {button}.": "展开下面的原始报错看看原因，处理好后点「{button}」。"
+    "Expand the original error below to see why, then press {button}.": "展开下面的原始报错看看原因，处理好后点「{button}」。",
+    "Import & export": "导入与导出",
+    "No settings match": "没有匹配的设置"
   }
 }

@@ -65,6 +65,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active |= state.poll_subagent_instance(seconds);
     active |= state.poll_desk_instance(seconds);
     active |= state.poll_trajectory(seconds);
+    active |= state.poll_find(seconds, tx);
     active |= state.poll_channel_qr(seconds);
     active |= state.poll_tasks(seconds);
     active |= state.poll_chunk_search(seconds, tx);
@@ -797,6 +798,12 @@ fn session_restore_scene(state: &mut State) {
     });
 }
 
+/// The session restore scene with the restored graph run open.
+fn session_restore_dag_scene(state: &mut State) {
+    session_restore_scene(state);
+    state.open_dag();
+}
+
 /// The preview scene whose browser address opened the connections hub.
 fn web_connections_scene(state: &mut State) {
     state.demo();
@@ -1208,6 +1215,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("dag", dag_scene),
             ("desk", desk_scene),
             ("session-restore", session_restore_scene),
+            ("session-restore-dag", session_restore_dag_scene),
             ("web-connections", web_connections_scene),
             ("preview-window", preview_window_scene),
             ("trajectory", trajectory_scene),

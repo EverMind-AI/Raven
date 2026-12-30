@@ -4496,6 +4496,7 @@ pub enum Update {
 #[derive(Clone, Copy, PartialEq)]
 pub enum ExtAgentsTab {
     Agents,
+    Channels,
     Machines,
 }
 
@@ -5115,8 +5116,6 @@ pub enum SettingsTab {
     Archive,
     Model,
     Providers,
-    Connections,
-    ImportExport,
     About,
 }
 
@@ -6330,6 +6329,11 @@ pub struct State {
     /// it belongs to.
     pub turn_index: u64,
     pub search: TextEdit,
+    pub find_open: bool,
+    pub find_active: usize,
+    pub find_focus: bool,
+    pub find_search_due: Option<f64>,
+    pub rail_more_open: bool,
     /// Whether the menu that says where a new conversation runs is open.
     pub new_session_menu_open: bool,
     pub hits: Vec<SearchHit>,
@@ -6863,6 +6867,7 @@ pub struct State {
     /// Whether the onboarding page's language menu is open.
     pub onboard_lang_open: bool,
     pub export_open: bool,
+    pub import_export_open: bool,
     /// Whether the conversation's menu stands open: what the reader can
     /// do with the conversation besides reading it.
     pub export_menu_open: bool,
@@ -7116,6 +7121,11 @@ impl Default for State {
             turn: None,
             turn_index: 0,
             search: TextEdit::new(""),
+            find_open: false,
+            find_active: 0,
+            find_focus: false,
+            find_search_due: None,
+            rail_more_open: false,
             new_session_menu_open: false,
             hits: Vec::new(),
             searched_term: String::new(),
@@ -7513,6 +7523,7 @@ impl Default for State {
             onboard_search_key: TextEdit::new(""),
             onboard_lang_open: false,
             export_open: false,
+            import_export_open: false,
             export_menu_open: false,
             export_flow: "export".into(),
             export_step: "turns".into(),
@@ -7647,6 +7658,11 @@ impl Default for State {
 pub struct SearchMatch<'a> {
     pub session: &'a Session,
     pub hits: Vec<&'a SearchHit>,
+}
+
+pub enum SearchResultItem {
+    Session(Session),
+    Hit(SearchHit),
 }
 
 impl State {
@@ -8947,6 +8963,38 @@ impl State {
         });
     }
 
+    pub fn open_find(&mut self) {
+        self.find_open = true;
+        self.find_active = 0;
+        self.find_focus = true;
+        self.rail_more_open = false;
+    }
+
+    pub fn close_find(&mut self) {
+        self.find_open = false;
+        self.find_active = 0;
+        self.find_focus = false;
+        self.find_search_due = None;
+        self.clear_search();
+    }
+
+    pub fn toggle_find(&mut self, tx: &mut Tx) {
+        if self.find_open {
+            self.close_find();
+        } else {
+            self.open_find();
+            tx.wake_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    pub fn toggle_rail_more(&mut self) {
+        self.rail_more_open = !self.rail_more_open;
+    }
+
+    pub fn close_rail_more(&mut self) {
+        self.rail_more_open = false;
+    }
+
     pub fn search_sessions(&mut self) {
         let query = self.search.text.trim().to_owned();
         if query.is_empty() {
@@ -8963,6 +9011,141 @@ impl State {
                 self.searching = false;
             }
         }
+    }
+
+    pub fn search_item_count(&self) -> usize {
+        self.search_matches()
+            .iter()
+            .map(|entry| 1 + entry.hits.len())
+            .sum()
+    }
+
+    pub fn search_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        match &event.key {
+            rune::Key::Escape => {
+                self.close_find();
+                true
+            }
+            rune::Key::Down => {
+                self.step_search(1);
+                true
+            }
+            rune::Key::Up => {
+                self.step_search(-1);
+                true
+            }
+            rune::Key::Enter => {
+                if !self.search_term_is_current() {
+                    self.find_search_due = None;
+                    self.search_sessions();
+                } else {
+                    self.activate_search(tx);
+                }
+                true
+            }
+            rune::Key::Text(_) | rune::Key::Backspace | rune::Key::Delete => {
+                self.find_active = 0;
+                self.find_search_due = Some(self.clock_s + 0.25);
+                tx.wake_after(std::time::Duration::from_millis(300));
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn step_search(&mut self, delta: isize) {
+        let count = self.search_item_count();
+        if count == 0 {
+            self.find_active = 0;
+            return;
+        }
+        let current = self.find_active.min(count - 1) as isize;
+        self.find_active = ((current + delta).rem_euclid(count as isize)) as usize;
+    }
+
+    pub fn search_result(&self, index: usize) -> Option<SearchResultItem> {
+        let mut at = 0;
+        for entry in self.search_matches() {
+            if at == index {
+                return Some(SearchResultItem::Session(entry.session.clone()));
+            }
+            at += 1;
+            for hit in entry.hits {
+                if at == index {
+                    return Some(SearchResultItem::Hit(hit.clone()));
+                }
+                at += 1;
+            }
+        }
+        None
+    }
+
+    fn activate_search(&mut self, tx: &mut Tx) {
+        let count = self.search_item_count();
+        if count == 0 {
+            return;
+        }
+        let index = self.find_active.min(count - 1);
+        match self.search_result(index) {
+            Some(SearchResultItem::Session(session)) => self.choose_search_session(&session),
+            Some(SearchResultItem::Hit(hit)) => {
+                self.close_find();
+                self.open_hit(&hit, tx);
+            }
+            None => {}
+        }
+    }
+
+    pub fn choose_search_session(&mut self, entry: &Session) {
+        self.close_find();
+        self.close_navigation();
+        self.open(Action::Open(entry.clone()));
+    }
+
+    pub fn clear_find(&mut self) {
+        self.clear_search();
+        self.find_active = 0;
+        self.find_focus = true;
+    }
+
+    pub fn poll_find(&mut self, seconds: f64, tx: &mut Tx) -> bool {
+        let mut active = false;
+        if self.find_focus {
+            if self.find_open {
+                tx.focus("sfind", true);
+            }
+            self.find_focus = false;
+            active = true;
+        }
+        if !self.find_open {
+            self.find_search_due = None;
+            return active;
+        }
+        if let Some(due) = self.find_search_due {
+            if seconds >= due {
+                active = true;
+                self.find_search_due = None;
+                let query = self.search.text.trim().to_owned();
+                if query.is_empty() {
+                    self.clear_search_results();
+                } else if !self.search_term_is_current() {
+                    self.search_sessions();
+                }
+            } else {
+                tx.wake_after(std::time::Duration::from_secs_f64(
+                    (due - seconds).max(0.016),
+                ));
+            }
+        }
+        active |= self.searching;
+        active
+    }
+
+    fn clear_search_results(&mut self) {
+        self.hits.clear();
+        self.searched_term.clear();
+        self.searching = false;
+        self.search_truncated = false;
     }
 
     /// The demo answers a search with the one hit its transcript holds, so a
@@ -8986,10 +9169,7 @@ impl State {
 
     pub fn clear_search(&mut self) {
         self.search = TextEdit::new("");
-        self.hits.clear();
-        self.searched_term.clear();
-        self.searching = false;
-        self.search_truncated = false;
+        self.clear_search_results();
     }
 
     /// Whether the messages on hand answer the term in the field. A term
@@ -9489,6 +9669,11 @@ impl State {
 
     pub fn open_settings(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        if self.find_open {
+            self.close_find();
+        }
+        self.import_export_open = false;
         self.settings_open = true;
         self.settings_query = TextEdit::new("");
         self.browser_open = false;
@@ -9533,8 +9718,6 @@ impl State {
             SettingsTab::Archive => self.show_archive(),
             SettingsTab::Model => self.show_models(),
             SettingsTab::Providers => self.show_providers(),
-            SettingsTab::Connections => self.show_connections(),
-            SettingsTab::ImportExport => self.show_import_export(),
             SettingsTab::About => self.show_about(),
         }
     }
@@ -9988,10 +10171,8 @@ impl State {
     }
 
     pub fn show_connections(&mut self) {
-        self.settings_tab = SettingsTab::Connections;
-        if self.channels.is_none() && !self.channels_busy {
-            self.refresh_channels();
-        }
+        self.open_extagents();
+        self.set_extagents_tab(ExtAgentsTab::Channels);
     }
 
     pub fn refresh_channels(&mut self) {
@@ -10196,10 +10377,34 @@ impl State {
     }
 
     pub fn show_import_export(&mut self) {
-        self.settings_tab = SettingsTab::ImportExport;
+        self.open_import_export();
+    }
+
+    pub fn open_import_export(&mut self) {
+        self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        if self.find_open {
+            self.close_find();
+        }
+        self.import_export_open = true;
+        self.settings_open = false;
+        self.browser_open = false;
+        self.skills_open = false;
+        self.workspace_open = false;
+        self.tasks_open = false;
+        self.dag_open = false;
+        self.memory_open = false;
+        self.knowledge_open = false;
+        self.subagents_open = false;
+        self.extagents_open = false;
+        self.trajectory_open = false;
         if (self.import_scan.is_none() || self.import_status.is_none()) && !self.import_busy {
             self.refresh_import();
         }
+    }
+
+    pub fn close_import_export(&mut self) {
+        self.import_export_open = false;
     }
 
     pub fn refresh_import(&mut self) {
@@ -10535,6 +10740,8 @@ impl State {
 
     pub fn open_skills(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.skills_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -11215,6 +11422,8 @@ impl State {
                 self.preview_session = None;
                 self.browser_open = false;
                 self.settings_open = false;
+                self.import_export_open = false;
+                self.rail_more_open = false;
                 self.skills_open = false;
                 self.workspace_open = false;
                 self.tasks_open = false;
@@ -11226,7 +11435,10 @@ impl State {
                 self.trajectory_open = false;
                 match view {
                     WebView::New => {}
-                    WebView::Connections => self.extagents_open = true,
+                    WebView::Connections => {
+                        self.extagents_open = true;
+                        self.extagents_tab = ExtAgentsTab::Agents;
+                    }
                     WebView::Skills => self.skills_open = true,
                     WebView::Memory => self.memory_open = true,
                     WebView::Tasks => self.tasks_open = true,
@@ -11274,6 +11486,8 @@ impl State {
 
     pub fn open_workspace(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.workspace_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -11499,6 +11713,8 @@ impl State {
 
     pub fn open_tasks(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.tasks_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -11914,6 +12130,8 @@ impl State {
 
     pub fn open_dag(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.dag_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -12014,6 +12232,8 @@ impl State {
 
     pub fn open_memory(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.memory_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -12233,6 +12453,8 @@ impl State {
 
     pub fn open_knowledge(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.knowledge_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -12857,6 +13079,8 @@ impl State {
 
     pub fn open_subagents(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.subagents_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -13349,6 +13573,8 @@ impl State {
 
     pub fn open_extagents(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.extagents_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -13368,6 +13594,12 @@ impl State {
         }
         if self.machines.is_none() && !self.machines_busy {
             self.load_machines(false, None);
+        }
+        if self.extagents_tab == ExtAgentsTab::Channels
+            && self.channels.is_none()
+            && !self.channels_busy
+        {
+            self.refresh_channels();
         }
     }
 
@@ -13397,6 +13629,9 @@ impl State {
         // machines tab reads them once, not once per form.
         if tab == ExtAgentsTab::Machines {
             self.load_local_keys();
+        }
+        if tab == ExtAgentsTab::Channels && self.channels.is_none() && !self.channels_busy {
+            self.refresh_channels();
         }
     }
 
@@ -14263,6 +14498,8 @@ impl State {
         let session_id = session.id.clone();
         let file_name = export_default_name(session.label());
         self.export_open = true;
+        self.import_export_open = false;
+        self.rail_more_open = false;
         self.export_menu_open = false;
         self.export_flow = flow.to_owned();
         self.export_step = "turns".into();
@@ -14919,6 +15156,16 @@ impl State {
         }
     }
 
+    pub fn toggle_workspace_pane(&mut self) {
+        if self.workspace_open || self.browser_open || self.subagents_open {
+            self.close_workspace();
+            self.close_browser();
+            self.close_subagents();
+        } else {
+            self.open_workspace();
+        }
+    }
+
     pub fn toggle_desk(&mut self) {
         if self.desk_open {
             self.desk_open = false;
@@ -15297,6 +15544,8 @@ impl State {
 
     pub fn open_browser(&mut self) {
         self.nav_drawer_open = false;
+        self.rail_more_open = false;
+        self.import_export_open = false;
         self.browser_open = true;
         self.browser_watch_supported = true;
         self.settings_open = false;
@@ -15573,6 +15822,20 @@ impl State {
     pub fn global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
         if !(mods.cmd || mods.ctrl) {
+            if event.key == rune::Key::Escape {
+                if self.find_open {
+                    self.close_find();
+                    return true;
+                }
+                if self.rail_more_open {
+                    self.close_rail_more();
+                    return true;
+                }
+                if self.settings_open {
+                    self.close_settings();
+                    return true;
+                }
+            }
             return false;
         }
         let chord = match &event.key {
@@ -15612,7 +15875,8 @@ impl State {
     pub fn menu_search(&mut self, tx: &mut Tx) {
         self.show_conversation();
         self.rail_open = true;
-        tx.focus("session-search", true);
+        self.open_find();
+        tx.wake_after(std::time::Duration::from_millis(16));
     }
 
     pub fn menu_toggle_rail(&mut self, _tx: &mut Tx) {
@@ -15636,6 +15900,13 @@ impl State {
         if self.export_open {
             self.close_export();
         }
+        if self.import_export_open {
+            self.close_import_export();
+        }
+        if self.find_open {
+            self.close_find();
+        }
+        self.rail_more_open = false;
         if self.onboard_open {
             self.close_onboard();
         }
@@ -19319,6 +19590,9 @@ impl State {
     /// matched.
     pub fn open_hit(&mut self, hit: &SearchHit, tx: &mut rune::Tx) {
         self.nav_drawer_open = false;
+        if self.find_open {
+            self.close_find();
+        }
         self.jump = hit.message_index.map(|message| JumpTarget {
             session: hit.session_id.clone(),
             message,

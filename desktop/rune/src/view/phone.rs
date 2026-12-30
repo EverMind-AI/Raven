@@ -21,16 +21,15 @@ const PHONE_TABS: [PhoneTab; 5] = [
 
 /// The tab the open page lights, or None on a page the strip does not carry.
 pub(super) fn phone_active_tab(state: &State) -> Option<PhoneTab> {
-    if state.settings_open || state.onboard_open || state.export_open || state.lightbox.is_some() {
+    if state.settings_open
+        || state.import_export_open
+        || state.onboard_open
+        || state.export_open
+        || state.lightbox.is_some()
+    {
         return None;
     }
-    if state.browser_open
-        || state.trajectory_open
-        || state.subagents_open
-        || state.knowledge_open
-        || state.dag_open
-        || state.workspace_open
-    {
+    if state.trajectory_open || state.knowledge_open || state.dag_open {
         return None;
     }
     if state.extagents_open {
@@ -64,11 +63,11 @@ pub(super) fn phone_tabs_visible(state: &State) -> bool {
 
 fn phone_tab_parts(tab: PhoneTab) -> (&'static str, &'static str, &'static Icon) {
     match tab {
-        PhoneTab::Chat => ("phone-tab-chat", "Chat", &icons::BUBBLE_CHAT),
-        PhoneTab::Agents => ("phone-tab-agents", "Agents", &icons::AGENTS_GLYPH),
-        PhoneTab::Skills => ("phone-tab-skills", "Skills & Tools", &icons::TOOLS),
-        PhoneTab::Memory => ("phone-tab-memory", "Memory", &icons::MEMORY),
-        PhoneTab::Tasks => ("phone-tab-tasks", "Tasks", &icons::TASKS),
+        PhoneTab::Chat => ("phone-tab-chat", "gui.nav.chat", &icons::BUBBLE_CHAT),
+        PhoneTab::Agents => ("phone-tab-agents", "gui.nav.hub", &icons::AGENTS_GLYPH),
+        PhoneTab::Skills => ("phone-tab-skills", "gui.nav.skills_tools", &icons::TOOLS),
+        PhoneTab::Memory => ("phone-tab-memory", "gui.nav.mem", &icons::MEMORY),
+        PhoneTab::Tasks => ("phone-tab-tasks", "gui.nav.tasks_board", &icons::TASKS),
     }
 }
 
@@ -90,7 +89,7 @@ pub(super) fn phone_tabs(state: &State, layout: Layout) -> El {
     let mut tabs = row().w_full().h_full();
     for tab in PHONE_TABS {
         let (key, title, icon) = phone_tab_parts(tab);
-        let title = crate::i18n::localize(title.to_owned());
+        let title = shared_word(title, title);
         let current = active == Some(tab);
         if folded && !current {
             continue;
