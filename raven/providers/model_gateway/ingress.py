@@ -7,6 +7,7 @@ import hashlib
 import logging
 import re
 import secrets
+import socket
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -88,6 +89,7 @@ class ModelGateway:
         self._infer = infer
         self._tokens: dict[bytes, _Binding] = {}
         self._runner: web.ServerRunner | None = None
+        self._listener: socket.socket | None = None
         self._host = ""
         self._lock = asyncio.Lock()
 
@@ -108,18 +110,32 @@ class ModelGateway:
                 )
                 runner = web.ServerRunner(server, shutdown_timeout=1)
                 await runner.setup()
+                listener = socket.socket()
                 try:
-                    await web.TCPSite(runner, _LOOPBACK, 0).start()
+                    listener.bind((_LOOPBACK, 0))
+                    await web.SockSite(runner, listener).start()
                     self._host = f"{_LOOPBACK}:{runner.addresses[0][1]}"
                 except BaseException:
+                    listener.close()
                     await runner.cleanup()
                     raise
                 self._runner = runner
+                self._listener = listener
             return f"http://{self._host}/v1"
+
+    def abort(self) -> None:
+        """Stop accepting connections after the owner loop has already closed."""
+        self._tokens.clear()
+        self._host = ""
+        self._runner = None
+        if self._listener is not None:
+            self._listener.close()
+            self._listener = None
 
     async def close(self) -> None:
         async with self._lock:
             runner, self._runner = self._runner, None
+            self._listener = None
             for binding in self._tokens.values():
                 binding.release()
             self._tokens.clear()

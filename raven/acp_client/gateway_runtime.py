@@ -11,6 +11,7 @@ import tempfile
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,8 +27,9 @@ from raven.providers.model_gateway.credentials import CredentialStore
 from raven.providers.model_gateway.grants import prepare_grant
 from raven.providers.model_gateway.outbound import approve_endpoint
 from raven.providers.model_gateway.transport import ChatTransport
+from raven.providers.model_gateway.usage import Terminal
 from raven.utils.gateway_opencode import AUTH_VARIABLE, private_env, settings
-from raven.utils.model_gateway import ContractError, Device, Grant, Refusal, RoutePlan
+from raven.utils.model_gateway import ContractError, Device, Grant, Refusal, RoutePlan, TokenUsage
 
 if TYPE_CHECKING:
     from raven.config.schema import Config, RavenModelRef, ThirdPartyAcpSubagentConfig
@@ -51,11 +53,29 @@ class GatewayRuntime:
         self.pool = AcpConnectionPool()
         self.store = CredentialStore(device, directory=directory)
         self._local = frozenset(local_endpoints)
-        self._transport = ChatTransport(self.store.credential, observe=self.store.observe, local_endpoints=self._local)
+        self._transport = ChatTransport(
+            self.store.credential,
+            observe=self._observe,
+            observe_unreachable=partial(self._observe, unreachable=True),
+            local_endpoints=self._local,
+        )
         self._gateway = ModelGateway(resolve=self.store.resolve, infer=self._transport)
         self._generation = secrets.token_hex(16)
         self._closed = False
         self._owner: asyncio.AbstractEventLoop | None = None
+
+    def _observe(
+        self, grant: Grant, request_id: str, status: Terminal, usage: TokenUsage | None, *, unreachable: bool = False
+    ) -> None:
+        self.store.observe(grant, request_id, status, usage, upstream_unreachable=unreachable)
+        self.keys.observe_local(grant, completed=status == "completed", unreachable=unreachable)
+
+    def abort(self) -> None:
+        """Release a gateway when a loop was closed without shutdown_asyncgens."""
+        self._closed = True
+        self._gateway.abort()
+        self._transport.abort()
+        self.store.close()
 
     async def close(self) -> None:
         self._closed = True

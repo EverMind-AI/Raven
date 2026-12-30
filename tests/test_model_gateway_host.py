@@ -228,3 +228,57 @@ async def test_network_loss_is_reported_separately_from_the_host_link(tmp_path, 
     finally:
         store.close()
         await transport.close()
+
+
+async def test_remote_probe_rechecks_key_policy_without_another_connection(tmp_path, monkeypatch):
+    from raven.acp_client import remote
+    from raven.agent.subagent.probe import record_capabilities
+
+    host, row, keys, plan = _host(tmp_path, monkeypatch, "lab")
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: tmp_path / "config.json")
+    pool = Mock(apply_model_config=AsyncMock(), require_managed_gateway=AsyncMock(), live=lambda: ["lab"])
+    monkeypatch.setattr(remote_path, "gateway_nodes", lambda: pool)
+    monkeypatch.setattr(remote_path, "nodes", lambda: None)
+    monkeypatch.setattr(remote, "machine", lambda mid: remote.Machine(mid, mid, {}))
+    await record_capabilities(row)
+    assert _probe_acp(row, source="config", path="").status == "ready"
+    keys.pause_device(plan.device)
+    assert _probe_acp(row, source="config", path="").status == "attention"
+    keys.resume_device(plan.device)
+    assert _probe_acp(row, source="config", path="").status == "ready"
+    keys.disable("test-key")
+    assert _probe_acp(row, source="config", path="").status == "attention"
+    assert not gateway_menu(row, host)["gateway_choices"]
+    pool.apply_model_config.assert_awaited_once()
+
+
+@pytest.mark.parametrize("clear", [False, True])
+async def test_switch_to_gateway_drops_previous_models_effort(tmp_path, monkeypatch, clear):
+    from raven.rpc.methods import subagents
+
+    host, row, keys, _ = _host(tmp_path, monkeypatch)
+    native = row.model_copy(
+        update={"enabled": False, "raven_model": None, "raven_model_transport": None, "effort": "high"}
+    )
+    host.subagents.agents = [native]
+    path = tmp_path / "config.json"
+    path.write_text(host.model_dump_json(by_alias=True))
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: path)
+    monkeypatch.setattr("raven.config.loader.load_config", lambda *args: host)
+    monkeypatch.setattr(subagents, "get_config_path", lambda: path)
+    monkeypatch.setattr(subagents, "_ensure_mirasim_roster", AsyncMock())
+    (choice,) = gateway_menu(native, host)["gateway_choices"]
+    params = {
+        "name": native.name,
+        "raven_model": row.raven_model.model_dump(),
+        "raven_model_transport": "gateway",
+        "gateway_binding_id": choice["binding_id"],
+    }
+    before = path.read_bytes()
+    with pytest.raises(subagents.ConfigValidationError):
+        await subagents.subagents_update({**params, "effort": "high"})
+    assert path.read_bytes() == before
+    await subagents.subagents_update({**params, "clear_effort": clear})
+    (saved,) = Config.model_validate_json(path.read_text()).subagents.agents
+    assert saved.raven_model_transport == "gateway" and saved.effort is None
+    assert saved.raven_model == row.raven_model and len(keys.audit()) == 1

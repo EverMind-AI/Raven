@@ -101,7 +101,7 @@ async def test_non_streaming_alias_and_credentials_never_cross_boundaries(lab, c
     for headers, body in received:
         assert headers["Authorization"] == f"Bearer {key}"
         assert "Cookie" not in headers
-        assert body == {**CHAT, "model": "internal"}
+        assert body == {**CHAT, "model": "internal", "max_tokens": 64}
 
 
 @pytest.mark.parametrize("options", [{}, {"parallel_tool_calls": False}])
@@ -445,3 +445,40 @@ async def test_ordinary_text_sharing_a_key_prefix_keeps_the_original_events(lab)
             {"content": "hello " + key[:4]},
             {"content": " world"},
         ]
+
+
+@pytest.mark.parametrize("limit", [{}, {"max_tokens": 12}, {"max_completion_tokens": 32}])
+@pytest.mark.parametrize("stream", [True, False])
+async def test_output_ceiling_fills_only_an_omitted_limit(lab, limit, stream):
+    client, url, provider, received, *_ = lab
+    provider.return_value = sse(chunk({"content": "ok"}, "stop") + DONE) if stream else web.json_response(result())
+    async with client.post(url, json={**CHAT, "stream": stream, **limit}) as response:
+        assert response.status == 200
+        await response.read()
+    sent = received[0][1]
+    assert {k: sent[k] for k in ("max_tokens", "max_completion_tokens") if k in sent} == (limit or {"max_tokens": 64})
+
+
+@pytest.mark.parametrize("choice", ["required", {"type": "function", "function": {"name": "read_proof"}}])
+@pytest.mark.parametrize("stream", [True, False])
+async def test_required_tool_must_be_called_before_normal_completion(lab, choice, stream):
+    client, url, provider, _, observe, *_ = lab
+    call = {"id": "a", "type": "function", "function": {"name": "read_proof", "arguments": "{}"}}
+    if stream:
+        provider.side_effect = [
+            sse(chunk({"content": "skipped"}, "stop") + DONE),
+            sse(chunk({"tool_calls": [{"index": 0, **call}]}, "tool_calls") + DONE),
+        ]
+    else:
+        valid = result()
+        valid["choices"][0]["message"]["tool_calls"] = [call]
+        valid["choices"][0]["finish_reason"] = "tool_calls"
+        provider.side_effect = [web.json_response(result()), web.json_response(valid)]
+    body = {**CHAT, "tools": TOOLS, "tool_choice": choice, "stream": stream}
+    async with client.post(url, json=body) as response:
+        assert response.status == 502
+        assert (await response.json())["error"]["code"] == "invalid_upstream_response"
+    assert observe.call_args.args[2] == "failed"
+    async with client.post(url, json=body) as response:
+        assert response.status == 200
+        assert b"read_proof" in await response.read()

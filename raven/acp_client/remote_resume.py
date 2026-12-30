@@ -73,6 +73,8 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
     try:
         target = remote.machine(run.machine)
     except remote.RemoteMachineError as exc:
+        if run.grant is not None:
+            raise UnreachableError("Managed dispatch awaits the original machine.") from None
         return PickedUp("error", f"the run of {run.agent!r} cannot be picked up: {exc}")
     if run.grant is None:
         try:

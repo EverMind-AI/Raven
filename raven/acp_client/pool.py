@@ -42,7 +42,7 @@ import posixpath
 import threading
 import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 
 from loguru import logger
@@ -891,6 +891,29 @@ class AcpConnectionPool:
         """
         return [conn for conn in self.connections(name) if conn.alive]
 
+    async def model_gateway(self, key: tuple, create: Callable[[], Any]) -> Any:
+        """Share a gateway only within the event loop that owns its listener."""
+        self._reap_gone_loops()
+        with self._registry_lock:
+            if existing := self.model_gateways.get(key):
+                return existing[0]
+
+        # asyncio.run closes async generators before destroying a temporary RPC loop.
+        async def lifetime(gateway: Any) -> AsyncGenerator[None]:
+            try:
+                yield
+            finally:
+                with self._registry_lock:
+                    self.model_gateways.pop(key, None)
+                await gateway.close()
+
+        gateway = create()
+        scope = lifetime(gateway)
+        await anext(scope)
+        with self._registry_lock:
+            self.model_gateways[key] = gateway, scope
+        return gateway
+
     def _reap_gone_loops(self) -> None:
         """End the agents of loops that have gone, and forget them.
 
@@ -914,6 +937,9 @@ class AcpConnectionPool:
                         continue
                     held.pop(slot, None)
                     gone.append((name, connection))
+            abandoned = [self.model_gateways.pop(key)[0] for key in list(self.model_gateways) if key[0].is_closed()]
+        for gateway in abandoned:
+            gateway.abort()
         for name, connection in gone:
             logger.info("acp agent {!r}: the loop that owned it is gone, ending its process", name)
             connection.client.abort()
@@ -1625,10 +1651,16 @@ class AcpConnectionPool:
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(task.cancel)
         await asyncio.gather(*(self._drop_bounded(name) for name in names))
-        for key, gateway in list(self.model_gateways.items()):
-            if key[0] is running:
-                self.model_gateways.pop(key, None)
-                await gateway.close()
+        self._reap_gone_loops()
+        with self._registry_lock:
+            gateways = list(self.model_gateways.items())
+        for key, (_, scope) in gateways:
+            owner = key[0]
+            if owner is running:
+                await scope.aclose()
+            elif owner.is_running():
+                closing = asyncio.run_coroutine_threadsafe(scope.aclose(), owner)
+                await asyncio.wait_for(asyncio.wrap_future(closing), timeout=_CLOSE_TIMEOUT_S)
 
     async def _drop_bounded(self, name: str) -> None:
         """`drop` that gives up rather than raising or waiting out a stuck close."""

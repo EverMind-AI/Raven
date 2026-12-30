@@ -150,6 +150,8 @@ def chat_body(raw: bytes, grant: Grant, *, local_token: str) -> Body:
         raise ContractError(Refusal.UNSUPPORTED_CAPABILITY)
     limits = {"max_tokens", "max_completion_tokens"}.intersection(body)
     _require(len(limits) <= 1)
+    if not limits and plan.max_output_tokens is not None:
+        body["max_tokens"] = plan.max_output_tokens
     for field in limits:
         limit = body[field]
         _require(
@@ -196,6 +198,8 @@ class ChatDecoder:
     def __init__(self, grant: Grant, body: Body):
         self.model = grant.plan.client_model
         self.names = _tools(body)
+        choice = body.get("tool_choice")
+        self.tool_required = choice == "required" or isinstance(choice, dict)
         self.parallel = "parallel_tools" in grant.plan.capabilities and body.get("parallel_tool_calls", True)
         self.identity: str | None = None
         self.arguments: dict[int, bytearray] = {}
@@ -253,6 +257,7 @@ class ChatDecoder:
         if finish is None and stream:
             return
         _require(finish in ("stop", "tool_calls", "length", "content_filter"))
+        _require(not self.tool_required or finish != "stop")
         _require(bool(self.arguments) == (finish == "tool_calls"))
         for arguments in self.arguments.values():
             _require(key.encode() not in arguments)

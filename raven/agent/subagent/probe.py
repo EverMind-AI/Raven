@@ -1184,6 +1184,14 @@ def _probe_remote(cfg: Any, machine_id: str, done: Any) -> ProbeResult:
         return done(
             "attention", f"{where}; nothing here can check it without reaching the machine -- run a test", machine_id
         )
+    if getattr(cfg, "raven_model_transport", None) == "gateway":
+        from raven.agent.subagent.backends.gateway_host import validate_gateway
+        from raven.config.loader import load_config
+
+        try:
+            validate_gateway(cfg, cfg.raven_model, load_config())
+        except (ValueError, OSError):
+            return done("attention", f"{where}; check the Host gateway route and key policy", machine_id)
     snapshot = acp_snapshot_for(cfg)
     if snapshot is None:
         return done("attention", f"{where}; its ACP capabilities have not been recorded yet -- run a test", machine_id)

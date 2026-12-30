@@ -758,15 +758,10 @@ async def test_a_cancelled_pick_up_releases_its_claim(tmp_path, monkeypatch):
     remote_runs.release(run.task)
 
 
-@pytest.mark.parametrize("prompt_received", [True, False])
-async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_once(
-    tmp_path, monkeypatch, prompt_received
-):
+@pytest.fixture
+def managed_grant():
     from dataclasses import replace
-    from unittest.mock import AsyncMock, Mock
 
-    from raven.acp_client import remote
-    from raven.node.client import ChannelEndpoint
     from raven.node.model_gateway import Grant
     from tests.test_provider_gateway_keys import DEVICE, PLAN, POLICY, config
 
@@ -786,10 +781,24 @@ async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_
         workspace="/workspace",
     )
     assert delivery.grant == grant
+    keys.rotate(POLICY.key_id)
+    return grant, keys
+
+
+@pytest.mark.parametrize("prompt_received", [True, False])
+async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_once(
+    tmp_path, monkeypatch, prompt_received, managed_grant
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.node.client import ChannelEndpoint
+
+    grant, keys = managed_grant
+    device = grant.plan.device
     run = _run(grant=grant, received=2, stderr_received=1, stateful=True)
     assert "synthetic-recovery-key" not in remote_runs.path_of(run.task).read_text()
     assert remote_runs.pending() == [run]
-    keys.rotate(POLICY.key_id)
     manager = _Manager(_backend(), tmp_path / "s1")
     registry = _Registry()
     monkeypatch.setattr(resume_remote, "get_registry", lambda: registry)
@@ -837,3 +846,185 @@ async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_
     client.request.assert_not_called()
     client.notify.assert_not_called()
     assert not registry.committed and not remote_runs.pending()
+
+
+async def test_live_managed_dispatch_owns_record_through_caller_announcement(tmp_path, managed_grant):
+    grant, keys = managed_grant
+    manager = _Manager(_backend(), tmp_path)
+    run = _run(grant=grant, prompt_id=0)
+    remote_runs.forget(run.task)
+    tracker = remote_runs.Tracker(run)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    with pytest.raises(OSError, match="Another Host"):
+        remote_runs.Tracker(run)
+    tracker.prompt_sent(4)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    tracker.close(keep=True, reported_by_caller=True)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    assert not manager.announced and not keys.result_delivered(grant)
+    assert remote_runs.annotate(run.task_id, task_summary="deferred")
+    assert remote_runs.claim(run.task)
+    remote_runs.release(run.task)
+
+
+def test_managed_tracker_releases_claim_on_initial_write_failure(managed_grant, monkeypatch):
+    from unittest.mock import Mock
+
+    grant, _ = managed_grant
+    run = _run(grant=grant)
+    monkeypatch.setattr(remote_runs, "record", Mock(side_effect=OSError("disk unavailable")))
+    with pytest.raises(OSError, match="disk unavailable"):
+        remote_runs.Tracker(run)
+    assert remote_runs.claim(run.task)
+
+
+@pytest.mark.parametrize("removed", [False, True])
+async def test_managed_pickup_rechecks_record_after_claim(tmp_path, managed_grant, monkeypatch, removed):
+    from unittest.mock import AsyncMock
+
+    grant, _ = managed_grant
+    run = _run(grant=grant, prompt_id=0)
+    tracker = remote_runs.Tracker(run)
+    stale = remote_runs.pending()
+    tracker.prompt_sent(4)
+    tracker.close(keep=True)
+    if removed:
+        remote_runs.forget(run.task)
+    monkeypatch.setattr(remote_runs, "pending", lambda: stale)
+    pick = AsyncMock(side_effect=remote_resume.UnreachableError("offline"))
+    monkeypatch.setattr(remote_resume, "pick_up", pick)
+    assert await resume_remote.resume_remote_runs(_Manager(_backend(), tmp_path)) == 0
+    assert not remote_runs.claim_path(run.task).exists()
+    if removed:
+        pick.assert_not_awaited()
+    else:
+        assert pick.await_args.args[0].prompt_id == 4
+
+
+@pytest.mark.parametrize("unavailable", ["row", "machine", "reader"])
+async def test_unread_managed_result_is_never_acknowledged(tmp_path, managed_grant, monkeypatch, unavailable):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+
+    grant, keys = managed_grant
+    run = _run(grant=grant)
+    keys.note_result(grant, counts=(4, 1))
+    pool = Mock()
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    manager = _Manager(None if unavailable == "row" else _backend(), tmp_path)
+    if unavailable == "machine":
+        monkeypatch.setattr(remote, "machine", Mock(side_effect=remote.RemoteMachineError("removed")))
+    elif unavailable == "reader":
+        monkeypatch.setattr(remote_resume, "pick_up", AsyncMock(side_effect=ValueError("unreadable")))
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    assert not manager.announced and remote_runs.pending() == [run]
+    assert not keys.result_delivered(grant)
+    assert not keys.pending_results(grant.plan.device)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    pick = AsyncMock(return_value=remote_resume.PickedUp("ok", "original result"))
+    monkeypatch.setattr(remote_resume, "pick_up", pick)
+    recovered = _Manager(_backend(), tmp_path)
+    assert await resume_remote.resume_remote_runs(recovered) == 1
+    assert [entry["result"] for entry in recovered.announced] == ["original result"]
+    assert keys.pending_results(grant.plan.device) == ((grant, 4, 1),)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_delivery_recovers_from_locked_ledger_without_redisplay(tmp_path, managed_grant, monkeypatch, restart):
+    import sqlite3
+    from unittest.mock import AsyncMock, Mock
+
+    grant, keys = managed_grant
+    device = grant.plan.device
+    run = _run(grant=grant)
+    keys.note_result(grant, counts=(5, 2))
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    pick = AsyncMock(return_value=remote_resume.PickedUp("ok", "once"))
+    monkeypatch.setattr(remote_resume, "pick_up", pick)
+    manager = _Manager(_backend(), tmp_path)
+    with monkeypatch.context() as locked:
+        locked.setattr(type(keys), "note_result", Mock(side_effect=sqlite3.OperationalError("database is locked")))
+        assert await resume_remote.resume_remote_runs(manager) == 1
+        assert remote_runs.pending()[0].result_reported
+        assert not keys.result_delivered(grant)
+        assert not remote_runs.claim_path(run.task).exists()
+    reopened = remote_runs.gateway_keys(grant)
+    if restart:
+        assert await resume_remote.resume_remote_runs(manager) == 0
+    else:
+        assert remote_runs.claim(run.task)
+        remote_runs.retry_deliveries(device, reopened)
+        assert not keys.result_delivered(grant)
+        remote_runs.release(run.task)
+        remote_runs.retry_deliveries(device, reopened)
+    assert reopened.pending_results(device) == ((grant, 5, 2),)
+    assert not remote_runs.pending() and not remote_runs.claim_path(run.task).exists()
+    assert [entry["result"] for entry in manager.announced] == ["once"]
+    pick.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure", ["registry", "binding", "link", "startup", "transport", "storage"])
+async def test_managed_pickup_waits_for_original_grant_and_node(tmp_path, managed_grant, monkeypatch, failure):
+    import sqlite3
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.ops import remote_path
+
+    grant, keys = managed_grant
+    run = _run(grant=grant, prompt_id=0 if failure == "startup" else 3)
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(remote, "machine", lambda _: remote.Machine("box", "box", {}))
+    link = Mock()
+    offline = remote_path.NodeCallError("offline")
+    link.attach = AsyncMock(side_effect=OSError("busy") if failure == "storage" else offline)
+    link.revoke_model_grant = AsyncMock(side_effect=offline)
+    monkeypatch.setattr(
+        remote_path, "gateway_nodes", Mock(side_effect=offline if failure == "link" else None, return_value=link)
+    )
+    if failure == "registry":
+        monkeypatch.setattr(remote_runs, "gateway_keys", Mock(side_effect=sqlite3.OperationalError("busy")))
+    if failure == "binding":
+        monkeypatch.setattr(type(keys), "issued", Mock(return_value=None))
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    assert link.attach.await_count == int(failure in ("transport", "storage"))
+    assert link.revoke_model_grant.await_count == int(failure == "startup")
+    assert not manager.announced and remote_runs.pending() == [run]
+    assert not remote_runs.claim_path(run.task).exists() and not keys.result_delivered(grant)
+
+
+def test_unreadable_managed_marker_never_counts_as_delivered(managed_grant):
+    grant, _ = managed_grant
+    run = _run(grant=grant)
+    for field, value in (("result_reported", "false"), ("task", "other"), ("machine", "other")):
+        edited = {**run.as_json(), field: value}
+        remote_runs.path_of(run.task).write_text(json.dumps(edited))
+        assert remote_runs.refresh(run) is None
+
+
+def test_managed_prompt_identity_must_persist_before_send(managed_grant, monkeypatch):
+    from unittest.mock import Mock
+
+    grant, _ = managed_grant
+    run = _run(grant=grant, prompt_id=0)
+    tracker = remote_runs.Tracker(run)
+    monkeypatch.setattr(remote_runs, "record", Mock(side_effect=OSError("disk unavailable")))
+    with pytest.raises(OSError, match="managed prompt identity"):
+        tracker.prompt_sent(5)
+    tracker.close(keep=True)
+    assert remote_runs.pending()[0].prompt_id == 0
+    assert not remote_runs.claim_path(run.task).exists()
+
+
+def test_managed_delivery_survives_marker_write_failure_if_ledger_is_writable(managed_grant, monkeypatch):
+    from unittest.mock import Mock
+
+    grant, keys = managed_grant
+    tracker = remote_runs.Tracker(_run(grant=grant))
+    keys.note_result(grant, counts=(2, 1))
+    monkeypatch.setattr(remote_runs, "record", Mock(side_effect=OSError("disk unavailable")))
+    tracker.close(keep=False)
+    assert not remote_runs.pending()
+    assert keys.pending_results(grant.plan.device) == ((grant, 2, 1),)

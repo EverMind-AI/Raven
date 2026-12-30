@@ -85,8 +85,13 @@ async def resume_remote_runs(manager: Any) -> int:
             )
             continue
         if run.grant is not None:
+            current = remote_runs.refresh(run)
+            if current is None:
+                remote_runs.release(run.task)
+                continue
+            run = current
             try:
-                if remote_runs.gateway_keys(run.grant).result_delivered(run.grant):
+                if run.result_reported or remote_runs.gateway_keys(run.grant).result_delivered(run.grant):
                     remote_runs.conclude(run)
                     continue
             except (OSError, ValueError, sqlite3.Error):
@@ -95,6 +100,10 @@ async def resume_remote_runs(manager: Any) -> int:
                 continue
         backend = _backend_of(manager, run)
         if backend is None:
+            if run.grant is not None:
+                remote_runs.release(run.task)
+                logger.warning("Managed dispatch {} awaits its original Agent on {}", run.task, run.machine)
+                continue
             picked = remote_resume.PickedUp(
                 "error",
                 f"the run of {run.agent!r} left on machine {run.machine} cannot be picked up: the agent is no "
@@ -115,6 +124,9 @@ async def resume_remote_runs(manager: Any) -> int:
                 logger.opt(exception=True).warning(
                     "picking up the run of {!r} on machine {} failed", run.agent, run.machine
                 )
+                if run.grant is not None:
+                    remote_runs.release(run.task)
+                    continue
                 picked = remote_resume.PickedUp("error", f"the run of {run.agent!r} could not be picked up: {exc}")
         try:
             taken = await _conclude(manager, run, picked.status, picked.reply)

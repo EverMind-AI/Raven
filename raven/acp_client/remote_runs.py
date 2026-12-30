@@ -41,7 +41,7 @@ from loguru import logger
 
 from raven.home import raven_home
 from raven.providers.gateway_keys import GatewayKeys
-from raven.utils.model_gateway import ContractError, Grant
+from raven.utils.model_gateway import ContractError, Device, Grant
 from raven.utils.pid import pid_alive
 
 #: Where the records live under the raven home.
@@ -97,6 +97,8 @@ class RemoteRun:
     left (:func:`annotate`); ``None`` for a host that stopped before it could say so."""
 
     grant: Grant | None = None
+    result_reported: bool = False
+    """The outcome reached the caller. Only its managed ACK may remain to be queued."""
 
     def as_json(self) -> dict[str, Any]:
         return {"version": VERSION, **asdict(self)}
@@ -109,6 +111,8 @@ class RemoteRun:
         fields = {name for name in cls.__dataclass_fields__}
         try:
             run = cls(**{key: value for key, value in data.items() if key in fields})
+            if type(run.result_reported) is not bool:
+                return None
             if run.grant is not None:
                 run.grant = Grant.from_wire(data["grant"])
                 if run.kind != "acp" or run.grant.task != run.task or run.grant.plan.device.machine != run.machine:
@@ -140,6 +144,9 @@ def record(run: RemoteRun) -> Path:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(run.as_json(), handle, default=str)
+        if run.result_reported:
+            handle.flush()
+            os.fsync(handle.fileno())
     os.replace(tmp, path)
     return path
 
@@ -163,6 +170,9 @@ def annotate(task_id: str, **fields: Any) -> bool:
         except OSError as exc:
             logger.warning("remote run record {} could not be annotated: {}", run.task, exc)
             return False
+        finally:
+            if run.grant is not None:
+                release(run.task)
         return True
     return False
 
@@ -183,14 +193,42 @@ def conclude(run: RemoteRun) -> None:
     if run.grant is not None:
         from raven.ops.remote_path import gateway_nodes
 
+        if not run.result_reported:
+            run.result_reported = True
+            try:
+                record(run)
+            except OSError:
+                logger.warning("Managed delivery marker could not be written for {}", run.task)
         try:
             keys = gateway_keys(run.grant)
             keys.note_result(run.grant, delivered=True)
-            if asyncio.get_running_loop().is_running():
-                gateway_nodes().schedule_gateway_sync(run.grant.plan.device, keys)
-        except (OSError, RuntimeError, sqlite3.Error, ContractError):
+        except (OSError, sqlite3.Error, ContractError):
+            release(run.task)
             logger.warning("Managed result acknowledgement deferred for {}", run.task)
+            return
+        try:
+            asyncio.get_running_loop()
+            gateway_nodes().schedule_gateway_sync(run.grant.plan.device, keys)
+        except RuntimeError:
+            logger.warning("Managed result synchronization deferred for {}", run.task)
     forget(run.task)
+
+
+def retry_deliveries(device: Device, keys: GatewayKeys) -> None:
+    """Transfer already reported results to the ACK queue without picking up the Agent again."""
+    for run in pending():
+        if not run.result_reported or run.grant is None or run.grant.plan.device != device:
+            continue
+        if not claim(run.task):
+            continue
+        try:
+            current = refresh(run)
+            if current is None or not current.result_reported:
+                continue
+            keys.note_result(run.grant, delivered=True)
+            path_of(run.task).unlink(missing_ok=True)
+        finally:
+            release(run.task)
 
 
 def forget_dispatch(task_id: str) -> bool:
@@ -326,6 +364,17 @@ def _holder(path: Path) -> int | None:
     return int(text) if text.isdigit() else None
 
 
+def refresh(run: RemoteRun) -> RemoteRun | None:
+    """Re-read after claiming. A prior owner may have sent the prompt or finished since the scan."""
+    try:
+        current = RemoteRun.from_json(json.loads(path_of(run.task).read_bytes()))
+    except (OSError, ValueError):
+        return None
+    if current is None or current.task != run.task or current.grant != run.grant:
+        return None
+    return current
+
+
 def pending() -> list[RemoteRun]:
     """Every run a process of this Raven left on a machine, oldest first.
 
@@ -389,7 +438,14 @@ class Tracker:
         self.run = run
         self.kept = False
         self._stderr_count = stderr_count
-        record(run)
+        if run.grant is not None and not claim(run.task):
+            raise OSError("Another Host owns this managed dispatch.")
+        try:
+            record(run)
+        except BaseException:
+            if run.grant is not None:
+                release(run.task)
+            raise
 
     def prompt_sent(self, request_id: int) -> None:
         """The prompt went out under ``request_id``: what a later process awaits the answer to; the stderr line
@@ -416,12 +472,14 @@ class Tracker:
         except OSError as exc:
             logger.warning("remote run record {} could not be updated: {}", self.run.task, exc)
 
-    def close(self, *, keep: bool) -> None:
+    def close(self, *, keep: bool, reported_by_caller: bool = False) -> None:
         """The turn ended here (``keep`` false), or the record stays (``keep`` true): the turn goes on without
         this process, or the caller reports the reply and forgets the record then (:func:`forget_dispatch`)."""
         self.kept = keep
         if not keep:
             conclude(self.run)
+        elif self.run.grant is not None and not reported_by_caller:
+            release(self.run.task)
 
 
 # The dispatches whose turns this process left running on a machine, by the manager's task id: the
@@ -457,6 +515,8 @@ __all__ = [
     "path_of",
     "pending",
     "record",
+    "refresh",
+    "retry_deliveries",
     "release",
     "runs_dir",
     "was_left",

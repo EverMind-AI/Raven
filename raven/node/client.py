@@ -127,6 +127,16 @@ class NodeError(remote_path.NodeCallError):
     """A call to a machine that could not be made. The message is safe to show."""
 
 
+def _retryable_recovery(exc: Exception) -> bool:
+    if isinstance(exc, NodeError):
+        return exc.reason in ("busy", Refusal.GATEWAY_UNAVAILABLE)
+    if isinstance(exc, ContractError):
+        return exc.code == Refusal.GATEWAY_UNAVAILABLE
+    if isinstance(exc, AcpRemoteError):
+        return exc.code == protocol.BUSY or exc.message == Refusal.GATEWAY_UNAVAILABLE
+    return isinstance(exc, (sqlite3.Error, OSError)) and not isinstance(exc, BrokenPipeError)
+
+
 def node_dir(target: remote.Machine) -> str:
     """The directory on ``target`` that holds its nodes."""
     return str(target.field("node_dir") or "").strip().rstrip("/") or DEFAULT_NODE_DIR
@@ -300,10 +310,16 @@ class ChannelEndpoint:
                 status = await self._grant_pool.dispatch_status(
                     self.target.id, self.grant.target, device=self.grant.plan.device
                 )
-            except NodeError:
-                if self.offline or self.returncode is not None:
+            except NodeError as exc:
+                if self.offline or self.returncode is not None or not self._prompt_uncertain:
+                    return
+                if _retryable_recovery(exc):
+                    self._grant_pool._defer_recovery(self)
                     return
                 raise BrokenPipeError("Unable to confirm the managed dispatch.") from None
+            if status.status == "pending" and self._prompt_uncertain:
+                self._grant_pool._defer_recovery(self)
+                return
             self.confirm_prompt(status)
 
     async def send_input(self, text: str, *, eof: bool = False) -> None:
@@ -730,7 +746,7 @@ class NodePool:
         params = {**self._gateway_hello(), "component": bundle.gateway_identity()}
         hello = await self._call_node(machine_id, node, protocol.HELLO, params)
         if not self._gateway_ready(hello):
-            raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value)
+            raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value, reason=Refusal.GATEWAY_UNAVAILABLE.value)
         if "device" not in hello:
             raise NodeError(Refusal.DEVICE_UNAUTHORIZED.value)
         if hello["device"] != device.to_wire():
@@ -795,7 +811,7 @@ class NodePool:
                 if status.task != grant.task:
                     raise NodeError(Refusal.DISPATCH_CONFLICT.value)
                 if status.status != "accepted" and status.grant_status != "released":
-                    raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value)
+                    raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value, reason=Refusal.GATEWAY_UNAVAILABLE.value)
             await asyncio.to_thread(keys.finish_install, grant)
 
     async def _recover_gateway(self, machine_id: str, endpoint: ChannelEndpoint, node: _Node) -> None:
@@ -842,6 +858,8 @@ class NodePool:
 
     async def sync_model_gateway(self, machine_id: str, *, keys: GatewayKeys, device: Device) -> UsageAck:
         """Deliver outstanding releases before replay. Never advance the Node past a committed Host cursor."""
+        from raven.acp_client import remote_runs
+
         async with self._sync_locks.setdefault(device, asyncio.Lock()):
             try:
                 node = await self._gateway_node(machine_id, device)
@@ -852,6 +870,7 @@ class NodePool:
             self._sync_retry[machine_id] = (device, keys)
             try:
                 await self._send_revocations(node, device, keys)
+                await asyncio.to_thread(remote_runs.retry_deliveries, device, keys)
                 results_pending = False
                 for grant, after, stderr_after in await asyncio.to_thread(keys.pending_results, device):
                     try:
@@ -940,7 +959,7 @@ class NodePool:
         if status.grant_status == "released":
             raise NodeError(Refusal.GRANT_CLOSED.value)
         if status.grant_status != "installed" or status.status not in ("pending", "accepted"):
-            raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value)
+            raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value, reason=Refusal.GATEWAY_UNAVAILABLE.value)
         if status.task != grant.task:
             raise NodeError(Refusal.DISPATCH_CONFLICT.value)
         return GrantReceipt(grant.task, grant.grant_id, grant.key_version, "installed")
@@ -1510,7 +1529,7 @@ class NodePool:
             if pending := self._sync_retry.get(machine_id):
                 self.schedule_gateway_sync(*pending)
             node.heartbeat = asyncio.create_task(self._heartbeat(machine_id, node), name=f"node-heartbeat-{machine_id}")
-            if self._parked.get(machine_id):
+            if self._parked.get(machine_id) and self._reconnects.get(machine_id) is not asyncio.current_task():
                 # Whichever path made this link, the agents parked for the
                 # machine ride on it; a link that goes under the attach is
                 # dropped again, and the call that asked for it hears why.
@@ -1687,6 +1706,20 @@ class NodePool:
         finally:
             self._reconnects.pop(machine_id, None)
 
+    def _defer_recovery(self, endpoint: ChannelEndpoint) -> None:
+        """Retry verification on the backoff without disrupting other channels or replaying the prompt."""
+        machine_id = endpoint.target.id
+        if endpoint.returncode is not None:
+            return
+        node = self._nodes.get(machine_id)
+        if node is not None and node.channels.get(endpoint.channel) is endpoint:
+            node.channels.pop(endpoint.channel)
+        endpoint.detach("Managed dispatch verification pending")
+        waiting = self._parked.setdefault(machine_id, [])
+        if endpoint not in waiting:
+            waiting.append(endpoint)
+        self._retry_later(machine_id)
+
     async def _reattach(self, machine_id: str) -> None:
         """Every endpoint parked for the machine onto a channel of its new link, from the frame and the stderr line
         it last read.
@@ -1721,18 +1754,20 @@ class NodePool:
                 await node.client.request(protocol.AGENT_ATTACH, params, timeout=_ATTACH_TIMEOUT_S)
                 if endpoint.returncode is None:
                     await endpoint.reattach(node.client, channel)
-            except (NodeError, ContractError, BrokenPipeError, sqlite3.Error) as exc:
+            except (NodeError, ContractError, OSError, sqlite3.Error, AcpRemoteError) as exc:
                 node.channels.pop(channel, None)
                 if self._nodes.get(machine_id) is not node:
+                    # _drop already parked the current endpoint while checking the grant.
                     self._parked.setdefault(machine_id, []).extend(waiting[i + 1 :])
                     return
-                endpoint.lost(f"Managed dispatch recovery refused: {exc}")
-                continue
-            except AcpRemoteError as exc:
-                node.channels.pop(channel, None)
-                endpoint.lost(
-                    f"machine {node.target.label} no longer runs {endpoint.agent!r} (task {endpoint.task}): {exc.message}"
-                )
+                if endpoint.grant is not None and _retryable_recovery(exc):
+                    self._defer_recovery(endpoint)
+                elif isinstance(exc, AcpRemoteError):
+                    endpoint.lost(
+                        f"machine {node.target.label} no longer runs {endpoint.agent!r} (task {endpoint.task}): {exc.message}"
+                    )
+                else:
+                    endpoint.lost(f"Managed dispatch recovery refused: {exc}")
                 continue
             except (AcpTimeoutError, AcpConnectionError) as exc:
                 # This link is gone too: this endpoint and every one not yet

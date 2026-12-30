@@ -3144,6 +3144,7 @@ class AcpAgentBackend:
                             self._untrack(
                                 client,
                                 tracker,
+                                reported_by_caller=reported_by_caller,
                                 keep=remote.leaving()
                                 or (
                                     tracker.run.grant is not None
@@ -3572,14 +3573,14 @@ class AcpAgentBackend:
         return tracker
 
     @staticmethod
-    def _untrack(client: Any, tracker: remote_runs.Tracker, *, keep: bool) -> None:
+    def _untrack(client: Any, tracker: remote_runs.Tracker, *, keep: bool, reported_by_caller: bool = False) -> None:
         watchers = getattr(client.endpoint, "watchers", None)
         if watchers is not None:
             try:
                 watchers.remove(tracker.received)
             except ValueError:
                 pass
-        tracker.close(keep=keep)
+        tracker.close(keep=keep, reported_by_caller=reported_by_caller)
 
     @property
     def can_steer(self) -> bool:

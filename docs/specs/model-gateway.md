@@ -88,7 +88,10 @@ Existing rows use the configured name and `source="config"`. Pass the
 selected `raven_model`, `raven_model_transport="gateway"` and
 `gateway_binding_id` from the returned choice to `subagents.add` or
 `subagents.update`. Switching device or changing a key version invalidates
-the selection. Use `clear_model=true` to return to the native account.
+the selection. A gateway switch clears the previous model's reasoning
+effort. An explicit effort requires a model that advertises it. Use
+`clear_model=true` to return to the native account. Remote readiness checks
+the current Host route and key policy before trusting a cached handshake.
 
 ## Optional Node component
 
@@ -150,6 +153,10 @@ and preserves the original HTTPS host for TLS. No incoming authentication
 or routing headers are forwarded. Local loopback testing requires the exact
 approved IP, port and base URL in `local_endpoints`. The client ignores
 environment proxies and follows no redirects. It makes one POST per call.
+For a Chat request without an explicit output limit the gateway supplies the
+route's maximum output tokens. A normal stop without a tool call fails when
+the request requires a tool. Local upstream status is kept in process memory
+per model and key version and resets when the Host restarts.
 The decoder withholds tool calls and completion until a valid finish and
 the SSE terminator arrive. An interrupted committed response closes without
 a second response. Revocation cancels pending requests.
@@ -286,6 +293,15 @@ A launch receipt means the process exists. The Node records the ACP session,
 prompt ID and input digest and acknowledges acceptance after writing the
 prompt. An uncertain outcome triggers a status lookup. The prompt never
 enters the reconnect resend queue.
+
+Before publishing a recovery record the running Host claims the task.
+Recovery takes the same claim and rechecks the record after acquisition.
+A temporary failure reading the key registry or reaching the gateway defers
+verification while the Node continues the accepted task. If the original
+Agent or machine is missing, restore that configuration before recovery.
+The unread result remains on the Node. Once the reply is reported, the Host
+marks its run record before queuing the ACK in SQLite. Sync or restart can
+retry the database write without reporting the reply again.
 
 When a Host restarts after recording a prompt ID but before sending it, the
 Node serializes reconciliation with pending prompt writes. Only an unsubmitted

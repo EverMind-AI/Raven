@@ -74,6 +74,12 @@ class ChatTransport:
         self._local_endpoints = frozenset(local_endpoints)
         self._client: aiohttp.ClientSession | None = None
 
+    def abort(self) -> None:
+        """Discard the non-pooling session after its loop has gone."""
+        if self._client is not None:
+            self._client.detach()
+            self._client = None
+
     async def close(self) -> None:
         if self._client is not None:
             await self._client.close()

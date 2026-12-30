@@ -11,10 +11,12 @@ import hashlib
 import json
 import sqlite3
 import time
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 
 from raven.config.schema import Config, RavenModelRef
@@ -37,6 +39,11 @@ from raven.utils.model_gateway import (
     UsageEvent,
     UsagePull,
 )
+
+# Local observations do not share the Node replay cursor. Menu readers open a separate registry.
+_LOCAL_UPSTREAM: OrderedDict[tuple[Path, Device, str, str, str, int], str] = OrderedDict()
+_LOCAL_LOCK = Lock()
+_MAX_LOCAL_ROUTES = 256
 
 
 def _name(value: str) -> bool:
@@ -653,6 +660,18 @@ class GatewayKeys:
                     )
                     self._record(db, "disable", policy)
 
+    def observe_local(self, grant: Grant, *, completed: bool, unreachable: bool) -> None:
+        plan = grant.plan
+        if plan.device.machine != "local" or plan.device.authority_id != self._authority:
+            raise ContractError(Refusal.DEVICE_MISMATCH)
+        scope = (self._path, plan.device, plan.provider, plan.stored_model, grant.key_id, grant.key_version)
+        state = "unreachable" if unreachable else "reachable" if completed else "unknown"
+        with _LOCAL_LOCK:
+            _LOCAL_UPSTREAM[scope] = state
+            _LOCAL_UPSTREAM.move_to_end(scope)
+            if len(_LOCAL_UPSTREAM) > _MAX_LOCAL_ROUTES:
+                _LOCAL_UPSTREAM.popitem(last=False)
+
     def gateway_status(
         self, device: Device, *, subject: str | None = None, model: RavenModelRef | None = None
     ) -> dict[str, object]:
@@ -735,4 +754,9 @@ class GatewayKeys:
                     summary["upstream"] = "unreachable"
                 elif event["status"] == "completed" and not summary["provider_disabled"]:
                     summary["upstream"] = "reachable"
+            if device.machine == "local" and key and model and key.enabled:
+                local = (self._path, device, model.provider, model.model, key.key_id, key.key_version)
+                with _LOCAL_LOCK:
+                    if local in _LOCAL_UPSTREAM:
+                        summary["upstream"] = _LOCAL_UPSTREAM[local]
             return summary

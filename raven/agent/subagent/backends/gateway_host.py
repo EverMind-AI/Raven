@@ -165,7 +165,8 @@ def gateway_menu(cfg: ThirdPartyAcpSubagentConfig, host: Config) -> dict:
             status["connection"] = "connected" if live else ("disconnected" if synced else "unknown")
             if synced:
                 status["last_sync_ms"] = max(status.get("last_sync_ms") or 0, synced[1])
-        draft, config = _draft(cfg, host)
+        # The gateway has no native effort menu. A switch drops the previous model's effort.
+        draft, config = _draft(cfg.model_copy(update={"effort": None}), host)
         choices = []
         for plan in policy.catalogue.plans:
             try:
@@ -266,10 +267,7 @@ async def local_binding(cfg: ThirdPartyAcpSubagentConfig, pool: Any):
     draft, public = _draft(cfg, config)
     endpoints = frozenset(p.endpoint for p in policy.catalogue.plans)
     identity = (asyncio.get_running_loop(), policy.directory, policy.device, endpoints)
-    runtime = pool.model_gateways.get(identity)
-    if runtime is None:
-        runtime = GatewayRuntime(policy.device, keys, local_endpoints=endpoints)
-        pool.model_gateways[identity] = runtime
+    runtime = await pool.model_gateway(identity, lambda: GatewayRuntime(policy.device, keys, local_endpoints=endpoints))
     return OpenCodeBinding(
         runtime, draft, cfg.raven_model, public, policy.policy(plan), policy.subject, policy.executable, load_config
     )

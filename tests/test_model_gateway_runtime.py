@@ -1,0 +1,226 @@
+"""Exercise local gateway lifetimes and private OpenCode launches with synthetic processes."""
+
+import asyncio
+import json
+import socket
+import sys
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from raven.acp_client import gateway_runtime
+from raven.acp_client.model_gateway import LocalModelGateway
+from raven.acp_client.pool import AcpConnectionPool
+from raven.acp_client.protocol import AcpConnectionError
+from raven.agent.subagent.backends.gateway_host import gateway_menu, local_binding
+from raven.agent.subagent.backends.model_reuse import ModelReuseError
+from raven.providers.model_gateway.grants import prepare_grant
+from raven.providers.model_gateway.transport import UpstreamError
+from raven.utils.gateway_opencode import AUTH_VARIABLE
+from raven.utils.model_gateway import ContractError, Device, GrantTarget
+from tests.test_model_gateway_host import _host
+
+pytestmark = pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="POSIX local gateway")
+
+
+@pytest.mark.parametrize("orderly", [False, True])
+def test_gateway_cannot_outlive_its_temporary_loop(tmp_path, monkeypatch, orderly):
+    _, row, *_ = _host(tmp_path, monkeypatch)
+    pool = AcpConnectionPool()
+
+    async def work():
+        runtime = (await local_binding(row, pool)).runtime
+        assert (await local_binding(row, pool)).runtime is runtime
+        await runtime._gateway.start()
+        return runtime, runtime._gateway._listener
+
+    if orderly:
+        runtime, listener = asyncio.run(work())
+        assert runtime._closed
+    else:
+        loop = asyncio.new_event_loop()
+        try:
+            runtime, listener = loop.run_until_complete(work())
+            assert listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+        finally:
+            loop.close()
+        pool._reap_gone_loops()
+    assert listener.fileno() == -1
+    assert runtime._closed and not pool.model_gateways
+    asyncio.run(pool.close_all())
+
+
+async def test_pool_shutdown_closes_a_gateway_owned_by_another_running_loop(tmp_path, monkeypatch):
+    _, row, *_ = _host(tmp_path, monkeypatch)
+    pool = AcpConnectionPool()
+    caller = asyncio.get_running_loop()
+    ready = caller.create_future()
+
+    async def worker():
+        runtime = (await local_binding(row, pool)).runtime
+        await runtime._gateway.start()
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        caller.call_soon_threadsafe(ready.set_result, (runtime, loop, stop))
+        await stop.wait()
+
+    task = asyncio.create_task(asyncio.to_thread(asyncio.run, worker()))
+    runtime, owner, stop = await asyncio.wait_for(ready, 5)
+    try:
+        await pool.close_all()
+        assert not pool.model_gateways and runtime._closed
+    finally:
+        owner.call_soon_threadsafe(stop.set)
+        await task
+
+
+async def test_local_provider_status_is_queryable_without_using_node_replay(tmp_path, monkeypatch):
+    host, row, keys, plan = _host(tmp_path, monkeypatch)
+    pool = AcpConnectionPool()
+    try:
+        runtime = (await local_binding(row, pool)).runtime
+        grant = prepare_grant(
+            keys, plan, config=host, subject="owner", device=plan.device, dispatch_id="attempt", task="opencode"
+        )
+        runtime.store.install(grant)
+        monkeypatch.setattr("raven.providers.model_gateway.transport.approve_endpoint", AsyncMock(side_effect=OSError))
+        attempt = await runtime._transport(grant.grant, {"model": plan.wire_model})
+        with pytest.raises(UpstreamError, match="upstream_unavailable"):
+            await anext(attempt.chunks)
+        assert runtime.store.usage[0].upstream_unreachable
+        assert gateway_menu(row, host)["gateway_status"]["upstream"] == "unreachable"
+        for state in ["cancelled", "failed", "completed"]:
+            runtime._observe(grant.grant, state, state, None)
+            expected = "reachable" if state == "completed" else "unknown"
+            assert gateway_menu(row, host)["gateway_status"]["upstream"] == expected
+        keys.rotate("test-key")
+        assert gateway_menu(row, host)["gateway_status"]["upstream"] == "unknown"
+        assert keys.usage_pull(plan.device).after == 0
+    finally:
+        await pool.close_all()
+
+
+@pytest.fixture
+async def launch(tmp_path, monkeypatch):
+    _, row, keys, plan = _host(tmp_path, monkeypatch)
+    pool = AcpConnectionPool()
+    binding = await local_binding(row, pool)
+    monkeypatch.setattr(gateway_runtime.leftovers, "sweep_before_first_launch", AsyncMock())
+    monkeypatch.setattr(gateway_runtime.leftovers, "bind_to_host", lambda argv, *_: argv)
+    monkeypatch.setattr(gateway_runtime.leftovers, "record", Mock())
+    monkeypatch.setattr(gateway_runtime.leftovers, "forget", Mock())
+    monkeypatch.setattr(gateway_runtime, "approve_endpoint", AsyncMock())
+    monkeypatch.setattr("raven.acp_client.client._end", AsyncMock())
+    check = SimpleNamespace(
+        returncode=0, communicate=AsyncMock(return_value=(plan.build.encode(), b"")), kill=Mock(), wait=AsyncMock()
+    )
+    agent = SimpleNamespace(pid=1234, returncode=0, stdout=asyncio.StreamReader(), stderr=asyncio.StreamReader())
+    exec_agent = AsyncMock(side_effect=[check, agent])
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", exec_agent)
+    try:
+        yield binding, keys, plan, check, agent, exec_agent
+    finally:
+        await pool.close_all()
+
+
+@pytest.mark.parametrize("failure", ["none", "mismatch", "eof", "interrupted"])
+async def test_private_launch_cleanup_and_redaction(launch, tmp_path, failure):
+    binding, keys, plan, _, agent, spawn = launch
+    prepared = await binding.prepare({}, str(tmp_path))
+    endpoint = await prepared.spawn()
+    env = spawn.await_args.kwargs["env"]
+    home = Path(env["HOME"])
+    try:
+        assert home.is_dir() and home != tmp_path
+        token = env[AUTH_VARIABLE].encode()
+        assert token and token not in env["OPENCODE_CONFIG_CONTENT"].encode()
+        assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["model"] == prepared.launch.models[0]
+        assert endpoint.gateway_active()
+        bad = failure == "mismatch"
+        handshake = {"agentCapabilities": {"loadSession": True}, "agentInfo": {"version": "old" if bad else plan.build}}
+        if bad:
+            with pytest.raises(AcpConnectionError, match="verified"):
+                endpoint.verify_gateway_build(handshake)
+        else:
+            endpoint.verify_gateway_build(handshake)
+            assert endpoint.gateway_sessions == {}
+            for pipe in (agent.stdout, agent.stderr):
+                pipe.feed_data(token + b"\n")
+            assert await endpoint.readline() == await endpoint.readerr() == b"<redacted>\n"
+            if failure == "eof":
+                agent.stdout.feed_eof()
+                assert await endpoint.readline() == b""
+            elif failure == "interrupted":
+                agent.stdout.set_exception(OSError())
+                with pytest.raises(OSError):
+                    await endpoint.readline()
+            else:
+                await endpoint.end()
+        assert not endpoint.gateway_active()
+        assert len(keys.audit()) == 2
+    finally:
+        endpoint.release()
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("failure", ["workspace", "version", "timeout", "rotate", "spawn"])
+async def test_failed_launch_leaves_no_live_credential(launch, tmp_path, failure):
+    binding, keys, plan, check, _, spawn = launch
+    prepared = await binding.prepare({}, str(tmp_path))
+    if failure == "workspace":
+        with pytest.raises(ModelReuseError):
+            await replace(prepared, cwd=str(tmp_path / "missing")).spawn()
+        spawn.assert_not_awaited()
+        return
+    if failure == "version":
+        check.communicate.return_value = (b"unexpected", b"")
+    elif failure == "timeout":
+        check.returncode = None
+        check.communicate.side_effect = TimeoutError
+    elif failure == "rotate":
+        keys.rotate("test-key")
+    else:
+        spawn.side_effect = [check, OSError()]
+    with pytest.raises(
+        {"version": AcpConnectionError, "timeout": TimeoutError, "rotate": ContractError, "spawn": OSError}[failure]
+    ):
+        await prepared.spawn()
+    assert not Path(spawn.await_args.kwargs["env"]["HOME"]).exists()
+    if failure == "timeout":
+        check.kill.assert_called_once()
+        check.wait.assert_awaited_once()
+    if failure == "spawn":
+        event = keys.audit()[-1]
+        target = GrantTarget(plan.device, event.dispatch_id, event.grant_id)
+        assert not binding.runtime.store.resolve(target)
+    else:
+        assert not any(event.action == "issue" for event in keys.audit())
+
+
+async def test_standalone_gateway_rejects_wrong_device_and_launcher(launch, tmp_path):
+    binding, keys, plan, *_ = launch
+    with pytest.raises(ContractError, match="device_mismatch"):
+        LocalModelGateway(Device("authority", "remote", "lab"), keys)
+    gateway = LocalModelGateway(plan.device, keys)
+    create = gateway.opencode
+    args = (binding.row, binding.ref, binding.config, binding.policy)
+    try:
+        with pytest.raises(ContractError, match="unsupported_build"):
+            create(*args, subject="owner", executable=Path("opencode"))
+        with pytest.raises(ContractError, match="device_mismatch"):
+            create(
+                binding.row.model_copy(update={"machine": "lab"}),
+                *args[1:],
+                subject="owner",
+                executable=binding.executable,
+            )
+        backend = create(*args, subject="owner", executable=binding.executable)
+        launch, options = await backend._model_options(None, {}, tmp_path, str(tmp_path))
+        assert callable(options["launcher"]) and launch.models[0].endswith("/demo")
+    finally:
+        await gateway.close()
+    with pytest.raises(ContractError, match="gateway_unavailable"):
+        await backend._model_options(None, {}, tmp_path, str(tmp_path))

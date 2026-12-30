@@ -1091,6 +1091,10 @@ def _set_raven_model(target: dict, params: dict) -> None:
             if transport == "gateway":
                 raise ModelReuseError("Choose a transport explicitly to replace a gateway binding.")
         selected = {**target, "model": None, "ravenModel": reference.model_dump(), "ravenModelTransport": transport}
+        if transport == "gateway":
+            if params.get("effort") is not None and not params.get("clear_effort"):
+                raise _no_such_effort(str(target["name"]), str(params["effort"]), [])
+            selected["effort"] = None
         cfg = _as_configs([selected])[0]
         config = load_config(get_config_path())
         if transport == "gateway":
@@ -1109,6 +1113,8 @@ def _set_raven_model(target: dict, params: dict) -> None:
         raise ConfigValidationError(
             "The Raven model connection could not be validated safely.", data={"field": "raven_model"}
         ) from exc
+    if transport == "gateway":
+        target["effort"] = None
     target["ravenModel"] = reference.model_dump()
     target["ravenModelTransport"] = transport
     target["model"] = None
