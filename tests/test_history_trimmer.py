@@ -151,6 +151,26 @@ def test_exchange_floor_ignores_unpaired_tool_messages():
     assert HistoryTrimmer.exchange_floor([], 1) == 0
 
 
+def test_exchange_floor_counts_tool_results_without_ids_in_their_call_batch():
+    messages = [
+        {"role": "user", "content": "start"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "", "type": "function", "function": {"name": "read_a", "arguments": "{}"}},
+                {"type": "function", "function": {"name": "read_b", "arguments": "{}"}},
+            ],
+        },
+        {"role": "tool", "content": "missing id result"},
+        {"role": "tool", "tool_call_id": "", "content": "blank id result"},
+        *_call_results("c2"),
+    ]
+
+    assert HistoryTrimmer.exchange_starts(messages) == [1, 4]
+    assert HistoryTrimmer.exchange_floor(messages, 2) == 1
+
+
 def test_closure_brings_a_selected_results_call_and_its_sibling_results():
     messages = _parallel_call_session()
 

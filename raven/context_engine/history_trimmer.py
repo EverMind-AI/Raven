@@ -380,8 +380,20 @@ class HistoryTrimmer:
 
         An exchange is one :meth:`tool_group`: the assistant that made the calls
         and every result answering them, so a parallel batch is one exchange.
+        A result without an id joins the contiguous preceding call batch by position.
         """
-        return sorted({min(group) for group in _group_index(messages).values()})
+        starts = {min(group) for group in _group_index(messages).values()}
+        pending_batch_start: int | None = None
+        for index, message in enumerate(messages):
+            if message.get("role") == "assistant" and message.get("tool_calls"):
+                pending_batch_start = index
+            elif message.get("role") == "tool":
+                call_id = message.get("tool_call_id")
+                if pending_batch_start is not None and not str(call_id or "").strip():
+                    starts.add(pending_batch_start)
+            else:
+                pending_batch_start = None
+        return sorted(starts)
 
     @staticmethod
     def exchange_floor(messages: list[dict[str, Any]], keep: int) -> int:
