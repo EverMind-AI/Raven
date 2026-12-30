@@ -13,7 +13,7 @@
     {
       "t": 0.4,
       "type": "tap",
-      "key": "session-delete-cancel-demo:plan"
+      "key": "confirm-sheet-cancel"
     },
     {
       "t": 0.42,

@@ -78,6 +78,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active |= state.poll_trajectory(seconds);
     active |= state.poll_trajectory_replay(seconds, tx);
     active |= state.poll_find(seconds, tx);
+    active |= state.poll_confirm(tx);
     active |= state.poll_skills(seconds, tx);
     active |= state.poll_channel_qr(seconds);
     active |= state.poll_tasks(seconds);

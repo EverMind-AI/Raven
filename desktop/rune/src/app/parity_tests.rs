@@ -1833,3 +1833,86 @@ fn a_closed_desk_palette_leaves_escape_to_the_page() {
     assert!(!state.escape(&mut tx));
     assert!(state.desk_open);
 }
+
+#[test]
+fn deleting_sessions_archive_rows_and_schedules_uses_the_shared_sheet() {
+    crate::i18n::set_language("en");
+    let mut state = online_state();
+    state.running = false;
+    state.turn = None;
+    state.sessions = vec![Session::new("s1".into(), "Plan")];
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+
+    state.ask_row_delete("s1");
+    let dialog = state.app_confirm.as_ref().expect("the session question");
+    assert_eq!(dialog.title, "Delete session");
+    assert_eq!(
+        dialog.body,
+        "\"Plan\" will be deleted from disk. There is no undo."
+    );
+    assert_eq!(dialog.label, "Delete");
+    assert!(state.app_confirm_focus);
+    state.answer_app_confirm(false);
+    assert!(state.app_confirm.is_none());
+    assert!(actions.try_recv().is_err());
+
+    state.ask_row_delete("s1");
+    assert!(state.escape(&mut Tx::default()));
+    assert!(state.app_confirm.is_none());
+    assert!(actions.try_recv().is_err());
+
+    state.ask_row_delete("s1");
+    state.answer_app_confirm(true);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Delete { session }) if session == "s1"
+    ));
+
+    let mut archived = Session::new("arch-1".into(), "");
+    archived.preview = "Preview name".into();
+    state.archive = Some(vec![archived]);
+    state.ask_delete_archive("arch-1");
+    let dialog = state.app_confirm.as_ref().expect("the archive question");
+    assert_eq!(dialog.title, "Delete Preview name?");
+    assert_eq!(
+        dialog.body,
+        "The transcript is removed from disk. This cannot be undone."
+    );
+    assert_eq!(dialog.label, "Delete");
+    state.answer_app_confirm(true);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::DeleteArchived { id }) if id == "arch-1"
+    ));
+
+    state.cron = Some(vec![CronJob {
+        id: "digest".into(),
+        name: "Daily digest".into(),
+        enabled: true,
+        kind: "cron".into(),
+        expr: "0 9 * * *".into(),
+        every_ms: None,
+        at_ms: None,
+        tz: String::new(),
+        message: "Say hi".into(),
+        next_run_at_ms: None,
+        last_run_at_ms: None,
+        last_status: None,
+        last_error: None,
+    }]);
+    state.cron_selected = Some("digest".into());
+    state.ask_delete_cron();
+    let dialog = state.app_confirm.as_ref().expect("the schedule question");
+    assert_eq!(dialog.title, "Delete schedule");
+    assert_eq!(
+        dialog.body,
+        "After deleting \"Daily digest\" it stops triggering. Sessions it already produced are kept."
+    );
+    assert_eq!(dialog.label, "Delete");
+    state.answer_app_confirm(true);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::DeleteCron { id }) if id == "digest"
+    ));
+}

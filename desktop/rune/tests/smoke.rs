@@ -31,9 +31,11 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 52] = [
     (
         "0.42",
         &[
-            "session-delete-demo:plan",
-            "session-delete-cancel-demo:plan",
-            "session-delete-confirm-demo:plan",
+            "confirm-sheet",
+            "confirm-sheet-title",
+            "confirm-sheet-body",
+            "confirm-sheet-cancel",
+            "confirm-sheet-ok",
         ],
         &["session-menu-panel-demo:plan"],
     ),
@@ -47,7 +49,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 52] = [
             "reply-copy-9",
             "reply-branch-9",
         ],
-        &["session-delete-demo:plan", "session-menu-panel-demo:plan"],
+        &["confirm-sheet", "session-menu-panel-demo:plan"],
     ),
     (
         "0.62",
@@ -745,17 +747,19 @@ fn the_scripted_run_opens_and_closes_every_surface() {
             );
         }
         if *time == "0.42" {
-            let panel = element_rect(&tree, "session-delete-demo:plan").unwrap();
-            for key in [
-                "session-delete-cancel-demo:plan",
-                "session-delete-confirm-demo:plan",
-            ] {
+            let panel = element_rect(&tree, "confirm-sheet").unwrap();
+            for key in ["confirm-sheet-cancel", "confirm-sheet-ok"] {
                 let button = element_rect(&tree, key).unwrap();
                 assert!(
                     button[0] >= panel[0] && button[0] + button[2] <= panel[0] + panel[2],
-                    "{key} extends beyond the confirmation panel: {button:?} in {panel:?}"
+                    "{key} extends beyond the confirmation sheet: {button:?} in {panel:?}"
                 );
             }
+            assert!(tree_has_name(&tree, "Delete session"));
+            assert!(tree_has_name(
+                &tree,
+                "\"Plan the next release\" will be deleted from disk. There is no undo."
+            ));
         }
         if *time == "0.75" {
             let reading =

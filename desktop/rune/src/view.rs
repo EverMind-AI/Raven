@@ -946,7 +946,6 @@ fn session_row(state: &State, entry: &Session) -> El {
     let id = entry.id.clone();
     let editing = state.rail_edit.as_deref() == Some(id.as_str());
     let menu_open = state.rail_menu.as_deref() == Some(id.as_str());
-    let deleting = state.rail_delete.as_deref() == Some(id.as_str());
     let title: El = if editing {
         text_input(&state.rail_edit_text, TextStyle::new(14.0, 450.0))
             .key(format!("session-rename-{id}"))
@@ -1088,9 +1087,6 @@ fn session_row(state: &State, entry: &Session) -> El {
     if menu_open {
         block = block.child(session_row_menu(entry));
     }
-    if deleting {
-        block = block.child(session_row_delete(entry));
-    }
     block
 }
 
@@ -1138,41 +1134,6 @@ fn session_row_menu(entry: &Session) -> El {
         "Delete",
         move |s: &mut State, _tx: &mut rune::Tx| s.ask_row_delete(&delete_id),
     ))
-}
-
-/// The line that asks before a row's conversation is deleted.
-fn session_row_delete(entry: &Session) -> El {
-    let id = entry.id.clone();
-    let ask = crate::i18n::localize("Delete this session?".to_owned());
-    row()
-        .key(format!("session-delete-{id}"))
-        .w_full()
-        .center_y()
-        .gap(6.0)
-        .padding(7.0)
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .transition(appear())
-        .child(
-            label(&ask, 11.5, 600.0, ERROR)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        )
-        .child(caption_button(
-            &format!("session-delete-cancel-{id}"),
-            "Cancel",
-            true,
-            move |s: &mut State| s.cancel_row_delete(),
-        ))
-        .child(caption_button(
-            &format!("session-delete-confirm-{id}"),
-            "Delete",
-            true,
-            move |s: &mut State| s.confirm_row_delete(),
-        ))
 }
 
 /// The rail's groups, in the order the page shows them: what the reader
@@ -10160,6 +10121,9 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     if state.find_open && state.upgrade_card.is_none() {
         layer.push(search_dialog(state, layout));
     }
+    if let Some(dialog) = app_confirm_dialog(state, layout.width) {
+        layer.push(dialog);
+    }
     if state.skills_open {
         layer.extend(skills_overlays(state, layout));
     }
@@ -14276,44 +14240,6 @@ fn cron_editor(state: &State, edit: &CronEdit, job: Option<&CronJob>) -> El {
                 )),
         );
     }
-    if state.cron_confirm {
-        panel = panel.child(
-            col()
-                .key("cron-delete-panel")
-                .w_full()
-                .padding(8.0)
-                .gap(6.0)
-                .radius(CTL_R)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(label("Delete this job?", 12.0, 600.0, TEXT))
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .child(
-                            button(
-                                "cron-delete-cancel",
-                                "Cancel",
-                                false,
-                                true,
-                                State::cancel_delete_cron,
-                            )
-                            .grow(1.0),
-                        )
-                        .child(
-                            button(
-                                "cron-delete-confirm",
-                                "Delete",
-                                false,
-                                !state.cron_busy,
-                                State::confirm_delete_cron,
-                            )
-                            .grow(1.0),
-                        ),
-                ),
-        );
-    }
     if let Some(status) = &state.cron_status {
         panel = panel.child(
             label(&crate::i18n::localize(status.clone()), 12.5, 500.0, MUTED)
@@ -14460,51 +14386,6 @@ fn archive_page(state: &State) -> El {
         }
     }
     panel = panel.child(list.scroll_bar_styled(overlay_bar()));
-    if let Some(id) = &state.archive_confirm {
-        panel = panel.child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .gap(6.0)
-                .radius(8.0)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(
-                    label(
-                        crate::i18n::fill("Delete {id}?", &[("id", &id)]),
-                        12.0,
-                        600.0,
-                        TEXT,
-                    )
-                    .wrap_anywhere(),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .child(
-                            button(
-                                "archive-cancel",
-                                "Cancel",
-                                false,
-                                true,
-                                State::cancel_delete_archive,
-                            )
-                            .grow(1.0),
-                        )
-                        .child(
-                            button(
-                                "archive-confirm",
-                                "Delete",
-                                false,
-                                !state.archive_busy,
-                                State::confirm_delete_archive,
-                            )
-                            .grow(1.0),
-                        ),
-                ),
-        );
-    }
     let auto_on = crate::app::auto_archive_on(&state.settings_raw);
     let switch_label = crate::i18n::tr("Auto-archive");
     panel = panel.child(
@@ -17943,6 +17824,82 @@ fn dialog_veil(key: &str, card: El) -> El {
             .child(card.transition(Transition::none()));
     }
     veil
+}
+
+fn danger_button(key: &str, title: &str, action: impl Fn(&mut State) + 'static) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .h(36.0)
+        .px(14.0)
+        .center()
+        .radius(CTL_R)
+        .fill(color(CLAY))
+        .hover_fill(color(ERROR))
+        .press_fill(color(CLAY))
+        .press_scale(0.97)
+        .child(label(title.as_str(), FS_CTL, 600.0, INK_ON_ACCENT))
+        .on_press(action)
+}
+
+/// The shared confirmation sheet: one question for the whole window.
+fn app_confirm_dialog(state: &State, width: f32) -> Option<El> {
+    let dialog = state.app_confirm.as_ref()?;
+    let sheet_width = (width - 48.0).max(0.0).min(420.0);
+    let cancel = shared_word("gui.cancel", "Cancel");
+    let title = dialog.title.clone();
+    let body = dialog.body.clone();
+    let confirm_label = dialog.label.clone();
+    let card = col()
+        .key("confirm-sheet")
+        .role("dialog")
+        .label(title.as_str())
+        .w(sheet_width)
+        .max_w(sheet_width)
+        .radius(14.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .box_shadows_slice(&modal_shadow(light_mode()))
+        .modal(true, |s: &mut State| s.answer_app_confirm(false))
+        .child(
+            col().w_full().px(20.0).pt(18.0).child(
+                label(title, 15.0, 600.0, TEXT)
+                    .key("confirm-sheet-title")
+                    .wrap_anywhere(),
+            ),
+        )
+        .child(
+            col().w_full().px(20.0).pt(8.0).child(
+                label(body, 13.5, 450.0, MUTED)
+                    .key("confirm-sheet-body")
+                    .wrap_anywhere(),
+            ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .px(20.0)
+                .pt(20.0)
+                .pb(18.0)
+                .child(button(
+                    "confirm-sheet-cancel",
+                    cancel.as_str(),
+                    false,
+                    true,
+                    |s: &mut State| s.answer_app_confirm(false),
+                ))
+                .child(danger_button(
+                    "confirm-sheet-ok",
+                    confirm_label.as_str(),
+                    |s: &mut State| s.answer_app_confirm(true),
+                )),
+        );
+    Some(dialog_veil("confirm-veil", card))
 }
 
 fn skills_veil(key: &str, card: El) -> El {

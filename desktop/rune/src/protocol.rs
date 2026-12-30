@@ -63,6 +63,17 @@ impl Session {
         }
     }
 
+    /// The name an archived row carries: title, then preview, then its id.
+    pub fn display_title(&self) -> &str {
+        if !self.title.is_empty() {
+            &self.title
+        } else if !self.preview.is_empty() {
+            &self.preview
+        } else {
+            &self.id
+        }
+    }
+
     /// The channel a conversation came from: a scheduled run, a package read
     /// back in, or an ordinary one.
     pub fn origin(&self) -> SessionOrigin {

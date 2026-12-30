@@ -6169,6 +6169,34 @@ pub struct ActionNotice {
     pub at: f64,
 }
 
+/// What a global confirmation's yes answer runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppConfirmAction {
+    DeleteSession(String),
+    DeleteArchive(String),
+    DeleteCron(String),
+}
+
+/// The shared confirmation sheet: a question, its body and the yes label.
+#[derive(Clone, Debug)]
+pub struct AppConfirm {
+    pub title: String,
+    pub body: String,
+    pub label: String,
+    pub action: AppConfirmAction,
+}
+
+fn shared_word(key: &str, fallback: &str) -> String {
+    crate::i18n::shared(key).unwrap_or_else(|| fallback.to_owned())
+}
+
+fn shared_fill(key: &str, fallback: &str, args: &[(&str, &str)]) -> String {
+    if crate::i18n::shared(key).is_none() {
+        return fallback.to_owned();
+    }
+    crate::i18n::shared_fill(key, args)
+}
+
 /// What an action's answer says: whether it happened, or whether it could
 /// not. A thing that happened is said once and gone; a thing that could not
 /// stays where the reader is looking, because they have to act on it.
@@ -7229,6 +7257,8 @@ pub struct State {
     pub credential_queue: Vec<CredentialRequest>,
     pub credential_value: TextEdit,
     pub confirm: Option<ConfirmRequest>,
+    pub app_confirm: Option<AppConfirm>,
+    pub app_confirm_focus: bool,
     pub ask_busy: bool,
     pub ask_error: Option<String>,
     pub tools: BTreeMap<String, ToolCall>,
@@ -7285,7 +7315,6 @@ pub struct State {
     /// Where the turn under way began: the rows after it are its work.
     pub turn_start: Option<usize>,
     pub rail_menu: Option<String>,
-    pub rail_delete: Option<String>,
     /// Whether the session rail stands: a reader who wants the whole window
     /// for the conversation folds it away and brings it back when needed.
     pub rail_open: bool,
@@ -7339,7 +7368,6 @@ pub struct State {
     pub cron: Option<Vec<CronJob>>,
     pub cron_busy: bool,
     pub cron_selected: Option<String>,
-    pub cron_confirm: bool,
     pub cron_status: Option<String>,
     pub cron_edit: Option<CronEdit>,
     pub cron_name: TextEdit,
@@ -7355,7 +7383,6 @@ pub struct State {
     pub cron_search: TextEdit,
     pub archive: Option<Vec<Session>>,
     pub archive_busy: bool,
-    pub archive_confirm: Option<String>,
     pub archive_status: Option<String>,
     pub export_path: Option<String>,
     pub export_reason: Option<String>,
@@ -8196,6 +8223,8 @@ impl Default for State {
             credential_queue: Vec::new(),
             credential_value: TextEdit::new(""),
             confirm: None,
+            app_confirm: None,
+            app_confirm_focus: false,
             ask_busy: false,
             ask_error: None,
             tools: BTreeMap::new(),
@@ -8238,7 +8267,6 @@ impl Default for State {
             ctx_menu_point: None,
             turn_start: None,
             rail_menu: None,
-            rail_delete: None,
             rail_edit: None,
             rail_open: true,
             rail_width: RAIL_WIDTH,
@@ -8279,7 +8307,6 @@ impl Default for State {
             cron: None,
             cron_busy: false,
             cron_selected: None,
-            cron_confirm: false,
             cron_status: None,
             cron_edit: None,
             cron_name: TextEdit::new(""),
@@ -8295,7 +8322,6 @@ impl Default for State {
             cron_search: TextEdit::new(""),
             archive: None,
             archive_busy: false,
-            archive_confirm: None,
             archive_status: None,
             export_path: None,
             export_reason: None,
@@ -10392,7 +10418,6 @@ impl State {
         } else {
             self.rail_menu = Some(id.to_owned());
         }
-        self.rail_delete = None;
         self.rail_edit = None;
     }
 
@@ -10422,21 +10447,81 @@ impl State {
         self.rail_edit = None;
     }
 
-    /// Ask before a row's conversation is deleted.
+    /// Ask before a row's conversation is deleted, in the shared sheet.
     pub fn ask_row_delete(&mut self, id: &str) {
-        self.rail_delete = Some(id.to_owned());
-        self.rail_menu = None;
-    }
-
-    pub fn confirm_row_delete(&mut self) {
-        let Some(id) = self.rail_delete.take() else {
+        let Some(entry) = self.sessions.iter().find(|entry| entry.id == id) else {
             return;
         };
-        self.dispatch(Action::Delete { session: id });
+        let title = shared_word("gui.sess.delete_title", "Delete session");
+        let body = shared_fill(
+            "gui.sess.delete_body",
+            "\"{title}\" will be deleted from disk. There is no undo.",
+            &[("title", entry.label())],
+        );
+        let label = shared_word("gui.sess.delete", "Delete");
+        self.rail_menu = None;
+        self.ask_app_confirm(
+            title,
+            body,
+            label,
+            AppConfirmAction::DeleteSession(id.to_owned()),
+        );
     }
 
-    pub fn cancel_row_delete(&mut self) {
-        self.rail_delete = None;
+    pub fn ask_app_confirm(
+        &mut self,
+        title: String,
+        body: String,
+        label: String,
+        action: AppConfirmAction,
+    ) {
+        self.app_confirm = Some(AppConfirm {
+            title,
+            body,
+            label,
+            action,
+        });
+        self.app_confirm_focus = true;
+    }
+
+    pub fn answer_app_confirm(&mut self, ok: bool) {
+        let Some(dialog) = self.app_confirm.take() else {
+            return;
+        };
+        self.app_confirm_focus = false;
+        if !ok {
+            return;
+        }
+        match dialog.action {
+            AppConfirmAction::DeleteSession(id) => {
+                self.dispatch(Action::Delete { session: id });
+            }
+            AppConfirmAction::DeleteArchive(id) => {
+                if self.archive_busy {
+                    return;
+                }
+                self.archive_status = Some("Deleting session...".into());
+                self.archive_busy = self.dispatch(Action::DeleteArchived { id });
+            }
+            AppConfirmAction::DeleteCron(id) => {
+                if self.cron_busy {
+                    return;
+                }
+                self.cron_status = Some("Deleting job...".into());
+                self.cron_busy = self.dispatch(Action::DeleteCron { id });
+            }
+        }
+    }
+
+    pub fn poll_confirm(&mut self, tx: &mut Tx) -> bool {
+        if self.app_confirm_focus {
+            self.app_confirm_focus = false;
+            if self.app_confirm.is_some() {
+                tx.focus("confirm-sheet-cancel", true);
+                return true;
+            }
+        }
+        false
     }
 
     /// Archive a conversation: it leaves the rail and can be brought back from
@@ -10880,7 +10965,6 @@ impl State {
     pub fn select_cron(&mut self, id: &str) {
         self.cron_selected = Some(id.to_owned());
         self.cron_status = None;
-        self.cron_confirm = false;
         self.open_cron_edit(id);
         self.load_cron_runs(id);
     }
@@ -10933,22 +11017,22 @@ impl State {
     }
 
     pub fn ask_delete_cron(&mut self) {
-        self.cron_confirm = self.selected_cron().is_some() && !self.cron_busy;
-    }
-
-    pub fn confirm_delete_cron(&mut self) {
-        let Some(id) = self.cron_selected.clone() else {
-            return;
-        };
         if self.cron_busy {
             return;
         }
-        self.cron_status = Some("Deleting job...".into());
-        self.cron_busy = self.dispatch(Action::DeleteCron { id });
-    }
-
-    pub fn cancel_delete_cron(&mut self) {
-        self.cron_confirm = false;
+        let Some(job) = self.selected_cron() else {
+            return;
+        };
+        let id = job.id.clone();
+        let name = job.name.clone();
+        let title = shared_word("gui.cron.delete_title", "Delete schedule");
+        let body = shared_fill(
+            "gui.cron.delete_body",
+            "After deleting \"{name}\" it stops triggering. Sessions it already produced are kept.",
+            &[("name", &name)],
+        );
+        let label = shared_word("gui.cron.delete", "Delete");
+        self.ask_app_confirm(title, body, label, AppConfirmAction::DeleteCron(id));
     }
 
     /// What the gateway said about a job: a thing that happened is said once
@@ -11174,22 +11258,28 @@ impl State {
     }
 
     pub fn ask_delete_archive(&mut self, id: &str) {
-        self.archive_confirm = Some(id.to_owned());
-    }
-
-    pub fn confirm_delete_archive(&mut self) {
-        let Some(id) = self.archive_confirm.clone() else {
-            return;
-        };
-        if self.archive_busy {
-            return;
-        }
-        self.archive_status = Some("Deleting session...".into());
-        self.archive_busy = self.dispatch(Action::DeleteArchived { id });
-    }
-
-    pub fn cancel_delete_archive(&mut self) {
-        self.archive_confirm = None;
+        let title = self
+            .archive
+            .as_ref()
+            .and_then(|sessions| sessions.iter().find(|session| session.id == id))
+            .map(|session| session.display_title().to_owned())
+            .unwrap_or_else(|| id.to_owned());
+        let heading = shared_fill(
+            "gui.settings.archive.delete_title",
+            "Delete {title}?",
+            &[("title", &title)],
+        );
+        let body = shared_word(
+            "gui.settings.archive.delete_body",
+            "The transcript is removed from disk. This cannot be undone.",
+        );
+        let label = shared_word("gui.settings.archive.delete", "Delete");
+        self.ask_app_confirm(
+            heading,
+            body,
+            label,
+            AppConfirmAction::DeleteArchive(id.to_owned()),
+        );
     }
 
     /// Turn the automatic archiving of old conversations on or off.
@@ -16960,6 +17050,10 @@ impl State {
             self.close_find();
             return true;
         }
+        if self.app_confirm.is_some() {
+            self.answer_app_confirm(false);
+            return true;
+        }
         if self.confirm.is_some() && !self.ask_busy {
             self.answer_confirm(false);
             return true;
@@ -17112,8 +17206,7 @@ impl State {
             self.open_with_menu = false;
             return true;
         }
-        if self.rail_delete.is_some() || self.rail_menu.is_some() {
-            self.rail_delete = None;
+        if self.rail_menu.is_some() {
             self.rail_menu = None;
             return true;
         }
@@ -18239,7 +18332,6 @@ impl State {
                 self.forget_session(&session);
                 self.sessions.retain(|entry| entry.id != session);
                 self.rail_menu = None;
-                self.rail_delete = None;
             }
             Update::Branched {
                 child,
@@ -18334,7 +18426,6 @@ impl State {
                 }
                 self.cron = Some(jobs);
                 self.cron_busy = false;
-                self.cron_confirm = false;
             }
             Update::CronStatus(outcome) => {
                 self.cron_busy = false;
@@ -18359,7 +18450,6 @@ impl State {
             Update::Archive(sessions) => {
                 self.archive = Some(sessions);
                 self.archive_busy = false;
-                self.archive_confirm = None;
             }
             Update::ArchiveStatus(message) => {
                 self.archive_status = Some(message);
