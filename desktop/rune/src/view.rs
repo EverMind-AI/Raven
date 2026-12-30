@@ -14694,7 +14694,6 @@ fn browser_bar(state: &State, strip: bool, loading: bool) -> El {
     .key("browser-url")
     .single_line()
     .label(placeholder.clone())
-    .single_line()
     .grow(1.0)
     .min_w(0.0)
     .h(28.0)
