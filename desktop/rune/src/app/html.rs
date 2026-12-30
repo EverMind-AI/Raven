@@ -15,6 +15,17 @@ pub(crate) struct Preview {
 }
 
 impl Preview {
+    pub fn is_composing(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.document.is_composing()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
     pub fn new(content: &str, truncated: bool) -> Self {
         let mut preview = Self::default();
         preview.problem = if truncated {

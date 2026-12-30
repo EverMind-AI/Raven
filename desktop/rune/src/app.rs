@@ -17067,12 +17067,121 @@ impl State {
         false
     }
 
+    /// Whether an input method is composing in any text field the window owns.
+    pub fn text_composing(&self) -> bool {
+        self.composer.is_composing()
+            || self.queue_edit_text.is_composing()
+            || self.attach_input.is_composing()
+            || self.credential_value.is_composing()
+            || self.search.is_composing()
+            || self.rail_edit_text.is_composing()
+            || self.rename.is_composing()
+            || self.settings_query.is_composing()
+            || self.usage_from.is_composing()
+            || self.usage_to.is_composing()
+            || self.cron_name.is_composing()
+            || self.cron_message.is_composing()
+            || self.cron_at.is_composing()
+            || self.cron_at_local.is_composing()
+            || self.cron_expr.is_composing()
+            || self.cron_dom.is_composing()
+            || self.cron_search.is_composing()
+            || self.channel_scratch.is_composing()
+            || self.skill_search.is_composing()
+            || self.hub_query.is_composing()
+            || self.project_path_input.is_composing()
+            || self.tool_search.is_composing()
+            || self.web_key_input.is_composing()
+            || self.memory_query.is_composing()
+            || self.memory_cloud_key.is_composing()
+            || self.knowledge_chunk_input.is_composing()
+            || self.knowledge_query.is_composing()
+            || self.knowledge_note_title.is_composing()
+            || self.knowledge_note_text.is_composing()
+            || self.knowledge_url.is_composing()
+            || self.knowledge_new_name.is_composing()
+            || self.knowledge_new_desc.is_composing()
+            || self.knowledge_set_name.is_composing()
+            || self.knowledge_set_desc.is_composing()
+            || self.knowledge_set_top_k.is_composing()
+            || self.knowledge_set_chunk_size.is_composing()
+            || self.knowledge_set_chunk_overlap.is_composing()
+            || self.knowledge_set_table.is_composing()
+            || self.knowledge_set_image.is_composing()
+            || self.knowledge_set_separator.is_composing()
+            || self.knowledge_folder_name.is_composing()
+            || self.knowledge_move_folder_name.is_composing()
+            || self.subagent_instance_input.is_composing()
+            || self.machine_connect_cwd.is_composing()
+            || self.machine_node_dir.is_composing()
+            || self.browser_url.is_composing()
+            || self.onboard_fetch_key.is_composing()
+            || self.onboard_search_key.is_composing()
+            || self.export_file_name.is_composing()
+            || self.export_description.is_composing()
+            || self.export_expected.is_composing()
+            || self.export_actual.is_composing()
+            || self.export_steps.is_composing()
+            || self.export_reporter.is_composing()
+            || self.model_search.is_composing()
+            || self.provider_key.is_composing()
+            || self.provider_base.is_composing()
+            || self.provider_model.is_composing()
+            || self.provider_header_name.is_composing()
+            || self.provider_header_value.is_composing()
+            || self.provider_protocol_model.is_composing()
+            || self.provider_overlay_model.is_composing()
+            || self.provider_overlay_label.is_composing()
+            || self.provider_overlay_description.is_composing()
+            || self.provider_overlay_efforts.is_composing()
+            || self.role_search.is_composing()
+            || self.role_context_input.is_composing()
+            || self.mcp_field_inputs.iter().any(TextEdit::is_composing)
+            || self
+                .desk_instance_input
+                .values()
+                .any(TextEdit::is_composing)
+            || self
+                .instance_attach
+                .values()
+                .any(|entry| entry.input.is_composing())
+            || self
+                .clarifications
+                .values()
+                .any(|form| form.steps.iter().any(|step| step.text.is_composing()))
+            || self
+                .channel_form
+                .as_ref()
+                .is_some_and(|(_, edits)| edits.iter().any(|edit| edit.value.is_composing()))
+            || self.agent_form.as_ref().is_some_and(|form| {
+                form.description.is_composing()
+                    || form.api_key.is_composing()
+                    || form.cwd.is_composing()
+            })
+            || self.machine_form.as_ref().is_some_and(|form| {
+                form.id.is_composing()
+                    || form.name.is_composing()
+                    || form.host.is_composing()
+                    || form.port.is_composing()
+                    || form.user.is_composing()
+                    || form.key.is_composing()
+                    || form.password.is_composing()
+                    || form.paths.is_composing()
+            })
+            || self.kb.search.is_composing()
+            || self.chunk_panel.search.is_composing()
+            || self.workspace_html.is_composing()
+    }
+
     /// The window shortcuts the web client's global listeners answer: find,
     /// the rail, a new conversation and settings, wherever focus is.
     pub fn global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
         if !(mods.cmd || mods.ctrl) {
             if event.key == rune::Key::Escape {
+                if self.text_composing() {
+                    return false;
+                }
                 return self.escape(tx);
             }
             return false;
@@ -17117,8 +17226,6 @@ impl State {
             tx.wake_after(std::time::Duration::from_millis(16));
             return;
         }
-        self.show_conversation();
-        self.rail_open = true;
         self.open_find();
         tx.wake_after(std::time::Duration::from_millis(16));
     }
@@ -27498,19 +27605,42 @@ mod global_key_tests {
     }
 
     #[test]
-    fn find_unfolds_the_rail_and_leaves_any_page() {
+    fn find_opens_over_the_current_page_without_moving_the_rail() {
         let mut state = demo_state();
         state.rail_open = false;
         state.memory_open = true;
         let mut tx = Tx::default();
         assert!(state.global_key(&command('k'), &mut tx));
-        assert!(state.rail_open);
-        assert!(!state.memory_open);
+        assert!(state.find_open);
+        assert!(!state.rail_open);
+        assert!(state.memory_open);
         state.close_find();
         state.settings_open = true;
         assert!(state.global_key(&command('f'), &mut tx));
+        assert!(state.find_open);
+        assert!(state.settings_open);
+        assert!(!state.rail_open);
+    }
+
+    #[test]
+    fn an_input_method_composition_keeps_escape_for_the_field() {
+        let mut state = demo_state();
+        state.settings_open = true;
+        state.rename = TextEdit::new("ni");
+        state
+            .rename
+            .ime(&rune::Ime::Preedit("ni".into(), None, vec![]));
+        assert!(state.text_composing());
+        let mut tx = Tx::default();
+        let escape = KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::default(),
+        };
+        assert!(!state.global_key(&escape, &mut tx));
+        assert!(state.settings_open);
+        state.rename.cancel_composition();
+        assert!(state.global_key(&escape, &mut tx));
         assert!(!state.settings_open);
-        assert!(state.rail_open);
     }
 
     #[test]
