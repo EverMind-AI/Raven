@@ -642,6 +642,7 @@ impl State {
                 command: "git commit -m \"release 1.4\"".into(),
                 description: "A commit of the release notes.".into(),
                 kind: "shell.exec".into(),
+                family: String::new(),
                 suggested_pattern: "git commit *".into(),
                 origin: None,
                 // The engine's own account of the call: the card lays it out

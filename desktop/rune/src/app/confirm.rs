@@ -40,7 +40,7 @@ impl State {
         let body = shared_fill(
             "gui.sess.delete_body",
             "\"{title}\" will be deleted from disk. There is no undo.",
-            &[("title", entry.label())],
+            &[("title", &entry.label())],
         );
         let label = shared_word("gui.sess.delete", "Delete");
         self.rail_menu = None;
@@ -91,7 +91,7 @@ impl State {
                 if self.cron_busy {
                     return;
                 }
-                self.cron_status = Some("Deleting job...".into());
+                self.cron_status = None;
                 self.cron_busy = self.dispatch(Action::DeleteCron { id });
             }
         }

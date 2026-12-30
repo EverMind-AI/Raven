@@ -813,6 +813,8 @@ const NOTICE_SECONDS: f64 = 2.6;
 
 /// How long the branch notice stays on screen, in seconds.
 const BRANCH_NOTICE_SECONDS: f64 = 6.0;
+/// How long an upgrade may go without an answer before the card gives up.
+const UPGRADE_CEILING_SECONDS: f64 = 1_200.0;
 
 /// The app id both Rune hosts store their preferences under.
 pub const PREFS_APP_ID: &str = "ai.evermind.raven.rune";
@@ -2431,6 +2433,18 @@ pub const PREVIEW_VERSION: &str = "1.5";
 /// names no other one.
 pub const DEFAULT_UPGRADE_COMMAND: &str = "raven upgrade";
 
+/// What a refused upgrade says: the sentence the catalogue carries for the
+/// reason the server gave, or the server's own words when it gave none.
+fn upgrade_refusal_text(reason: Option<&str>, detail: String) -> String {
+    let key = match reason {
+        Some("unsupervised") => "gui.upg.why.unsupervised",
+        Some("not_serving") => "gui.upg.why.not_serving",
+        Some("editable") => "gui.upg.why.editable",
+        _ => return detail,
+    };
+    crate::i18n::shared(key).unwrap_or(detail)
+}
+
 /// Every spelling of the attachment note's heading the catalogue carries,
 /// with the English constant as the last fallback.
 pub fn attachment_notes() -> Vec<String> {
@@ -2600,6 +2614,15 @@ pub fn file_size_label(size: u64) -> String {
         format!("{:.1} KB", size as f64 / 1024.0)
     } else {
         format!("{size} B")
+    }
+}
+
+/// A token count as the web client prints it: one decimal of thousands.
+pub fn fmt_tokens(tokens: u64) -> String {
+    if tokens >= 1000 {
+        format!("{:.1}k", tokens as f64 / 1000.0)
+    } else {
+        tokens.to_string()
     }
 }
 
@@ -3437,6 +3460,9 @@ pub enum Action {
         place: String,
     },
     RestoreSession {
+        id: String,
+    },
+    UnarchiveSession {
         id: String,
     },
     DeleteArchived {
@@ -4328,8 +4354,36 @@ pub enum Update {
     },
     Deleted {
         session: String,
+        deleted: Option<String>,
         still_on_disk: bool,
     },
+    RenameFailed(String),
+    PinFailed(String),
+    ArchiveFailed(String),
+    RestoreFailed(String),
+    DeleteFailed {
+        session: String,
+        detail: String,
+    },
+    BranchFailed(String),
+    ClearFailed {
+        session: String,
+        detail: String,
+    },
+    CompressFailed {
+        session: String,
+        detail: String,
+    },
+    Restored {
+        id: String,
+    },
+    /// A refused action said as the toast the web client raises for it.
+    ActionError {
+        key: &'static str,
+        detail: String,
+    },
+    /// A settings write that could not be done.
+    OperationFailed(String),
     General {
         language: String,
     },
@@ -4340,6 +4394,16 @@ pub enum Update {
     Cron(Vec<CronJob>),
     CronStatus(Outcome),
     CronSaved(CronSaved),
+    CronToggled {
+        id: String,
+        enabled: bool,
+    },
+    CronTriggered {
+        id: String,
+    },
+    CronDeleted {
+        id: String,
+    },
     CronRuns {
         id: String,
         runs: Vec<CronRunEntry>,
@@ -4366,9 +4430,12 @@ pub enum Update {
     /// The gateway refused the upgrade: what it said, and the command the
     /// reader can run by hand when it named one.
     UpgradeFailed {
+        reason: Option<String>,
         detail: String,
         command: Option<String>,
     },
+    /// Work is running that the page cannot see, so the upgrade waits.
+    UpgradeBusy,
     SkillDetail(SkillDetail),
     SkillUninstalled(String),
     HubSearch {
@@ -4446,6 +4513,11 @@ pub enum Update {
     WorkspaceFile {
         request: u64,
         reply: Option<crate::protocol::FsRead>,
+    },
+    /// A file read the gateway refused, and what the reader should be told.
+    WorkspaceFileFailed {
+        request: u64,
+        message: String,
     },
     /// The picture the host drew for a file, or nothing when it could not
     /// draw it.
@@ -5063,6 +5135,12 @@ pub enum Update {
         pages: Vec<(u32, u32, Vec<u8>)>,
     },
     TemplatesNotice(String),
+    /// A template that could not be attached, and why.
+    TemplateFailed {
+        name: String,
+        attachment_name: String,
+        message: String,
+    },
     Event(TurnEvent),
     Approval(Approval),
     ApprovalClosed(String),
@@ -5361,6 +5439,7 @@ pub enum HubSort {
 pub enum ProjectPickerOwner {
     All,
     Install,
+    Workdir,
 }
 
 /// The copies of one Skillhub entry already on this machine.
@@ -6196,12 +6275,21 @@ pub struct ExportRefusal {
     pub flow_report: bool,
 }
 
+/// What a notice offers to do about what it says.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoticeAction {
+    RestoreArchived(String),
+    RunCron(String),
+}
+
 /// A notice that lives for a moment: what an action did, said once.
 pub struct ActionNotice {
     pub id: u64,
     pub text: String,
     /// When it was raised, in the client's clock.
     pub at: f64,
+    /// The way back, when the notice offers one.
+    pub action: Option<NoticeAction>,
 }
 
 /// What an action's answer says: whether it happened, or whether it could
@@ -7186,6 +7274,8 @@ pub struct State {
     pub clock_s: f64,
     /// The notices that are still up, and the counter that names them.
     pub notices: Vec<ActionNotice>,
+    /// The notice rows the reader has unfolded to their full text.
+    pub notice_open: BTreeSet<u64>,
     pub notice_id: u64,
     /// The permission tier this conversation runs in.
     pub permission: String,
@@ -7385,6 +7475,7 @@ pub struct State {
     pub usage_busy: bool,
     pub cron: Option<Vec<CronJob>>,
     pub cron_busy: bool,
+    pub cron_running: bool,
     pub cron_selected: Option<String>,
     pub cron_status: Option<String>,
     pub cron_edit: Option<CronEdit>,
@@ -7454,6 +7545,10 @@ pub struct State {
     pub confirm_upgrade: bool,
     pub upgrade_busy: bool,
     pub upgrade_status: Option<String>,
+    /// The notice that says an upgrade waited on a running turn.
+    pub upgrade_notice: Option<String>,
+    /// When the working card was raised, for the ceiling on no answer.
+    pub upgrade_started_at: Option<f64>,
     /// The card the upgrade stands over the window with.
     pub upgrade_card: Option<UpgradeCard>,
     /// Whether the card's command was copied, so the button says so.
@@ -7555,6 +7650,8 @@ pub struct State {
     pub workspace_preview: Option<(String, String)>,
     workspace_read_id: u64,
     pub workspace_read_path: Option<String>,
+    /// Why the file the reader picked could not be read, when it could not.
+    pub workspace_read_error: Option<String>,
     pub(crate) workspace_html: html::Preview,
     /// Whether a file is shown as its own words rather than the prose
     /// they are drawn as.
@@ -8204,6 +8301,7 @@ impl Default for State {
             revision: 0,
             clock_s: 0.0,
             notices: Vec::new(),
+            notice_open: BTreeSet::new(),
             notice_id: 0,
             permission: DEFAULT_PERMISSION.to_owned(),
             permission_menu_open: false,
@@ -8351,6 +8449,7 @@ impl Default for State {
             usage_busy: false,
             cron: None,
             cron_busy: false,
+            cron_running: false,
             cron_selected: None,
             cron_status: None,
             cron_edit: None,
@@ -8412,6 +8511,8 @@ impl Default for State {
             confirm_upgrade: false,
             upgrade_busy: false,
             upgrade_status: None,
+            upgrade_notice: None,
+            upgrade_started_at: None,
             upgrade_card: None,
             upgrade_copied: false,
             upgrade_copied_at: None,
@@ -8510,6 +8611,7 @@ impl Default for State {
             workspace_preview: None,
             workspace_read_id: 0,
             workspace_read_path: None,
+            workspace_read_error: None,
             workspace_html: Default::default(),
             file_source: false,
             workspace_image: None,
@@ -9072,7 +9174,12 @@ impl State {
             return;
         }
         if self.attachments_pending() > 0 {
-            self.composer_status = Some("Wait for attachments to finish uploading.".into());
+            let pending = self.attachments_pending();
+            let title = crate::i18n::shared("gui.att.pending")
+                .unwrap_or_else(|| "Attachments are still uploading".into());
+            let detail =
+                crate::i18n::shared_fill("gui.att.pending_body", &[("n", &pending.to_string())]);
+            self.note_transcript(&title, &detail);
             return;
         }
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
@@ -9548,6 +9655,24 @@ impl State {
         });
     }
 
+    /// Hand a file to the host's default application again, forgetting the
+    /// one the reader had picked for its kind.
+    pub fn open_file_default(&mut self, path: String) {
+        self.open_with_menu = false;
+        self.forget_app(&path);
+        self.dispatch(Action::OpenFile { path, app: None });
+    }
+
+    fn forget_app(&mut self, path: &str) {
+        let extension = path_extension(path);
+        if extension.is_empty() {
+            return;
+        }
+        if self.open_with_choice.remove(&extension).is_some() {
+            self.save_open_with_pref();
+        }
+    }
+
     /// The application the reader picked for this kind of file, if any.
     pub fn app_for(&self, path: &str) -> Option<String> {
         let extension = path_extension(path);
@@ -9695,7 +9820,12 @@ impl State {
             return;
         }
         if self.attachments_pending() > 0 {
-            self.composer_status = Some("Wait for attachments to finish uploading.".into());
+            let pending = self.attachments_pending();
+            let title = crate::i18n::shared("gui.att.pending")
+                .unwrap_or_else(|| "Attachments are still uploading".into());
+            let detail =
+                crate::i18n::shared_fill("gui.att.pending_body", &[("n", &pending.to_string())]);
+            self.note_transcript(&title, &detail);
             return;
         }
         self.record_history(&typed);
@@ -9870,6 +10000,9 @@ impl State {
         self.knowledge_menu_open = false;
         self.knowledge_panel = KnowledgeMenuPanel::Root;
         self.plus_menu_open = false;
+        if self.picker_owner == Some(ProjectPickerOwner::Workdir) {
+            self.close_project_picker();
+        }
         self.revision += 1;
     }
 
@@ -9995,15 +10128,51 @@ impl State {
     /// Say what an action did, for a moment: the notice is the answer to
     /// something the reader just did, and it does not outlive it.
     pub fn notify(&mut self, text: &str) {
+        self.push_notice(text, None);
+    }
+
+    /// Say what an action did, and offer the way back from it.
+    pub fn notify_with_action(&mut self, text: &str, action: NoticeAction) {
+        self.push_notice(text, Some(action));
+    }
+
+    fn push_notice(&mut self, text: &str, action: Option<NoticeAction>) {
         self.notice_id += 1;
         self.notices.push(ActionNotice {
             id: self.notice_id,
             text: text.to_owned(),
             at: self.clock_s,
+            action,
         });
         if self.notices.len() > 4 {
             self.notices.remove(0);
         }
+    }
+
+    /// The name a session is known by in a message about it: its title, or
+    /// its key when it carries no title.
+    fn session_title(&self, id: &str) -> String {
+        self.sessions
+            .iter()
+            .find(|session| session.id == id)
+            .or_else(|| self.selected.as_ref().filter(|session| session.id == id))
+            .map(|session| {
+                if session.title.trim().is_empty() {
+                    id.to_owned()
+                } else {
+                    session.title.clone()
+                }
+            })
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    fn cron_job_name(&self, id: &str) -> String {
+        self.cron
+            .as_ref()
+            .and_then(|jobs| jobs.iter().find(|job| job.id == id))
+            .map(|job| job.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| id.to_owned())
     }
 
     /// Put a path on the reader's clipboard and say what came of it. The copy
@@ -10020,11 +10189,27 @@ impl State {
 
     /// What the copy of a path says: on the clipboard, or not.
     pub fn path_copied(&mut self, copied: bool) {
-        self.notify(if copied {
-            "Path copied."
+        if copied {
+            let text =
+                crate::i18n::shared("gui.ws.copy_path").unwrap_or_else(|| "Path copied".into());
+            self.notify(&text);
         } else {
-            "Could not copy the path."
-        });
+            self.notify("Could not copy the path.");
+        }
+    }
+
+    /// Put a link on the reader's clipboard and say it is there.
+    pub fn copy_url(&mut self, url: &str, tx: &mut Tx) {
+        tx.copy_then(
+            url.to_owned(),
+            |s: &mut State, res: Result<(), rune::CopyError>, _tx: &mut Tx| {
+                if res.is_ok() {
+                    let text = crate::i18n::shared("gui.ws.copied_url")
+                        .unwrap_or_else(|| "Link copied".into());
+                    s.notify(&text);
+                }
+            },
+        );
     }
 
     /// The fenced block last copied on this piece of prose, if any.
@@ -10134,6 +10319,22 @@ impl State {
         self.notices
             .retain(|notice| seconds - notice.at <= NOTICE_SECONDS);
         if before != self.notices.len() {
+            active = true;
+        }
+        if let Some(started) = self.upgrade_started_at
+            && seconds - started > UPGRADE_CEILING_SECONDS
+            && let Some(card) = self.upgrade_card.as_mut()
+            && card.failure.is_none()
+        {
+            card.text = crate::i18n::shared("gui.upg.failed")
+                .unwrap_or_else(|| "The upgrade did not finish".into());
+            card.failure = Some(UpgradeFailure {
+                detail: crate::i18n::shared("gui.upg.gave_up")
+                    .unwrap_or_else(|| "It has been 20 minutes with no answer from Raven.".into()),
+                command: None,
+            });
+            self.upgrade_busy = false;
+            self.upgrade_started_at = None;
             active = true;
         }
         if let Some(at) = self.branch_notice_at {
@@ -10308,7 +10509,10 @@ impl State {
                 self.reset_history_nav();
                 self.composer_confirm_clear = true;
                 self.composer_status =
-                    Some("Clear this conversation? Messages are wiped; the session stays.".into());
+                    Some(crate::i18n::shared("gui.clear_body").unwrap_or_else(|| {
+                        "This deletes every message in this session; the session itself stays."
+                            .into()
+                    }));
             }
             "/compress" => {
                 let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
@@ -10320,7 +10524,10 @@ impl State {
                 self.record_history(trimmed);
                 self.reset_history_nav();
                 self.composer = TextEdit::new("");
-                self.composer_status = Some("Compressing the conversation...".into());
+                self.composer_status = Some(
+                    crate::i18n::shared("gui.compress.running")
+                        .unwrap_or_else(|| "Compacting...".into()),
+                );
                 self.slash_busy = self.dispatch(Action::SlashCompress {
                     session,
                     focus: if rest.is_empty() {
@@ -10518,7 +10725,9 @@ impl State {
     /// branches a reply.
     pub fn branch_session(&mut self) {
         if self.reads_imported() {
-            self.notify("Not available in an imported session");
+            let text = crate::i18n::shared("gui.sess.imported_unavailable")
+                .unwrap_or_else(|| "Not available in an imported session".into());
+            self.notify(&text);
             return;
         }
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
@@ -10558,6 +10767,13 @@ impl State {
     pub fn toggle_ask_files(&mut self, id: u64) {
         if !self.ask_files_open.remove(&id) {
             self.ask_files_open.insert(id);
+        }
+    }
+
+    /// Unfold a notice row to its whole text, or fold it back.
+    pub fn toggle_notice(&mut self, id: u64) {
+        if !self.notice_open.remove(&id) {
+            self.notice_open.insert(id);
         }
     }
 
@@ -10978,11 +11194,7 @@ impl State {
         if self.cron_busy {
             return;
         }
-        self.cron_status = Some(if enabled {
-            "Enabling job...".into()
-        } else {
-            "Disabling job...".into()
-        });
+        self.cron_status = None;
         self.cron_busy = self.dispatch(Action::SetCronEnabled {
             id: id.to_owned(),
             enabled,
@@ -10993,11 +11205,20 @@ impl State {
         let Some(id) = self.cron_selected.clone() else {
             return;
         };
+        self.run_cron_id(&id);
+    }
+
+    /// Run one schedule now, the way the notice a save raises offers.
+    pub fn run_cron_id(&mut self, id: &str) {
         if self.cron_busy {
             return;
         }
-        self.cron_status = Some("Running job...".into());
-        self.cron_busy = self.dispatch(Action::RunCron { id });
+        self.cron_status = None;
+        self.cron_running = true;
+        self.cron_busy = self.dispatch(Action::RunCron { id: id.to_owned() });
+        if !self.cron_busy {
+            self.cron_running = false;
+        }
     }
 
     /// What the gateway said about a job: a thing that happened is said once
@@ -11107,15 +11328,21 @@ impl State {
         let name = self.cron_name.text.trim().to_owned();
         let message = self.cron_message.text.trim().to_owned();
         if name.is_empty() {
-            self.cron_error = Some("Give it a name first".into());
+            self.cron_error = Some(
+                crate::i18n::shared("gui.job.need_name")
+                    .unwrap_or_else(|| "Give it a name first".into()),
+            );
             return;
         }
         if name.chars().count() > 30 {
-            self.cron_error = Some("Names run to 30 characters".into());
+            self.cron_error = Some(crate::i18n::localize("Names run to 30 characters".into()));
             return;
         }
         if message.is_empty() {
-            self.cron_error = Some("The instruction cannot be empty".into());
+            self.cron_error = Some(
+                crate::i18n::shared("gui.job.need_what")
+                    .unwrap_or_else(|| "The instruction cannot be empty".into()),
+            );
             return;
         }
         let (kind, expr, every_seconds, at_iso) = match edit.freq {
@@ -11129,28 +11356,64 @@ impl State {
             }
             Freq::Day | Freq::Week | Freq::Month => {
                 let Some((hour, minute)) = cron::parse_clock(&self.cron_at.text) else {
-                    self.cron_error = Some("Could not read that time format".into());
+                    self.cron_error = Some(
+                        crate::i18n::shared("gui.job.bad_time")
+                            .unwrap_or_else(|| "Could not read that time format".into()),
+                    );
                     return;
+                };
+                if edit.freq == Freq::Week && edit.wd > 6 {
+                    self.cron_error = Some(
+                        crate::i18n::shared("gui.job.bad_weekday")
+                            .unwrap_or_else(|| "Pick a weekday".into()),
+                    );
+                    return;
+                }
+                let dom = if edit.freq == Freq::Month {
+                    let text = self.cron_dom.text.trim();
+                    match text.parse::<u32>() {
+                        Ok(day) if (1..=31).contains(&day) => day,
+                        _ => {
+                            self.cron_error = Some(
+                                crate::i18n::shared("gui.job.bad_dom")
+                                    .unwrap_or_else(|| "Pick a day of the month.".into()),
+                            );
+                            return;
+                        }
+                    }
+                } else {
+                    edit.dom
                 };
                 let expr = match edit.freq {
                     Freq::Week => format!("{minute} {hour} * * {}", edit.wd),
-                    Freq::Month => format!("{minute} {hour} {} * *", edit.dom),
+                    Freq::Month => format!("{minute} {hour} {dom} * *"),
                     _ => format!("{minute} {hour} * * *"),
                 };
+                if edit.freq == Freq::Month
+                    && let Some(edit) = self.cron_edit.as_mut()
+                {
+                    edit.dom = dom;
+                }
                 ("cron".to_owned(), Some(expr), None, None)
             }
             Freq::Once => {
                 let Some((year, month, day, hour, minute)) =
                     cron::parse_iso(&self.cron_at_local.text)
                 else {
-                    self.cron_error = Some("Could not read that time format".into());
+                    self.cron_error = Some(
+                        crate::i18n::shared("gui.job.bad_time")
+                            .unwrap_or_else(|| "Could not read that time format".into()),
+                    );
                     return;
                 };
                 let now = crate::clock::now();
                 if (year, month, day, hour, minute)
                     <= (now.year, now.month, now.day, now.hour, now.minute)
                 {
-                    self.cron_error = Some("A one-off has to be set in the future".into());
+                    self.cron_error = Some(
+                        crate::i18n::shared("gui.job.need_instant")
+                            .unwrap_or_else(|| "A one-off has to be set in the future".into()),
+                    );
                     return;
                 }
                 (
@@ -11165,7 +11428,10 @@ impl State {
             Freq::Cron => {
                 let expr = self.cron_expr.text.trim().to_owned();
                 if expr.is_empty() {
-                    self.cron_error = Some("Could not read that time format".into());
+                    self.cron_error = Some(
+                        crate::i18n::shared("gui.job.bad_time")
+                            .unwrap_or_else(|| "Could not read that time format".into()),
+                    );
                     return;
                 }
                 ("cron".to_owned(), Some(expr), None, None)
@@ -11220,6 +11486,12 @@ impl State {
         }
         self.archive_status = Some("Restoring session...".into());
         self.archive_busy = self.dispatch(Action::RestoreSession { id: id.to_owned() });
+    }
+
+    /// Take an archived conversation back out of the archive, from the
+    /// notice the archive said.
+    pub fn unarchive_session(&mut self, id: &str) {
+        self.dispatch(Action::UnarchiveSession { id: id.to_owned() });
     }
 
     /// Turn the automatic archiving of old conversations on or off.
@@ -11760,7 +12032,21 @@ impl State {
         if self.latest_version.is_none() || self.upgrade_busy {
             return;
         }
+        let busy =
+            (self.running || self.waiting_for_subagents()) && self.connection != Connection::Demo;
+        if busy {
+            let body = crate::i18n::shared("gui.upg.body_busy").unwrap_or_else(|| {
+                "A turn is still running. Let it finish before upgrading.".into()
+            });
+            self.upgrade_notice = Some(body);
+            return;
+        }
         self.confirm_upgrade = true;
+    }
+
+    /// Put down the notice that says an upgrade waited on a running turn.
+    pub fn close_upgrade_notice(&mut self) {
+        self.upgrade_notice = None;
     }
 
     /// Take the upgrade the rail's notice offers: the page that names the
@@ -11783,27 +12069,40 @@ impl State {
             return;
         }
         self.confirm_upgrade = false;
-        self.upgrade_status = Some("Starting upgrade...".into());
+        let working =
+            crate::i18n::shared("gui.upg.working").unwrap_or_else(|| "Upgrading Raven...".into());
+        self.upgrade_status = None;
         if self.connection == Connection::Demo {
             // The preview has no Raven to install: it answers with the
             // refusal the gateway gives when it is not serving.
+            let failed = crate::i18n::shared("gui.upg.failed")
+                .unwrap_or_else(|| "The upgrade did not finish".into());
+            let reason = crate::i18n::shared("gui.upg.why.not_serving").unwrap_or_else(|| {
+                "This page is not being served by a running Raven, so it has nothing here to upgrade."
+                    .into()
+            });
             self.upgrade_card = Some(UpgradeCard {
-                text: "The upgrade could not start.".into(),
+                text: failed,
                 failure: Some(UpgradeFailure {
-                    detail: "Raven is not serving here, so it cannot install itself.".into(),
+                    detail: reason,
                     command: Some(DEFAULT_UPGRADE_COMMAND.into()),
                 }),
             });
             return;
         }
         self.upgrade_card = Some(UpgradeCard {
-            text: "Upgrading Raven...".into(),
+            text: working,
             failure: None,
         });
+        self.upgrade_started_at = Some(self.clock_s);
         self.upgrade_busy = self.dispatch(Action::Upgrade);
         if !self.upgrade_busy {
-            self.upgrade_status = Some("Could not start the upgrade.".into());
+            self.upgrade_status = Some(
+                crate::i18n::shared("gui.upg.failed")
+                    .unwrap_or_else(|| "The upgrade did not finish".into()),
+            );
             self.upgrade_card = None;
+            self.upgrade_started_at = None;
         }
     }
 
@@ -11811,6 +12110,7 @@ impl State {
     pub fn close_upgrade_card(&mut self) {
         self.upgrade_card = None;
         self.upgrade_copied = false;
+        self.upgrade_started_at = None;
     }
 
     /// Open a link the gateway cannot open for us, reporting a failure in
@@ -12027,6 +12327,7 @@ impl State {
             self.workspace_busy = false;
         }
         self.workspace_html = Default::default();
+        self.workspace_read_error = None;
         self.workspace_preview = None;
         self.workspace_status = None;
         self.workspace_image = None;
@@ -12152,7 +12453,10 @@ impl State {
         self.file_source = false;
         self.workspace_json_flipped.clear();
         self.file_lines_limit = FILE_LINES_STEP;
-        self.workspace_status = truncated.then(|| "This file is too large to read here.".into());
+        self.workspace_status = truncated.then(|| {
+            crate::i18n::shared("gui.ws.file_big")
+                .unwrap_or_else(|| "Too large to render here.".into())
+        });
     }
 
     pub fn open_tasks(&mut self) {
@@ -13291,10 +13595,16 @@ impl State {
 
     pub fn open_knowledge_folder(&mut self) {
         self.knowledge_panel = KnowledgeMenuPanel::Folder;
+        if self.picker_owner == Some(ProjectPickerOwner::Workdir) {
+            self.close_project_picker();
+        }
     }
 
     pub fn back_knowledge_menu(&mut self) {
         self.knowledge_panel = KnowledgeMenuPanel::Root;
+        if self.picker_owner == Some(ProjectPickerOwner::Workdir) {
+            self.close_project_picker();
+        }
     }
 
     /// The tier this conversation runs in, or the one the engine starts on
@@ -16076,6 +16386,12 @@ impl State {
 
     fn desk_push(&mut self, mut pane: DeskPane) -> u64 {
         let id = pane.id;
+        if self.desk_panes.len() >= 4 {
+            let notice = crate::i18n::shared("gui.ws.desk_limit")
+                .unwrap_or_else(|| "You can open up to 4 panes at once.".into());
+            self.notify(&notice);
+            return 0;
+        }
         let index = self.desk_panes.len();
         pane.x = 8.0 + (index % 3) as f32 * 20.0;
         pane.y = 8.0 + (index % 2) as f32 * 338.0 + (index / 2) as f32 * 16.0;
@@ -17397,6 +17713,7 @@ impl State {
                 self.drain_queue();
                 // The gateway is back: the upgrade it was installing is done.
                 self.upgrade_card = None;
+                self.upgrade_started_at = None;
                 // And the failure that stood over the window is gone with it.
                 self.failure_bar = None;
                 if let Some(route) = self.web_route.take() {
@@ -17475,6 +17792,7 @@ impl State {
                 self.general_busy = false;
                 self.usage_busy = false;
                 self.cron_busy = false;
+                self.cron_running = false;
                 self.archive_busy = false;
                 self.export_session_busy = false;
                 self.trajectory_export_busy = false;
@@ -17579,9 +17897,101 @@ impl State {
                 self.set_session_pinned(&session, pinned);
             }
             Update::Archived { session } => {
+                let title = self.session_title(&session);
                 self.forget_session(&session);
                 self.sessions.retain(|entry| entry.id != session);
                 self.rail_menu = None;
+                let notice = crate::i18n::shared_fill("gui.sess.archived", &[("title", &title)]);
+                self.notify_with_action(&notice, NoticeAction::RestoreArchived(session));
+            }
+            Update::RenameFailed(detail) => {
+                let notice =
+                    crate::i18n::shared_fill("gui.sess.rename_failed", &[("detail", &detail)]);
+                self.notify(&notice);
+            }
+            Update::PinFailed(detail) => {
+                let notice =
+                    crate::i18n::shared_fill("gui.sess.pin_failed", &[("detail", &detail)]);
+                self.notify(&notice);
+            }
+            Update::ArchiveFailed(detail) => {
+                let notice =
+                    crate::i18n::shared_fill("gui.sess.archive_failed", &[("detail", &detail)]);
+                self.notify(&notice);
+            }
+            Update::RestoreFailed(detail) => {
+                let notice =
+                    crate::i18n::shared_fill("gui.sess.restore_failed", &[("detail", &detail)]);
+                self.notify(&notice);
+            }
+            Update::DeleteFailed { session, detail } => {
+                let title = self.session_title(&session);
+                let notice = crate::i18n::shared_fill(
+                    "gui.sess.delete_failed",
+                    &[("title", &title), ("err", &detail)],
+                );
+                self.notify(&notice);
+            }
+            Update::BranchFailed(detail) => {
+                let notice =
+                    crate::i18n::shared_fill("gui.op.branch_failed", &[("detail", &detail)]);
+                self.notify(&notice);
+            }
+            Update::ClearFailed { session, detail } => {
+                self.slash_busy = false;
+                let current = self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|entry| entry.id == session);
+                if current {
+                    let head = crate::i18n::shared("gui.clear_title")
+                        .unwrap_or_else(|| "Clear session".into());
+                    self.composer_status = Some(crate::i18n::fill(
+                        "{a}: {b}",
+                        &[("a", &head), ("b", &detail)],
+                    ));
+                } else {
+                    let title = self.session_title(&session);
+                    let notice = crate::i18n::shared_fill(
+                        "gui.sess.clear_failed",
+                        &[("title", &title), ("detail", &detail)],
+                    );
+                    self.notify(&notice);
+                }
+            }
+            Update::CompressFailed { session, detail } => {
+                self.slash_busy = false;
+                let current = self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|entry| entry.id == session);
+                if current {
+                    self.composer_status = Some(crate::i18n::shared_fill(
+                        "gui.compress.fail",
+                        &[("err", &detail)],
+                    ));
+                } else {
+                    let title = self.session_title(&session);
+                    let notice = crate::i18n::shared_fill(
+                        "gui.sess.compress_failed",
+                        &[("title", &title), ("detail", &detail)],
+                    );
+                    self.notify(&notice);
+                }
+            }
+            Update::Restored { id: _ } => {
+                self.dispatch(Action::Refresh);
+            }
+            Update::ActionError { key, detail } => {
+                self.cron_busy = false;
+                self.cron_running = false;
+                self.slash_busy = false;
+                let notice = crate::i18n::shared_fill(key, &[("detail", &detail)]);
+                self.notify(&notice);
+            }
+            Update::OperationFailed(detail) => {
+                let notice = crate::i18n::shared_fill("gui.plug.op_failed", &[("err", &detail)]);
+                self.notify(&notice);
             }
             Update::Branched {
                 child,
@@ -17589,71 +17999,100 @@ impl State {
                 messages,
             } => match child {
                 Some(child) => {
-                    let name = title.unwrap_or(child);
-                    let count = if messages == 1 {
-                        crate::i18n::localize("1 message".into())
-                    } else {
-                        crate::i18n::fill("{n} messages", &[("n", &messages.to_string())])
+                    let name = title.unwrap_or_else(|| {
+                        crate::i18n::shared("gui.sess.branch_title")
+                            .unwrap_or_else(|| "Branched session".into())
+                    });
+                    let preview = crate::i18n::shared("gui.sess.branched")
+                        .unwrap_or_else(|| "Branched from the current session".into());
+                    let row = Session {
+                        id: child.clone(),
+                        title: name,
+                        preview,
+                        running: false,
+                        pinned: false,
+                        source: String::new(),
+                        updated_at: self.clock_s,
+                        message_count: messages,
+                        workdir: self
+                            .selected
+                            .as_ref()
+                            .and_then(|session| session.workdir.clone()),
+                        imported: None,
                     };
-                    self.branch_notice = Some(crate::i18n::fill(
-                        "{a} - {b}",
-                        &[("a", &name), ("b", &count)],
-                    ));
-                    self.branch_notice_at = Some(self.clock_s);
-                    tx.wake_after_key(
-                        rune::WakeKey::new(1),
-                        std::time::Duration::from_millis(
-                            (BRANCH_NOTICE_SECONDS * 1000.0) as u64 + 100,
-                        ),
+                    if !self.sessions.iter().any(|session| session.id == child) {
+                        self.sessions.insert(0, row.clone());
+                    }
+                    let notice = crate::i18n::shared_fill(
+                        "gui.sess.branched_n",
+                        &[("n", &messages.to_string())],
                     );
+                    self.notify(&notice);
+                    self.open(Action::Open(row));
                     self.dispatch(Action::Refresh);
                 }
                 None => {
-                    self.error = Some("This conversation has nothing to branch from yet.".into());
+                    let notice =
+                        crate::i18n::shared("gui.sess.branch_empty").unwrap_or_else(|| {
+                            "This session has no content yet, so it cannot be branched".into()
+                        });
+                    self.notify(&notice);
                 }
             },
             Update::Deleted {
                 session,
+                deleted,
                 still_on_disk,
             } => {
-                if still_on_disk {
-                    self.error = Some(
-                        "The session file survived the delete. Close it elsewhere and try again."
-                            .into(),
+                let title = self.session_title(&session);
+                let removed = !still_on_disk;
+                if deleted.as_deref() != Some(session.as_str()) && !removed {
+                    let kept = crate::i18n::shared("gui.sess.delete_kept")
+                        .unwrap_or_else(|| "The session file is still on disk".into());
+                    let notice = crate::i18n::shared_fill(
+                        "gui.sess.delete_failed",
+                        &[("title", &title), ("err", &kept)],
                     );
-                } else {
-                    let deleting_owner = self.draft_owner.as_deref() == Some(session.as_str());
-                    self.forget_session(&session);
-                    self.drop_draft_text(&session);
-                    self.attachment_trays.remove(&session);
-                    if deleting_owner {
-                        self.composer = TextEdit::new("");
-                        self.attachments.clear();
-                        self.draft_owner = None;
-                    }
-                    self.queues.remove(&session);
-                    self.sessions.retain(|entry| entry.id != session);
-                    self.hits.retain(|hit| hit.session_id != session);
-                    if self
-                        .selected
-                        .as_ref()
-                        .is_some_and(|entry| entry.id == session)
-                    {
-                        self.selected = None;
-                        self.confirm = None;
-                        self.entries.clear();
-                        self.reset_transcript();
-                        self.approvals
-                            .retain(|_, request| request.conversation_id.is_some());
-                        self.task_rows.clear();
-                        self.reset_dag();
-                        self.task_epoch += 1;
-                        self.live = None;
-                        self.running = false;
-                        self.turn = None;
-                        self.revision += 1;
-                    }
+                    self.notify(&notice);
+                    return;
                 }
+                let deleting_owner = self.draft_owner.as_deref() == Some(session.as_str());
+                self.forget_session(&session);
+                self.drop_draft_text(&session);
+                self.attachment_trays.remove(&session);
+                if deleting_owner {
+                    self.composer = TextEdit::new("");
+                    self.attachments.clear();
+                    self.draft_owner = None;
+                }
+                self.queues.remove(&session);
+                self.sessions.retain(|entry| entry.id != session);
+                self.hits.retain(|hit| hit.session_id != session);
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|entry| entry.id == session)
+                {
+                    self.selected = None;
+                    self.confirm = None;
+                    self.entries.clear();
+                    self.reset_transcript();
+                    self.approvals
+                        .retain(|_, request| request.conversation_id.is_some());
+                    self.task_rows.clear();
+                    self.reset_dag();
+                    self.task_epoch += 1;
+                    self.live = None;
+                    self.running = false;
+                    self.turn = None;
+                    self.revision += 1;
+                }
+                let notice = if deleted.as_deref() == Some(session.as_str()) {
+                    crate::i18n::shared_fill("gui.sess.deleted_x", &[("title", &title)])
+                } else {
+                    crate::i18n::shared_fill("gui.sess.delete_absent", &[("title", &title)])
+                };
+                self.notify(&notice);
             }
             Update::General { language } | Update::LanguageSet { language } => {
                 self.language = language.clone();
@@ -17676,6 +18115,7 @@ impl State {
                 }
                 self.cron = Some(jobs);
                 self.cron_busy = false;
+                self.cron_running = false;
             }
             Update::CronStatus(outcome) => {
                 self.cron_busy = false;
@@ -17683,14 +18123,62 @@ impl State {
             }
             Update::CronSaved(saved) => {
                 self.cron_busy = false;
+                self.cron_running = false;
                 self.cron_error = None;
+                self.cron_status = None;
                 self.cron_selected = Some(saved.job.id.clone());
                 self.set_cron_edit(&saved.job);
-                self.settle_cron(Outcome::Done(match saved.outcome.as_str() {
-                    "created" => "Job created.".into(),
-                    "updated" => "Job updated.".into(),
-                    _ => "The job was already there.".into(),
-                }));
+                match saved.outcome.as_str() {
+                    "created" => {
+                        let name = saved.job.name.clone();
+                        let notice =
+                            crate::i18n::shared_fill("gui.job.saved_x", &[("name", &name)]);
+                        self.notify_with_action(
+                            &notice,
+                            NoticeAction::RunCron(saved.job.id.clone()),
+                        );
+                    }
+                    "updated" => {
+                        let notice =
+                            crate::i18n::shared("gui.cron.saved").unwrap_or_else(|| "Saved".into());
+                        self.notify(&notice);
+                    }
+                    _ => {
+                        let notice = crate::i18n::shared("gui.cron.existing_kept")
+                            .unwrap_or_else(|| {
+                                "No new job created - an existing one already carries this message; its schedule was kept".into()
+                            });
+                        self.notify(&notice);
+                    }
+                }
+            }
+            Update::CronToggled { id, enabled } => {
+                self.cron_busy = false;
+                let name = self.cron_job_name(&id);
+                let key = if enabled {
+                    "gui.cron.resumed_x"
+                } else {
+                    "gui.cron.paused_x"
+                };
+                let notice = crate::i18n::shared_fill(key, &[("name", &name)]);
+                self.notify(&notice);
+            }
+            Update::CronTriggered { id } => {
+                self.cron_busy = false;
+                self.cron_running = false;
+                let name = self.cron_job_name(&id);
+                let notice = crate::i18n::shared_fill("gui.cron.triggered_x", &[("name", &name)]);
+                self.notify(&notice);
+            }
+            Update::CronDeleted { id } => {
+                self.cron_busy = false;
+                self.cron_running = false;
+                let name = self.cron_job_name(&id);
+                self.cron_selected = None;
+                self.cron_edit = None;
+                self.cron_status = None;
+                let notice = crate::i18n::shared_fill("gui.cron.deleted_x", &[("name", &name)]);
+                self.notify(&notice);
             }
             Update::CronRuns { id, runs } => {
                 self.cron_runs_id = Some(id);
@@ -18458,13 +18946,34 @@ impl State {
                 if let Some(card) = self.upgrade_card.as_mut() {
                     card.text = message;
                 }
+                if self.upgrade_started_at.is_none() {
+                    self.upgrade_started_at = Some(self.clock_s);
+                }
             }
-            Update::UpgradeFailed { detail, command } => {
+            Update::UpgradeFailed {
+                reason,
+                detail,
+                command,
+            } => {
                 self.upgrade_busy = false;
+                self.upgrade_started_at = None;
+                let detail = upgrade_refusal_text(reason.as_deref(), detail);
                 self.upgrade_status = Some(detail.clone());
                 let mut card = self.upgrade_card.take().unwrap_or_default();
+                card.text = crate::i18n::shared("gui.upg.failed")
+                    .unwrap_or_else(|| "The upgrade did not finish".into());
                 card.failure = Some(UpgradeFailure { detail, command });
                 self.upgrade_card = Some(card);
+            }
+            Update::UpgradeBusy => {
+                self.upgrade_busy = false;
+                self.upgrade_started_at = None;
+                self.upgrade_card = None;
+                self.upgrade_notice = Some(
+                    crate::i18n::shared("gui.upg.why.busy").unwrap_or_else(|| {
+                        "Raven is still working on a turn, a sub-agent or a question waiting for an answer, possibly in an IM channel. Upgrading restarts Raven and would cut that off, so let it finish first.".into()
+                    }),
+                );
             }
             Update::McpStatus(server) => self.mcp_changed(server),
             Update::Ext {
@@ -18527,7 +19036,12 @@ impl State {
                 }
             }
             Update::ProjectDirsFailed(message) => {
-                self.project_browser_error = Some(message);
+                let workdir = self.picker_owner == Some(ProjectPickerOwner::Workdir);
+                self.project_browser_error = Some(if workdir {
+                    crate::i18n::shared_fill("gui.wd.failed", &[("detail", &message)])
+                } else {
+                    message
+                });
                 self.project_browser_busy = false;
                 self.project_use_after_browse = None;
             }
@@ -18536,9 +19050,16 @@ impl State {
                 if path.trim().is_empty() {
                     return;
                 }
+                let workdir = self.picker_owner == Some(ProjectPickerOwner::Workdir);
                 if !ok {
-                    let message =
-                        crate::i18n::shared_fill("gui.skillsTools.skills.dir_blocked", &[]);
+                    let message = if workdir {
+                        crate::i18n::shared("gui.wd.blocked").unwrap_or_else(|| {
+                            "Not a workspace: Raven's own data is here or beneath it. Its folders may still be."
+                                .into()
+                        })
+                    } else {
+                        crate::i18n::shared_fill("gui.skillsTools.skills.dir_blocked", &[])
+                    };
                     self.project_browser_error = Some(message.clone());
                     self.ext_status = Some(message);
                     return;
@@ -18800,7 +19321,10 @@ impl State {
                 self.workspace_status = if drawn {
                     None
                 } else {
-                    Some("This picture could not be drawn here.".into())
+                    Some(
+                        crate::i18n::shared("gui.ws.img_broken")
+                            .unwrap_or_else(|| "This picture could not be drawn here.".into()),
+                    )
                 };
             }
             Update::WorkspaceFile { request, reply } => {
@@ -18811,8 +19335,16 @@ impl State {
                 if let Some(reply) = reply
                     && let Some(path) = self.workspace_read_path.take()
                 {
+                    self.workspace_read_error = None;
                     self.show_workspace_text(path, reply.content, reply.truncated);
                 }
+            }
+            Update::WorkspaceFileFailed { request, message } => {
+                if request != self.workspace_read_id {
+                    return;
+                }
+                self.workspace_busy = false;
+                self.workspace_read_error = Some(message);
             }
             Update::WorkspacePage {
                 path,
@@ -20471,6 +21003,11 @@ impl State {
                 tx.scroll_to_bottom_instant("conversation");
             }
             Update::Cleared { session } => {
+                let cleared =
+                    crate::i18n::shared("gui.sess.cleared").unwrap_or_else(|| "Cleared".into());
+                if let Some(entry) = self.sessions.iter_mut().find(|entry| entry.id == session) {
+                    entry.preview = cleared.clone();
+                }
                 if self
                     .selected
                     .as_ref()
@@ -20481,7 +21018,7 @@ impl State {
                     self.approvals.clear();
                     self.live = None;
                     self.revision += 1;
-                    self.composer_status = Some("Conversation cleared.".into());
+                    self.composer_status = Some(cleared);
                 }
                 self.slash_busy = false;
             }
@@ -20491,8 +21028,7 @@ impl State {
                 before_tokens,
                 after_tokens,
                 noop,
-                headline,
-                note,
+                ..
             } => {
                 if self
                     .selected
@@ -20500,23 +21036,19 @@ impl State {
                     .is_some_and(|entry| entry.id == session)
                 {
                     let message = if noop || removed == 0 {
-                        note.filter(|note| !note.is_empty())
-                            .or_else(|| (!headline.is_empty()).then_some(headline))
-                            .unwrap_or_else(|| "Nothing to compact.".into())
+                        crate::i18n::shared("gui.compress.noop")
+                            .unwrap_or_else(|| "Nothing to compact yet".into())
                     } else {
-                        let mut message = crate::i18n::fill(
-                            "Compressed {removed} messages: {before_tokens} -> {after_tokens} tokens.",
+                        let before = fmt_tokens(before_tokens);
+                        let after = fmt_tokens(after_tokens);
+                        crate::i18n::shared_fill(
+                            "gui.compress.done",
                             &[
-                                ("removed", &removed.to_string()),
-                                ("before_tokens", &before_tokens.to_string()),
-                                ("after_tokens", &after_tokens.to_string()),
+                                ("n", &removed.to_string()),
+                                ("before", &before),
+                                ("after", &after),
                             ],
-                        );
-                        if !headline.is_empty() {
-                            message.push(' ');
-                            message.push_str(&headline);
-                        }
-                        message
+                        )
                     };
                     self.composer_status = Some(message);
                 }
@@ -20567,9 +21099,10 @@ impl State {
             Update::AttachmentFailed { name, message } => {
                 self.attachments
                     .retain(|attachment| !(attachment.uploading && attachment.name == name));
+                let title = crate::i18n::shared_fill("gui.att.fail", &[("name", &name)]);
                 self.attach_status = Some(crate::i18n::fill(
                     "{a}: {b}",
-                    &[("a", &name), ("b", &message)],
+                    &[("a", &title), ("b", &message)],
                 ));
             }
             Update::KnowledgePicked(skipped) => {
@@ -20645,6 +21178,32 @@ impl State {
                 self.templates_busy = false;
                 self.template_pages_busy = false;
             }
+            Update::TemplateFailed {
+                name,
+                attachment_name,
+                message,
+            } => {
+                self.attachments.retain(|attachment| {
+                    !(attachment.uploading && attachment.name == attachment_name)
+                });
+                let label = self
+                    .templates
+                    .as_ref()
+                    .and_then(|rows| rows.iter().find(|template| template.name == name))
+                    .map(|template| {
+                        if template.label.trim().is_empty() {
+                            template.name.clone()
+                        } else {
+                            template.label.clone()
+                        }
+                    })
+                    .unwrap_or(name);
+                let fail = crate::i18n::shared_fill("gui.tpl.fail", &[("name", &label)]);
+                self.composer_status = Some(crate::i18n::fill(
+                    "{a}: {b}",
+                    &[("a", &fail), ("b", &message)],
+                ));
+            }
             Update::Event(event) => self.event(event),
             Update::Host(hello) => {
                 self.folder_dialog = hello
@@ -20691,8 +21250,12 @@ impl State {
                     }
                 } else {
                     self.new_session_menu_open = true;
-                    self.error =
-                        Some("Not a workspace: Raven's own data is here or beneath it.".into());
+                    self.error = Some(
+                        crate::i18n::shared("gui.wd.blocked").unwrap_or_else(|| {
+                            "Not a workspace: Raven's own data is here or beneath it. Its folders may still be."
+                                .into()
+                        }),
+                    );
                 }
             }
             Update::Approval(approval) => {
@@ -20715,7 +21278,11 @@ impl State {
                 {
                     self.saved_rule = None;
                 }
-                self.error = Some("This approval is no longer pending.".into());
+                self.error = Some(
+                    crate::i18n::shared("gui.confirm.land.unsent").unwrap_or_else(|| {
+                        "Not delivered: the request had already gone or the connection dropped; the turn is still waiting".into()
+                    }),
+                );
             }
             Update::ApprovalRevoked { approval, ok } => {
                 if ok {
@@ -20726,16 +21293,18 @@ impl State {
                     {
                         self.saved_rule = None;
                     }
-                    self.rule_notice =
-                        Some(crate::i18n::localize("Revoked, it will ask again.".into()));
+                    self.rule_notice = Some(
+                        crate::i18n::shared("gui.confirm.land.revoked")
+                            .unwrap_or_else(|| "Revoked, it will ask again".into()),
+                    );
                 } else {
                     let pattern = self
                         .saved_rule
                         .as_ref()
                         .map(|rule| rule.pattern.clone())
                         .unwrap_or_default();
-                    self.rule_notice = Some(crate::i18n::fill(
-                        "Could not take {pattern} back; remove it under permissions.tools.exec in the config",
+                    self.rule_notice = Some(crate::i18n::shared_fill(
+                        "gui.confirm.land.revoke_failed",
                         &[("pattern", &pattern)],
                     ));
                 }
@@ -20927,6 +21496,28 @@ impl State {
             think_live: false,
             think_started: 0.0,
             think_ms: None,
+            mid_turn: false,
+        });
+    }
+
+    /// A quiet note in the transcript: something the page itself has to say
+    /// in the conversation it belongs to.
+    pub fn note_transcript(&mut self, title: &str, detail: &str) {
+        self.revision += 1;
+        self.entries.push(Entry {
+            id: self.revision,
+            role: Role::Notice,
+            text: title.to_owned(),
+            tool: None,
+            delivery: None,
+            artifact: None,
+            runtime: None,
+            notice: Some(Notice {
+                kind: "local".into(),
+                detail: detail.to_owned(),
+            }),
+            fold: None,
+            when: None,
             mid_turn: false,
         });
     }
@@ -21652,15 +22243,24 @@ impl State {
                     {
                         "Turn stopped.".into()
                     } else {
-                        code.map_or_else(
-                            || "The turn failed.".into(),
-                            |code| {
-                                crate::i18n::fill(
-                                    "The turn failed ({code}).",
-                                    &[("code", &code.to_string())],
-                                )
-                            },
-                        )
+                        {
+                            let said = crate::i18n::shared_fill(
+                                "gui.turn_died",
+                                &[("e", &code.map(|code| code.to_string()).unwrap_or_default())],
+                            );
+                            let trimmed = said
+                                .trim_end()
+                                .trim_end_matches(['-', '\u{b7}'])
+                                .trim_end()
+                                .trim_end_matches('.')
+                                .trim_end()
+                                .to_owned();
+                            if trimmed.is_empty() {
+                                "The turn failed.".into()
+                            } else {
+                                trimmed
+                            }
+                        }
                     },
                 );
                 self.drain_queue();
@@ -25422,6 +26022,7 @@ mod task_board_tests {
         state.apply(
             Update::Deleted {
                 session: "demo:a".into(),
+                deleted: Some("demo:a".into()),
                 still_on_disk: false,
             },
             &mut Tx::default(),
@@ -26814,6 +27415,7 @@ mod approval_tests {
             command: "git status".into(),
             description: "A read of the working tree.".into(),
             kind: "shell.exec".into(),
+            family: String::new(),
             suggested_pattern: pattern.into(),
             origin: None,
             evidence: Value::Null,
@@ -26902,7 +27504,7 @@ mod approval_tests {
         assert!(state.saved_rule.is_none());
         assert_eq!(
             state.rule_notice.as_deref(),
-            Some("Revoked, it will ask again.")
+            Some("Revoked, it will ask again")
         );
     }
 
@@ -26941,6 +27543,7 @@ mod waiting_tests {
             command: "git status".into(),
             description: "A read of the working tree.".into(),
             kind: "shell.exec".into(),
+            family: String::new(),
             suggested_pattern: "git commit *".into(),
             origin: None,
             evidence: Value::Null,
@@ -27270,7 +27873,7 @@ mod copy_path_tests {
         state.path_copied(true);
         assert_eq!(
             state.notices.last().map(|notice| notice.text.as_str()),
-            Some("Path copied.")
+            Some("Path copied")
         );
     }
 
@@ -27882,6 +28485,7 @@ mod upgrade_card_tests {
         });
         state.apply(
             Update::UpgradeFailed {
+                reason: None,
                 detail: "Raven is not serving.".into(),
                 command: Some(DEFAULT_UPGRADE_COMMAND.into()),
             },

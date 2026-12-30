@@ -424,7 +424,10 @@ async fn switching_reuses_the_subscription_and_routes_frames_received_during_a_c
         let id = gateway
             .request("session.archive", json!({"session_id":"b","archived":true}))
             .await;
-        gateway.answer(id, json!({}));
+        gateway.answer(
+            id,
+            json!({"archived": true, "session_key": "b", "pending": false}),
+        );
         let id = gateway
             .request("turn.unsubscribe", json!({"subscription_id":"stream-b"}))
             .await;

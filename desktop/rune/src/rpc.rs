@@ -29,7 +29,7 @@ use crate::protocol::{
     MemoryApplyRuntime, MemoryCloudProbe, MemoryList, MemoryLocalStart, MemoryStats,
     MemorySwitchStatus, ModelCheckKey, ModelDisconnect, ModelFetchModelsReply, ModelOptions,
     ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
-    ProviderKeyReply, Push, Remedy, Sent, Session, SessionBranch, SessionCleared,
+    ProviderKeyReply, Push, Remedy, Sent, Session, SessionArchive, SessionBranch, SessionCleared,
     SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
     SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
     SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
@@ -1057,8 +1057,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     }
 
     async fn load_cron(&mut self) -> Result<()> {
-        let reply: CronList = self.rpc.call("cron.list", json!({})).await?;
-        (self.notify)(Update::Cron(reply.jobs));
+        match self.rpc.call::<CronList>("cron.list", json!({})).await {
+            Ok(reply) => {
+                (self.notify)(Update::Cron(reply.jobs));
+            }
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::ActionError {
+                    key: "gui.op.load_failed",
+                    detail: error.message(),
+                });
+            }
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -2262,89 +2272,135 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
             Action::Rename { session, title } => {
-                let reply: SessionTitle = self
+                match self
                     .rpc
-                    .call(
+                    .call::<SessionTitle>(
                         "session.title",
                         json!({"session_id": session, "title": title}),
                     )
-                    .await?;
-                let title = reply.title.unwrap_or(title);
-                if let Some(current) = self.current.as_mut()
-                    && current.id == session
+                    .await
                 {
-                    current.title.clone_from(&title);
+                    Ok(reply) => {
+                        let title = reply.title.unwrap_or(title);
+                        if let Some(current) = self.current.as_mut()
+                            && current.id == session
+                        {
+                            current.title.clone_from(&title);
+                        }
+                        (self.notify)(Update::Renamed { session, title });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::RenameFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
                 }
-                (self.notify)(Update::Renamed { session, title });
             }
             Action::Delete { session } => {
-                let reply: SessionDelete = self
+                match self
                     .rpc
-                    .call("session.delete", json!({"session_id": session}))
-                    .await?;
-                if !reply.still_on_disk {
-                    self.forget_background(&session).await?;
-                    if self
-                        .current
-                        .as_ref()
-                        .is_some_and(|entry| entry.id == session)
-                    {
-                        if let Some(subscription) = self.subscription.take() {
-                            let _ = self
-                                .rpc
-                                .call::<Value>(
-                                    "turn.unsubscribe",
-                                    json!({"subscription_id": subscription}),
-                                )
-                                .await;
+                    .call::<SessionDelete>("session.delete", json!({"session_id": session}))
+                    .await
+                {
+                    Ok(reply) => {
+                        let removed = !reply.still_on_disk;
+                        if removed && reply.deleted.as_deref() == Some(session.as_str()) {
+                            self.forget_background(&session).await?;
+                            if self
+                                .current
+                                .as_ref()
+                                .is_some_and(|entry| entry.id == session)
+                            {
+                                if let Some(subscription) = self.subscription.take() {
+                                    let _ = self
+                                        .rpc
+                                        .call::<Value>(
+                                            "turn.unsubscribe",
+                                            json!({"subscription_id": subscription}),
+                                        )
+                                        .await;
+                                }
+                                *self.current = None;
+                            }
                         }
-                        *self.current = None;
+                        (self.notify)(Update::Deleted {
+                            session,
+                            deleted: reply.deleted,
+                            still_on_disk: reply.still_on_disk,
+                        });
                     }
-                    (self.notify)(Update::Deleted {
-                        session,
-                        still_on_disk: false,
-                    });
-                } else {
-                    (self.notify)(Update::Deleted {
-                        session,
-                        still_on_disk: true,
-                    });
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::DeleteFailed {
+                            session,
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             Action::PinSession { session, pinned } => {
-                let reply: SessionPinned = self
+                match self
                     .rpc
-                    .call(
+                    .call::<SessionPinned>(
                         "session.pin",
                         json!({"session_id": session, "pinned": pinned}),
                     )
-                    .await?;
-                (self.notify)(Update::Pinned {
-                    session,
-                    pinned: reply.pinned,
-                });
+                    .await
+                {
+                    Ok(reply) => {
+                        (self.notify)(Update::Pinned {
+                            session,
+                            pinned: reply.pinned,
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::PinFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::ArchiveSession { session } => {
-                let _: Value = self
+                match self
                     .rpc
-                    .call(
+                    .call::<SessionArchive>(
                         "session.archive",
                         json!({"session_id": session, "archived": true}),
                     )
-                    .await?;
-                self.forget_background(&session).await?;
-                (self.notify)(Update::Archived { session });
+                    .await
+                {
+                    Ok(reply)
+                        if reply.archived && reply.session_key == session && !reply.pending =>
+                    {
+                        self.forget_background(&session).await?;
+                        (self.notify)(Update::Archived { session });
+                    }
+                    Ok(_) => {
+                        let detail = format!("session {session} was not archived");
+                        (self.notify)(Update::ArchiveFailed(detail));
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ArchiveFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::BranchSession { session } => {
-                let reply: SessionBranch = self
+                match self
                     .rpc
-                    .call("session.branch", json!({"session_id": session}))
-                    .await?;
-                (self.notify)(Update::Branched {
-                    child: reply.session_id,
-                    title: reply.title,
-                    messages: reply.message_count,
-                });
+                    .call::<SessionBranch>("session.branch", json!({"session_id": session}))
+                    .await
+                {
+                    Ok(reply) => {
+                        (self.notify)(Update::Branched {
+                            child: reply.session_id,
+                            title: reply.title,
+                            messages: reply.message_count,
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::BranchFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::Search { query } => {
                 let reply: SessionSearch = self
@@ -2371,19 +2427,30 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::General { language });
             }
             Action::SetLanguage { language } => {
-                let reply: ConfigSet = self
+                match self
                     .rpc
-                    .call(
+                    .call::<ConfigSet>(
                         "config.set",
                         json!({"key": "language", "value": language.clone()}),
                     )
-                    .await?;
-                if reply.applied {
-                    (self.notify)(Update::LanguageSet { language });
-                } else {
-                    (self.notify)(Update::Failed(
-                        "The gateway refused this language change.".into(),
-                    ));
+                    .await
+                {
+                    Ok(reply) if reply.applied => {
+                        (self.notify)(Update::LanguageSet { language });
+                    }
+                    Ok(_) => {
+                        (self.notify)(Update::ActionError {
+                            key: "gui.op.lang_failed",
+                            detail: "The gateway refused this language change.".into(),
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ActionError {
+                            key: "gui.op.lang_failed",
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             Action::LoadUsage { days } => {
@@ -2408,34 +2475,64 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::LoadCron => self.load_cron().await?,
             Action::SetCronEnabled { id, enabled } => {
-                let reply: CronEnabled = self
+                match self
                     .rpc
-                    .call("cron.set_enabled", json!({"id": id, "enabled": enabled}))
-                    .await?;
-                (self.notify)(Update::CronStatus(Outcome::Done(if reply.enabled {
-                    "Job enabled.".into()
-                } else {
-                    "Job disabled.".into()
-                })));
-                self.load_cron().await?;
+                    .call::<CronEnabled>("cron.set_enabled", json!({"id": id, "enabled": enabled}))
+                    .await
+                {
+                    Ok(reply) => {
+                        (self.notify)(Update::CronToggled {
+                            id,
+                            enabled: reply.enabled,
+                        });
+                        self.load_cron().await?;
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ActionError {
+                            key: "gui.op.action_failed",
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::RunCron { id } => {
-                let reply: CronRun = self.rpc.call("cron.run_now", json!({"id": id})).await?;
-                (self.notify)(Update::CronStatus(if reply.ok {
-                    Outcome::Done("Job started.".into())
-                } else {
-                    Outcome::Refused("The gateway refused to run this job.".into())
-                }));
-                self.load_cron().await?;
+                match self
+                    .rpc
+                    .call::<CronRun>("cron.run_now", json!({"id": id}))
+                    .await
+                {
+                    Ok(_) => {
+                        (self.notify)(Update::CronTriggered { id });
+                        self.load_cron().await?;
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ActionError {
+                            key: "gui.op.trigger_failed",
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::DeleteCron { id } => {
-                let reply: CronDeleted = self.rpc.call("cron.delete", json!({"id": id})).await?;
-                (self.notify)(Update::CronStatus(if reply.deleted {
-                    Outcome::Done("Job deleted.".into())
-                } else {
-                    Outcome::Refused("The job was already gone.".into())
-                }));
-                self.load_cron().await?;
+                match self
+                    .rpc
+                    .call::<CronDeleted>("cron.delete", json!({"id": id}))
+                    .await
+                {
+                    Ok(_) => {
+                        (self.notify)(Update::CronDeleted { id });
+                        self.load_cron().await?;
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ActionError {
+                            key: "gui.op.delete_failed",
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::SaveCron {
                 id,
@@ -2459,16 +2556,41 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 if let Some(at_iso) = at_iso {
                     params["at_iso"] = json!(at_iso);
                 }
-                let reply: CronSaved = self.rpc.call("cron.save", params).await?;
-                (self.notify)(Update::CronSaved(reply));
-                self.load_cron().await?;
+                match self.rpc.call::<CronSaved>("cron.save", params).await {
+                    Ok(reply) => {
+                        (self.notify)(Update::CronSaved(reply));
+                        self.load_cron().await?;
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ActionError {
+                            key: "gui.op.save_failed",
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::LoadCronRuns { id } => {
-                let reply: CronRuns = self.rpc.call("cron.runs", json!({"id": id})).await?;
-                (self.notify)(Update::CronRuns {
-                    id,
-                    runs: reply.runs,
-                });
+                match self
+                    .rpc
+                    .call::<CronRuns>("cron.runs", json!({"id": id}))
+                    .await
+                {
+                    Ok(reply) => {
+                        (self.notify)(Update::CronRuns {
+                            id,
+                            runs: reply.runs,
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::CronRuns {
+                            id,
+                            runs: Vec::new(),
+                        });
+                        let _ = error;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::ExportSession => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
@@ -3159,27 +3281,70 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let _: Value = self.rpc.call("fs.reveal", json!({"place": place})).await?;
             }
             Action::RestoreSession { id } => {
-                let _: Value = self
+                match self
                     .rpc
-                    .call(
+                    .call::<SessionArchive>(
                         "session.archive",
                         json!({"session_id": id, "archived": false}),
                     )
-                    .await?;
-                (self.notify)(Update::ArchiveStatus("Session restored.".into()));
-                self.load_archive().await?;
+                    .await
+                {
+                    Ok(reply) if !reply.archived && reply.session_key == id && !reply.pending => {
+                        (self.notify)(Update::ArchiveStatus("Session restored.".into()));
+                        self.load_archive().await?;
+                    }
+                    Ok(_) => {
+                        let detail = format!("session {id} was not restored");
+                        (self.notify)(Update::OperationFailed(detail));
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::OperationFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::UnarchiveSession { id } => {
+                match self
+                    .rpc
+                    .call::<SessionArchive>(
+                        "session.archive",
+                        json!({"session_id": id, "archived": false}),
+                    )
+                    .await
+                {
+                    Ok(reply) if !reply.archived && reply.session_key == id && !reply.pending => {
+                        (self.notify)(Update::Restored { id });
+                    }
+                    Ok(_) => {
+                        let detail = format!("session {id} was not restored");
+                        (self.notify)(Update::RestoreFailed(detail));
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::RestoreFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::DeleteArchived { id } => {
-                let reply: SessionDelete = self
+                match self
                     .rpc
-                    .call("session.delete", json!({"session_id": id}))
-                    .await?;
-                (self.notify)(Update::ArchiveStatus(if reply.still_on_disk {
-                    "The session file survived the delete.".into()
-                } else {
-                    "Session deleted.".into()
-                }));
-                self.load_archive().await?;
+                    .call::<SessionDelete>("session.delete", json!({"session_id": id}))
+                    .await
+                {
+                    Ok(reply) if !reply.still_on_disk => {
+                        (self.notify)(Update::ArchiveStatus("Session deleted.".into()));
+                        self.load_archive().await?;
+                    }
+                    Ok(_) => {
+                        let detail = crate::i18n::shared("gui.sess.delete_kept")
+                            .unwrap_or_else(|| "The session file is still on disk".into());
+                        (self.notify)(Update::OperationFailed(detail));
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::OperationFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::LoadVersion => {
                 let reply: SystemVersion = self.rpc.call("system.version", json!({})).await?;
@@ -3217,27 +3382,45 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call::<SystemUpgrade>("system.upgrade", json!({}))
                     .await
                 {
-                    Ok(reply) => {
-                        (self.notify)(Update::UpgradeInfo(crate::i18n::fill(
-                            "Upgrade started: v{from} -> v{to} ({status}).",
-                            &[
-                                ("from", &reply.from_version),
-                                ("to", &reply.to_version),
-                                ("status", &reply.status),
-                            ],
-                        )));
+                    Ok(_) => {
+                        let working = crate::i18n::shared("gui.upg.working")
+                            .unwrap_or_else(|| "Upgrading Raven...".into());
+                        (self.notify)(Update::UpgradeInfo(working));
                     }
                     // The refusal is the card's business: it says what went
                     // wrong and how to recover by hand.
                     Err(Failure::Rejected {
-                        detail, command, ..
+                        detail,
+                        data,
+                        command,
+                        ..
                     }) => {
-                        let command = match command {
-                            Command::Named(command) => Some(command),
-                            Command::Default => Some(DEFAULT_UPGRADE_COMMAND.to_owned()),
-                            Command::None => None,
-                        };
-                        (self.notify)(Update::UpgradeFailed { detail, command });
+                        let reason = data
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        match reason.as_deref() {
+                            Some("in_progress") => {
+                                let working = crate::i18n::shared("gui.upg.working")
+                                    .unwrap_or_else(|| "Upgrading Raven...".into());
+                                (self.notify)(Update::UpgradeInfo(working));
+                            }
+                            Some("busy") => {
+                                (self.notify)(Update::UpgradeBusy);
+                            }
+                            _ => {
+                                let command = match command {
+                                    Command::Named(command) => Some(command),
+                                    Command::Default => Some(DEFAULT_UPGRADE_COMMAND.to_owned()),
+                                    Command::None => None,
+                                };
+                                (self.notify)(Update::UpgradeFailed {
+                                    reason,
+                                    detail,
+                                    command,
+                                });
+                            }
+                        }
                     }
                     Err(error) => return Err(error),
                 }
@@ -3840,12 +4023,37 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 if let Some(id) = session {
                     params["session"] = json!(id);
                 }
-                let reply = match self.rpc.call("fs.read", params).await {
-                    Ok(reply) => Some(reply),
-                    Err(Failure::Rejected { .. }) => None,
+                match self.rpc.call::<FsRead>("fs.read", params).await {
+                    Ok(reply) => {
+                        (self.notify)(Update::WorkspaceFile {
+                            request,
+                            reply: Some(reply),
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        let detail = match &error {
+                            Failure::Rejected { code, detail, .. } if *code != -32011 => {
+                                detail.clone()
+                            }
+                            _ => String::new(),
+                        };
+                        let message = if detail.starts_with("not a file") {
+                            crate::i18n::shared("gui.ws.file_gone")
+                                .unwrap_or_else(|| "That file is no longer there.".into())
+                        } else if detail.contains("escapes workspace")
+                            || detail.contains("state directory")
+                        {
+                            crate::i18n::shared("gui.ws.file_denied").unwrap_or_else(|| {
+                                "Raven is confined to the workspace, so this file cannot be opened here."
+                                    .into()
+                            })
+                        } else {
+                            error.message()
+                        };
+                        (self.notify)(Update::WorkspaceFileFailed { request, message });
+                    }
                     Err(error) => return Err(error),
-                };
-                (self.notify)(Update::WorkspaceFile { request, reply });
+                }
             }
             Action::LoadBoards { include_completed } => {
                 self.include_completed = include_completed;
@@ -5980,41 +6188,71 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     ));
                 }
             }
-            Action::SlashClear { session } if active == Some(session.as_str()) => {
-                let reply: SessionCleared = self
+            Action::SlashClear { session } => {
+                match self
                     .rpc
-                    .call("session.clear", json!({"session_id": session.clone()}))
-                    .await?;
-                if reply.cleared {
-                    (self.notify)(Update::Cleared { session });
-                } else {
-                    (self.notify)(Update::ComposerStatus(
-                        "The conversation was not cleared.".into(),
-                    ));
+                    .call::<SessionCleared>("session.clear", json!({"session_id": session.clone()}))
+                    .await
+                {
+                    Ok(reply) if reply.cleared => {
+                        (self.notify)(Update::Cleared { session });
+                    }
+                    Ok(_) => {
+                        (self.notify)(Update::ClearFailed {
+                            session,
+                            detail: "the conversation was not cleared".into(),
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ClearFailed {
+                            session,
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
                 }
             }
-            Action::SlashCompress { session, focus } if active == Some(session.as_str()) => {
+            Action::SlashCompress { session, focus } => {
                 let mut params = json!({"session_id": session.clone()});
                 if let Some(focus) = focus {
                     params["focus_topic"] = json!(focus);
                 }
-                let reply: SessionCompressed = self.rpc.call("session.compress", params).await?;
-                let removed = reply.removed;
-                (self.notify)(Update::Compressed {
-                    session: session.clone(),
-                    removed,
-                    before_tokens: reply.before_tokens,
-                    after_tokens: reply.after_tokens,
-                    noop: reply.summary.noop,
-                    headline: reply.summary.headline,
-                    note: reply.summary.note,
-                });
-                if removed > 0 {
-                    let view: SessionOpen = self
-                        .rpc
-                        .call("session.resume", json!({"session_id": session}))
-                        .await?;
-                    (self.notify)(Update::Transcript(view.messages));
+                match self
+                    .rpc
+                    .call::<SessionCompressed>("session.compress", params)
+                    .await
+                {
+                    Ok(reply) => {
+                        let removed = reply.removed;
+                        (self.notify)(Update::Compressed {
+                            session: session.clone(),
+                            removed,
+                            before_tokens: reply.before_tokens,
+                            after_tokens: reply.after_tokens,
+                            noop: reply.summary.noop,
+                            headline: reply.summary.headline,
+                            note: reply.summary.note,
+                        });
+                        if removed > 0
+                            && self
+                                .current
+                                .as_ref()
+                                .is_some_and(|entry| entry.id == session)
+                        {
+                            let view: SessionOpen = self
+                                .rpc
+                                .call("session.resume", json!({"session_id": session}))
+                                .await?;
+                            (self.notify)(Update::Transcript(view.messages));
+                        }
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::CompressFailed {
+                            session,
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             Action::Stop { session, turn } if active == Some(session.as_str()) => {
@@ -6108,19 +6346,29 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 session,
                 value,
             } => {
-                let reply: AskResult = self
+                let unsent = crate::i18n::shared("gui.confirm.cred.unsent")
+                    .unwrap_or_else(|| "It could not be sent; try again.".into());
+                match self
                     .rpc
-                    .call(
+                    .call::<AskResult>(
                         "credential.submit",
                         json!({"request_id": request_id, "session_id": session, "value": value}),
                     )
-                    .await?;
-                if reply.ok {
-                    (self.notify)(Update::AskAnswered(AskKind::Credential));
-                } else {
-                    (self.notify)(Update::AskError(reply.error.unwrap_or_else(|| {
-                        "The gateway could not save this credential.".into()
-                    })));
+                    .await
+                {
+                    Ok(reply) if reply.ok => {
+                        (self.notify)(Update::AskAnswered(AskKind::Credential));
+                    }
+                    Ok(reply) => {
+                        (self.notify)(Update::AskError(reply.error.unwrap_or(unsent)));
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AskError(error.message()));
+                    }
+                    Err(error) => {
+                        (self.notify)(Update::AskError(unsent));
+                        return Err(error);
+                    }
                 }
             }
             Action::SkipCredential {
@@ -6164,10 +6412,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 size,
             } => {
                 if base64_decoded_len(&content_b64) > UPLOAD_MAX_BYTES {
-                    (self.notify)(Update::AttachmentFailed {
-                        name,
-                        message: "The file exceeds the 100 MB upload limit.".into(),
-                    });
+                    let megabytes = |bytes: usize| format!("{:.1} MB", bytes as f64 / 1_048_576.0);
+                    let message = crate::i18n::shared_fill(
+                        "gui.att.too_big",
+                        &[
+                            ("name", &name),
+                            ("size", &megabytes(base64_decoded_len(&content_b64))),
+                            ("limit", &megabytes(UPLOAD_MAX_BYTES)),
+                        ],
+                    );
+                    (self.notify)(Update::AttachmentFailed { name, message });
                     return Ok(());
                 }
                 let session = self
@@ -6304,8 +6558,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         });
                     }
                     Err(error @ Failure::Rejected { .. }) => {
-                        (self.notify)(Update::AttachmentFailed {
-                            name: attachment_name,
+                        (self.notify)(Update::TemplateFailed {
+                            name,
+                            attachment_name,
                             message: error.message(),
                         });
                     }

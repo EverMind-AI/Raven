@@ -7975,7 +7975,7 @@ fn the_rail_s_notice_offers_the_newer_release() {
         tree_keys(&stood)
     );
     assert!(
-        tree_has_name(&stood, "v1.5 is available"),
+        tree_has_name(&stood, "New version v1.5"),
         "the rail did not name the newer release: {:?}",
         tree_names(&stood)
     );

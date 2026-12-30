@@ -30,7 +30,7 @@ use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, AgentGridEntry, AvatarStyle, ChannelEdit, ChannelQrPhase,
     ChannelShown, ChannelTab, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
     DeskPaneKind, Entry, ExtAgentsTab, HUB_CATEGORIES, HubScope, HubSort, ImportRowKind,
-    KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MoveOn, PERMISSION_TIERS, ProjectPickerOwner,
+    KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MoveOn, NoticeAction, PERMISSION_TIERS, ProjectPickerOwner,
     ProvFilter, Role, RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab,
     SkillsView, State, SubagentOrb, TaskBoardView, TasksView, Theme, UpgradeCard, ask_is_clipped,
     channel_console_url, channel_scan_login, channel_shown, chat_context_pin, chat_effort,
@@ -1468,7 +1468,7 @@ fn search_session_row(
     selected: bool,
     term: &str,
 ) -> El {
-    let title = entry.label().to_owned();
+    let title = entry.label();
     let mut block = col()
         .key(format!("search-session-{}", entry.id))
         .role("option")
@@ -1857,14 +1857,20 @@ fn workdir_tag(state: &State) -> Option<El> {
     let dir = session.workdir.as_deref().unwrap_or("").trim();
     let (name, title) = if dir.is_empty() {
         (
-            crate::i18n::tr("Default folder"),
-            crate::i18n::tr("Work in the default folder"),
+            shared_word("gui.wd.none", "Default folder"),
+            shared_word("gui.wd.none_h", "Work in the default folder"),
         )
     } else {
         (workdir_base(dir).to_owned(), dir.to_owned())
     };
     let is_default = dir.is_empty();
-    let spoken = crate::i18n::fill("Workspace: {label}", &[("label", &name)]);
+    let spoken = crate::i18n::fill(
+        "{a}: {b}",
+        &[
+            ("a", &shared_word("gui.wd.title", "Workspace")),
+            ("b", &name),
+        ],
+    );
     let mut tag = row()
         .key("workdir-tag")
         .label(spoken.as_str())
@@ -1930,10 +1936,15 @@ fn new_session_menu(state: &State) -> El {
         .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .child(label("Folder", 10.5, 600.0, MUTED));
-    let default = crate::i18n::localize("Default folder".into());
-    let default = default.as_str();
-    let default_help = crate::i18n::localize("Work in the default folder".into());
+        .child(label(
+            shared_word("gui.at.folder", "Folder").as_str(),
+            10.5,
+            600.0,
+            MUTED,
+        ));
+    let default_word = shared_word("gui.wd.none", "Default folder");
+    let default = default_word.as_str();
+    let default_help = shared_word("gui.wd.none_h", "Work in the default folder");
     menu = menu.child(
         row()
             .key("new-session-default")
@@ -1954,11 +1965,12 @@ fn new_session_menu(state: &State) -> El {
     if state.folder_dialog {
         // The host's own folder dialog: the only way to a folder the reader
         // has not worked in before.
+        let pick_word = shared_word("gui.wd.open", "Choose a local folder...");
         menu = menu.child(
             row()
                 .key("new-session-pick")
                 .role("button")
-                .label(crate::i18n::localize("Choose a local folder...".into()))
+                .label(pick_word.as_str())
                 .focusable(true)
                 .w_full()
                 .gap(6.0)
@@ -1967,7 +1979,7 @@ fn new_session_menu(state: &State) -> El {
                 .radius(5.0)
                 .hover_fill(color(WASH))
                 .child(glyph(&icons::FOLDER, 11.0, MUTED))
-                .child(label("Choose a local folder...", 10.5, 600.0, MUTED))
+                .child(label(pick_word.as_str(), 10.5, 600.0, MUTED))
                 .on_press(State::pick_workdir),
         );
     }
@@ -2026,7 +2038,8 @@ fn rail_grip(state: &State) -> El {
 /// and offers the upgrade, the way the web client's foot does.
 fn update_note(state: &State) -> Option<El> {
     let latest = state.latest_version.as_ref()?;
-    let text = crate::i18n::fill("v{version} is available", &[("version", latest)]);
+    let version = format!("v{latest}");
+    let text = shared_fill("gui.upg.note", "New version {v}", &[("v", &version)]);
     Some(
         row()
             .key("update-note")
@@ -2049,7 +2062,7 @@ fn update_note(state: &State) -> Option<El> {
                     .truncate(),
             )
             .child(label(
-                crate::i18n::localize("Upgrade".into()),
+                shared_word("gui.upg.go", "Upgrade").as_str(),
                 12.5,
                 600.0,
                 GOLD,
@@ -2615,7 +2628,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             } else if entry.role == Role::Delivered {
                 delivered_entry_card(entry, open)
             } else if entry.role == Role::Notice {
-                notice_entry_card(entry)
+                notice_entry_card(state, entry)
             } else if entry.role == Role::Fold {
                 fold_entry_card(state, entry)
             } else {
@@ -2777,9 +2790,17 @@ fn date_line(when: Option<Moment>, previous: Option<&Moment>, now: &Moment) -> O
     let clock = format!("{:02}:{:02}", when.hour, when.minute);
     let days = now.days_since(&when);
     if days == 0 {
-        Some(format!("{} {clock}", crate::i18n::tr("Today")))
+        Some(shared_fill(
+            "gui.transcript.date_today",
+            "Today {t}",
+            &[("t", &clock)],
+        ))
     } else if days == 1 {
-        Some(format!("{} {clock}", crate::i18n::tr("Yesterday")))
+        Some(shared_fill(
+            "gui.transcript.date_yesterday",
+            "Yesterday {t}",
+            &[("t", &clock)],
+        ))
     } else {
         Some(crate::clock::stamp(&when, now))
     }
@@ -3199,6 +3220,15 @@ fn upgrade_card(state: &State, card: &UpgradeCard, width: f32) -> El {
     body = body.child(label(failure.detail.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
     if let Some(command) = &failure.command {
         body = body.child(
+            label(
+                shared_word("gui.upg.manual", "Run this in a terminal instead:").as_str(),
+                12.0,
+                500.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+        body = body.child(
             row()
                 .w_full()
                 .gap(8.0)
@@ -3221,11 +3251,52 @@ fn upgrade_card(state: &State, card: &UpgradeCard, width: f32) -> El {
     }
     body.child(row().w_full().justify_end().child(button(
         "upgrade-close",
-        "Close",
+        shared_word("gui.upg.close", "Close").as_str(),
         false,
         true,
         State::close_upgrade_card,
     )))
+}
+
+/// The notice that an upgrade waited on a running turn: a title, what the
+/// wait is for, and the one button that puts it down.
+fn upgrade_notice_shade(state: &State) -> Option<El> {
+    let body = state.upgrade_notice.as_ref()?;
+    let kit = raven_kit(light_mode());
+    let card = col()
+        .key("upgrade-notice")
+        .role("dialog")
+        .label(shared_word("gui.upg.title", "Upgrade Raven?"))
+        .w(380.0)
+        .padding(18.0)
+        .gap(10.0)
+        .radius(MODAL_R)
+        .fill(color(PANEL))
+        .box_shadows_slice(&kit.elevation.overlay)
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(
+            shared_word("gui.upg.title", "Upgrade Raven?").as_str(),
+            14.0,
+            600.0,
+            TEXT,
+        ))
+        .child(label(body.as_str(), 12.5, 500.0, MUTED).wrap_anywhere())
+        .child(row().w_full().justify_end().child(button(
+            "upgrade-notice-close",
+            shared_word("gui.upg.close", "Close").as_str(),
+            false,
+            true,
+            State::close_upgrade_notice,
+        )));
+    Some(
+        el().key("upgrade-notice-shade")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(color(Tone::fixed(0x000000)).alpha(0.55))
+            .center()
+            .child(card),
+    )
 }
 
 /// The card's copy button: the command the reader can run by hand, and the
@@ -3646,6 +3717,16 @@ fn gate_config_row(row: &serde_json::Value) -> El {
                 "A key is already set; entering a new one replaces it.",
             ));
         }
+    } else if action == "test" {
+        let name = setting.trim_start_matches("subagents.");
+        parts.push(gate_note(
+            shared_fill(
+                "gui.confirm.cfg.test",
+                "Run {name} once to check that it works. It spends that agent's own quota.",
+                &[("name", name)],
+            )
+            .as_str(),
+        ));
     } else if action == "restart" {
         let said = if gate_word(row, "target") == "restart" {
             "Restart the whole Raven process so the pending changes take effect. Channels reconnect after a few seconds."
@@ -3654,16 +3735,25 @@ fn gate_config_row(row: &serde_json::Value) -> El {
         };
         parts.push(gate_note(said));
     } else if action == "add" {
-        for (name, model) in gate_agents(row) {
-            parts.push(label(
-                crate::i18n::fill("Connect {name}", &[("name", &name)]),
-                12.0,
-                550.0,
-                TEXT,
-            ));
+        for (name, model, lend_key) in gate_agents(row) {
+            let said = if lend_key.is_empty() {
+                shared_fill("gui.confirm.cfg.add", "Connect {name}", &[("name", &name)])
+            } else {
+                shared_fill(
+                    "gui.confirm.cfg.add_lend",
+                    "Connect {name}, started with Raven's {key} key",
+                    &[("name", &name), ("key", &lend_key)],
+                )
+            };
+            parts.push(label(said.as_str(), 12.0, 550.0, TEXT));
             if !model.is_empty() {
                 parts.push(label(
-                    crate::i18n::fill("Model: {model}", &[("model", &model)]),
+                    shared_fill(
+                        "gui.confirm.cfg.add_model",
+                        "Model: {model}",
+                        &[("model", &model)],
+                    )
+                    .as_str(),
                     11.5,
                     500.0,
                     MUTED,
@@ -3732,15 +3822,29 @@ fn gate_before_after(row: &serde_json::Value, action: &str) -> (String, String) 
     (was, now)
 }
 
-/// The agents a configuration change would connect, by name and model.
-fn gate_agents(row: &serde_json::Value) -> Vec<(String, String)> {
+/// The agents a configuration change would connect, by name, model and the
+/// key they would borrow.
+fn gate_agents(row: &serde_json::Value) -> Vec<(String, String, String)> {
     let Some(agents) = row.get("agents").and_then(serde_json::Value::as_array) else {
         return Vec::new();
     };
     agents
         .iter()
-        .map(|agent| (gate_word(agent, "title"), gate_word(agent, "model")))
-        .filter(|(name, _)| !name.is_empty())
+        .map(|agent| {
+            let mut name = gate_word(agent, "title");
+            if name.is_empty() {
+                name = gate_word(agent, "name");
+            }
+            if name.is_empty() {
+                name = gate_word(agent, "preset");
+            }
+            (
+                name,
+                gate_word(agent, "model"),
+                gate_word(agent, "lend_key"),
+            )
+        })
+        .filter(|(name, _, _)| !name.is_empty())
         .collect()
 }
 
@@ -3833,27 +3937,109 @@ fn gate_json(value: &serde_json::Value) -> El {
         .selectable(true)
 }
 
+/// The words an approval request is asked in: the catalogue's title sentence
+/// and the reason under it, keyed by the request's kind and shell family.
+fn approval_words(pending: &Approval) -> (String, String) {
+    let kind = if pending.kind.trim().is_empty() {
+        "unknown"
+    } else {
+        pending.kind.trim()
+    };
+    let evidence = &pending.evidence;
+    let path = gate_word(evidence, "path");
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|part| !part.is_empty())
+        .unwrap_or(path.as_str())
+        .to_owned();
+    let mut cwd = gate_word(evidence, "cwd");
+    if cwd.is_empty() {
+        cwd = gate_word(evidence, "machine");
+    }
+    let server = gate_word(evidence, "server");
+    let tool = gate_word(evidence, "tool");
+    let targets: Vec<(String, String)> = evidence
+        .get("targets")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|target| (gate_word(target, "host"), gate_word(target, "port")))
+                .filter(|(host, _)| !host.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let target = targets
+        .first()
+        .map(|(host, port)| format!("{host}:{port}"))
+        .unwrap_or_default();
+    let count = targets.len().to_string();
+    let who = pending
+        .origin
+        .as_ref()
+        .filter(|origin| origin.kind == "subagent" && !origin.name.trim().is_empty())
+        .map(|origin| origin.name.clone())
+        .unwrap_or_else(|| "Raven".to_owned());
+    let slot = match kind {
+        "shell.exec" => {
+            let family = pending.family.trim();
+            if family.is_empty() {
+                "shell".to_owned()
+            } else {
+                family.to_owned()
+            }
+        }
+        "file.write" => "file_write".to_owned(),
+        "mcp.call" => "mcp_call".to_owned(),
+        "config.change" => "config_change".to_owned(),
+        "sandbox.network" => {
+            if targets.len() > 1 {
+                "sandbox_network_many".to_owned()
+            } else {
+                "sandbox_network".to_owned()
+            }
+        }
+        _ => "unknown".to_owned(),
+    };
+    let vars = [
+        ("who", who.as_str()),
+        ("cwd", cwd.as_str()),
+        ("path", path.as_str()),
+        ("name", name.as_str()),
+        ("server", server.as_str()),
+        ("tool", tool.as_str()),
+        ("target", target.as_str()),
+        ("count", count.as_str()),
+    ];
+    let pick = |prefix: &str| {
+        let key = format!("{prefix}.{slot}");
+        let key = if crate::i18n::shared(&key).is_some() {
+            key
+        } else {
+            format!("{prefix}.unknown")
+        };
+        crate::i18n::shared_fill(&key, &vars)
+    };
+    (pick("gui.confirm.title"), pick("gui.confirm.why"))
+}
+
 fn approval(state: &State, pending: &Approval) -> El {
     let allow_id = pending.approval_id.clone();
     let deny_id = allow_id.clone();
+    let (title, why) = approval_words(pending);
     let mut detail = col()
         .w_full()
         .gap(6.0)
         .max_h(125.0)
         .scroll(ScrollSpec::default());
-    if let Some(origin) = &pending.origin
-        && !origin.name.is_empty()
-    {
-        detail = detail.child(label(&origin.name, 12.0, 550.0, MUTED).wrap_anywhere());
-    }
     // What the reader is judging, laid out by the kind of the request.
     if let Some(evidence) = gate_evidence(&pending.kind, &pending.evidence, &pending.command) {
         detail = detail.child(evidence);
     }
     let mut card = col()
         .key(format!("approval-{}", pending.approval_id))
-        .role("group")
-        .label(crate::i18n::localize("Tool approval".into()))
+        .role("dialog")
+        .label(title.clone())
         .w_full()
         .padding(12.0)
         .gap(8.0)
@@ -3861,28 +4047,18 @@ fn approval(state: &State, pending: &Approval) -> El {
         .fill(color(WASH))
         .box_shadows_slice(&elevation(light_mode()))
         .border_sides([1.0; 4], color(AMBER_DP))
-        .child(label("Approval required", 13.0, 650.0, GOLD))
-        .child(
-            label(
-                if pending.description.is_empty() {
-                    &pending.kind
-                } else {
-                    &pending.description
-                },
-                13.0,
-                500.0,
-                TEXT,
-            )
-            .wrap_anywhere(),
-        )
+        .child(label(title.as_str(), 13.0, 650.0, GOLD))
+        .child(label(why.as_str(), 12.5, 500.0, TEXT).wrap_anywhere())
         .child(detail);
     if let Some(Grant::Always(pattern)) = pending.grant() {
         card = card.child(
             label(
-                crate::i18n::fill(
+                shared_fill(
+                    "gui.confirm.always_rule",
                     "Always allow saves the rule {pattern}, for every working directory",
                     &[("pattern", &pattern)],
-                ),
+                )
+                .as_str(),
                 12.0,
                 500.0,
                 MUTED,
@@ -3890,9 +4066,11 @@ fn approval(state: &State, pending: &Approval) -> El {
             .wrap_anywhere(),
         );
     }
+    let deny_word = shared_word("gui.confirm.deny", "Deny");
+    let allow_word = shared_word("gui.confirm.allow", "Allow once");
     let mut buttons = row().w_full().justify_end().gap(8.0).child(button(
         "deny",
-        "Deny",
+        deny_word.as_str(),
         false,
         state.can_switch(),
         move |s| s.respond(&deny_id, Decision::Deny),
@@ -3900,9 +4078,10 @@ fn approval(state: &State, pending: &Approval) -> El {
     match pending.grant() {
         Some(Grant::Session) => {
             let id = allow_id.clone();
+            let word = shared_word("gui.confirm.allow_session", "Allow for this session");
             buttons = buttons.child(button(
                 "allow-session",
-                "Allow for this session",
+                word.as_str(),
                 false,
                 state.can_switch(),
                 move |s| s.respond(&id, Decision::AllowSession),
@@ -3910,9 +4089,10 @@ fn approval(state: &State, pending: &Approval) -> El {
         }
         Some(Grant::Always(_)) => {
             let id = allow_id.clone();
+            let word = shared_word("gui.confirm.always", "Always allow");
             buttons = buttons.child(button(
                 "allow-always",
-                "Always allow",
+                word.as_str(),
                 false,
                 state.can_switch(),
                 move |s| s.respond(&id, Decision::AllowAlways),
@@ -3923,7 +4103,7 @@ fn approval(state: &State, pending: &Approval) -> El {
     let id = allow_id.clone();
     card.child(buttons.child(button(
         "allow",
-        "Allow once",
+        allow_word.as_str(),
         true,
         state.can_switch(),
         move |s| s.respond(&id, Decision::Allow),
@@ -3940,10 +4120,12 @@ fn granted_rule(state: &State, rule: &SavedRule) -> El {
         .center_y()
         .child(
             label(
-                crate::i18n::fill(
+                shared_fill(
+                    "gui.confirm.land.always",
                     "Won't ask again for: {pattern}, in every working directory",
                     &[("pattern", &pattern)],
-                ),
+                )
+                .as_str(),
                 12.5,
                 500.0,
                 MUTED,
@@ -3953,7 +4135,7 @@ fn granted_rule(state: &State, rule: &SavedRule) -> El {
         )
         .child(button(
             "approval-undo",
-            "Undo",
+            shared_word("gui.undo", "Undo").as_str(),
             false,
             state.can_switch(),
             State::revoke_rule,
@@ -3961,8 +4143,13 @@ fn granted_rule(state: &State, rule: &SavedRule) -> El {
 }
 
 fn confirm_card(state: &State, request: &ConfirmRequest) -> El {
+    let title = shared_word("gui.confirm.title", "Approval needed");
+    let deny_word = shared_word("gui.confirm.deny", "Deny");
+    let allow_word = shared_word("gui.confirm.allow", "Allow once");
     col()
         .key("confirm-card")
+        .role("dialog")
+        .label(title.clone())
         .w_full()
         .padding(12.0)
         .gap(8.0)
@@ -3970,7 +4157,7 @@ fn confirm_card(state: &State, request: &ConfirmRequest) -> El {
         .fill(color(WASH))
         .box_shadows_slice(&elevation(light_mode()))
         .border_sides([1.0; 4], color(AMBER_DP))
-        .child(label("Confirmation required", 13.0, 650.0, GOLD))
+        .child(label(title.as_str(), 13.0, 650.0, GOLD))
         .child(label(request.prompt.as_str(), 13.0, 500.0, TEXT).wrap_anywhere())
         .child(
             row()
@@ -3979,14 +4166,14 @@ fn confirm_card(state: &State, request: &ConfirmRequest) -> El {
                 .gap(8.0)
                 .child(button(
                     "confirm-cancel",
-                    "Cancel",
+                    deny_word.as_str(),
                     false,
                     !state.ask_busy,
                     |s: &mut State| s.answer_confirm(false),
                 ))
                 .child(button(
                     "confirm-ok",
-                    "Confirm",
+                    allow_word.as_str(),
                     true,
                     !state.ask_busy,
                     |s: &mut State| s.answer_confirm(true),
@@ -4263,7 +4450,7 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
     .px(9.0)
     .color(color(TEXT))
     .placeholder(
-        crate::i18n::localize("Paste the credential".into()),
+        shared_word("gui.confirm.cred.placeholder", "Paste it here"),
         color(MUTED),
     )
     .on_edit(|s: &mut State| &mut s.credential_value)
@@ -4271,8 +4458,11 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
     if state.ask_busy {
         input = input.disabled(true);
     }
+    let title = shared_word("gui.confirm.cred.title", "Enter a key");
     let mut card = col()
         .key("credential-card")
+        .role("dialog")
+        .label(title.clone())
         .w_full()
         .padding(12.0)
         .gap(8.0)
@@ -4280,14 +4470,23 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
         .fill(color(WASH))
         .box_shadows_slice(&elevation(light_mode()))
         .border_sides([1.0; 4], color(AMBER_DP))
-        .child(label("Credential needed", 13.0, 650.0, GOLD))
+        .child(label(title.as_str(), 13.0, 650.0, GOLD))
         .child(label(request.label.as_str(), 13.0, 600.0, TEXT).wrap_anywhere());
     if !request.note.is_empty() {
         card = card.child(label(request.note.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
     }
-    if request.replaces {
-        card = card.child(label("This replaces the stored value.", 11.5, 500.0, MUTED));
-    }
+    let note = if request.replaces {
+        shared_word(
+            "gui.confirm.cred.replaces",
+            "One is already set; what you enter replaces it.",
+        )
+    } else {
+        shared_word(
+            "gui.confirm.cred.hint",
+            "Saved straight into the settings. Raven never sees it.",
+        )
+    };
+    card = card.child(label(note.as_str(), 11.5, 500.0, MUTED));
     card = card
         .child(
             col()
@@ -4304,14 +4503,19 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
                 .gap(8.0)
                 .child(button(
                     "credential-skip",
-                    "Skip",
+                    shared_word("gui.confirm.cred.skip", "Skip").as_str(),
                     false,
                     !state.ask_busy,
                     State::skip_credential,
                 ))
                 .child(button(
                     "credential-save",
-                    "Save",
+                    if state.ask_busy {
+                        shared_word("gui.confirm.cred.saving", "Saving...")
+                    } else {
+                        shared_word("gui.confirm.cred.save", "Save")
+                    }
+                    .as_str(),
                     true,
                     !state.ask_busy,
                     State::submit_credential,
@@ -4624,7 +4828,7 @@ fn templates_panel(state: &State) -> El {
                 .gap(8.0)
                 .child(button(
                     "template-back",
-                    "Back",
+                    shared_word("gui.tpl.back", "All templates").as_str(),
                     false,
                     true,
                     State::close_template,
@@ -4637,18 +4841,27 @@ fn templates_panel(state: &State) -> El {
                 )
                 .child(button(
                     "template-use",
-                    "Use template",
+                    shared_word("gui.tpl.use", "Use this template").as_str(),
                     true,
                     true,
                     move |s: &mut State| s.pick_template(&pick_name),
                 )),
         );
         if state.template_pages_busy {
-            panel = panel.child(label("Rendering pages...", 12.5, 500.0, MUTED));
+            panel = panel.child(label(
+                shared_word("gui.tpl.pages_loading", "Loading the pages...").as_str(),
+                12.5,
+                500.0,
+                MUTED,
+            ));
         } else if let Some(pages) = &state.template_pages {
             if pages.is_empty() {
                 panel = panel.child(label(
-                    "No page previews are available for this template.",
+                    shared_word(
+                        "gui.tpl.pages_none",
+                        "This host cannot render the pages; the template is still usable.",
+                    )
+                    .as_str(),
                     12.5,
                     500.0,
                     MUTED,
@@ -4676,16 +4889,17 @@ fn templates_panel(state: &State) -> El {
                         .gap(8.0)
                         .child(button(
                             "template-prev",
-                            "Previous",
+                            shared_word("gui.tpl.prev", "Previous page").as_str(),
                             false,
                             index > 0,
                             State::template_page_prev,
                         ))
                         .child(label(
-                            crate::i18n::fill(
-                                "Page {index} of {total}",
+                            shared_fill(
+                                "gui.tpl.page",
+                                "{n} / {total}",
                                 &[
-                                    ("index", &(index + 1).to_string()),
+                                    ("n", &(index + 1).to_string()),
                                     ("total", &total.to_string()),
                                 ],
                             ),
@@ -4695,7 +4909,7 @@ fn templates_panel(state: &State) -> El {
                         ))
                         .child(button(
                             "template-next",
-                            "Next",
+                            shared_word("gui.tpl.next", "Next page").as_str(),
                             false,
                             index + 1 < total,
                             State::template_page_next,
@@ -4709,7 +4923,12 @@ fn templates_panel(state: &State) -> El {
                 );
             }
         } else {
-            panel = panel.child(label("Rendering pages...", 12.5, 500.0, MUTED));
+            panel = panel.child(label(
+                shared_word("gui.tpl.pages_loading", "Loading the pages...").as_str(),
+                12.5,
+                500.0,
+                MUTED,
+            ));
         }
         return panel;
     }
@@ -4718,7 +4937,12 @@ fn templates_panel(state: &State) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(label("Templates", 12.5, 600.0, MUTED))
+            .child(label(
+                shared_word("gui.tpl.title", "Pick a deck template").as_str(),
+                12.5,
+                600.0,
+                MUTED,
+            ))
             .child(
                 row()
                     .gap(6.0)
@@ -4731,13 +4955,24 @@ fn templates_panel(state: &State) -> El {
                     ))
                     .child(button(
                         "templates-close",
-                        "Close",
+                        shared_word("gui.tpl.close", "Close").as_str(),
                         false,
                         true,
                         State::toggle_templates,
                     )),
             ),
     );
+    panel = panel.child(label(
+        shared_word(
+            "gui.tpl.hint",
+            "The deck is built on the template you pick, by the deck engine. Skip this to have it designed from scratch.",
+        )
+        .as_str(),
+        11.5,
+        450.0,
+        MUTED,
+    )
+    .wrap_anywhere());
     if let Some(status) = &state.templates_status {
         panel = panel.child(label(status.as_str(), 12.0, 500.0, MUTED).wrap_anywhere());
     }
@@ -4745,10 +4980,14 @@ fn templates_panel(state: &State) -> El {
         None => {
             panel = panel.child(label(
                 if state.templates_busy {
-                    "Loading templates..."
+                    shared_word("gui.tpl.loading", "Loading the templates...")
                 } else {
-                    "Templates have not been loaded."
-                },
+                    shared_word(
+                        "gui.tpl.unavailable",
+                        "The deck engine is not installed here, so there are no templates to pick from.",
+                    )
+                }
+                .as_str(),
                 12.5,
                 500.0,
                 MUTED,
@@ -4756,7 +4995,11 @@ fn templates_panel(state: &State) -> El {
         }
         Some(_) if !state.templates_available => {
             panel = panel.child(label(
-                "Deck templates are not available on this gateway.",
+                shared_word(
+                    "gui.tpl.unavailable",
+                    "The deck engine is not installed here, so there are no templates to pick from.",
+                )
+                .as_str(),
                 12.5,
                 500.0,
                 MUTED,
@@ -4764,7 +5007,7 @@ fn templates_panel(state: &State) -> El {
         }
         Some(rows) if rows.is_empty() => {
             panel = panel.child(label(
-                "No deck templates are installed.",
+                shared_word("gui.tpl.none", "No deck templates are installed here.").as_str(),
                 12.5,
                 500.0,
                 MUTED,
@@ -6495,12 +6738,64 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
 
 /// A note the runtime wrote in place of the model's answer: what it
 /// decided, and whatever it had to say about it.
-fn notice_entry_card(entry: &crate::app::Entry) -> El {
+/// The first line of a long detail, cut to `cap` characters: the line that
+/// reads as an error when one does, and the first line otherwise.
+fn notice_brief(detail: &str, cap: usize) -> String {
+    let lines: Vec<&str> = detail
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let hit = lines.iter().find(|line| {
+        let lower = line.to_lowercase();
+        [
+            "error",
+            "failed",
+            "traceback",
+            "could not",
+            "denied",
+            "exception",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+    });
+    let line = hit
+        .copied()
+        .or_else(|| lines.first().copied())
+        .unwrap_or("");
+    let trimmed = line
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    if trimmed.chars().count() > cap {
+        let mut out: String = trimmed.chars().take(cap.saturating_sub(1)).collect();
+        out.push('\u{2026}');
+        out
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn notice_entry_card(state: &State, entry: &crate::app::Entry) -> El {
     let detail = entry
         .notice
         .as_ref()
         .map(|notice| notice.detail.as_str())
         .unwrap_or_default();
+    let whole = detail.trim();
+    let brief = if whole.is_empty() {
+        String::new()
+    } else {
+        notice_brief(whole, 140)
+    };
+    let more = !whole.is_empty() && brief != whole;
+    let open = state.notice_open.contains(&entry.id);
+    let shown = if brief.is_empty() {
+        entry.text.clone()
+    } else {
+        dotted(&entry.text, &brief)
+    };
     let mut card = col()
         .w_full()
         .max_w(COLUMN)
@@ -6516,13 +6811,33 @@ fn notice_entry_card(entry: &crate::app::Entry) -> El {
                 .center_y()
                 .child(glyph(&icons::INFO, 13.0, MUTED))
                 .child(
-                    label(entry.text.as_str(), 12.0, 500.0, MUTED)
+                    label(shown.as_str(), 12.0, 500.0, MUTED)
                         .grow(1.0)
                         .wrap_anywhere(),
                 ),
         );
-    if !detail.trim().is_empty() {
-        card = card.child(label(detail, 11.5, 450.0, MUTED).wrap_anywhere());
+    if more {
+        let id = entry.id;
+        let word = if open {
+            shared_word("gui.transcript.error_collapse", "Hide")
+        } else {
+            shared_word("gui.transcript.error_expand", "Show full error")
+        };
+        card = card.child(caption_button(
+            &format!("notice-more-{id}"),
+            word.as_str(),
+            true,
+            move |s: &mut State| s.toggle_notice(id),
+        ));
+        if open {
+            card = card.child(
+                text(whole.to_owned())
+                    .font(TextStyle::new(11.5, 450.0).mono().lh(17.0))
+                    .color(color(MUTED))
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
     }
     let id = entry.id;
     col().w_full().gap(6.0).child(card).on_secondary_press(
@@ -6898,7 +7213,16 @@ fn menu_note(text_value: String) -> El {
 }
 
 fn knowledge_menu(state: &State) -> El {
-    let mut panel = popover_panel("knowledge-menu", 240.0).radius(11.0);
+    let width = if state.knowledge_panel == KnowledgeMenuPanel::Folder
+        && state.project_menu_open
+        && state.project_browser_open
+        && state.picker_owner == Some(ProjectPickerOwner::Workdir)
+    {
+        320.0
+    } else {
+        240.0
+    };
+    let mut panel = popover_panel("knowledge-menu", width).radius(11.0);
     match state.knowledge_panel {
         KnowledgeMenuPanel::Root => {
             if let Some(draft) = state.draft.as_ref() {
@@ -6906,7 +7230,7 @@ fn knowledge_menu(state: &State) -> El {
                 let (label_text, title_text) = if dir.is_empty() {
                     (
                         shared_word("gui.wd.none", "Default folder"),
-                        crate::i18n::tr("Work in the default folder"),
+                        shared_word("gui.wd.none_h", "Work in the default folder"),
                     )
                 } else {
                     (workdir_base(dir).to_owned(), dir.to_owned())
@@ -6990,6 +7314,32 @@ fn knowledge_menu(state: &State) -> El {
         KnowledgeMenuPanel::Folder => {
             let folder_title = shared_word("gui.at.folder", "Folder");
             panel = panel.child(popover_back_row(&folder_title, State::back_knowledge_menu));
+            if state.project_menu_open
+                && state.project_browser_open
+                && state.picker_owner == Some(ProjectPickerOwner::Workdir)
+            {
+                if let Some(listing) = state.project_browser.as_ref() {
+                    if state.project_show_drives {
+                        panel =
+                            panel.child(drives_list(state, listing, ProjectPickerOwner::Workdir));
+                    } else {
+                        panel = panel.child(folder_browser(
+                            state,
+                            listing,
+                            ProjectPickerOwner::Workdir,
+                        ));
+                    }
+                } else {
+                    panel = panel.child(menu_note(shared_word(
+                        "gui.wd.loading",
+                        "Reading the folder...",
+                    )));
+                }
+                if let Some(error) = &state.project_browser_error {
+                    panel = panel.child(menu_note(error.clone()));
+                }
+                return panel;
+            }
             let default_title = shared_word("gui.wd.none", "Default folder");
             panel = panel.child(popover_row(
                 "at-folder-default",
@@ -7013,15 +7363,26 @@ fn knowledge_menu(state: &State) -> El {
                     .help(path),
                 );
             }
-            if state.folder_dialog {
-                let open_title = shared_word("gui.wd.open", "Choose a local folder...");
-                panel = panel.child(popover_row(
-                    "at-folder-open",
-                    &icons::FOLDER,
-                    &open_title,
-                    None,
+            let (open_title, action): (String, fn(&mut State)) = if state.folder_dialog {
+                (
+                    shared_word("gui.wd.open", "Choose a local folder..."),
                     State::pick_workdir,
-                ));
+                )
+            } else {
+                (
+                    shared_word("gui.wd.open_remote", "Browse the host's folders..."),
+                    State::open_workdir_browser,
+                )
+            };
+            panel = panel.child(popover_row(
+                "at-folder-open",
+                &icons::FOLDER,
+                &open_title,
+                None,
+                action,
+            ));
+            if let Some(error) = &state.project_browser_error {
+                panel = panel.child(menu_note(error.clone()));
             }
             panel
         }
@@ -7962,7 +8323,7 @@ fn context_card(state: &State) -> Option<El> {
     let used = fmt_tokens_card(state.context_used);
     let max = fmt_tokens_card(state.context_max);
     let left = fmt_tokens_card(state.context_max.saturating_sub(state.context_used));
-    let of = crate::i18n::fill("of {max} tokens", &[("max", &max)]);
+    let of = shared_fill("gui.ctx.of", "of {max} tokens", &[("max", &max)]);
     let ink = context_ink(pct);
     let mut card = col()
         .key("context-card")
@@ -7979,7 +8340,7 @@ fn context_card(state: &State) -> Option<El> {
             .center_y()
             .justify_between()
             .child(label(
-                crate::i18n::tr("Context window").as_str(),
+                shared_word("gui.ctx.title", "Context window").as_str(),
                 14.0,
                 600.0,
                 TEXT,
@@ -8041,70 +8402,71 @@ fn context_card(state: &State) -> Option<El> {
         card = card.child(ctx_row(
             "system",
             "system",
-            crate::i18n::tr("System prompt").as_str(),
+            shared_word("gui.ctx.part.system", "System prompt").as_str(),
             parts.system,
             false,
         ));
         card = card.child(ctx_row(
             "tools",
             "tools",
-            crate::i18n::tr("Tools").as_str(),
+            shared_word("gui.ctx.part.tools", "Tools").as_str(),
             parts.tools + parts.tool_calls,
             false,
         ));
         card = card.child(ctx_row(
             "tool-prompt",
             "tools",
-            crate::i18n::tr("Tool prompt").as_str(),
+            shared_word("gui.ctx.part.tool_prompt", "Tool prompt").as_str(),
             parts.tools,
             true,
         ));
         card = card.child(ctx_row(
             "tool-calls",
             "tool_calls",
-            crate::i18n::tr("Tool calls").as_str(),
+            shared_word("gui.ctx.part.tool_calls", "Tool calls").as_str(),
             parts.tool_calls,
             true,
         ));
         card = card.child(ctx_row(
             "reasoning",
             "reasoning",
-            crate::i18n::tr("Reasoning").as_str(),
+            shared_word("gui.ctx.part.reasoning", "Reasoning").as_str(),
             parts.reasoning,
             false,
         ));
         card = card.child(ctx_row(
             "conversation",
             "conversation",
-            crate::i18n::tr("Messages").as_str(),
+            shared_word("gui.ctx.part.conversation", "Messages").as_str(),
             parts.conversation,
             false,
         ));
         card = card.child(ctx_row(
             "files",
             "files",
-            crate::i18n::tr("Files").as_str(),
+            shared_word("gui.ctx.part.files", "Files").as_str(),
             parts.files,
             false,
         ));
         card = card.child(ctx_row(
             "memory",
             "memory",
-            crate::i18n::tr("Memory").as_str(),
+            shared_word("gui.ctx.part.memory", "Memory").as_str(),
             parts.memory,
             false,
         ));
         card = card.child(ctx_row(
             "skills",
             "skills",
-            crate::i18n::tr("Skills").as_str(),
+            shared_word("gui.ctx.part.skills", "Skills").as_str(),
             parts.skills,
             false,
         ));
         card = card.child(
             label(
-                crate::i18n::tr(
-                    "The engine's measurement of this turn's prompt, without the reply.",
+                shared_word(
+                    "gui.ctx.estimate",
+                    "Local estimate of this turn's prompt, without the reply.",
                 )
                 .as_str(),
                 11.5,
@@ -8117,7 +8479,11 @@ fn context_card(state: &State) -> Option<El> {
     } else {
         card = card.child(
             label(
-                crate::i18n::tr("The breakdown appears after the next turn.").as_str(),
+                shared_word(
+                    "gui.ctx.noparts",
+                    "The breakdown appears after the next turn.",
+                )
+                .as_str(),
                 12.0,
                 450.0,
                 MUTED,
@@ -8133,7 +8499,7 @@ fn context_card(state: &State) -> Option<El> {
             .pt(9.0)
             .border_sides([1.0, 0.0, 0.0, 0.0], color(RULE).alpha(0.6))
             .child(label(
-                crate::i18n::fill("{n} left", &[("n", &left)]).as_str(),
+                shared_fill("gui.ctx.left", "{n} left", &[("n", &left)]).as_str(),
                 12.5,
                 600.0,
                 ink,
@@ -8163,7 +8529,7 @@ fn context_card_layer(state: &State, light: bool) -> Vec<El> {
         .width(288.0)
         .padding(0.0)
         .surface_fill(color(BASE))
-        .label(crate::i18n::tr("Context window"))
+        .label(shared_word("gui.ctx.title", "Context window"))
         .on_close(|s: &mut State| s.close_context_menu())
         .child(card)
         .build_overlay(&kit, &mut layer);
@@ -8707,10 +9073,18 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
                 .fill(color(WASH))
                 .border_sides([1.0; 4], color(AMBER_DP))
                 .transition(appear())
-                .child(label("Clear this conversation?", 13.0, 650.0, GOLD))
+                .child(label(
+                    shared_word("gui.clear_title", "Clear session"),
+                    13.0,
+                    650.0,
+                    GOLD,
+                ))
                 .child(
                     label(
-                        "This wipes the messages in this session; the session itself stays.",
+                        shared_word(
+                            "gui.clear_body",
+                            "This deletes every message in this session; the session itself stays.",
+                        ),
                         12.5,
                         500.0,
                         TEXT,
@@ -8724,14 +9098,14 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
                         .gap(8.0)
                         .child(button(
                             "clear-cancel",
-                            "Cancel",
+                            shared_word("gui.cancel", "Cancel").as_str(),
                             false,
                             true,
                             State::cancel_clear,
                         ))
                         .child(button(
                             "clear-confirm",
-                            "Clear conversation",
+                            shared_word("gui.clear_yes", "Clear").as_str(),
                             true,
                             !state.slash_busy,
                             State::confirm_clear,
@@ -9781,7 +10155,7 @@ fn desk_pane_view(
                     ))
                     .child(caption_button(
                         &format!("desk-pane-{id}-change-reveal"),
-                        reveal_label(&state.host_platform),
+                        reveal_label(&state.host_platform).as_str(),
                         true,
                         move |s: &mut State| s.reveal_file(reveal.clone()),
                     ))
@@ -9844,7 +10218,7 @@ fn desk_pane_view(
                     ))
                     .child(caption_button(
                         &format!("desk-pane-{id}-reveal"),
-                        reveal_label(&state.host_platform),
+                        reveal_label(&state.host_platform).as_str(),
                         true,
                         move |s: &mut State| s.reveal_file(reveal.clone()),
                     ))
@@ -10132,6 +10506,11 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     }
     if state.find_open && state.upgrade_card.is_none() {
         layer.push(search_dialog(state, layout));
+    }
+    if state.upgrade_card.is_none()
+        && let Some(shade) = upgrade_notice_shade(state)
+    {
+        layer.push(shade);
     }
     if let Some(dialog) = app_confirm_dialog(state, layout.width) {
         layer.push(dialog);
@@ -10838,12 +11217,37 @@ fn notice_layer(state: &State, light: bool) -> Vec<El> {
     }
     let kit = raven_kit(light);
     let mut region = rune_kit::ToastRegion::new();
+    let undo = shared_word("gui.undo", "Undo");
     for notice in &state.notices {
-        let toast = rune_kit::Toast::new(
+        let mut toast = rune_kit::Toast::new(
             format!("notice-{}", notice.id),
             crate::i18n::localize(notice.text.clone()),
-        )
-        .build(&kit);
+        );
+        if let Some(action) = &notice.action {
+            let (word, target, restore) = match action {
+                NoticeAction::RestoreArchived(id) => (undo.clone(), id.clone(), true),
+                NoticeAction::RunCron(id) => (
+                    shared_word("gui.job.run_once", "Run it now"),
+                    id.clone(),
+                    false,
+                ),
+            };
+            let notice_id = notice.id;
+            toast = toast.action(
+                &kit,
+                word.as_str(),
+                false,
+                move |s: &mut State, _tx: &mut rune::Tx| {
+                    s.notices.retain(|notice| notice.id != notice_id);
+                    if restore {
+                        s.unarchive_session(&target);
+                    } else {
+                        s.run_cron_id(&target);
+                    }
+                },
+            );
+        }
+        let toast = toast.build(&kit);
         let toast = if motion_allowed() {
             let spring = Easing::cubic(0.2, 0.9, 0.3, 1.3);
             let enter = Transition::scale(0.96)
@@ -15701,36 +16105,6 @@ fn usage_page(state: &State) -> El {
     panel.child(content)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn now_ms() -> u64 {
-    js_sys::Date::now() as u64
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn relative_time(ms: u64) -> String {
-    let now = now_ms();
-    if ms <= now {
-        return "due".into();
-    }
-    let seconds = (ms - now) / 1_000;
-    if seconds < 60 {
-        crate::i18n::fill("in {value}s", &[("value", &seconds.to_string())])
-    } else if seconds < 3_600 {
-        crate::i18n::fill("in {value}m", &[("value", &(seconds / 60).to_string())])
-    } else if seconds < 86_400 {
-        crate::i18n::fill("in {value}h", &[("value", &(seconds / 3_600).to_string())])
-    } else {
-        crate::i18n::fill("in {value}d", &[("value", &(seconds / 86_400).to_string())])
-    }
-}
-
 fn schedule_label(job: &CronJob) -> String {
     let words = crate::cron::schedule_words(job);
     if job.kind == "cron" && !job.tz.is_empty() {
@@ -15783,20 +16157,22 @@ fn cron_side(state: &State, jobs: &[CronJob]) -> El {
             off.push(job);
         }
     }
+    let search_word = shared_word("gui.cron.search", "Search schedules\u{2026}");
+    let add_word = shared_word("gui.cron_new", "New schedule");
     let search = text_input(&state.cron_search, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("cron-search")
-        .label(crate::i18n::tr("Search schedules"))
+        .label(search_word.as_str())
         .single_line()
         .w_full()
         .h(32.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder(crate::i18n::tr("Search schedules"), color(MUTED))
+        .placeholder(search_word.as_str(), color(MUTED))
         .on_edit(|s: &mut State| &mut s.cron_search);
     let add = row()
         .key("cron-new")
         .role("button")
-        .label(crate::i18n::tr("New schedule"))
+        .label(add_word.as_str())
         .focusable(true)
         .h(32.0)
         .px(11.0)
@@ -15807,7 +16183,7 @@ fn cron_side(state: &State, jobs: &[CronJob]) -> El {
         .border_sides([1.0; 4], color(RULE))
         .hover_fill(color(WASH))
         .child(glyph(&icons::PLUS, 12.0, TEXT))
-        .child(label(crate::i18n::tr("New schedule"), 12.5, 600.0, TEXT))
+        .child(label(add_word.as_str(), 12.5, 600.0, TEXT))
         .on_press(|s: &mut State| s.open_cron_new());
     let mut rows = col()
         .key("cron-rows")
@@ -15816,14 +16192,10 @@ fn cron_side(state: &State, jobs: &[CronJob]) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .gap(3.0);
-    if on.is_empty() && off.is_empty() {
+    if on.is_empty() && off.is_empty() && !jobs.is_empty() {
         rows = rows.child(
             label(
-                if jobs.is_empty() {
-                    "No scheduled jobs."
-                } else {
-                    "No schedule matches."
-                },
+                shared_word("gui.cron.f_none", "No schedule matches.").as_str(),
                 12.0,
                 450.0,
                 MUTED,
@@ -15832,11 +16204,27 @@ fn cron_side(state: &State, jobs: &[CronJob]) -> El {
         );
     }
     if !on.is_empty() {
-        rows = rows.child(label("On", 11.0, 600.0, MUTED).key("cron-group-on"));
+        rows = rows.child(
+            label(
+                shared_word("gui.cron.g_on", "On").as_str(),
+                11.0,
+                600.0,
+                MUTED,
+            )
+            .key("cron-group-on"),
+        );
         rows = rows.children(on.iter().copied().map(|job| cron_row(state, job)));
     }
     if !off.is_empty() {
-        rows = rows.child(label("Off", 11.0, 600.0, MUTED).key("cron-group-off"));
+        rows = rows.child(
+            label(
+                shared_word("gui.cron.g_off", "Off").as_str(),
+                11.0,
+                600.0,
+                MUTED,
+            )
+            .key("cron-group-off"),
+        );
         rows = rows.children(off.iter().copied().map(|job| cron_row(state, job)));
     }
     col()
@@ -15854,7 +16242,7 @@ fn cron_row(state: &State, job: &CronJob) -> El {
     let id = job.id.clone();
     let broke = job.last_status.as_deref() == Some("error");
     let sub = if broke && let Some(at) = job.last_run_at_ms {
-        let failed = crate::i18n::localize("Failed".into());
+        let failed = shared_word("gui.cron.failed", "Failed");
         format!(
             "{failed} \u{b7} {}",
             crate::clock::instant_label(at, &crate::clock::now())
@@ -15906,7 +16294,12 @@ fn cron_row(state: &State, job: &CronJob) -> El {
         .child(switch_control(
             &format!("cron-switch-{}", job.id),
             job.enabled,
-            &job.name,
+            shared_fill(
+                "gui.caps.toggle_aria",
+                "{name} toggle",
+                &[("name", &job.name)],
+            )
+            .as_str(),
             !state.cron_busy,
             move |s: &mut State| s.toggle_cron_id(&switch_id),
         ));
@@ -15916,35 +16309,39 @@ fn cron_row(state: &State, job: &CronJob) -> El {
 
 /// The editor: the name, the frequency, and what the job says when it fires.
 fn cron_form(state: &State, edit: &CronEdit) -> El {
-    let field = |key: &'static str, title: &'static str, input: El| {
+    let field = |key: &'static str, title: &str, input: El| {
         col()
             .key(key)
             .gap(3.0)
             .child(label(title, 11.0, 500.0, MUTED))
             .child(input)
     };
+    let name_word = shared_word("gui.job.name", "Name");
+    let name_ph = shared_word("gui.job.name_ph", "Give this schedule a name");
+    let what_word = shared_word("gui.job.what", "Instruction");
+    let what_ph = shared_word(
+        "gui.job.what_ph",
+        "What to send Raven when it fires - write it the way you would say it",
+    );
     let name = text_input(&state.cron_name, TextStyle::new(12.5, 450.0))
         .key("cron-name")
-        .label(crate::i18n::tr("Name"))
+        .label(name_word.as_str())
         .single_line()
         .w(220.0)
         .h(32.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder(crate::i18n::tr("Name"), color(MUTED))
+        .placeholder(name_ph.as_str(), color(MUTED))
         .on_edit(|s: &mut State| &mut s.cron_name)
         .on_submit(|s: &mut State, _| s.save_cron());
     let message = text_input(&state.cron_message, TextStyle::new(12.5, 450.0).lh(18.0))
         .key("cron-message")
-        .label(crate::i18n::tr("Instruction"))
+        .label(what_word.as_str())
         .w_full()
         .h(72.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder(
-            crate::i18n::tr("What to send Raven when it fires"),
-            color(MUTED),
-        )
+        .placeholder(what_ph.as_str(), color(MUTED))
         .on_edit(|s: &mut State| &mut s.cron_message);
     let clock = text_input(&state.cron_at, TextStyle::new(12.5, 450.0))
         .key("cron-at")
@@ -15968,7 +16365,7 @@ fn cron_form(state: &State, edit: &CronEdit) -> El {
         .on_edit(|s: &mut State| &mut s.cron_dom);
     let instant = text_input(&state.cron_at_local, TextStyle::new(12.5, 450.0))
         .key("cron-at-local")
-        .label(crate::i18n::tr("Once"))
+        .label(shared_word("gui.freq.once", "Once").as_str())
         .single_line()
         .w(200.0)
         .h(32.0)
@@ -15978,7 +16375,7 @@ fn cron_form(state: &State, edit: &CronEdit) -> El {
         .on_edit(|s: &mut State| &mut s.cron_at_local);
     let expr = text_input(&state.cron_expr, TextStyle::new(12.5, 450.0))
         .key("cron-expr")
-        .label(crate::i18n::tr("Expression"))
+        .label(shared_word("gui.cron.expr_lab", "Expression").as_str())
         .single_line()
         .w(220.0)
         .h(32.0)
@@ -15987,12 +16384,27 @@ fn cron_form(state: &State, edit: &CronEdit) -> El {
         .placeholder("0 8 * * *", color(MUTED))
         .on_edit(|s: &mut State| &mut s.cron_expr);
     let hours: Vec<(String, u64)> = vec![
-        (crate::i18n::tr("Hourly"), 3_600_000),
-        (crate::i18n::fill("every {n} h", &[("n", "2")]), 7_200_000),
-        (crate::i18n::fill("every {n} h", &[("n", "3")]), 10_800_000),
-        (crate::i18n::fill("every {n} h", &[("n", "4")]), 14_400_000),
-        (crate::i18n::fill("every {n} h", &[("n", "6")]), 21_600_000),
-        (crate::i18n::fill("every {n} h", &[("n", "12")]), 43_200_000),
+        (shared_word("gui.freq.hour", "Hourly"), 3_600_000),
+        (
+            shared_fill("gui.cron.h.every_h", "every {n} h", &[("n", "2")]),
+            7_200_000,
+        ),
+        (
+            shared_fill("gui.cron.h.every_h", "every {n} h", &[("n", "3")]),
+            10_800_000,
+        ),
+        (
+            shared_fill("gui.cron.h.every_h", "every {n} h", &[("n", "4")]),
+            14_400_000,
+        ),
+        (
+            shared_fill("gui.cron.h.every_h", "every {n} h", &[("n", "6")]),
+            21_600_000,
+        ),
+        (
+            shared_fill("gui.cron.h.every_h", "every {n} h", &[("n", "12")]),
+            43_200_000,
+        ),
     ];
     let mut hourly = row().key("cron-hours").w_full().gap(6.0);
     let mut hourly_more = row().key("cron-hours-more").w_full().gap(6.0);
@@ -16015,31 +16427,31 @@ fn cron_form(state: &State, edit: &CronEdit) -> El {
     freq = freq
         .child(cron_chip(
             "cron-freq-day",
-            "Daily",
+            shared_word("gui.freq.day", "Daily").as_str(),
             edit.freq == Freq::Day,
             |s: &mut State| s.set_cron_freq(Freq::Day),
         ))
         .child(cron_chip(
             "cron-freq-week",
-            "Weekly",
+            shared_word("gui.freq.week", "Weekly").as_str(),
             edit.freq == Freq::Week,
             |s: &mut State| s.set_cron_freq(Freq::Week),
         ))
         .child(cron_chip(
             "cron-freq-month",
-            "Monthly",
+            shared_word("gui.freq.month", "Monthly").as_str(),
             edit.freq == Freq::Month,
             |s: &mut State| s.set_cron_freq(Freq::Month),
         ))
         .child(cron_chip(
             "cron-freq-once",
-            "Once",
+            shared_word("gui.freq.once", "Once").as_str(),
             edit.freq == Freq::Once,
             |s: &mut State| s.set_cron_freq(Freq::Once),
         ))
         .child(cron_chip(
             "cron-freq-cron",
-            "Custom",
+            shared_word("gui.freq.cron", "Custom").as_str(),
             edit.freq == Freq::Cron,
             |s: &mut State| s.set_cron_freq(Freq::Cron),
         ));
@@ -16049,15 +16461,15 @@ fn cron_form(state: &State, edit: &CronEdit) -> El {
         Freq::Day => controls = controls.child(field("cron-field-time", "Time", clock)),
         Freq::Week => {
             let mut days = row().key("cron-weekdays").w_full().gap(6.0);
-            for (index, name) in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-                .iter()
-                .enumerate()
-            {
+            for index in 0..7 {
                 let wd = index as u32;
                 let key = format!("cron-dow-{index}");
+                let dow_key = format!("gui.cron.h.dow{index}");
+                let fallback = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][index];
+                let name = shared_word(&dow_key, fallback);
                 days = days.child(cron_chip(
                     &key,
-                    name,
+                    name.as_str(),
                     edit.wd == wd,
                     move |s: &mut State| s.set_cron_weekday(wd),
                 ));
@@ -16085,32 +16497,51 @@ fn cron_form(state: &State, edit: &CronEdit) -> El {
                 .child(echo);
         }
     }
+    let freq_word = shared_word("gui.job.freq", "Frequency");
     col()
         .key("cron-form")
         .w_full()
         .gap(10.0)
-        .child(field("cron-field-name", "Name", name))
+        .child(field("cron-field-name", name_word.as_str(), name))
         .child(field(
             "cron-field-frequency",
-            "Frequency",
+            freq_word.as_str(),
             col().gap(6.0).child(hourly).child(hourly_more).child(freq),
         ))
         .child(controls)
-        .child(field("cron-field-instruction", "Instruction", message))
+        .child(field("cron-field-instruction", what_word.as_str(), message))
 }
 
 /// What the job has done, as far as the gateway remembers.
 fn cron_runs(state: &State, job: &CronJob) -> El {
     let mut section = col().key("cron-runs").w_full().gap(6.0);
-    section = section.child(label("Recent runs", 12.0, 600.0, MUTED).key("cron-runs-title"));
+    let runs_title = shared_word("gui.cron.tab_runs", "Recent runs");
+    let mut header = row()
+        .gap(6.0)
+        .center_y()
+        .child(label(runs_title.as_str(), 12.0, 600.0, MUTED).key("cron-runs-title"));
+    if state.cron_runs_id.as_deref() == Some(job.id.as_str()) && state.cron_runs.len() > 5 {
+        let count = shared_fill(
+            "gui.cron.runs_n",
+            "{n} in all",
+            &[("n", &state.cron_runs.len().to_string())],
+        );
+        header = header.child(label(count.as_str(), 11.0, 450.0, MUTED).key("cron-runs-count"));
+    }
+    section = section.child(header);
     if state.cron_runs_id.as_deref() != Some(job.id.as_str()) {
+        let word = if state.cron_runs_busy {
+            shared_word("gui.cron.reading", "Reading...")
+        } else {
+            shared_word("gui.cron.hist_none", "Never run.")
+        };
+        section = section.child(label(word.as_str(), 12.0, 450.0, MUTED).key("cron-runs-empty"));
+        return section;
+    }
+    if state.cron_runs.is_empty() {
         section = section.child(
             label(
-                if state.cron_runs_busy {
-                    "Reading runs..."
-                } else {
-                    "Never run."
-                },
+                shared_word("gui.cron.hist_none", "Never run.").as_str(),
                 12.0,
                 450.0,
                 MUTED,
@@ -16119,17 +16550,13 @@ fn cron_runs(state: &State, job: &CronJob) -> El {
         );
         return section;
     }
-    if state.cron_runs.is_empty() {
-        section = section.child(label("Never run.", 12.0, 450.0, MUTED).key("cron-runs-empty"));
-        return section;
-    }
     for (index, run) in state.cron_runs.iter().enumerate() {
         let at = crate::cron::instant_words(run.at_ms);
         let note = if run.preview.is_empty() {
             if run.ok {
-                crate::i18n::tr("Done")
+                shared_word("gui.cron.ok", "Done")
             } else {
-                crate::i18n::tr("Failed")
+                shared_word("gui.cron.failed", "Failed")
             }
         } else {
             run.preview.clone()
@@ -16171,42 +16598,79 @@ fn cron_editor(state: &State, edit: &CronEdit, job: Option<&CronJob>) -> El {
         .gap(10.0);
     let title = match job {
         Some(job) => job.name.clone(),
-        None => crate::i18n::tr("New schedule"),
+        None => shared_word("gui.cron_new", "New schedule"),
     };
     panel = panel.child(label(title.as_str(), 18.0, 620.0, TEXT).key("cron-detail-name"));
+    if job.is_none() {
+        let hm = state.cron_at.text.trim().to_owned();
+        let hm = if hm.is_empty() {
+            "09:00".to_owned()
+        } else {
+            hm
+        };
+        let meta = match edit.freq {
+            Freq::Once => {
+                let raw = state.cron_at_local.text.trim();
+                if raw.is_empty() {
+                    shared_word("gui.cron.no_time", "No time picked yet")
+                } else {
+                    raw.replace('T', " ")
+                }
+            }
+            Freq::Cron => crate::cron::expr_human(state.cron_expr.text.as_str()),
+            Freq::Week => {
+                let dow_key = format!("gui.cron.h.dow{}", edit.wd.min(6));
+                let dow = shared_word(&dow_key, "Mon");
+                format!("{dow} {hm}")
+            }
+            Freq::Month => {
+                let dom_text = state.cron_dom.text.trim();
+                let dom = if dom_text.is_empty() { "1" } else { dom_text };
+                shared_fill(
+                    "gui.cron.h.monthly",
+                    "Day {d} of each month, {hm}",
+                    &[("d", dom), ("hm", &hm)],
+                )
+            }
+            Freq::Day => format!("{} {hm}", shared_word("gui.cron.h.daily", "Every day")),
+            Freq::Hour => {
+                let hours = (edit.every_ms / 3_600_000).max(1);
+                if hours == 1 {
+                    shared_word("gui.freq.hour", "Hourly")
+                } else {
+                    shared_fill(
+                        "gui.cron.h.every_h",
+                        "every {n} h",
+                        &[("n", &hours.to_string())],
+                    )
+                }
+            }
+        };
+        panel = panel.child(label(meta.as_str(), 12.5, 500.0, MUTED).key("cron-detail-draft"));
+    }
     if let Some(job) = job {
         panel = panel.child(
             label(schedule_label(job).as_str(), 13.0, 500.0, MUTED).key("cron-detail-schedule"),
         );
-        if let Some(next) = job.next_run_at_ms {
-            panel = panel.child(
-                label(
-                    crate::i18n::fill("Next run {value}", &[("value", &relative_time(next))])
-                        .as_str(),
-                    12.0,
-                    450.0,
-                    MUTED,
-                )
-                .key("cron-detail-next"),
-            );
-        }
-        if let Some(status) = &job.last_status {
-            let ink = if status == "ok" {
-                GREEN
-            } else if status == "error" {
-                ERROR
-            } else {
-                MUTED
-            };
-            panel = panel.child(
-                label(
-                    crate::i18n::fill("Last run: {value}", &[("value", status)]).as_str(),
-                    12.0,
-                    500.0,
-                    ink,
-                )
-                .key("cron-detail-status"),
-            );
+        let next_text = if job.enabled {
+            job.next_run_at_ms
+                .map(|next| {
+                    shared_fill(
+                        "gui.cron.next_only",
+                        "next {next}",
+                        &[(
+                            "next",
+                            &crate::clock::instant_label(next, &crate::clock::now()),
+                        )],
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            shared_word("gui.cron.paused", "Off")
+        };
+        if !next_text.is_empty() {
+            panel =
+                panel.child(label(next_text.as_str(), 12.0, 450.0, MUTED).key("cron-detail-next"));
         }
         if let Some(error) = &job.last_error {
             panel = panel.child(
@@ -16231,14 +16695,19 @@ fn cron_editor(state: &State, edit: &CronEdit, job: Option<&CronJob>) -> El {
             .gap(8.0)
             .child(button(
                 if creating { "cron-create" } else { "cron-save" },
-                if creating { "Create" } else { "Save" },
+                if creating {
+                    shared_word("gui.cron.create", "Create")
+                } else {
+                    shared_word("gui.cron.save", "Save changes")
+                }
+                .as_str(),
                 true,
                 !state.cron_busy,
                 State::save_cron,
             ))
             .child(button(
                 "cron-cancel",
-                "Cancel",
+                shared_word("gui.cancel", "Cancel").as_str(),
                 false,
                 true,
                 State::close_cron_edit,
@@ -16253,14 +16722,19 @@ fn cron_editor(state: &State, edit: &CronEdit, job: Option<&CronJob>) -> El {
                 .gap(8.0)
                 .child(button(
                     "cron-run",
-                    "Run now",
+                    if state.cron_running {
+                        shared_word("gui.cron.running_now", "Running")
+                    } else {
+                        shared_word("gui.cron.run_now", "Run now")
+                    }
+                    .as_str(),
                     false,
                     !state.cron_busy,
                     State::run_cron,
                 ))
                 .child(button(
                     "cron-session",
-                    "Open its session",
+                    shared_word("gui.cron.open_sess", "Open its session").as_str(),
                     false,
                     !state.cron_busy,
                     State::open_cron_session,
@@ -16274,7 +16748,7 @@ fn cron_editor(state: &State, edit: &CronEdit, job: Option<&CronJob>) -> El {
                 ))
                 .child(button(
                     "cron-delete",
-                    "Delete",
+                    shared_word("gui.cron.delete", "Delete").as_str(),
                     false,
                     !state.cron_busy,
                     State::ask_delete_cron,
@@ -16303,19 +16777,47 @@ fn cron_page(state: &State) -> El {
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
-    panel = panel.child(label("Cron", 15.0, 600.0, MUTED));
     let Some(jobs) = &state.cron else {
-        return panel.child(label(
-            if state.cron_busy {
-                "Loading jobs..."
-            } else {
-                "No jobs loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
+        if state.cron_busy {
+            return panel.child(label(
+                shared_word("gui.settings.loading", "Loading").as_str(),
+                14.0,
+                500.0,
+                MUTED,
+            ));
+        }
+        return panel;
     };
+    if jobs.is_empty() && state.cron_edit.is_none() {
+        return panel.child(
+            col()
+                .key("cron-none")
+                .w_full()
+                .grow(1.0)
+                .center()
+                .gap(6.0)
+                .child(label(
+                    shared_word("gui.cron.none_t", "No schedules yet").as_str(),
+                    15.0,
+                    600.0,
+                    TEXT,
+                ))
+                .child(
+                    label(
+                        shared_word(
+                            "gui.cron.none",
+                            "Ask Raven in a session, say \"every morning at 8...\", and it sets one up for you.",
+                        )
+                        .as_str(),
+                        12.5,
+                        450.0,
+                        MUTED,
+                    )
+                    .max_w(360.0)
+                    .center(),
+                ),
+        );
+    }
     let list = cron_side(state, jobs);
     let detail = match state.cron_edit.as_ref() {
         Some(edit) => {
@@ -16325,10 +16827,12 @@ fn cron_page(state: &State) -> El {
                 .and_then(|id| jobs.iter().find(|job| job.id.as_str() == id));
             cron_editor(state, edit, job)
         }
-        None => col()
-            .grow(1.0)
-            .center()
-            .child(label("Select a job", 14.0, 500.0, MUTED)),
+        None => col().grow(1.0).center().child(label(
+            shared_word("gui.cron.pick", "Pick a schedule on the left").as_str(),
+            14.0,
+            500.0,
+            MUTED,
+        )),
     };
     panel.child(
         row()
@@ -16897,7 +17401,7 @@ fn browser_session_pages(state: &State) -> Option<El> {
     for page in pages {
         let open = page.url.clone();
         let shown = browser_url_label(&page.url);
-        let row_el = row()
+        let mut row_el = row()
             .key(format!("browser-page-{}", page.url))
             .role("button")
             .label(page.url.as_str())
@@ -16929,6 +17433,24 @@ fn browser_session_pages(state: &State) -> Option<El> {
             )
             .child(glyph(&icons::POPOUT, 14.0, MUTED))
             .on_press(move |s: &mut State| s.browser_open_page(open.clone()));
+        let copy_url = page.url.clone();
+        let copy_label = shared_word("gui.ws.copy_url", "Copy link");
+        row_el = row_el.child(
+            row()
+                .key(format!("browser-page-copy-{}", page.url))
+                .role("button")
+                .label(copy_label.as_str())
+                .help(copy_label.clone())
+                .focusable(true)
+                .size(24.0, 24.0)
+                .center()
+                .radius(6.0)
+                .hover_fill(color(WASH))
+                .child(glyph(&icons::COPY, 13.0, MUTED))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.copy_url(&copy_url, tx);
+                }),
+        );
         list = list.child(row_el);
     }
     Some(list)
@@ -16950,6 +17472,13 @@ fn browser_idle(state: &State) -> El {
     }
     if let Some(pages) = browser_session_pages(state) {
         note = note.child(pages);
+    } else {
+        note = note.child(label(
+            shared_word("gui.ws.no_web", "No pages yet").as_str(),
+            12.0,
+            450.0,
+            MUTED,
+        ));
     }
     note
 }
@@ -17442,10 +17971,36 @@ fn about_page(state: &State) -> El {
                 .radius(9.0)
                 .fill(color(WASH))
                 .border_sides([1.0; 4], color(AMBER_DP))
-                .child(label("Upgrade Raven now?", 13.0, 650.0, GOLD))
+                .child(label(
+                    shared_word("gui.upg.title", "Upgrade Raven?").as_str(),
+                    13.0,
+                    650.0,
+                    GOLD,
+                ))
                 .child(
                     label(
-                        "The serving process restarts after the new version is installed.",
+                        shared_fill(
+                            "gui.upg.body",
+                            "{from} to {to}. The Raven service restarts.",
+                            &[
+                                (
+                                    "from",
+                                    &format!(
+                                        "v{}",
+                                        state
+                                            .version
+                                            .as_ref()
+                                            .map(|(raven, _, _)| raven.as_str())
+                                            .unwrap_or("?")
+                                    ),
+                                ),
+                                (
+                                    "to",
+                                    &format!("v{}", state.latest_version.as_deref().unwrap_or("?")),
+                                ),
+                            ],
+                        )
+                        .as_str(),
                         12.5,
                         500.0,
                         TEXT,
@@ -17459,14 +18014,14 @@ fn about_page(state: &State) -> El {
                         .gap(8.0)
                         .child(button(
                             "about-upgrade-cancel",
-                            "Cancel",
+                            shared_word("gui.cancel", "Cancel").as_str(),
                             false,
                             true,
                             State::cancel_upgrade,
                         ))
                         .child(button(
                             "about-upgrade-confirm-go",
-                            "Upgrade",
+                            shared_word("gui.upg.go", "Upgrade").as_str(),
                             true,
                             !state.upgrade_busy,
                             State::confirm_upgrade_request,
@@ -18363,10 +18918,28 @@ fn project_picker(state: &State, owner: ProjectPickerOwner, current_dir: Option<
 }
 
 fn folder_browser(state: &State, listing: &FsDirsReply, owner: ProjectPickerOwner) -> El {
+    let workdir = owner == ProjectPickerOwner::Workdir;
+    let word = |wd_key: &str, wd_fallback: &str, skills_key: &str, skills_fallback: &str| {
+        if workdir {
+            shared_word(wd_key, wd_fallback)
+        } else {
+            shared_word(skills_key, skills_fallback)
+        }
+    };
     let mut browser = col().w_full().gap(8.0).padding(2.0);
-    let home_label = shared_word("gui.skillsTools.skills.dir_home", "Home directory");
-    let up_label = shared_word("gui.skillsTools.skills.dir_up", "Parent folder");
-    let drives_label = shared_word("gui.skillsTools.skills.dir_drives", "Drives");
+    let home_label = word(
+        "gui.wd.home",
+        "Home",
+        "gui.skillsTools.skills.dir_home",
+        "Home directory",
+    );
+    let up_label = word(
+        "gui.wd.up",
+        "Up one level",
+        "gui.skillsTools.skills.dir_up",
+        "Parent folder",
+    );
+    let drives_label = shared_word("gui.wd.drives", "Drives");
     let parent = listing.parent.clone();
     let home = listing.home.clone();
     let mut nav = row()
@@ -18441,7 +19014,11 @@ fn folder_browser(state: &State, listing: &FsDirsReply, owner: ProjectPickerOwne
                 .on_press(|s: &mut State| s.picker_drives()),
         );
     }
-    let typed_label = shared_word("gui.skillsTools.skills.dir_typed", "Folder path");
+    let typed_label = if workdir {
+        shared_word("gui.wd.typed", "Type a folder path")
+    } else {
+        shared_word("gui.skillsTools.skills.dir_typed", "Folder path")
+    };
     nav = nav.child(
         text_input(
             &state.project_path_input,
@@ -18471,7 +19048,13 @@ fn folder_browser(state: &State, listing: &FsDirsReply, owner: ProjectPickerOwne
     if listing.entries.is_empty() && !state.project_browser_busy {
         list = list.child(
             plain(
-                shared_word("gui.skillsTools.skills.dir_empty", "No subfolders"),
+                word(
+                    "gui.wd.empty",
+                    "No subfolders",
+                    "gui.skillsTools.skills.dir_empty",
+                    "No subfolders",
+                )
+                .as_str(),
                 12.0,
                 450.0,
                 FAINT,
@@ -18485,6 +19068,11 @@ fn folder_browser(state: &State, listing: &FsDirsReply, owner: ProjectPickerOwne
         let target = entry.path.clone();
         let title = if entry.ok {
             entry.path.clone()
+        } else if workdir {
+            shared_word(
+                "gui.wd.blocked",
+                "Not a workspace: Raven's own data is here or beneath it. Its folders may still be.",
+            )
         } else {
             shared_word(
                 "gui.skillsTools.skills.dir_blocked",
@@ -18517,7 +19105,13 @@ fn folder_browser(state: &State, listing: &FsDirsReply, owner: ProjectPickerOwne
     if state.project_browser_busy {
         list = list.child(
             plain(
-                shared_word("gui.skillsTools.skills.dir_loading", "Loading folders..."),
+                word(
+                    "gui.wd.loading",
+                    "Reading the folder...",
+                    "gui.skillsTools.skills.dir_loading",
+                    "Loading folders...",
+                )
+                .as_str(),
                 12.0,
                 450.0,
                 FAINT,
@@ -18538,11 +19132,25 @@ fn folder_browser(state: &State, listing: &FsDirsReply, owner: ProjectPickerOwne
         );
     }
     browser = browser.child(list);
-    let back_label = shared_word("gui.skillsTools.skills.dir_back", "Back");
-    let use_label = shared_word("gui.skillsTools.skills.dir_use", "Use this folder");
+    let back_label = word(
+        "gui.wd.back",
+        "Back",
+        "gui.skillsTools.skills.dir_back",
+        "Back",
+    );
+    let use_label = if workdir {
+        shared_word("gui.wd.use", "Use this folder")
+    } else {
+        shared_word("gui.skillsTools.skills.dir_use", "Use this folder")
+    };
     let use_enabled = listing.ok && !state.project_browser_busy;
     let use_title = if listing.ok {
         listing.path.clone()
+    } else if workdir {
+        shared_word(
+            "gui.wd.blocked",
+            "Not a workspace: Raven's own data is here or beneath it. Its folders may still be.",
+        )
     } else {
         shared_word(
             "gui.skillsTools.skills.dir_blocked",
@@ -18584,7 +19192,8 @@ fn folder_browser(state: &State, listing: &FsDirsReply, owner: ProjectPickerOwne
     )
 }
 
-fn drives_list(state: &State, listing: &FsDirsReply, _owner: ProjectPickerOwner) -> El {
+fn drives_list(state: &State, listing: &FsDirsReply, owner: ProjectPickerOwner) -> El {
+    let workdir = owner == ProjectPickerOwner::Workdir;
     let mut browser = col().w_full().gap(8.0).padding(2.0);
     let mut list = col()
         .key("skill-project-drives-list")
@@ -18596,6 +19205,11 @@ fn drives_list(state: &State, listing: &FsDirsReply, _owner: ProjectPickerOwner)
         let target = root.path.clone();
         let title = if root.ok {
             root.path.clone()
+        } else if workdir {
+            shared_word(
+                "gui.wd.blocked",
+                "Not a workspace: Raven's own data is here or beneath it. Its folders may still be.",
+            )
         } else {
             shared_word(
                 "gui.skillsTools.skills.dir_blocked",
@@ -18636,7 +19250,11 @@ fn drives_list(state: &State, listing: &FsDirsReply, _owner: ProjectPickerOwner)
         );
     }
     browser = browser.child(list);
-    let back_label = shared_word("gui.skillsTools.skills.dir_back", "Back");
+    let back_label = if workdir {
+        shared_word("gui.wd.back", "Back")
+    } else {
+        shared_word("gui.skillsTools.skills.dir_back", "Back")
+    };
     browser.child(
         row()
             .w_full()
@@ -22897,11 +23515,20 @@ fn open_with_menu(state: &State, path: &str, apps: &[&str]) -> El {
         .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE));
+    let now = shared_word("gui.ws.open_with_now", "Current");
     for app in apps {
         let name = (*app).to_owned();
         let taken = name.clone();
         let file = path.to_owned();
         let chosen = current.as_deref() == Some(name.as_str());
+        let row_label = if chosen {
+            crate::i18n::fill(
+                "{a} \u{b7} {b}",
+                &[("a", name.as_str()), ("b", now.as_str())],
+            )
+        } else {
+            name.clone()
+        };
         menu = menu.child(
             row()
                 .key(format!(
@@ -22909,7 +23536,7 @@ fn open_with_menu(state: &State, path: &str, apps: &[&str]) -> El {
                     name.to_lowercase().replace(' ', "-")
                 ))
                 .role("button")
-                .label(name.as_str())
+                .label(row_label.as_str())
                 .focusable(true)
                 .w_full()
                 .gap(6.0)
@@ -22917,15 +23544,29 @@ fn open_with_menu(state: &State, path: &str, apps: &[&str]) -> El {
                 .px(4.5)
                 .radius(5.0)
                 .hover_fill(color(WASH))
-                .child(label(name.as_str(), 10.5, 600.0, MUTED))
-                .child(if chosen {
-                    label("Current", 10.0, 500.0, GOLD)
-                } else {
-                    col()
-                })
+                .child(label(row_label.as_str(), 10.5, 600.0, MUTED))
                 .on_press(move |s: &mut State| s.open_file_with(file.clone(), taken.clone())),
         );
     }
+    let default_row = path.to_owned();
+    let default_label = shared_word("gui.ws.open_with_default", "Host default");
+    menu = menu
+        .child(el().w_full().h(1.0).fill(color(RULE)).my(2.0))
+        .child(
+            row()
+                .key("open-with-default")
+                .role("button")
+                .label(default_label.as_str())
+                .focusable(true)
+                .w_full()
+                .gap(6.0)
+                .h(20.0)
+                .px(4.5)
+                .radius(5.0)
+                .hover_fill(color(WASH))
+                .child(label(default_label.as_str(), 10.5, 600.0, MUTED))
+                .on_press(move |s: &mut State| s.open_file_default(default_row.clone())),
+        );
     menu
 }
 
@@ -23457,18 +24098,22 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
 /// reader picked for that kind of file, or the host's own.
 fn open_title(state: &State, path: &str) -> String {
     match state.app_for(path) {
-        Some(app) => crate::i18n::fill("Open in {app}", &[("app", app.as_str())]),
-        None => crate::i18n::localize("Open in default app".into()),
+        Some(app) => shared_fill(
+            "gui.ws.open_with_app",
+            "Open in {a}",
+            &[("a", app.as_str())],
+        ),
+        None => shared_word("gui.ws.open_with_host", "Open in default app"),
     }
 }
 
 /// The name the host's file manager has, so the button that shows a file
 /// there says what it will do.
-fn reveal_label(platform: &str) -> &'static str {
+fn reveal_label(platform: &str) -> String {
     match platform {
-        "mac" => "Reveal in Finder",
-        "windows" => "Show in File Explorer",
-        _ => "Show in file manager",
+        "mac" => shared_word("gui.ws.reveal_finder", "Reveal in Finder"),
+        "windows" => shared_word("gui.ws.reveal_explorer", "Show in File Explorer"),
+        _ => shared_word("gui.ws.reveal_folder", "Show in file manager"),
     }
 }
 
@@ -23575,9 +24220,9 @@ fn undrawn_file(state: &State, path: &str) -> El {
     let letters: String = extension.chars().take(4).collect::<String>().to_uppercase();
     let upper = extension.to_uppercase();
     let kind = if extension.is_empty() {
-        "This file is not text.".to_owned()
+        shared_word("gui.ws.file_not_text", "This file is not text")
     } else {
-        crate::i18n::fill("{kind} file", &[("kind", upper.as_str())])
+        shared_fill("gui.ws.file_kind", "{k} file", &[("k", upper.as_str())])
     };
     let open = path.to_owned();
     let open_label = open_title(state, path);
@@ -23594,14 +24239,13 @@ fn undrawn_file(state: &State, path: &str) -> El {
                 .center()
                 .child(label(letters.as_str(), 13.0, 650.0, GOLD)),
         )
-        .child(label("This file is not text.", 13.5, 600.0, TEXT))
-        .child(label(kind.as_str(), 12.0, 450.0, MUTED))
         .child(label(
-            "Hand it to an application on the host to read it.",
-            12.0,
-            450.0,
-            MUTED,
+            shared_word("gui.ws.file_binary", "No preview for this kind of file").as_str(),
+            13.5,
+            600.0,
+            TEXT,
         ))
+        .child(label(kind.as_str(), 12.0, 450.0, MUTED))
         .child(button(
             "file-undrawn-open",
             open_label.as_str(),
@@ -23633,6 +24277,11 @@ fn preview_header(state: &State, path: &str) -> El {
     let rendered = is_markdown(path) || is_json(path) || crate::app::is_html_path(path);
     let apps = state.open_with_apps();
     let open_label = open_title(state, path);
+    let toggle_label = if state.file_source {
+        shared_word("gui.ws.show_rendered", "Show rendered")
+    } else {
+        shared_word("gui.ws.show_source", "Show source")
+    };
     // The path takes a line of its own: the actions are wide, and a row that
     // held both left the path too short to read.
     col()
@@ -23649,11 +24298,7 @@ fn preview_header(state: &State, path: &str) -> El {
                 .child(if rendered {
                     caption_button(
                         "workspace-source",
-                        if state.file_source {
-                            "Show rendered"
-                        } else {
-                            "Show source"
-                        },
+                        toggle_label.as_str(),
                         true,
                         State::toggle_file_source,
                     )
@@ -23665,7 +24310,7 @@ fn preview_header(state: &State, path: &str) -> El {
                         let target = path.to_owned();
                         caption_button(
                             "workspace-new-tab",
-                            "Open in a new tab",
+                            shared_word("gui.ws.file_newtab", "Open in a new tab").as_str(),
                             true,
                             move |s: &mut State| s.open_preview_tab(&target),
                         )
@@ -23675,13 +24320,13 @@ fn preview_header(state: &State, path: &str) -> El {
                 )
                 .child(caption_button_tx(
                     "workspace-copy",
-                    "Copy path",
+                    shared_word("gui.ws.copy_path_do", "Copy path").as_str(),
                     state.can_switch(),
                     move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
                 ))
                 .child(caption_button(
                     "workspace-reveal",
-                    reveal_label(&state.host_platform),
+                    reveal_label(&state.host_platform).as_str(),
                     state.can_switch(),
                     move |s: &mut State| s.reveal_file(reveal.clone()),
                 ))
@@ -23696,7 +24341,7 @@ fn preview_header(state: &State, path: &str) -> El {
                 } else {
                     caption_button(
                         "workspace-open-with",
-                        "Open with...",
+                        shared_word("gui.ws.open_with_pick", "Choose another app").as_str(),
                         true,
                         State::toggle_open_with_menu,
                     )
@@ -23748,7 +24393,11 @@ fn render_failed_note(state: &State, path: &str, detail: &str) -> El {
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .child(label(
-            crate::i18n::localize("This file could not be rendered as a PDF.".into()).as_str(),
+            shared_word(
+                "gui.ws.render_failed",
+                "This file could not be rendered as a PDF.",
+            )
+            .as_str(),
             13.0,
             600.0,
             TEXT,
@@ -23776,7 +24425,7 @@ fn workspace_page_preview(state: &State, path: &str) -> El {
     let head = preview_header(state, path);
     let body = if state.workspace_page_gone {
         label(
-            crate::i18n::localize("That file is no longer there.".into()).as_str(),
+            shared_word("gui.ws.file_gone", "That file is no longer there.").as_str(),
             13.0,
             500.0,
             MUTED,
@@ -23852,17 +24501,11 @@ fn workspace_page_preview(state: &State, path: &str) -> El {
         pane
     } else {
         let message = if state.workspace_page_busy {
-            "Rendering as PDF..."
+            shared_word("gui.ws.file_rendering", "Rendering as PDF...")
         } else {
-            "Reading..."
+            shared_word("gui.ws.file_loading", "Reading...")
         };
-        label(
-            crate::i18n::localize(message.into()).as_str(),
-            13.0,
-            500.0,
-            MUTED,
-        )
-        .key("workspace-page-busy")
+        label(message.as_str(), 13.0, 500.0, MUTED).key("workspace-page-busy")
     };
     col()
         .w_full()
@@ -23926,8 +24569,14 @@ fn workspace_preview(state: &State) -> El {
                 .gap(6.0)
                 .child(head)
                 .child(
-                    label("This picture could not be drawn here.", 13.0, 500.0, MUTED)
-                        .key("workspace-picture-missing"),
+                    label(
+                        shared_word("gui.ws.img_broken", "This picture could not be drawn here.")
+                            .as_str(),
+                        13.0,
+                        500.0,
+                        MUTED,
+                    )
+                    .key("workspace-picture-missing"),
                 ),
         };
     }
@@ -23939,16 +24588,29 @@ fn workspace_preview(state: &State) -> El {
                 .truncate(),
         );
         if state.workspace_busy {
-            return pane.child(label("Reading...", 13.0, 500.0, MUTED).key("workspace-reading"));
+            return pane.child(
+                label(
+                    shared_word("gui.ws.file_loading", "Reading...").as_str(),
+                    13.0,
+                    500.0,
+                    MUTED,
+                )
+                .key("workspace-reading"),
+            );
         }
         let retry = path.clone();
+        let error = state.workspace_read_error.clone().unwrap_or_else(|| {
+            shared_word("gui.ws.file_unreadable", "This view cannot read files here")
+        });
         return pane
             .child(
-                label("Could not read this file.", 13.0, 500.0, MUTED).key("workspace-read-error"),
+                label(error.as_str(), 13.0, 500.0, MUTED)
+                    .key("workspace-read-error")
+                    .wrap_anywhere(),
             )
             .child(caption_button(
                 "workspace-read-retry",
-                "Retry",
+                shared_word("gui.plug.retry", "Retry").as_str(),
                 true,
                 move |s: &mut State| s.read_file(retry.clone()),
             ));
@@ -23996,10 +24658,11 @@ fn workspace_preview(state: &State) -> El {
         None => col().w_full().grow(1.0).center().child(
             label(
                 if state.workspace_busy {
-                    "Reading..."
+                    shared_word("gui.ws.file_loading", "Reading...")
                 } else {
-                    "Select a file to preview"
-                },
+                    shared_word("gui.ws.file_none", "No file open")
+                }
+                .as_str(),
                 13.0,
                 500.0,
                 MUTED,
@@ -24223,7 +24886,7 @@ fn workspace_changes(state: &State, list_h: f32) -> El {
         .gap(2.0);
     if state.desk_changes.is_empty() {
         return list.child(label(
-            "No files changed in this session yet.",
+            shared_word("gui.ws.no_changes", "No changes this turn").as_str(),
             12.0,
             450.0,
             MUTED,
@@ -24242,14 +24905,29 @@ fn workspace_changes(state: &State, list_h: f32) -> El {
         .filter(|change| change.turn != state.turn_index)
         .collect();
     if !now.is_empty() {
-        list = list.child(label("This turn", 11.5, 650.0, GOLD).key("workspace-changes-now"));
+        list = list.child(
+            label(
+                shared_word("gui.ws.turn_now", "This turn").as_str(),
+                11.5,
+                650.0,
+                GOLD,
+            )
+            .key("workspace-changes-now"),
+        );
         for change in now {
             list = list.child(workspace_change_row(change, state));
         }
     }
     if !earlier.is_empty() {
-        list =
-            list.child(label("Earlier turns", 11.5, 650.0, MUTED).key("workspace-changes-earlier"));
+        list = list.child(
+            label(
+                shared_word("gui.ws.turn_earlier", "Earlier").as_str(),
+                11.5,
+                650.0,
+                MUTED,
+            )
+            .key("workspace-changes-earlier"),
+        );
         for change in earlier {
             list = list.child(workspace_change_row(change, state));
         }
@@ -24368,14 +25046,14 @@ fn change_header(state: &State, path: &str) -> El {
                 .center_y()
                 .child(button_tx(
                     "workspace-change-copy",
-                    "Copy path",
+                    shared_word("gui.ws.copy_path_do", "Copy path").as_str(),
                     false,
                     state.can_switch(),
                     move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
                 ))
                 .child(button(
                     "workspace-change-reveal",
-                    reveal_label(&state.host_platform),
+                    reveal_label(&state.host_platform).as_str(),
                     false,
                     state.can_switch(),
                     move |s: &mut State| s.reveal_file(reveal.clone()),
@@ -24398,7 +25076,7 @@ fn change_header(state: &State, path: &str) -> El {
                 } else {
                     caption_button(
                         "workspace-change-open-with",
-                        "Open with...",
+                        shared_word("gui.ws.open_with_pick", "Choose another app").as_str(),
                         true,
                         State::toggle_open_with_menu,
                     )
@@ -29641,5 +30319,92 @@ mod thinking_label_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod approval_words_tests {
+    use super::approval_words;
+    use crate::protocol::{Approval, ApprovalOrigin};
+    use serde_json::json;
+
+    fn request(kind: &str, family: &str, evidence: serde_json::Value) -> Approval {
+        Approval {
+            approval_id: "ap".into(),
+            conversation_id: None,
+            command: String::new(),
+            description: String::new(),
+            kind: kind.into(),
+            family: family.into(),
+            suggested_pattern: String::new(),
+            origin: None,
+            evidence,
+        }
+    }
+
+    #[test]
+    fn a_shell_command_is_asked_about_in_its_own_words() {
+        crate::i18n::set_language("en");
+        let pending = request("shell.exec", "shell", json!({"cwd": "/work/raven"}));
+        let (title, why) = approval_words(&pending);
+        assert_eq!(title, "Allow Raven to run this command?");
+        assert_eq!(
+            why,
+            "Raven wants to run a command in /work/raven; you have not allowed it yet."
+        );
+    }
+
+    #[test]
+    fn a_delete_command_names_the_family_it_carries() {
+        crate::i18n::set_language("en");
+        let pending = request("shell.exec", "delete_command", json!({"cwd": "/work"}));
+        let (title, _why) = approval_words(&pending);
+        assert_eq!(title, "Allow Raven to delete files?");
+    }
+
+    #[test]
+    fn a_file_write_names_the_file() {
+        crate::i18n::set_language("en");
+        let pending = request("file.write", "", json!({"path": "/work/notes.md"}));
+        let (title, why) = approval_words(&pending);
+        assert_eq!(title, "Allow Raven to edit notes.md?");
+        assert!(why.contains("/work/notes.md"));
+    }
+
+    #[test]
+    fn an_mcp_call_names_the_tool_and_the_server() {
+        crate::i18n::set_language("en");
+        let pending = request("mcp.call", "", json!({"server": "docs", "tool": "search"}));
+        let (title, why) = approval_words(&pending);
+        assert_eq!(title, "Allow Raven to use search?");
+        assert!(why.contains("external tool docs"));
+    }
+
+    #[test]
+    fn several_blocked_addresses_are_counted() {
+        crate::i18n::set_language("en");
+        let pending = request(
+            "sandbox.network",
+            "",
+            json!({"targets": [
+                {"host": "a.test", "port": 443},
+                {"host": "b.test", "port": 80}
+            ]}),
+        );
+        let (title, why) = approval_words(&pending);
+        assert_eq!(title, "Allow Raven to connect to these 2 addresses?");
+        assert!(why.contains("blocked these connections"));
+    }
+
+    #[test]
+    fn a_subagent_asks_in_its_own_name() {
+        crate::i18n::set_language("en");
+        let mut pending = request("unknown", "", json!({}));
+        pending.origin = Some(ApprovalOrigin {
+            kind: "subagent".into(),
+            name: "Scout".into(),
+        });
+        let (title, _) = approval_words(&pending);
+        assert_eq!(title, "Allow Scout to do this?");
     }
 }

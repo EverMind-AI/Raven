@@ -7,11 +7,15 @@ use crate::app::Action;
 
 const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 
-fn over_limit_message(size: u64) -> String {
-    let megabyte = format!("{:.1}", size as f64 / 1_048_576.0);
-    crate::i18n::fill(
-        "The file is {size} MB; the limit is 100 MB.",
-        &[("size", &megabyte)],
+fn over_limit_message(name: &str, size: u64) -> String {
+    let megabytes = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1_048_576.0);
+    crate::i18n::shared_fill(
+        "gui.att.too_big",
+        &[
+            ("name", name),
+            ("size", &megabytes(size)),
+            ("limit", &megabytes(MAX_UPLOAD_BYTES as u64)),
+        ],
     )
 }
 
@@ -100,8 +104,8 @@ fn send_bytes(
     let size = reported.unwrap_or(bytes.len() as u64);
     if bytes.len() > MAX_UPLOAD_BYTES {
         let _ = sender.send(Action::AttachmentRejected {
+            message: over_limit_message(&name, bytes.len() as u64),
             name,
-            message: over_limit_message(bytes.len() as u64),
         });
         return;
     }
@@ -169,8 +173,8 @@ mod host {
             && size as usize > MAX_UPLOAD_BYTES
         {
             let _ = sender.send(Action::AttachmentRejected {
+                message: super::over_limit_message(&name, size),
                 name,
-                message: super::over_limit_message(size),
             });
             return;
         }
@@ -251,8 +255,8 @@ mod host {
                     };
                     if size as usize > MAX_UPLOAD_BYTES {
                         let _ = sender.send(Action::AttachmentRejected {
+                            message: super::over_limit_message(&name, size),
                             name,
-                            message: super::over_limit_message(size),
                         });
                         continue;
                     }
@@ -555,8 +559,8 @@ mod host {
                     && size as usize > MAX_UPLOAD_BYTES
                 {
                     let _ = sender.send(Action::AttachmentRejected {
+                        message: super::over_limit_message(&name, size),
                         name,
-                        message: super::over_limit_message(size),
                     });
                     return;
                 }
@@ -584,8 +588,8 @@ mod host {
                 let size = file.size();
                 if size as usize > MAX_UPLOAD_BYTES {
                     let _ = sender.send(Action::AttachmentRejected {
+                        message: super::over_limit_message(&name, size),
                         name,
-                        message: super::over_limit_message(size),
                     });
                     return;
                 }
@@ -706,8 +710,8 @@ mod host {
                     let size = file.size() as u64;
                     if size as usize > MAX_UPLOAD_BYTES {
                         send(Action::AttachmentRejected {
+                            message: super::over_limit_message(&name, size),
                             name,
-                            message: super::over_limit_message(size),
                         });
                         continue;
                     }

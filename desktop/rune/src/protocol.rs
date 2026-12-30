@@ -53,13 +53,21 @@ impl Session {
         }
     }
 
-    pub fn label(&self) -> &str {
+    pub fn label(&self) -> String {
         if !self.title.trim().is_empty() {
-            &self.title
+            self.title.clone()
         } else if !self.preview.trim().is_empty() {
-            &self.preview
+            self.preview.clone()
         } else {
-            "New session"
+            let tail: String = self
+                .id
+                .rsplit(':')
+                .next()
+                .unwrap_or(self.id.as_str())
+                .chars()
+                .take(15)
+                .collect();
+            crate::i18n::shared_fill("gui.sess.fallback_title", &[("id", &tail)])
         }
     }
 
@@ -171,7 +179,19 @@ pub struct SessionCompressed {
 #[derive(Deserialize)]
 pub struct SessionDelete {
     #[serde(default)]
+    pub deleted: Option<String>,
+    #[serde(default)]
     pub still_on_disk: bool,
+}
+
+#[derive(Deserialize)]
+pub struct SessionArchive {
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub session_key: String,
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// A forked conversation: the child session the server made, or nothing when
@@ -3408,6 +3428,9 @@ pub struct Approval {
     pub description: String,
     #[serde(default)]
     pub kind: String,
+    /// The shell command family that words the request, when it names one.
+    #[serde(default)]
+    pub family: String,
     /// The prefix the runtime found safe to offer for persisting: the rule an
     /// "always allow" answer would save. Empty when the request offers none.
     #[serde(default)]
@@ -3419,6 +3442,8 @@ pub struct Approval {
 
 #[derive(Clone, Deserialize)]
 pub struct ApprovalOrigin {
+    #[serde(default)]
+    pub kind: String,
     pub name: String,
 }
 
@@ -3843,6 +3868,7 @@ mod tests {
             command: "cat notes.md".into(),
             description: String::new(),
             kind: "file.write".into(),
+            family: String::new(),
             suggested_pattern: String::new(),
             origin: None,
             evidence: Value::Null,
@@ -3858,6 +3884,7 @@ mod tests {
             command: "config set agents.default".into(),
             description: String::new(),
             kind: "config.change".into(),
+            family: String::new(),
             suggested_pattern: "config ".into(),
             origin: None,
             evidence: Value::Null,

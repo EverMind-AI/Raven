@@ -162,6 +162,7 @@ impl State {
     /// Point the project section at a folder, or at the open conversation's
     /// folder when `dir` is empty.
     pub fn select_project_dir(&mut self, dir: Option<String>) {
+        let owner = self.picker_owner;
         self.project_menu_open = false;
         self.picker_owner = None;
         self.project_browser_open = false;
@@ -170,6 +171,18 @@ impl State {
         self.project_picking = false;
         self.project_show_drives = false;
         self.project_use_after_browse = None;
+        if owner == Some(ProjectPickerOwner::Workdir) {
+            let picked = dir.and_then(|dir| {
+                let trimmed = dir.trim().to_owned();
+                (!trimmed.is_empty()).then_some(trimmed)
+            });
+            if self.draft.is_some() {
+                self.set_draft_workdir(picked);
+            } else {
+                self.new_session_in(picked);
+            }
+            return;
+        }
         self.project_dir = dir.and_then(|dir| {
             let trimmed = dir.trim().to_owned();
             (!trimmed.is_empty()).then_some(trimmed)
@@ -258,6 +271,12 @@ impl State {
         self.project_browser_busy = true;
         if !self.dispatch(Action::LoadProjectDirs { path }) {
             self.project_browser_busy = false;
+            if owner == ProjectPickerOwner::Workdir {
+                self.project_browser_error = Some(
+                    crate::i18n::shared("gui.wd.not_live")
+                        .unwrap_or_else(|| "Browsing folders needs a running gateway".into()),
+                );
+            }
         }
     }
 
@@ -272,10 +291,15 @@ impl State {
             self.project_browser_error = None;
             if !self.dispatch(Action::PickProjectDir) {
                 self.project_picking = false;
-                self.project_browser_error = Some(crate::i18n::shared_fill(
-                    "gui.skillsTools.skills.project_browse_unavailable",
-                    &[],
-                ));
+                self.project_browser_error = Some(if owner == ProjectPickerOwner::Workdir {
+                    crate::i18n::shared("gui.wd.not_live")
+                        .unwrap_or_else(|| "Browsing folders needs a running gateway".into())
+                } else {
+                    crate::i18n::shared_fill(
+                        "gui.skillsTools.skills.project_browse_unavailable",
+                        &[],
+                    )
+                });
             }
             return;
         }
@@ -284,6 +308,18 @@ impl State {
             .clone()
             .or_else(|| self.effective_project_dir());
         self.browse_project_dir_for(start, owner);
+    }
+
+    /// Open the in-page folder browser over the draft's workspace, for a
+    /// host whose folders are not picked through a native dialog.
+    pub fn open_workdir_browser(&mut self) {
+        self.project_menu_open = true;
+        self.picker_owner = Some(ProjectPickerOwner::Workdir);
+        self.project_browser_open = true;
+        self.project_browser_error = None;
+        self.project_show_drives = false;
+        let start = self.draft.as_ref().and_then(|draft| draft.workdir.clone());
+        self.browse_project_dir_for(start, ProjectPickerOwner::Workdir);
     }
 
     /// Walk to the path typed into the folder browser.

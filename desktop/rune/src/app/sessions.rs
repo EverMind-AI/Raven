@@ -1124,6 +1124,7 @@ mod tests {
             },
             Update::Deleted {
                 session: "a".into(),
+                deleted: Some("a".into()),
                 still_on_disk: false,
             },
         ] {

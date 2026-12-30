@@ -141,7 +141,7 @@ impl State {
         self.export_invalid.clear();
         self.export_refused.clear();
         self.export_skipped.clear();
-        self.export_file_name = TextEdit::new(export_default_name(title, crate::clock::now()));
+        self.export_file_name = TextEdit::new(export_default_name(&title, crate::clock::now()));
         self.export_job = None;
         self.export_job_status = None;
         self.export_job_lost = None;

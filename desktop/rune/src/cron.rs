@@ -262,9 +262,9 @@ pub fn instant_words(ms: Option<u64>) -> String {
 pub fn schedule_words(job: &CronJob) -> String {
     match job.kind.as_str() {
         "cron" => expr_human(&job.expr),
-        "every" => i18n::fill(
-            "every {value}",
-            &[("value", &every_words(job.every_ms.unwrap_or(0)))],
+        "every" => i18n::shared_fill(
+            "gui.cron.every",
+            &[("every", &every_words(job.every_ms.unwrap_or(0)))],
         ),
         "at" => i18n::fill("once at {at}", &[("at", &instant_words(job.at_ms))]),
         other => other.to_owned(),
