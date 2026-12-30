@@ -12835,14 +12835,7 @@ fn settings_modal(state: &State, layout: Layout) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(
-            col()
-                .w_full()
-                .px(20.0)
-                .pt(18.0)
-                .pb(26.0)
-                .child(settings_content(state)),
-        )
+        .child(settings_content(state))
         .scroll_bar_styled(overlay_bar());
     let nav = settings_nav(state, stacked, layout.visible_height());
     let mut card = if stacked {
@@ -13073,7 +13066,13 @@ fn theme_card(
 }
 
 fn general_page(state: &State) -> El {
-    let mut panel = col().key("settings-general-page").w_full().gap(26.0);
+    let mut panel = col()
+        .key("settings-general-page")
+        .w_full()
+        .px(20.0)
+        .pt(18.0)
+        .pb(26.0)
+        .gap(26.0);
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }

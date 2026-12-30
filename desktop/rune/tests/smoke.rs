@@ -1306,6 +1306,12 @@ fn a_cron_row_carries_its_own_switch_and_failure_line() {
     let tree: serde_json::Value =
         serde_json::from_str(&raw).expect("the cron rows tree is valid JSON");
     let keys = tree_keys(&tree);
+    let rows = element_rect(&tree, "cron-rows").expect("the schedule list is laid out");
+    let digest = element_rect(&tree, "cron-digest").expect("the digest has a row");
+    assert!(
+        digest[3] > 0.0 && digest[1] >= rows[1] && digest[1] + digest[3] <= rows[1] + rows[3],
+        "the first schedule must be visible in the list: {digest:?} in {rows:?}"
+    );
     for key in ["cron-switch-digest", "cron-switch-standup"] {
         assert!(
             keys.iter().any(|found| found == key),
