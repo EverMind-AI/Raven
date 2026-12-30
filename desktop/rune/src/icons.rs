@@ -738,3 +738,9 @@ pub static CHEVRON_RIGHT: Icon = Icon {
     view: 24.0,
     body: r#"<path d="m9.5 6.5 5.5 5.5-5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+pub static NOT_EXECUTED: Icon = Icon {
+    name: "notexecuted",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-linecap="round" stroke-width="2.4" stroke-dasharray="0.01 3.916"/>"#,
+};

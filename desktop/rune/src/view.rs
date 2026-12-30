@@ -56,7 +56,7 @@ use crate::protocol::{
     FsDirsReply, Grant, HubItem, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
     KnowledgeHit, MachineRow, McpServer, MemoryItem, MemoryStats, PresetChoice, ProviderModels,
     Remedy, SearchHit, Session, SessionOrigin, SubagentInstanceModeReply, TaskBoardCard, TaskNode,
-    TaskRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    TaskRow, TaskStepRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 use phone::*;
@@ -25637,6 +25637,55 @@ fn task_card_row(state: &State, card: &TaskBoardCard) -> El {
 /// The card unfolded: the events of its group in time order, the questions
 /// the last of them waits on each with the button that sets that one aside,
 /// and the group's own writes: completed or reopened, ignored, answered.
+fn board_step_state(state: &State, card: &TaskBoardCard, step: &TaskStepRow) -> String {
+    let find = |kind: &str, id: &str| {
+        state
+            .task_rows
+            .iter()
+            .find(|row| row.kind == kind && row.id == id)
+    };
+    let mut statuses: Vec<&str> = Vec::new();
+    let mut push_link = |kind: &str, id: &str| {
+        if let Some(row) = find(kind, id) {
+            statuses.push(row.status.as_str());
+        }
+    };
+    for link in &step.tasks {
+        push_link(&link.kind, &link.id);
+        if link.kind == "dag"
+            && let Some(board) = state.task_boards.get(&card.session_key)
+        {
+            for (child, parent) in &board.lineage {
+                if parent == &link.id {
+                    push_link("dag", child);
+                }
+            }
+        }
+    }
+    if statuses.iter().any(|status| *status == "running") {
+        "run".to_owned()
+    } else if statuses
+        .iter()
+        .any(|status| matches!(*status, "failed" | "interrupted"))
+    {
+        "error".to_owned()
+    } else {
+        "ok".to_owned()
+    }
+}
+
+fn step_time_text(at: &str) -> String {
+    let Some(when) = crate::clock::parse(at) else {
+        return at.trim().to_owned();
+    };
+    let hm = format!("{:02}:{:02}", when.hour, when.minute);
+    if when.same_day(&crate::clock::now()) {
+        hm
+    } else {
+        format!("{:02}-{:02} {hm}", when.month, when.day)
+    }
+}
+
 fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
     let mut thread = col()
         .key(format!(
@@ -25667,24 +25716,79 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
         let reveal_session = card.session_key.clone();
         let reveal_group = card.group_id.clone();
         let reveal_step = step.id.clone();
-        thread = thread.child(
-            col()
-                .key(format!("task-step-{}-{}", card.group_id, step.id))
-                .role("button")
-                .label(step.title.as_str())
-                .focusable(true)
-                .w_full()
-                .gap(2.0)
-                .px(4.0)
-                .py(3.0)
-                .radius(5.0)
-                .hover_fill(color(WASH))
-                .child(label(step.title.as_str(), 12.0, 600.0, TEXT).wrap_anywhere())
-                .child(label(step.summary.as_str(), 11.0, 450.0, MUTED).wrap_anywhere())
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                    s.reveal_task_step(&reveal_session, &reveal_group, &reveal_step, tx)
-                }),
-        );
+        let state_word = board_step_state(state, card, step);
+        let mark = match state_word.as_str() {
+            "run" => {
+                let ring = el()
+                    .size(14.0, 14.0)
+                    .radius(7.0)
+                    .border_sides([1.8, 1.8, 0.0, 1.8], color(SKY));
+                if motion_allowed() {
+                    ring.looping(LoopSpec::rotation(1.1))
+                } else {
+                    ring
+                }
+            }
+            "error" => el()
+                .size(14.0, 14.0)
+                .radius(7.0)
+                .center()
+                .fill(color(MUTED))
+                .child(label("!", 10.0, 700.0, INK_ON_ACCENT)),
+            _ => el()
+                .size(14.0, 14.0)
+                .radius(7.0)
+                .center()
+                .fill(color(GREEN))
+                .child(glyph(&icons::TICK_02, 9.0, INK_ON_ACCENT)),
+        };
+        let state_text = match state_word.as_str() {
+            "run" => shared_word("gui.tasks.running", "Running"),
+            "error" => shared_word("gui.tasks.st_failed", "Failed"),
+            _ => shared_word("gui.tasks.st_completed", "Completed"),
+        };
+        let mut text_col = col()
+            .key(format!("task-step-{}-{}", card.group_id, step.id))
+            .role("button")
+            .label(format!("{state_text} {}", step.title))
+            .focusable(true)
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                s.reveal_task_step(&reveal_session, &reveal_group, &reveal_step, tx)
+            })
+            .child(
+                label(step.title.as_str(), 12.5, 450.0, TEXT)
+                    .font(TextStyle::new(12.5, 450.0).lh(18.0))
+                    .wrap_anywhere(),
+            );
+        if asks && !step.summary.is_empty() {
+            text_col = text_col.child(
+                label(step.summary.as_str(), 12.0, 450.0, TEXT)
+                    .font(TextStyle::new(12.0, 450.0).lh(18.0))
+                    .w_full()
+                    .padding(5.0)
+                    .px(8.0)
+                    .radius(6.0)
+                    .fill(color(PAPER).mix(color(AMBER), 0.08))
+                    .wrap_anywhere()
+                    .max_lines(5),
+            );
+        }
+        let step_time = step_time_text(&step.turn_at);
+        let mut step_row = row()
+            .key(format!("task-step-row-{}-{}", card.group_id, step.id))
+            .w_full()
+            .items_start()
+            .gap(8.0)
+            .pt(4.0)
+            .child(mark)
+            .child(text_col);
+        if !step_time.is_empty() {
+            step_row = step_row.child(mono_label(step_time.as_str(), 10.5, 450.0, FAINT).pt(4.0));
+        }
+        thread = thread.child(step_row);
         if !asks {
             continue;
         }
@@ -25791,67 +25895,230 @@ fn task_duration(row: &TaskRow) -> String {
     clock::duration_text(ended.saturating_sub(started).max(0) as u64)
 }
 
-/// One delegated task of the conversation: what it is, where it stands, and
-/// the button that stops it while it still runs.
-fn task_row_card(row: &TaskRow) -> El {
-    let ink = match row.status.as_str() {
-        "running" => GREEN,
-        "failed" | "error" => ERROR,
-        "completed" => MUTED,
-        _ => GOLD,
+fn task_status_word(status: &str) -> String {
+    let key = match status {
+        "running" => "gui.tasks.running",
+        "completed" => "gui.tasks.st_completed",
+        "failed" => "gui.tasks.st_failed",
+        "interrupted" => "gui.tasks.st_interrupted",
+        "cancelled" => "gui.tasks.st_cancelled",
+        _ => return task_state_word(status),
     };
-    let title = row
+    crate::i18n::shared(key).unwrap_or_else(|| task_state_word(status))
+}
+
+fn task_row_counts(row: &TaskRow) -> crate::protocol::TaskCounts {
+    if row.counts.total > 0 {
+        return row.counts.clone();
+    }
+    let mut counts = crate::protocol::TaskCounts::default();
+    counts.total = row.nodes.len() as u64;
+    for node in &row.nodes {
+        match node.status.as_str() {
+            "pending" => counts.pending += 1,
+            "running" => counts.running += 1,
+            "completed" => counts.completed += 1,
+            "failed" => counts.failed += 1,
+            "skipped" => counts.skipped += 1,
+            "cancelled" => counts.cancelled += 1,
+            "interrupted" => counts.interrupted += 1,
+            "exception" => counts.exception += 1,
+            "not_executed" => counts.not_executed += 1,
+            "carried" => counts.carried += 1,
+            _ => {}
+        }
+    }
+    counts
+}
+
+fn task_step_line(row: &TaskRow) -> String {
+    let counts = task_row_counts(row);
+    if counts.total <= 1 {
+        return String::new();
+    }
+    let step_count = |key: &str, name: &str, value: u64| {
+        crate::i18n::shared_fill(key, &[(name, &value.to_string())])
+    };
+    if row.status == "running" {
+        return crate::i18n::shared_fill(
+            "gui.tasks.step",
+            &[
+                ("i", &(counts.completed + 1).to_string()),
+                ("n", &counts.total.to_string()),
+            ],
+        );
+    }
+    if row.status == "completed" {
+        if counts.not_executed == 0 {
+            return step_count("gui.tasks.step_all_done", "n", counts.total);
+        }
+        let done = step_count("gui.tasks.step_done", "n", counts.completed);
+        let left = step_count("gui.tasks.step_not_executed", "n", counts.not_executed);
+        return format!("{done} \u{b7} {left}");
+    }
+    if row.status == "interrupted" {
+        return crate::i18n::shared_fill(
+            "gui.tasks.step_stopped",
+            &[
+                ("d", &counts.completed.to_string()),
+                ("k", &(counts.completed + 1).to_string()),
+            ],
+        );
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if counts.completed > 0 {
+        parts.push(step_count("gui.tasks.step_done", "n", counts.completed));
+    }
+    if counts.failed > 0 {
+        parts.push(step_count("gui.tasks.step_failed", "n", counts.failed));
+    }
+    if counts.skipped > 0 {
+        parts.push(step_count("gui.tasks.step_skipped", "n", counts.skipped));
+    }
+    if counts.not_executed > 0 {
+        parts.push(step_count(
+            "gui.tasks.step_not_executed",
+            "n",
+            counts.not_executed,
+        ));
+    }
+    if counts.carried > 0 {
+        parts.push(step_count("gui.tasks.step_carried", "n", counts.carried));
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn task_product_text(row: &TaskRow) -> String {
+    let files: usize = row.nodes.iter().map(|node| node.files.len()).sum();
+    if files == 0 {
+        return String::new();
+    }
+    if files == 1 {
+        crate::i18n::shared_fill("gui.tasks.files_1", &[("n", "1")])
+    } else {
+        crate::i18n::shared_fill("gui.tasks.files_n", &[("n", &files.to_string())])
+    }
+}
+
+fn task_row_line(row: &TaskRow) -> String {
+    let duration = task_duration(row);
+    let step = if row.status == "running" {
+        task_step_line(row)
+    } else {
+        String::new()
+    };
+    let products = task_product_text(row);
+    [duration, step, products]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+}
+
+const TASK_DOT_PULSE: &[Beat] = &[
+    Beat::new(0.0).opacity(1.0).scale(1.0),
+    Beat::new(0.9)
+        .opacity(0.3)
+        .scale(0.75)
+        .easing(Easing::EASE_IN_OUT),
+    Beat::new(1.8).opacity(1.0).scale(1.0),
+];
+
+fn task_list_tag(key: &str, word: &str) -> El {
+    label(word, 10.0, 450.0, MUTED)
+        .key(key.to_owned())
+        .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+        .px(6.0)
+        .py(1.0)
+        .radius(5.0)
+        .fill(color(RAISED))
+        .shrink()
+}
+
+/// One delegated task of the conversation: what it is, where it stands, and
+/// the way into its steps.
+fn task_row_card(state: &State, task: &TaskRow, graph_column: bool) -> El {
+    let title = task
         .task_summary
         .clone()
         .filter(|summary| !summary.is_empty())
-        .unwrap_or_else(|| row.id.clone());
-    let mut meta = row.kind.clone();
-    if let Some(agent) = row.agent.as_ref().filter(|agent| !agent.is_empty()) {
-        meta = dotted(&meta, agent);
-    }
-    meta = dotted(&meta, &row.status);
-    let duration = task_duration(row);
-    if !duration.is_empty() {
-        meta = dotted(&meta, &duration);
-    }
-    let mut head = col()
-        .w_full()
-        .gap(2.0)
-        .child(label(title.as_str(), 13.0, 600.0, TEXT).wrap_anywhere())
-        .child(label(meta.as_str(), 11.5, 450.0, ink).wrap_anywhere());
-    if !row.nodes.is_empty() {
-        // A task that delegated steps opens into the board of them.
-        let id = row.id.clone();
-        head = head
-            .key(format!("task-open-{id}"))
-            .role("button")
-            .label(title.as_str())
-            .focusable(true)
-            .on_press(move |s: &mut State| s.open_task_fork(&id));
-    }
-    let mut panel = col()
-        .key(format!("task-row-{}", row.id))
-        .w_full()
-        .gap(4.0)
-        .padding(10.0)
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(head);
-    if row.status == "running" {
-        let held = row.clone();
-        panel = panel.child(caption_button(
-            &format!("task-stop-{}", row.id),
-            "Stop",
-            true,
-            move |s: &mut State| s.stop_task(&held),
+        .unwrap_or_else(|| task.id.clone());
+    let failed = matches!(task.status.as_str(), "failed" | "interrupted");
+    let is_graph = task.kind == "dag" && task.nodes.len() > 1;
+    let dot_ink = match task.status.as_str() {
+        "running" => GREEN,
+        "failed" | "interrupted" => MUTED,
+        _ => FAINT,
+    };
+    let mut dot = el().size(6.0, 6.0).radius(3.0).fill(color(dot_ink)).mt(5.0);
+    if task.status == "running" && motion_allowed() {
+        dot = dot.looping(LoopSpec::sequence(
+            Sequence::new(TASK_DOT_PULSE).repeating(),
         ));
     }
-    panel
+    let mut title_line = rune::row().w_full().min_w(0.0).center_y().gap(8.0).child(
+        label(title.as_str(), 12.0, 450.0, TEXT)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+    );
+    if failed {
+        title_line = title_line.child(task_list_tag(&format!("task-error-{}", task.id), "error"));
+    }
+    if is_graph {
+        let word = shared_word("gui.tasks.graph_tag", "Graph");
+        title_line = title_line.child(task_list_tag(
+            &format!("task-graph-{}", task.id),
+            word.as_str(),
+        ));
+    } else if failed && graph_column {
+        let word = shared_word("gui.tasks.graph_tag", "Graph");
+        title_line = title_line.child(
+            task_list_tag(&format!("task-graph-slot-{}", task.id), word.as_str()).opacity(0.0),
+        );
+    }
+    let line = task_row_line(task);
+    let mut body = col().grow(1.0).min_w(0.0).gap(2.0).child(title_line);
+    if !line.is_empty() {
+        let ink = if failed { MUTED } else { FAINT };
+        body = body.child(
+            label(line.as_str(), 10.5, 450.0, ink)
+                .font(TextStyle::new(10.5, 450.0).mono().lh(15.0))
+                .truncate(),
+        );
+    }
+    let open = state.task_fork.as_deref() == Some(task.id.as_str());
+    let id = task.id.clone();
+    let mut card = rune::row()
+        .key(format!("task-open-{id}"))
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .w_full()
+        .min_h(44.0)
+        .items_start()
+        .gap(9.0)
+        .pt(6.0)
+        .pb(6.0)
+        .px(10.0)
+        .fill(if open {
+            color(PANEL)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(PANEL))
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .child(dot)
+        .child(body)
+        .on_press(move |s: &mut State| s.open_task_fork(&id));
+    if open {
+        card = card.current(rune::Current::True);
+    }
+    card
 }
 
-/// The work of the open conversation: every task it delegated, and the
-/// button that stops the ones still running.
+/// The work of the open conversation: every task it delegated, newest first,
+/// split into the ones still running and the ones already finished.
 fn task_rows_list(state: &State) -> El {
     let mut list = col()
         .key("task-rows")
@@ -25859,33 +26126,57 @@ fn task_rows_list(state: &State) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .gap(6.0);
+        .gap(1.0);
     if state.task_rows.is_empty() {
-        return list.child(label(
-            "This conversation has delegated no work.",
-            13.0,
-            500.0,
-            MUTED,
-        ));
+        return list.child(
+            label(
+                shared_word("gui.ws.tasks_none", "No tasks yet").as_str(),
+                13.0,
+                500.0,
+                MUTED,
+            )
+            .key("task-rows-empty"),
+        );
     }
-    for row in &state.task_rows {
-        list = list.child(task_row_card(row));
+    let graph_column = state
+        .task_rows
+        .iter()
+        .any(|row| row.kind == "dag" && row.nodes.len() > 1);
+    for (key, label_key, fallback, running) in [
+        ("task-group-running", "gui.tasks.running", "Running", true),
+        ("task-group-settled", "gui.tasks.settled", "Finished", false),
+    ] {
+        let rows: Vec<&TaskRow> = state
+            .task_rows
+            .iter()
+            .filter(|row| (row.status == "running") == running)
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let title = shared_word(label_key, fallback).to_uppercase();
+        list = list.child(
+            label(title.as_str(), 9.5, 500.0, FAINT)
+                .font(TextStyle::new(9.5, 500.0).mono().lh(13.3).tracking(0.57))
+                .pt(8.0)
+                .pb(4.0)
+                .px(11.0)
+                .key(key),
+        );
+        for row in rows {
+            list = list.child(task_row_card(state, row, graph_column));
+        }
     }
     page_scroll(list, "task-rows")
 }
 
 const FORK_NODE_W: f32 = 196.0;
 const FORK_NODE_H: f32 = 78.0;
-const FORK_GAP_X: f32 = 74.0;
-const FORK_GAP_Y: f32 = 22.0;
-/// The room above the first step, where the frame of a lane is named.
-const FORK_TOP: f32 = 30.0;
-/// The room to the left of the first step, where a lane's frame begins.
-const FORK_LEFT: f32 = 10.0;
+const FORK_GAP_X: f32 = 14.0;
+const FORK_GAP_Y: f32 = 44.0;
+const FORK_PAD: f32 = 12.0;
 /// The room a lane's frame keeps around the steps it holds.
-const FORK_LANE_PAD: f32 = 10.0;
-/// The room a lane's name takes above the steps it holds.
-const FORK_LANE_HEAD: f32 = 18.0;
+const FORK_LANE_PAD: f32 = 11.0;
 
 /// The word a step's state is called by, in the reader's language.
 fn task_state_word(status: &str) -> String {
@@ -25918,10 +26209,13 @@ fn step_duration(node: &TaskNode) -> String {
     clock::duration_text(ended.saturating_sub(started).max(0) as u64)
 }
 
-/// The size the board of a task's steps takes on its own: as many columns
-/// as it has layers, as many rows as the busiest layer has steps.
-fn task_fork_size(task: &TaskRow) -> [f32; 2] {
+/// Where every step of a task sits on the top-to-bottom board, and the size
+/// the board takes on its own.
+fn task_fork_layout(task: &TaskRow) -> (Vec<(String, f32, f32)>, [f32; 2]) {
     let placements = crate::app::task_layers(&task.nodes);
+    if placements.is_empty() {
+        return (Vec::new(), [FORK_PAD * 2.0, FORK_PAD * 2.0]);
+    }
     let layers = placements
         .iter()
         .map(|place| place.layer)
@@ -25929,30 +26223,42 @@ fn task_fork_size(task: &TaskRow) -> [f32; 2] {
         .unwrap_or(0)
         + 1;
     let rows = placements.iter().map(|place| place.row).max().unwrap_or(0) + 1;
-    [
-        FORK_LEFT + layers as f32 * (FORK_NODE_W + FORK_GAP_X) + FORK_LANE_PAD,
-        FORK_TOP + rows as f32 * (FORK_NODE_H + FORK_GAP_Y),
-    ]
-}
-
-/// Where one step sits on the board.
-fn fork_at(placements: &[crate::app::DagPlacement], name: &str) -> Option<(f32, f32)> {
-    placements
+    let mut per_layer = vec![0usize; layers];
+    for place in &placements {
+        per_layer[place.layer] = per_layer[place.layer].max(place.row + 1);
+    }
+    let width =
+        FORK_PAD * 2.0 + rows as f32 * FORK_NODE_W + rows.saturating_sub(1) as f32 * FORK_GAP_X;
+    let height =
+        FORK_PAD * 2.0 + layers as f32 * FORK_NODE_H + layers.saturating_sub(1) as f32 * FORK_GAP_Y;
+    let positions = placements
         .iter()
-        .find(|place| place.node == name)
         .map(|place| {
+            let offset = (rows.saturating_sub(per_layer[place.layer])) as f32
+                * (FORK_NODE_W + FORK_GAP_X)
+                / 2.0;
             (
-                FORK_LEFT + place.layer as f32 * (FORK_NODE_W + FORK_GAP_X),
-                FORK_TOP + place.row as f32 * (FORK_NODE_H + FORK_GAP_Y),
+                place.node.clone(),
+                FORK_PAD + offset + place.row as f32 * (FORK_NODE_W + FORK_GAP_X),
+                FORK_PAD + place.layer as f32 * (FORK_NODE_H + FORK_GAP_Y),
             )
         })
+        .collect();
+    (positions, [width, height])
+}
+
+fn fork_at(positions: &[(String, f32, f32)], name: &str) -> Option<(f32, f32)> {
+    positions
+        .iter()
+        .find(|(node, _, _)| node == name)
+        .map(|(_, x, y)| (*x, *y))
 }
 
 /// The steps that share one handle share one conversation, and so one lane
 /// of the board. A lane needs more than one step to be worth a frame.
 fn task_fork_lanes(
     task: &TaskRow,
-    placements: &[crate::app::DagPlacement],
+    positions: &[(String, f32, f32)],
 ) -> Vec<(String, f32, f32, f32, f32)> {
     let mut groups: Vec<(String, String, Vec<&TaskNode>)> = Vec::new();
     for node in &task.nodes {
@@ -25974,7 +26280,7 @@ fn task_fork_lanes(
         }
         let points: Vec<(f32, f32)> = members
             .iter()
-            .filter_map(|member| fork_at(placements, &member.node_id))
+            .filter_map(|member| fork_at(positions, &member.node_id))
             .collect();
         if points.len() < 2 {
             continue;
@@ -25984,7 +26290,7 @@ fn task_fork_lanes(
         let max_x = points.iter().map(|point| point.0).fold(f32::MIN, f32::max);
         let max_y = points.iter().map(|point| point.1).fold(f32::MIN, f32::max);
         let x = min_x - FORK_LANE_PAD;
-        let y = min_y - FORK_LANE_PAD - FORK_LANE_HEAD;
+        let y = min_y - FORK_LANE_PAD;
         let w = max_x + FORK_NODE_W + FORK_LANE_PAD - x;
         let h = max_y + FORK_NODE_H + FORK_LANE_PAD - y;
         lanes.push((template.replace("{instance}", &instance), x, y, w, h));
@@ -25996,37 +26302,80 @@ fn task_fork_lanes(
 /// lines that say which step waits for which, and a frame around the steps
 /// that share one handle.
 fn task_fork_graph(task: &TaskRow) -> El {
-    let placements = crate::app::task_layers(&task.nodes);
-    let [width, height] = task_fork_size(task);
+    let (positions, [width, height]) = task_fork_layout(task);
     let mut area = col().key("task-fork-graph").w(width).h(height);
-    // The frames of the lanes first, so the lines and the steps sit on them.
-    for (name, x, y, w, h) in task_fork_lanes(task, &placements) {
-        let frame = rune::Shape::new().stroke(
-            vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]],
-            1.0,
-            color(RULE),
+    for (name, x, y, w, h) in task_fork_lanes(task, &positions) {
+        area = area.child(
+            el().absolute(x, y)
+                .w(w)
+                .h(h)
+                .radius(15.0)
+                .fill(color(INK).mix(color(SKY), 0.06))
+                .border_sides([1.0; 4], color(SKY).alpha(0.45))
+                .border_dash(3.0, 3.0),
         );
-        area = area.child(el().absolute(x, y).w(w).h(h).shape(frame));
-        area = area.child(label(name.as_str(), 9.5, 600.0, MUTED).absolute(x + 6.0, y + 7.0));
+        area = area.child(
+            row()
+                .absolute(x + 13.0, y - 9.0)
+                .h(14.0)
+                .px(6.0)
+                .center_y()
+                .fill(color(INK))
+                .child(
+                    text(name)
+                        .font(TextStyle::new(9.5, 500.0).mono().lh(14.0))
+                        .color(color(SKY)),
+                ),
+        );
     }
-    // The lines next, so the steps sit on top of them.
+    let statuses: BTreeMap<&str, &str> = task
+        .nodes
+        .iter()
+        .map(|node| (node.node_id.as_str(), node.status.as_str()))
+        .collect();
     let mut shape = rune::Shape::new();
     for node in &task.nodes {
-        let Some((x, y)) = fork_at(&placements, &node.node_id) else {
+        let Some((x, y)) = fork_at(&positions, &node.node_id) else {
             continue;
         };
         for dep in &node.depends_on {
-            let Some((from_x, from_y)) = fork_at(&placements, dep) else {
+            let Some((from_x, from_y)) = fork_at(&positions, dep) else {
                 continue;
             };
-            let from = [from_x + FORK_NODE_W, from_y + FORK_NODE_H / 2.0];
-            let to = [x, y + FORK_NODE_H / 2.0];
-            shape = shape.stroke(edge_points(from, to), 1.5, color(RULE));
+            let from = [from_x + FORK_NODE_W / 2.0, from_y + FORK_NODE_H];
+            let to = [x + FORK_NODE_W / 2.0, y];
+            let flowed = statuses.get(dep.as_str()).copied() == Some("completed");
+            let line_ink = if flowed {
+                color(LINE_SOFT)
+            } else {
+                color(FAINT).alpha(0.6)
+            };
+            let tip_ink = if flowed {
+                color(LINE_SOFT)
+            } else {
+                color(FAINT).alpha(0.75)
+            };
+            shape = shape.stroke(
+                dag_vertical_points(from, [to[0], to[1] - 5.0]),
+                1.4,
+                line_ink,
+            );
+            let tip_y = to[1] - 4.0;
+            shape = shape.stroke(
+                vec![[to[0] - 3.0, tip_y - 4.5], [to[0], tip_y]],
+                1.4,
+                tip_ink,
+            );
+            shape = shape.stroke(
+                vec![[to[0] + 3.0, tip_y - 4.5], [to[0], tip_y]],
+                1.4,
+                tip_ink,
+            );
         }
     }
     area = area.child(el().absolute(0.0, 0.0).w(width).h(height).shape(shape));
     for node in &task.nodes {
-        let Some((x, y)) = fork_at(&placements, &node.node_id) else {
+        let Some((x, y)) = fork_at(&positions, &node.node_id) else {
             continue;
         };
         area = area.child(task_fork_card(task, node).absolute(x, y));
@@ -26034,63 +26383,198 @@ fn task_fork_graph(task: &TaskRow) -> El {
     area
 }
 
+fn task_node_cluster(node: &TaskNode) -> El {
+    let ink = match node.status.as_str() {
+        "completed" => GREEN,
+        "running" => AMBER_DP,
+        "failed" => MUTED,
+        _ => FAINT,
+    };
+    let duration = step_duration(node);
+    let mut cluster = row().gap(4.0).center_y();
+    match node.status.as_str() {
+        "completed" => {
+            cluster = cluster.child(glyph(&icons::TICK_02, 11.0, ink));
+            if !duration.is_empty() {
+                cluster = cluster.child(
+                    text(duration)
+                        .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                        .color(color(ink)),
+                );
+            }
+        }
+        "running" => {
+            let spin = glyph(&icons::LOADING, 11.0, ink);
+            cluster = cluster.child(if motion_allowed() {
+                spin.looping(LoopSpec::rotation(1.5))
+            } else {
+                spin
+            });
+            if !duration.is_empty() {
+                cluster = cluster.child(
+                    text(duration)
+                        .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                        .color(color(ink)),
+                );
+            }
+        }
+        "failed" => {
+            let mut said = task_state_word("failed");
+            if !duration.is_empty() {
+                said.push(' ');
+                said.push_str(&duration);
+            }
+            cluster = cluster.child(
+                text(said)
+                    .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                    .color(color(ink)),
+            );
+        }
+        "not_executed" => {
+            cluster = cluster.child(glyph(&icons::NOT_EXECUTED, 11.0, ink)).child(
+                text(task_state_word("not_executed"))
+                    .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                    .color(color(ink)),
+            );
+        }
+        status => {
+            cluster = cluster.child(
+                text(task_state_word(status))
+                    .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                    .color(color(ink)),
+            );
+        }
+    }
+    cluster
+}
+
 /// One step of the board: what it was asked to do, the agent that ran it,
 /// the state it ended in and how long it took. Pressing it reads the step
 /// in the run's own page.
 fn task_fork_card(task: &TaskRow, node: &TaskNode) -> El {
-    let ink = dag_state_ink(&node.status);
     let title = node
         .node_summary
         .clone()
         .filter(|summary| !summary.is_empty())
         .unwrap_or_else(|| node.node_id.clone());
-    let mut who = node.agent.clone();
-    if let Some(instance) = node.instance.as_ref().filter(|one| !one.is_empty()) {
-        who.push_str(&format!(" @{instance}"));
-    }
-    let duration = step_duration(node);
-    let state_word = task_state_word(&node.status);
-    let run = task.id.clone();
-    let name = node.node_id.clone();
-    col()
+    let running = node.status == "running";
+    let border = if running {
+        color(LINE).mix(color(AMBER), 0.55)
+    } else {
+        color(LINE)
+    };
+    let mut card = col()
         .key(format!("task-step-{}", node.node_id))
         .role("button")
         .label(title.as_str())
+        .help(title.clone())
         .focusable(true)
         .w(FORK_NODE_W)
         .h(FORK_NODE_H)
-        .px(9.0)
+        .px(14.0)
+        .py(11.0)
         .gap(4.0)
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .on_press(move |s: &mut State| {
+        .radius(10.0)
+        .fill(color(INK))
+        .border_sides([1.0; 4], border)
+        .opacity(match node.status.as_str() {
+            "pending" => 0.62,
+            "skipped" => 0.45,
+            "not_executed" => 0.5,
+            _ => 1.0,
+        });
+    match node.status.as_str() {
+        "pending" | "skipped" => card = card.border_dash(3.0, 3.0),
+        "not_executed" => card = card.border_dash(1.0, 2.0),
+        _ => {}
+    }
+    card = card.on_press({
+        let run = task.id.clone();
+        let name = node.node_id.clone();
+        move |s: &mut State| {
             s.open_dag_run(&run);
             s.open_dag_node(&run, &name);
-        })
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(match node.status.as_str() {
-                    "completed" => glyph(&icons::TICK_02, 12.0, ink),
-                    "running" => spinner(12.0, ink),
-                    _ => el().size(6.0, 6.0).radius(3.0).fill(color(ink)),
-                })
-                .child(
-                    label(title.as_str(), 11.5, 600.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(label(state_word.as_str(), 10.0, 600.0, ink)),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(label(who.as_str(), 10.5, 450.0, MUTED).grow(1.0).truncate())
-                .child(mono_label(duration.as_str(), 10.0, 450.0, MUTED)),
-        )
+        }
+    });
+    if running {
+        card = card.box_shadow(rune::Shadow {
+            inset: true,
+            ..shadow(0.0, 0.0, 2.0, color(AMBER).alpha(0.16))
+        });
+    } else {
+        let curve = Curve::tween(if motion_allowed() { 0.16 } else { 0.0 }, Easing::EASE);
+        card = card.hover_border(color(FAINT)).hover_motion(curve, curve);
+    }
+    let left_out = node.status == "not_executed";
+    card = card.child(
+        text(title)
+            .font(TextStyle::new(13.0, 500.0).lh(18.0))
+            .color(color(TEXT))
+            .max_lines(2)
+            .h(36.0)
+            .wrap_anywhere()
+            .pr(if left_out { 78.0 } else { 46.0 }),
+    );
+    let mut line = row().w_full().min_w(0.0).gap(6.0).center_y();
+    if !node.agent.trim().is_empty() {
+        line = line.child(
+            text(node.agent.clone())
+                .font(TextStyle::new(12.0, 450.0).lh(16.0))
+                .color(color(TEXT_3))
+                .shrink()
+                .truncate(),
+        );
+    }
+    if let Some(instance) = node
+        .instance
+        .as_deref()
+        .filter(|instance| !instance.is_empty())
+    {
+        line = line.child(
+            text(format!("@{instance}"))
+                .font(TextStyle::new(10.5, 450.0).mono().lh(14.0))
+                .color(color(SKY))
+                .shrink()
+                .truncate(),
+        );
+    }
+    if let Some(tools) = node.tool_call_count.filter(|count| *count > 0) {
+        line = line.child(
+            text(crate::i18n::shared_fill(
+                "gui.tasks.tools_n",
+                &[("n", &tools.to_string())],
+            ))
+            .font(TextStyle::new(9.5, 450.0).mono().lh(13.0))
+            .color(color(FAINT))
+            .px(5.0)
+            .py(1.0)
+            .radius(5.0)
+            .border_sides([1.0; 4], color(LINE))
+            .shrink(),
+        );
+    }
+    if let Some(routes) = node.selected_routes.as_ref() {
+        let said = if routes.is_empty() {
+            shared_word("gui.tasks.node_sel_none", "(none)")
+        } else {
+            routes.join(", ")
+        };
+        line = line.child(
+            text(format!("\u{2192} {said}"))
+                .font(TextStyle::new(10.5, 450.0).mono().lh(14.0))
+                .color(color(GREEN))
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
+    card.child(line)
+        .child(task_node_cluster(node).pin(None, Some(9.0), Some(8.0), None))
+}
+
+/// The word a task's ending state is called by, in the reader's language.
+fn task_row_status_word(task: &TaskRow) -> String {
+    task_status_word(&task.status)
 }
 
 /// The steps of one delegated task, on a board of their own: the way the
@@ -26101,49 +26585,72 @@ fn task_fork_view(state: &State, task: &TaskRow, cx: &mut Cx<State>) -> El {
         .clone()
         .filter(|summary| !summary.is_empty())
         .unwrap_or_else(|| task.id.clone());
-    let steps = task.nodes.len();
     let pane = cx.layout_size("task-fork-canvas").unwrap_or([620.0, 320.0]);
+    let [graph_w, graph_h] = task_fork_layout(task).1;
+    let duration = task_duration(task);
+    let step_line = task_step_line(task);
+    let facts = [task_row_status_word(task), duration, step_line]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    let mut head = row()
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .child(caption_button(
+            "task-fork-back",
+            "Back",
+            true,
+            State::close_task_fork,
+        ))
+        .child(
+            label(title.as_str(), 14.0, 600.0, TEXT)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            label(facts.as_str(), 11.5, 500.0, MUTED)
+                .key("task-fork-meta")
+                .truncate(),
+        );
+    if task.status == "running" {
+        let held = task.clone();
+        let stop_label = if task.kind == "dag" {
+            shared_word("gui.tasks.stop_title", "Stop the whole graph")
+        } else {
+            shared_word("gui.stop", "Stop")
+        };
+        head = head.child(caption_button(
+            &format!("task-stop-{}", task.id),
+            stop_label.as_str(),
+            true,
+            move |s: &mut State| s.stop_task(&held),
+        ));
+    }
     col()
         .key("task-fork")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .gap(10.0)
+        .child(head)
         .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(caption_button(
-                    "task-fork-back",
-                    "Back",
-                    true,
-                    State::close_task_fork,
-                ))
+            col()
+                .h(if task.nodes.is_empty() { 120.0 } else { 320.0 })
                 .child(
-                    label(title.as_str(), 14.0, 600.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(label(
-                    crate::i18n::fill("Steps: {number}", &[("number", &steps.to_string())])
-                        .as_str(),
-                    11.5,
-                    450.0,
-                    MUTED,
-                )),
-        )
-        .child(
-            col().h(320.0).child(
-                rune_kit::Canvas::new(
-                    |s: &mut State| &mut s.task_zoom,
-                    task_fork_size(task),
-                    task_fork_graph(task),
-                )
-                .key("task-fork-canvas")
-                .label(crate::i18n::localize("Task steps".into()))
-                .build(&state.task_zoom, pane),
-            ),
+                    rune_kit::Canvas::new(
+                        |s: &mut State| &mut s.task_zoom,
+                        [graph_w, graph_h],
+                        task_fork_graph(task),
+                    )
+                    .key("task-fork-canvas")
+                    .label(crate::i18n::localize("Task steps".into()))
+                    .padding(14.0)
+                    .min_scale(0.3)
+                    .max_scale(2.0)
+                    .build(&state.task_zoom, pane),
+                ),
         )
 }
 
@@ -26806,6 +27313,13 @@ fn dag_node_cluster(node: &DagSnapshotNode) -> El {
                     .color(color(ink)),
             );
         }
+        "not_executed" => {
+            cluster = cluster.child(glyph(&icons::NOT_EXECUTED, 11.0, ink)).child(
+                text(task_state_word("not_executed"))
+                    .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                    .color(color(ink)),
+            );
+        }
         status => {
             cluster = cluster.child(
                 text(task_state_word(status))
@@ -26981,30 +27495,6 @@ fn dag_graph(run_id: &str, snapshot: &DagRunSnapshot, selected: Option<&str>) ->
         area = area.child(dag_graph_card(run_id, node, is_selected).absolute(x, y));
     }
     area
-}
-
-/// The points of the curve between two nodes: the line leaves the first card
-/// and arrives at the second, bending between them.
-fn edge_points(from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 2]> {
-    let reach = (to[0] - from[0]) * 0.45;
-    let first = [from[0] + reach, from[1]];
-    let second = [to[0] - reach, to[1]];
-    (0..=14)
-        .map(|step| {
-            let t = step as f32 / 14.0;
-            let one = 1.0 - t;
-            [
-                one * one * one * from[0]
-                    + 3.0 * one * one * t * first[0]
-                    + 3.0 * one * t * t * second[0]
-                    + t * t * t * to[0],
-                one * one * one * from[1]
-                    + 3.0 * one * one * t * first[1]
-                    + 3.0 * one * t * t * second[1]
-                    + t * t * t * to[1],
-            ]
-        })
-        .collect()
 }
 
 fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
@@ -30276,6 +30766,80 @@ mod task_words_tests {
         assert_eq!(tasks_since(now - 120_000, now), "2m ago");
         assert_eq!(tasks_since(now - 3 * 3_600_000, now), "3h ago");
         assert_eq!(tasks_since(now - 2 * 86_400_000, now), "2d ago");
+    }
+
+    #[test]
+    fn the_steps_of_a_task_flow_top_to_bottom_in_the_react_grid() {
+        let node = |id: &str, deps: &[&str]| crate::protocol::TaskNode {
+            node_id: id.into(),
+            agent: "worker".into(),
+            status: "completed".into(),
+            depends_on: deps.iter().map(|dep| (*dep).to_owned()).collect(),
+            ..Default::default()
+        };
+        let task = crate::protocol::TaskRow {
+            id: "run-1".into(),
+            kind: "dag".into(),
+            status: "completed".into(),
+            nodes: vec![node("a", &[]), node("b", &[]), node("c", &["a", "b"])],
+            ..Default::default()
+        };
+        let (positions, [width, height]) = super::task_fork_layout(&task);
+        let at = |name: &str| {
+            positions
+                .iter()
+                .find(|(node, _, _)| node == name)
+                .map(|(_, x, y)| (*x, *y))
+                .unwrap()
+        };
+        let (ax, ay) = at("a");
+        let (bx, by) = at("b");
+        let (cx, cy) = at("c");
+        assert_eq!(ay, 12.0);
+        assert_eq!(by, 12.0);
+        assert_eq!(ax, 12.0);
+        assert_eq!(bx, 12.0 + 196.0 + 14.0);
+        assert_eq!(cx, 12.0 + (196.0 + 14.0) / 2.0);
+        assert_eq!(cy, 12.0 + 78.0 + 44.0);
+        assert_eq!(width, 12.0 * 2.0 + 2.0 * 196.0 + 14.0);
+        assert_eq!(height, 12.0 * 2.0 + 2.0 * 78.0 + 44.0);
+    }
+
+    #[test]
+    fn a_row_line_counts_steps_and_files_the_react_way() {
+        crate::i18n::set_language("en");
+        let mut row = crate::protocol::TaskRow {
+            id: "run-1".into(),
+            kind: "dag".into(),
+            status: "completed".into(),
+            started_at: Some(1_000),
+            ended_at: Some(61_000),
+            nodes: vec![
+                crate::protocol::TaskNode {
+                    status: "completed".into(),
+                    files: vec![crate::protocol::TaskFile {
+                        path: "out.md".into(),
+                        op: "write".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                crate::protocol::TaskNode {
+                    status: "not_executed".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(super::task_step_line(&row), "1 done \u{b7} 1 not executed");
+        assert_eq!(super::task_product_text(&row), "1 file changed");
+        row.status = "running".into();
+        row.ended_at = None;
+        row.nodes[1].status = "pending".into();
+        assert_eq!(super::task_step_line(&row), "Step 2/2");
+        let line = super::task_row_line(&row);
+        assert!(line.contains("Step 2/2"));
+        assert!(line.contains("1 file changed"));
     }
 
     #[test]
