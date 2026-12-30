@@ -5117,7 +5117,7 @@ fn a_tool_call_can_be_copied() {
     let script = dir.join("tool-copy.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-copy-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.75, "type": "wheel", "dy": -400, "x": 600, "y": 300}, {"t": 1.10, "type": "tap", "x": 360, "y": 65}, {"t": 1.50, "type": "tap", "key": "tool-call-copy-8"}]}"#,
     )
     .expect("write the tool copy script");
     App::new(raven_rune::headless_spec())
@@ -5188,7 +5188,7 @@ fn a_command_says_how_it_ended() {
     let script = dir.join("exit-code.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.75, "type": "wheel", "dy": -400, "x": 600, "y": 300}, {"t": 1.20, "type": "tap", "x": 360, "y": 65}]}"#,
     )
     .expect("write the exit code script");
     App::new(raven_rune::headless_spec())
@@ -5198,7 +5198,7 @@ fn a_command_says_how_it_ended() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.20,1.70".to_owned(),
+            "1.00,1.70".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -5238,7 +5238,7 @@ fn a_tool_call_opens_the_file_it_names() {
     let script = dir.join("tool-file.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-path-16"}]}"#,
+        r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-16"}, {"t": 0.85, "type": "wheel", "dy": 320, "x": 600, "y": 300}, {"t": 1.20, "type": "tap", "key": "tool-call-path-16"}]}"#,
     )
     .expect("write the tool file script");
     App::new(raven_rune::headless_spec())
@@ -5248,7 +5248,7 @@ fn a_tool_call_opens_the_file_it_names() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.50,1.40".to_owned(),
+            "0.50,1.80".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -5416,7 +5416,7 @@ fn a_tool_call_detail_opens_and_closes() {
     let script = dir.join("tool-detail.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.75, "type": "wheel", "dy": -400, "x": 600, "y": 300}, {"t": 1.20, "type": "tap", "x": 360, "y": 65}]}"#,
     )
     .expect("write the tool detail script");
     App::new(raven_rune::headless_spec())
@@ -5426,7 +5426,7 @@ fn a_tool_call_detail_opens_and_closes() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.20,1.70".to_owned(),
+            "1.00,1.70".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -5446,10 +5446,9 @@ fn a_tool_call_detail_opens_and_closes() {
         "the tool call keeps its detail shut: {:?}",
         tree_keys(&open)
     );
-    assert_eq!(
-        tree_name(&open, "tool-call-detail-8").as_deref(),
-        Some("Hide details"),
-        "the button says the detail is open: {:?}",
+    assert!(
+        tree_keys(&open).iter().any(|key| key == "tool-call-copy-8"),
+        "the open detail carries its own actions: {:?}",
         tree_keys(&open)
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -9159,7 +9158,7 @@ fn the_phone_keeps_the_conversation_and_navigation_inside_the_window() {
     let current = a11y_node(accessibility, "phone-tab-memory").expect("the memory tab is named");
     assert_eq!(
         current.get("current").and_then(serde_json::Value::as_str),
-        Some("true"),
+        Some("page"),
         "the memory tab is marked current"
     );
 

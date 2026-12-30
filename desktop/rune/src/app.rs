@@ -663,6 +663,10 @@ const PREFS_EXPORT_REPORTER: &str = "raven.gui.export.reporter";
 pub const EXPORT_LIST_PAGE: usize = 200;
 /// Where the floating desk sits and how big it is: the web client's key.
 const PREFS_DESK_GEOMETRY: &str = "raven.gui.desk.geometry.v8";
+/// The width the reader dragged the session rail to.
+const PREFS_RAIL_WIDTH: &str = "raven.gui.railw";
+/// The rail groups the reader folded shut, as a JSON list of group names.
+const PREFS_RAIL_FOLDED: &str = "raven.gui.grpfold";
 
 pub const DESK_MIN_SIZE: f32 = 250.0;
 pub const DESK_MAX_WIDTH: f32 = 480.0;
@@ -2374,6 +2378,9 @@ pub fn split_attachments(text: &str) -> (String, Vec<String>) {
             })
             .collect();
         return (joined[..at].to_owned(), resolved);
+    }
+    if !absolute.is_empty() {
+        return (joined.trim_end().to_owned(), absolute);
     }
     (joined, Vec::new())
 }
@@ -8335,7 +8342,7 @@ impl Default for State {
             subagent_context: None,
             subagent_context_busy: false,
             subagent_status: None,
-            subagents_tab: SubagentsTab::Calls,
+            subagents_tab: SubagentsTab::Instances,
             subagent_instances: None,
             subagent_instances_busy: false,
             subagent_instance_selected: None,
@@ -9730,6 +9737,9 @@ impl State {
     }
 
     pub fn composer_key(&mut self, event: &KeyEvent) -> bool {
+        if self.composer.is_composing() {
+            return false;
+        }
         if event.mods.shift
             || event.mods.ctrl
             || event.mods.alt
@@ -10034,6 +10044,10 @@ impl State {
     pub fn toggle_rail_group(&mut self, group: &str) {
         if !self.rail_folded.remove(group) {
             self.rail_folded.insert(group.to_owned());
+        }
+        let groups: Vec<String> = self.rail_folded.iter().cloned().collect();
+        if let Ok(encoded) = serde_json::to_string(&groups) {
+            self.save_pref(PREFS_RAIL_FOLDED, &encoded);
         }
     }
 
@@ -13104,6 +13118,16 @@ impl State {
         self.import_dismissed = prefs
             .get::<String>(PREFS_IMPORT_DISMISSED)
             .unwrap_or_default();
+        if let Some(width) = prefs.get::<f32>(PREFS_RAIL_WIDTH)
+            && width.is_finite()
+        {
+            self.rail_width = width.clamp(RAIL_MIN, RAIL_MAX);
+        }
+        if let Some(raw) = prefs.get::<String>(PREFS_RAIL_FOLDED)
+            && let Ok(groups) = serde_json::from_str::<Vec<String>>(&raw)
+        {
+            self.rail_folded = groups.into_iter().collect();
+        }
         if let Some(raw) = prefs.get::<String>(PREFS_DESK_GEOMETRY)
             && let Ok(geometry) = serde_json::from_str::<DeskGeometry>(&raw)
             && geometry.x.is_finite()
@@ -13298,6 +13322,11 @@ impl State {
     /// transcript, so the width is held between the two.
     pub fn resize_rail(&mut self, start: f32, dx: f32) {
         self.rail_width = (start + dx).clamp(RAIL_MIN, RAIL_MAX);
+    }
+
+    pub fn finish_rail_drag(&mut self) {
+        let width = self.rail_width;
+        self.save_pref(PREFS_RAIL_WIDTH, &width);
     }
 
     /// Make the composer's field taller or shorter by the reader's drag of
@@ -14554,11 +14583,13 @@ impl State {
             self.subagent_status = Some("Open a session to see its subagent calls.".into());
             return;
         }
-        if self.subagent_calls.is_none() && !self.subagent_busy {
-            self.subagent_busy = self.dispatch(Action::LoadSubagents);
-        }
         if self.subagents_tab == SubagentsTab::Instances {
             self.load_subagent_instances();
+            let _ = self.dispatch(Action::LoadExtRoster);
+            return;
+        }
+        if self.subagent_calls.is_none() && !self.subagent_busy {
+            self.subagent_busy = self.dispatch(Action::LoadSubagents);
         }
     }
 
@@ -17148,6 +17179,9 @@ impl State {
     }
 
     pub fn browser_addr_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.browser_url.is_composing() {
+            return false;
+        }
         if event.key == Key::Escape {
             let url = self
                 .browser
@@ -17424,20 +17458,37 @@ impl State {
         }
     }
 
-    /// The window shortcuts the web client's global listeners answer: find,
-    /// the rail, a new conversation and settings, wherever focus is.
-    pub fn global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.import_duplicate.is_some() && event.key == Key::Escape {
+    /// Escape takes back the topmost thing on screen, in the web client's
+    /// order: menus, overlays, dialogs, module pages, the desk, the composer
+    /// popovers, and finally the running turn.
+    pub fn escape(&mut self, _tx: &mut Tx) -> bool {
+        if self.ctx_menu.is_some() || self.ctx_menu_point.is_some() {
+            self.close_ctx_menu();
+            return true;
+        }
+        if self.lightbox.is_some() {
+            self.close_lightbox();
+            return true;
+        }
+        if self.find_open {
+            self.close_find();
+            return true;
+        }
+        if self.confirm.is_some() && !self.ask_busy {
+            self.answer_confirm(false);
+            return true;
+        }
+        if self.import_duplicate.is_some() {
             self.dismiss_duplicate();
             return true;
         }
-        if self.onboard_open && event.key == Key::Escape {
+        if self.onboard_open {
             self.onboard_lang_open = false;
             self.onboard_vendor_menu = None;
             self.role_picker = None;
             return true;
         }
-        if self.export_open && event.key == Key::Escape {
+        if self.export_open {
             if self.export_close_confirm {
                 self.cancel_export_close();
             } else {
@@ -17445,42 +17496,193 @@ impl State {
             }
             return true;
         }
+        if self.settings_open {
+            self.close_settings();
+            return true;
+        }
+        if self.rail_more_open {
+            self.close_rail_more();
+            return true;
+        }
+        if self.nav_drawer_open {
+            self.close_navigation();
+            return true;
+        }
+        if self.extagents_open {
+            self.close_extagents();
+            return true;
+        }
+        if self.project_menu_open {
+            self.close_project_picker();
+            return true;
+        }
+        if self.hub_sort_open {
+            self.close_hub_sort_menu();
+            return true;
+        }
+        if self.hub_remove_ask.is_some() {
+            self.cancel_remove_hub_skill();
+            return true;
+        }
+        if !self.hub_install_id.is_empty() {
+            self.close_hub_install();
+            return true;
+        }
+        if !self.hub_detail_id.is_empty() {
+            self.close_hub_detail();
+            return true;
+        }
+        if self.skill_uninstall_confirm {
+            self.cancel_uninstall_skill();
+            return true;
+        }
+        if self.skill_detail_open {
+            self.close_skill_detail();
+            return true;
+        }
+        if self.tool_detail_open {
+            self.close_tool_detail();
+            return true;
+        }
+        if self.plugin_detail_open {
+            self.close_plugin_detail();
+            return true;
+        }
+        if self.mcp_detail_open {
+            self.close_mcp_detail();
+            return true;
+        }
+        if self.skills_open {
+            self.close_skills();
+            return true;
+        }
+        if self.knowledge_open {
+            if !self.knowledge_escape() {
+                self.close_knowledge();
+            }
+            return true;
+        }
+        if self.memory_open {
+            self.close_memory();
+            return true;
+        }
+        if self.tasks_open {
+            self.close_tasks();
+            return true;
+        }
+        if self.workspace_open {
+            self.close_workspace();
+            return true;
+        }
+        if self.browser_open {
+            self.close_browser();
+            return true;
+        }
+        if self.subagents_open {
+            self.close_subagents();
+            return true;
+        }
+        if self.trajectory_open {
+            if self.trajectory_picked.is_some() {
+                self.set_trajectory_pick(None);
+            } else if self.trajectory_ruler_drag.is_some() {
+                self.ruler_drag_cancel();
+            } else if self.trajectory_strip_drag.is_some() {
+                self.strip_drag_cancel();
+            } else if self.trajectory_details_open {
+                self.close_trajectory_details();
+            } else {
+                self.close_trajectory();
+            }
+            return true;
+        }
+        if self.dag_open {
+            self.close_dag();
+            return true;
+        }
+        if self.preview_page.is_some() {
+            self.preview_page = None;
+            return true;
+        }
+        if self.desk_open || !self.desk_panes.is_empty() {
+            if let Some(solo) = self.desk_solo {
+                self.desk_toggle_solo(solo);
+                return true;
+            }
+            if let Some(pane) = self.desk_panes.last().map(|pane| pane.id) {
+                self.desk_close_pane(pane);
+                return true;
+            }
+            self.close_desk();
+            return true;
+        }
+        if self.permission_menu_open {
+            self.permission_menu_open = false;
+            return true;
+        }
+        if self.plus_menu_open {
+            self.plus_menu_open = false;
+            return true;
+        }
+        if self.knowledge_menu_open {
+            self.knowledge_menu_open = false;
+            return true;
+        }
+        if self.context_menu_open {
+            self.close_context_menu();
+            return true;
+        }
+        if self.templates_open {
+            self.templates_open = false;
+            return true;
+        }
+        if self.model_picker_open {
+            self.close_model_picker();
+            return true;
+        }
+        if self.export_menu_open {
+            self.close_export_menu();
+            return true;
+        }
+        if self.new_session_menu_open {
+            self.new_session_menu_open = false;
+            return true;
+        }
+        if self.tasks_session_menu_open {
+            self.tasks_session_menu_open = false;
+            return true;
+        }
+        if self.open_with_menu {
+            self.open_with_menu = false;
+            return true;
+        }
+        if self.rail_delete.is_some() || self.rail_menu.is_some() {
+            self.rail_delete = None;
+            self.rail_menu = None;
+            return true;
+        }
+        if self.rail_edit.is_some() {
+            self.rail_edit = None;
+            return true;
+        }
+        if self.composer_confirm_clear {
+            self.cancel_clear();
+            return true;
+        }
+        if self.running && self.can_switch() && self.turn.is_some() {
+            self.stop();
+            return true;
+        }
+        false
+    }
+
+    /// The window shortcuts the web client's global listeners answer: find,
+    /// the rail, a new conversation and settings, wherever focus is.
+    pub fn global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
         if !(mods.cmd || mods.ctrl) {
             if event.key == rune::Key::Escape {
-                if self.trajectory_open {
-                    if self.trajectory_picked.is_some() {
-                        self.set_trajectory_pick(None);
-                        return true;
-                    }
-                    if self.trajectory_ruler_drag.is_some() {
-                        self.ruler_drag_cancel();
-                        return true;
-                    }
-                    if self.trajectory_strip_drag.is_some() {
-                        self.strip_drag_cancel();
-                        return true;
-                    }
-                    if self.trajectory_details_open {
-                        self.close_trajectory_details();
-                        return true;
-                    }
-                }
-                if self.find_open {
-                    self.close_find();
-                    return true;
-                }
-                if self.rail_more_open {
-                    self.close_rail_more();
-                    return true;
-                }
-                if self.settings_open {
-                    self.close_settings();
-                    return true;
-                }
-                if self.knowledge_open && self.lightbox.is_none() {
-                    return self.knowledge_escape();
-                }
+                return self.escape(tx);
             }
             return false;
         }
@@ -23682,6 +23884,7 @@ mod subagent_instance_tests {
         let mut state = State::default();
         state.commands = Some(sender);
         state.selected = Some(Session::new("demo:one".into(), "One"));
+        state.subagents_tab = SubagentsTab::Calls;
         state.set_subagents_tab(SubagentsTab::Instances);
         assert_eq!(state.subagents_tab, SubagentsTab::Instances);
         match actions.try_recv() {
@@ -24415,7 +24618,7 @@ mod attachment_tests {
         let stripped = "[image] [image]   the question\n[Image: a.png (path: /tmp/a.png) | 12x8px]";
         assert_eq!(
             split_attachments(stripped),
-            ("the question".to_string(), Vec::new())
+            ("the question".to_string(), vec!["/tmp/a.png".to_string()])
         );
     }
 

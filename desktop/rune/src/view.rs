@@ -1787,6 +1787,9 @@ fn rail_grip(state: &State) -> El {
             } else {
                 let start = d.data_rect()[0];
                 s.resize_rail(start, d.dx);
+                if d.phase == rune::Phase::Up {
+                    s.finish_rail_drag();
+                }
             }
         })
 }
@@ -2573,44 +2576,6 @@ fn answer_copy_button(id: u64, prefix: &str, text: String, copied: bool) -> El {
                         tx.wake_after_key(
                             rune::WakeKey::new(1),
                             std::time::Duration::from_millis(1500),
-                        );
-                    }
-                },
-            );
-        })
-}
-
-/// The button that copies a row's words.
-fn copy_button(id: u64, prefix: &str, text: String, copied: bool) -> El {
-    let title = if copied { "Copied" } else { "Copy" };
-    let ink = if copied { GREEN } else { MUTED };
-    row()
-        .key(format!("{prefix}-{id}"))
-        .role("button")
-        .label(crate::i18n::localize(title.into()))
-        .focusable(true)
-        .h(22.0)
-        .px(7.0)
-        .gap(5.0)
-        .radius(6.0)
-        .hover_fill(color(WASH))
-        .child(glyph(
-            if copied { &icons::TICK } else { &icons::COPY },
-            12.0,
-            ink,
-        ))
-        .child(label(title, 11.0, 550.0, ink))
-        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
-            let text = text.clone();
-            tx.copy_then(
-                text,
-                move |s: &mut State, res: Result<(), rune::CopyError>, tx: &mut rune::Tx| {
-                    if res.is_ok() {
-                        s.copied = Some(id);
-                        s.copied_at = Some(s.clock_s);
-                        tx.wake_after_key(
-                            rune::WakeKey::new(1),
-                            std::time::Duration::from_millis(2100),
                         );
                     }
                 },
@@ -5124,31 +5089,37 @@ fn file_chips(id: u64, paths: &[String]) -> El {
 /// One picture a tool call made: the file the host drew, or the name of
 /// the file while it is on its way. A picture that is there opens on its
 /// own when it is pressed.
-fn tool_picture(state: &State, id: u64, path: &str, width: Option<f32>) -> El {
+fn tool_picture(state: &State, id: u64, path: &str, batch: bool) -> El {
     let name = path.rsplit('/').next().unwrap_or(path).to_owned();
     let key = format!("tool-call-image-{id}-{name}");
     match state.pictures.get(path) {
         Some(pixels) => {
             let opened = pixels.clone();
             let shown = name.clone();
-            let mut shot = el()
-                .key(key)
-                .label(name.as_str())
+            let (pixel_w, pixel_h) = pixels.size();
+            let ratio = if pixel_h > 0 {
+                pixel_w as f32 / pixel_h as f32
+            } else {
+                4.0 / 3.0
+            };
+            let max_height = if batch { 160.0 } else { 260.0 };
+            let width = (pixel_w as f32).min(max_height * ratio).max(1.0);
+            let height = (width / ratio).max(1.0);
+            let open_label = shared_fill("gui.img.open", "Open {name}", &[("name", name.as_str())]);
+            el().key(key)
+                .label(open_label.as_str())
+                .help(open_label)
                 .role("button")
                 .focusable(true)
                 .cursor(rune::Cursor::Pointer)
-                .h(200.0)
-                .radius(8.0)
-                .fill(color(BASE))
+                .size(width, height)
+                .radius(IMAGE_R)
+                .fill(color(RAISED))
+                .border_sides([1.0; 4], color(LINE))
                 .pixels_fit(pixels, SurfaceFit::Fit)
                 .on_press(move |s: &mut State| {
                     s.open_lightbox(opened.clone(), shown.clone());
-                });
-            shot = match width {
-                Some(width) => shot.w(width).h(width),
-                None => shot.w_full(),
-            };
-            shot
+                })
         }
         None => row()
             .key(key)
@@ -5157,7 +5128,8 @@ fn tool_picture(state: &State, id: u64, path: &str, width: Option<f32>) -> El {
             .px(10.0)
             .center()
             .radius(IMAGE_R)
-            .fill(color(BASE))
+            .fill(color(RAISED))
+            .border_sides([1.0; 4], color(LINE))
             .child(label(name.as_str(), 11.5, 500.0, MUTED)),
     }
 }
@@ -5168,229 +5140,304 @@ fn detail_head(key: &str) -> El {
     label(word.as_str(), 10.5, 600.0, MUTED)
 }
 
-/// A tool call in the transcript: what it was called, what it was about,
-/// what it changed and whether it worked.
+fn tool_verb_el(call: &crate::app::ToolCall, ink: Tone) -> Vec<El> {
+    let word = |value: String| {
+        text(value)
+            .font(TextStyle::new(FS_BODY, 400.0).lh(22.0))
+            .color(color(ink))
+            .shrink()
+            .truncate()
+            .group_color(color(TEXT))
+    };
+    if let Some(verb) = crate::app::tool_verb(&call.name) {
+        return vec![word(verb)];
+    }
+    let (server, bare) = crate::app::split_mcp_name(&call.name);
+    let mut parts = Vec::new();
+    if let Some(server) = server {
+        parts.push(
+            text(format!("[{server}]"))
+                .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+                .color(color(FAINT))
+                .shrink()
+                .truncate(),
+        );
+    }
+    if !bare.is_empty() {
+        parts.push(word(bare.replace('_', " ")));
+    }
+    parts
+}
+
+/// A tool call in the transcript: one quiet line per call, with the detail
+/// the reader asked for hanging under it.
 fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El {
     let Some(call) = &entry.tool else {
         return tool_text_card(&entry.text);
     };
-    let mut body = col().w_full().gap(6.0);
-    let mut head = row().w_full().gap(8.0).center_y();
-    head = head.child(glyph(tool_call_icon(&call.name, call.ok), 13.0, GOLD));
-    // A call says what it did, the way the shared catalogue words it.
-    if let Some(verb) = crate::app::tool_verb(&call.name) {
-        head = head.child(label(verb.as_str(), 12.5, 600.0, GOLD).shrink().truncate());
-    } else {
-        // A call that came through a server says which one: the wire carries
-        // `mcp_acme_search`, and the reader wants "[acme] search".
-        let (server, bare) = crate::app::split_mcp_name(&call.name);
-        if let Some(server) = server {
-            head = head.child(
-                mono_label(format!("[{server}]"), 11.5, 600.0, MUTED)
-                    .shrink()
-                    .truncate(),
-            );
-        }
-        if !bare.is_empty() {
-            // A tool name reads as words, the way the web client reads it:
-            // "knowledge_search" is a name a reader can say.
-            head = head.child(
-                label(bare.replace('_', " ").as_str(), 12.5, 600.0, GOLD)
-                    .shrink()
-                    .truncate(),
-            );
-        }
-    }
-    // The name of the file a call was about opens it, the way the web
-    // client opens the document a path names.
-    let label_text = label(
-        call.label.as_str(),
-        12.0,
-        450.0,
-        if call.path.is_some() { LINK } else { MUTED },
-    )
-    .grow(1.0)
-    .shrink()
-    .truncate();
-    head = head.child(match &call.path {
-        Some(path) => {
-            let open = path.clone();
-            row()
-                .key(format!("tool-call-path-{}", entry.id))
-                .role("button")
-                .label(call.label.as_str())
-                .focusable(true)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .on_press(move |s: &mut State| s.desk_open_path(&open))
-                .child(label_text)
-        }
-        None => label_text,
-    });
+    let id = entry.id;
+    let (output, exit_code) = crate::app::split_exit_code(&call.preview);
+    let has_detail = !call.diff.is_empty()
+        || !call.preview.is_empty()
+        || !call.changes.is_empty()
+        || call.question.is_some()
+        || call.media.is_some()
+        || call.url.is_some()
+        || !call.citations.is_empty();
+    let open = state.tool_open.contains(&id);
     let added: u64 = call.changes.iter().map(|change| change.added).sum();
     let removed: u64 = call.changes.iter().map(|change| change.removed).sum();
-    if added > 0 {
-        head = head.child(label(format!("+{added}"), 11.5, 600.0, GREEN));
+    let verb_text = crate::app::tool_verb(&call.name)
+        .or_else(|| {
+            let (_, bare) = crate::app::split_mcp_name(&call.name);
+            (!bare.is_empty()).then(|| bare.replace('_', " "))
+        })
+        .unwrap_or_else(|| call.name.clone());
+    let summary = if call.label.trim().is_empty() {
+        verb_text
+    } else {
+        format!("{verb_text} {}", call.label)
+    };
+    let mut row_el = row()
+        .key(format!("tool-call-detail-{id}"))
+        .label(summary.as_str())
+        .w_full()
+        .min_w(0.0)
+        .center_y()
+        .gap(4.0)
+        .py(2.0)
+        .hit()
+        .hover_group()
+        .hover_motion_within(hover_fade(), hover_fade())
+        .child(glyph(tool_call_icon(&call.name, call.ok), 14.0, CHAT_QUIET));
+    for part in tool_verb_el(call, CHAT_QUIET) {
+        row_el = row_el.child(part);
     }
-    if removed > 0 {
-        head = head.child(label(format!("-{removed}"), 11.5, 600.0, ERROR));
+    if !call.label.trim().is_empty() {
+        row_el = row_el.child(
+            text(call.label.clone())
+                .font(TextStyle::new(FS_BODY, 400.0).lh(22.0))
+                .color(color(CHAT_QUIET))
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+                .group_color(color(TEXT)),
+        );
+    } else {
+        row_el = row_el.child(el().grow(1.0));
     }
-    if !call.ok {
-        head = head.child(label("failed", 11.0, 600.0, ERROR));
-    }
-    // How a question ended: the answer came back, it came back in part, or
-    // it never came. The reader wants this without opening the detail.
     if let Some(outcome) = call.ask_user_outcome {
         if let Some(word) = crate::i18n::shared(&format!("gui.qa.{outcome}")) {
-            head = head.child(label(word.as_str(), 11.0, 600.0, MUTED).truncate());
+            row_el = row_el.child(label(word.as_str(), 12.0, 450.0, MUTED).truncate());
         }
     }
-    // What the call said, which a reader may want to keep: the words it
-    // answered with, or the diff it left behind when it said nothing.
-    let said = if call.preview.is_empty() {
-        call.diff.clone()
-    } else {
-        call.preview.clone()
-    };
-    if !said.is_empty() {
-        head = head.child(copy_button(entry.id, "tool-call-copy", said, copied));
-    }
-    // A command ends by saying how it ended: the exit code is the tool's
-    // own last line, and the output a reader wants is the rest of it.
-    let (output, exit_code) = crate::app::split_exit_code(&call.preview);
-    // The detail waits for the reader, the way the web client holds it back:
-    // the row says what the call was, and what it said waits behind a button.
-    let open = state.tool_open.contains(&entry.id);
-    let has_detail = !call.diff.is_empty() || !call.preview.is_empty() || !call.changes.is_empty();
-    if has_detail {
-        let id = entry.id;
-        head = head.child(caption_button(
-            &format!("tool-call-detail-{id}"),
-            if open { "Hide details" } else { "Show details" },
-            true,
-            move |s: &mut State| s.toggle_tool_detail(id),
-        ));
-    }
-    body = body.child(head);
-    // The line that says what failed: a reader wants the reason without
-    // opening the detail.
     if !call.ok {
-        let said = crate::app::first_error_line(&output, 62);
+        row_el = row_el.child(
+            text(shared_word("gui.fail", "Failed"))
+                .font(TextStyle::new(13.5, 500.0).lh(18.0))
+                .color(color(CHAT_DANGER))
+                .shrink(),
+        );
+        let said = crate::app::first_error_line(&output, 80);
         if !said.is_empty() {
-            body = body.child(label(said.as_str(), 11.5, 500.0, ERROR).wrap_anywhere());
+            row_el = row_el.child(
+                label(said.as_str(), 12.5, 450.0, CHAT_DANGER)
+                    .shrink()
+                    .truncate(),
+            );
         }
     }
+    if added > 0 {
+        row_el = row_el.child(mono_label(format!("+{added}"), 10.5, 450.0, GREEN));
+    }
+    if removed > 0 {
+        row_el = row_el.child(mono_label(format!("-{removed}"), 10.5, 450.0, ERROR));
+    }
+    if has_detail {
+        row_el = row_el.child(
+            glyph(&icons::CHEVRON_DOWN, 14.0, FAINT)
+                .icon_rotation(if open {
+                    0.0
+                } else {
+                    -std::f32::consts::FRAC_PI_2
+                })
+                .shrink(),
+        );
+        row_el = row_el
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .checked(open)
+            .on_press(move |s: &mut State| s.toggle_tool_detail(id));
+    }
+    let mut card = col().w_full().max_w(COLUMN).gap(6.0).child(row_el);
     if open {
-        // A question the agent asked: the detail says what was asked before
-        // it says what came back.
+        let said = if call.preview.is_empty() {
+            call.diff.clone()
+        } else {
+            call.preview.clone()
+        };
+        let plain = shared_word("gui.dtl.plain", "Output");
+        let title = if call.label.trim().is_empty() {
+            plain.as_str()
+        } else {
+            call.label.as_str()
+        };
+        let mut head = row()
+            .w_full()
+            .center_y()
+            .gap(9.0)
+            .px(11.0)
+            .py(7.0)
+            .fill(color(PANEL))
+            .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE));
+        if let Some(path) = call.path.as_deref().filter(|path| !path.is_empty()) {
+            let open_path = path.to_owned();
+            head = head.child(
+                row()
+                    .key(format!("tool-call-path-{id}"))
+                    .role("button")
+                    .label(path)
+                    .help(path)
+                    .focusable(true)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .on_press(move |s: &mut State| s.desk_open_path(&open_path))
+                    .child(
+                        text(title.to_owned())
+                            .font(TextStyle::new(11.5, 500.0).mono().lh(18.0))
+                            .color(color(TEXT))
+                            .truncate(),
+                    ),
+            );
+        } else {
+            head = head.child(
+                text(title.to_owned())
+                    .font(TextStyle::new(11.5, 500.0).mono().lh(18.0))
+                    .color(color(TEXT))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        }
+        if added > 0 {
+            head = head.child(mono_label(format!("+{added}"), 10.5, 450.0, GREEN));
+        }
+        if removed > 0 {
+            head = head.child(mono_label(format!("-{removed}"), 10.5, 450.0, ERROR));
+        }
+        if !said.is_empty() {
+            head = head.child(answer_copy_button(id, "tool-call-copy", said, copied));
+        }
+        let mut content = col()
+            .w_full()
+            .gap(8.0)
+            .px(11.0)
+            .py(9.0)
+            .max_h(300.0)
+            .scroll(ScrollSpec::default());
         if let Some(question) = &call.question {
-            body = body.child(detail_head("gui.qa.q"));
-            body = body.child(
-                label(question.as_str(), 11.5, 450.0, MUTED)
+            content = content.child(detail_head("gui.qa.q"));
+            content = content.child(
+                text(question.clone())
+                    .font(TextStyle::new(11.5, 450.0).mono().lh(19.5))
+                    .color(color(TEXT))
                     .wrap_anywhere()
                     .selectable(true),
             );
         }
-        // The diff names the files it touches, so the file rows only stand in
-        // for a call that changed something without leaving a diff behind.
         if call.diff.is_empty() {
             for change in &call.changes {
                 let mut facts = row().w_full().gap(8.0).center_y();
                 facts = facts.child(
-                    label(
-                        crate::app::short_path(&change.path).as_str(),
-                        11.5,
-                        450.0,
-                        MUTED,
-                    )
-                    .grow(1.0)
-                    .shrink()
-                    .truncate(),
+                    text(crate::app::short_path(&change.path))
+                        .font(TextStyle::new(11.0, 450.0).mono().lh(17.0))
+                        .color(color(MUTED))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
                 );
                 if change.added > 0 {
-                    facts = facts.child(label(format!("+{}", change.added), 11.5, 500.0, GREEN));
+                    facts =
+                        facts.child(mono_label(format!("+{}", change.added), 10.5, 450.0, GREEN));
                 }
                 if change.removed > 0 {
-                    facts = facts.child(label(format!("-{}", change.removed), 11.5, 500.0, ERROR));
+                    facts = facts.child(mono_label(
+                        format!("-{}", change.removed),
+                        10.5,
+                        450.0,
+                        ERROR,
+                    ));
                 }
-                body = body.child(facts);
+                content = content.child(facts);
             }
+        } else {
+            content = content.child(diff_body(&call.diff, 120));
         }
-        if !call.diff.is_empty() {
-            body = body.child(diff_body(&call.diff, 120));
-        }
-        // The pictures the call made: the picture is the result, the way
-        // the web client shows it instead of the words that describe it.
         if let Some(media) = &call.media {
-            if media.images.len() > 1 {
-                let mut shots = row().w_full().gap(8.0);
-                for path in &media.images {
-                    shots = shots.child(tool_picture(state, entry.id, path, Some(160.0)));
-                }
-                body = body.child(shots);
-            } else {
-                for path in &media.images {
-                    body = body.child(tool_picture(state, entry.id, path, None));
-                }
+            let batch = media.images.len() > 1;
+            let mut shots = row().w_full().gap(8.0).flex_wrap();
+            for path in &media.images {
+                shots = shots.child(tool_picture(state, id, path, batch));
             }
+            content = content.child(shots);
         }
-        // The address the call read: the link the web client draws under
-        // its output, and the reader can follow it.
         if let Some(url) = &call.url {
-            body = body.child(link_chip(entry.id, url));
+            content = content.child(link_chip(id, url));
         }
-        // The passages the call read from a knowledge base: the numbered
-        // citations the web client draws, each one openable.
         if !call.citations.is_empty() {
-            body = body.child(citation_chips(entry.id, &call.citations));
+            content = content.child(citation_chips(id, &call.citations));
         }
-        // The words the tool said, unless the pictures are all of it.
-        let mut preview: String = output.lines().take(8).collect::<Vec<&str>>().join("\n");
-        // The addresses those words name, read from the lines the reader
-        // can see: an address cut in half is not an address.
-        let addresses = crate::app::urls_in(&preview);
+        let lines: Vec<&str> = output.lines().collect();
+        let over = lines.len().saturating_sub(80);
+        let mut shown = lines
+            .iter()
+            .take(80)
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n");
         if call.truncated {
-            preview.push('\u{2026}');
+            shown.push('\u{2026}');
         }
-        if !preview.is_empty() && call.media.as_ref().is_none_or(|media| media.says_more) {
-            // The answer to a question says so, the way the web client labels
-            // what came back.
+        if !shown.is_empty() && call.media.as_ref().is_none_or(|media| media.says_more) {
             if call.question.is_some() {
-                body = body.child(detail_head("gui.dtl.output"));
+                content = content.child(detail_head("gui.dtl.output"));
             }
-            body = body.child(
-                label(preview.as_str(), 11.5, 450.0, MUTED)
+            content = content.child(
+                text(shown.clone())
+                    .font(TextStyle::new(11.5, 450.0).mono().lh(19.5))
+                    .color(color(MUTED))
                     .wrap_anywhere()
                     .selectable(true),
             );
+            if over > 0 {
+                content = content.child(label(format!("\u{2026} +{over}"), 11.0, 450.0, FAINT));
+            }
         }
-        // The addresses the output names, each one openable: a reader who
-        // reads an address in the words can follow it.
+        let addresses = crate::app::urls_in(&shown);
         if !addresses.is_empty() {
-            body = body.child(url_chips(entry.id, &addresses));
+            content = content.child(url_chips(id, &addresses));
         }
-        // The files the output names, each one openable too.
-        let files = crate::app::paths_in(&preview);
+        let files = crate::app::paths_in(&shown);
         if !files.is_empty() {
-            body = body.child(file_chips(entry.id, &files));
+            content = content.child(file_chips(id, &files));
         }
-        // The exit code as its own chip: the output a reader reads does not
-        // have to carry the code in its last line to say how it ended.
         if let Some(code) = exit_code {
-            body = body.child(exit_chip(entry.id, code));
+            content = content.child(exit_chip(id, code));
         }
+        card = card.child(
+            col()
+                .w_full()
+                .radius(10.0)
+                .fill(color(INK))
+                .border_sides([1.0; 4], color(LINE))
+                .clip_rounded(10.0)
+                .child(head)
+                .child(content),
+        );
     }
-    col().w_full().gap(6.0).child(
-        col()
-            .w_full()
-            .max_w(COLUMN)
-            .padding(10.0)
-            .radius(CARD_R)
-            .fill(color(PANEL))
-            .border_sides([1.0; 4], color(RULE))
-            .child(body),
-    )
+    card
 }
 
 /// What a line of a diff is: the file's own text, a line the change
@@ -6295,6 +6342,9 @@ fn queued_rows(state: &State) -> Option<El> {
                 .on_edit(|s: &mut State| &mut s.queue_edit_text)
                 .on_submit(|s: &mut State, _| s.commit_queue_edit())
                 .on_input_key(|s: &mut State, event: &rune::KeyEvent, _| {
+                    if s.queue_edit_text.is_composing() {
+                        return false;
+                    }
                     if event.key == rune::Key::Escape {
                         s.cancel_queue_edit();
                         true
@@ -9499,8 +9549,8 @@ fn desk_instance_composer(
             .is_some_and(|(running_agent, running_handle)| {
                 running_agent == agent && running_handle == handle
             });
-    let title = crate::i18n::localize(format!("Message to {name}"));
-    let placeholder = crate::i18n::localize(format!("Message {name}"));
+    let title = crate::i18n::shared_fill("gui.ws.instance_say_hint", &[("name", name)]);
+    let placeholder = title.clone();
     let empty = TextEdit::new("");
     let edit = state.desk_instance_input.get(&pane_id).unwrap_or(&empty);
     let editor = text_input(edit, TextStyle::new(12.5, 450.0).lh(18.0))
@@ -10068,6 +10118,9 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
             .on_edit(|s: &mut State| &mut s.rename)
             .on_submit(|s: &mut State, _| s.commit_rename())
             .on_input_key(|s: &mut State, event: &rune::KeyEvent, _| {
+                if s.rename.is_composing() {
+                    return false;
+                }
                 if event.key == rune::Key::Escape {
                     s.cancel_rename();
                     true
@@ -27730,7 +27783,8 @@ fn subagents_tab_chip(
     let title = crate::i18n::localize(title.to_owned());
     row()
         .key(key)
-        .role("button")
+        .role("tab")
+        .checked(selected)
         .label(title.as_str())
         .focusable(true)
         .h(28.0)

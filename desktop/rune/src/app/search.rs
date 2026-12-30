@@ -61,6 +61,9 @@ impl State {
     }
 
     pub fn search_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.search.is_composing() {
+            return false;
+        }
         match &event.key {
             rune::Key::Escape => {
                 self.close_find();
@@ -68,10 +71,12 @@ impl State {
             }
             rune::Key::Down => {
                 self.step_search(1);
+                self.scroll_to_search_result(tx);
                 true
             }
             rune::Key::Up => {
                 self.step_search(-1);
+                self.scroll_to_search_result(tx);
                 true
             }
             rune::Key::Enter => {
@@ -91,6 +96,21 @@ impl State {
             }
             _ => false,
         }
+    }
+
+    fn scroll_to_search_result(&self, tx: &mut Tx) {
+        let Some(result) = self.search_result(self.find_active) else {
+            return;
+        };
+        let key = match result {
+            SearchResultItem::Session(session) => format!("search-session-{}", session.id),
+            SearchResultItem::Hit(hit) => format!(
+                "hit-{}-{}",
+                hit.session_id,
+                hit.message_index.unwrap_or_default()
+            ),
+        };
+        tx.scroll_into_view(key);
     }
 
     fn step_search(&mut self, delta: isize) {

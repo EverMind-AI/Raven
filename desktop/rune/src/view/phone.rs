@@ -119,7 +119,7 @@ pub(super) fn phone_tabs(state: &State, layout: Layout) -> El {
                 .truncate(),
             );
         if current {
-            control = control.current(rune::Current::True);
+            control = control.current(rune::Current::Page);
         }
         control = control.on_press(move |s: &mut State, tx: &mut rune::Tx| {
             if folded {
@@ -129,7 +129,7 @@ pub(super) fn phone_tabs(state: &State, layout: Layout) -> El {
             if current {
                 if let Some(key) = s.phone_bar.viewport {
                     tx.release_stick_bottom(key);
-                    tx.scroll_to_y(key, 0.0);
+                    tx.scroll_to(key, 0.0, 0.0);
                 }
                 return;
             }

@@ -787,6 +787,126 @@ fn desk_geometry_round_trips_through_prefs() {
 }
 
 #[test]
+fn escape_takes_back_the_topmost_layer_in_order() {
+    let mut state = online_state();
+    let mut tx = Tx::default();
+    state.find_open = true;
+    state.settings_open = true;
+    assert!(state.escape(&mut tx));
+    assert!(!state.find_open);
+    assert!(state.settings_open);
+    state.rail_more_open = true;
+    assert!(state.escape(&mut tx));
+    assert!(!state.settings_open);
+    assert!(state.rail_more_open);
+    assert!(state.escape(&mut tx));
+    assert!(!state.rail_more_open);
+    state.permission_menu_open = true;
+    state.plus_menu_open = true;
+    state.knowledge_menu_open = true;
+    assert!(state.escape(&mut tx));
+    assert!(!state.permission_menu_open);
+    assert!(state.plus_menu_open);
+    assert!(state.escape(&mut tx));
+    assert!(!state.plus_menu_open);
+    assert!(state.escape(&mut tx));
+    assert!(!state.knowledge_menu_open);
+    state.desk_open = true;
+    state.desk_panes.push(DeskPane {
+        id: 1,
+        kind: DeskPaneKind::File,
+        title: "notes.md".into(),
+        path: "/tmp/notes.md".into(),
+        body: String::new(),
+        agent: String::new(),
+        handle: String::new(),
+        loading: false,
+        added: 0,
+        deleted: 0,
+        x: 0.0,
+        y: 0.0,
+        w: 320.0,
+        h: 240.0,
+    });
+    state.desk_toggle_solo(1);
+    assert!(state.escape(&mut tx));
+    assert_eq!(state.desk_solo, None);
+    assert_eq!(state.desk_panes.len(), 1);
+    assert!(state.escape(&mut tx));
+    assert!(state.desk_panes.is_empty());
+    assert!(state.desk_open);
+    assert!(state.escape(&mut tx));
+    assert!(!state.desk_open);
+    state.running = false;
+    state.turn = None;
+    assert!(!state.escape(&mut tx));
+    state.running = true;
+    state.turn = Some("turn-1".into());
+    assert!(state.escape(&mut tx));
+}
+
+#[test]
+fn rail_width_and_folded_groups_are_remembered() {
+    let mut prefs = rune::prefs::Prefs::memory();
+    prefs.set(PREFS_RAIL_WIDTH, &333.0f32).expect("width");
+    prefs
+        .set(
+            PREFS_RAIL_FOLDED,
+            &serde_json::to_string(&vec!["recent".to_owned()]).expect("encode"),
+        )
+        .expect("folded");
+    let mut state = State::default();
+    state.adopt_prefs(prefs);
+    assert_eq!(state.rail_width, 333.0);
+    assert!(state.rail_group_folded("recent"));
+    state.resize_rail(333.0, 40.0);
+    state.finish_rail_drag();
+    assert_eq!(
+        state
+            .prefs
+            .as_ref()
+            .and_then(|prefs| prefs.get::<f32>(PREFS_RAIL_WIDTH)),
+        Some(373.0)
+    );
+    state.toggle_rail_group("imported");
+    let stored = state
+        .prefs
+        .as_ref()
+        .and_then(|prefs| prefs.get::<String>(PREFS_RAIL_FOLDED))
+        .expect("folded groups stored");
+    let groups: Vec<String> = serde_json::from_str(&stored).expect("decode");
+    assert!(groups.contains(&"recent".to_owned()));
+    assert!(groups.contains(&"imported".to_owned()));
+}
+
+#[test]
+fn ime_composition_keeps_enter_and_arrows_out_of_app_shortcuts() {
+    use rune::Ime;
+    let mut state = online_state();
+    let mut tx = Tx::default();
+    state.search = TextEdit::new("re");
+    state.search.ime(&Ime::Preedit("re".into(), None, vec![]));
+    let enter = KeyEvent {
+        key: Key::Enter,
+        mods: rune::Mods::default(),
+    };
+    assert!(!state.search_key(&enter, &mut tx));
+    assert!(!state.find_open);
+    let down = KeyEvent {
+        key: Key::Down,
+        mods: rune::Mods::default(),
+    };
+    assert!(!state.search_key(&down, &mut tx));
+    state.composer = TextEdit::new("ni");
+    state.composer.ime(&Ime::Preedit("ni".into(), None, vec![]));
+    let up = KeyEvent {
+        key: Key::Up,
+        mods: rune::Mods::default(),
+    };
+    assert!(!state.composer_key(&up));
+}
+
+#[test]
 fn role_values_read_chat_title_media_and_everos_sections() {
     let mut state = State::default();
     state.models = Some(
