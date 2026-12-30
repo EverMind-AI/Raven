@@ -891,6 +891,14 @@ fn trajectory_scene(state: &mut State) {
     state.open_trajectory();
 }
 
+fn live_row_scene(state: &mut State) {
+    state.demo();
+    state.running = true;
+    state.turn_started = Some(0.0);
+    state.clock_s = 5.0;
+    state.turn_verb_seed = 0;
+}
+
 /// The new-session screen with a folder staged and options to pick, so the
 /// staged chips and menus can be walked before anything is created.
 fn draft_scene(state: &mut State) {
@@ -1221,6 +1229,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("preview-window", preview_window_scene),
             ("trajectory", trajectory_scene),
             ("draft", draft_scene),
+            ("live-row", live_row_scene),
             ("bench-transcript-600", bench_transcript_600_scene),
             ("bench-transcript-2400", bench_transcript_2400_scene),
             ("bench-trajectory-1200", bench_trajectory_1200_scene),

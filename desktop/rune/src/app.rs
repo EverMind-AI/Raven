@@ -6416,6 +6416,7 @@ pub struct State {
     pub images: Option<rune::ImageCache>,
     pub assets: std::sync::Mutex<std::collections::BTreeMap<String, rune::Image>>,
     pub hover_agent: Option<String>,
+    pub welcome_selected: usize,
     pub language: String,
     pub general_busy: bool,
     pub usage: Option<SettingsUsage>,
@@ -7199,6 +7200,7 @@ impl Default for State {
             images: None,
             assets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             hover_agent: None,
+            welcome_selected: 2,
             language: "en".into(),
             general_busy: false,
             usage: None,
@@ -25943,6 +25945,42 @@ mod task_board_tests {
         state.adopt_prefs(prefs);
         assert_eq!(state.theme, Theme::System);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_avatar_style_and_motion_choices_are_kept_between_runs() {
+        let (dir, prefs) = temp_prefs("avatar-motion");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        assert!(state.avatar_style == AvatarStyle::Material);
+        assert!(!state.reduce_motion);
+        state.set_avatar_style(AvatarStyle::Flat);
+        state.set_reduce_motion(true);
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        assert_eq!(saved.get::<String>(PREFS_AVATAR).as_deref(), Some("flat"));
+        assert_eq!(saved.get::<String>(PREFS_MOTION).as_deref(), Some("off"));
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        assert!(reopened.avatar_style == AvatarStyle::Flat);
+        assert!(reopened.reduce_motion);
+        assert!(!reopened.motion_allowed(false));
+        assert!(!reopened.motion_allowed(true));
+        assert!(State::default().motion_allowed(false));
+        assert!(!State::default().motion_allowed(true));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_quick_task_appends_to_the_draft_without_sending() {
+        let mut state = State::default();
+        let mut tx = Tx::default();
+        state.append_prompt("First prompt", &mut tx);
+        assert_eq!(state.composer.text, "First prompt");
+        state.append_prompt("Second prompt", &mut tx);
+        assert_eq!(state.composer.text, "First prompt\nSecond prompt");
+        assert!(state.selected.is_none());
+        assert!(state.draft.is_none());
+        assert!(state.entries.is_empty());
     }
 
     #[test]

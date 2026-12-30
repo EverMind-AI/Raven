@@ -9257,8 +9257,16 @@ fn a_new_conversation_opens_as_a_draft_before_anything_is_created() {
         "composer",
         "model-chip",
         "permission-chip",
-        "workdir-tag",
-        "session-title",
+        "welcome-flock",
+        "welcome-greeting",
+        "welcome-member-0",
+        "welcome-member-2",
+        "welcome-member-4",
+        "quick-tasks",
+        "quick-gui.brand.compare",
+        "quick-gui.brand.prototype",
+        "quick-gui.brand.design_page",
+        "quick-gui.brand.check",
         "session-demo:checks",
     ] {
         assert!(
@@ -9266,19 +9274,200 @@ fn a_new_conversation_opens_as_a_draft_before_anything_is_created() {
             "the draft screen has no {key}: {keys:?}"
         );
     }
-    assert_eq!(
-        tree_name(&tree, "session-title").as_deref(),
-        Some("New session"),
-        "the draft is titled as a new conversation"
+    assert!(
+        !keys.iter().any(|found| found == "session-title"),
+        "the fresh header hides its title: {keys:?}"
     );
-    assert_eq!(
-        tree_name(&tree, "workdir-tag").as_deref(),
-        Some("Workspace: Default folder"),
-        "the draft shows the folder it will run in"
+    assert!(
+        !keys.iter().any(|found| found == "workdir-tag"),
+        "the fresh header hides its folder tag: {keys:?}"
     );
     assert!(
         !keys.iter().any(|found| found == "new-session-menu"),
         "picking a folder puts the menu away: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_fresh_screen_welcomes_and_quick_tasks_append_to_the_draft() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-welcome-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the welcome directory");
+    let script = dir.join("welcome.json");
+    let tree = dir.join("tree.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "new-session"},
+            {"t": 0.35, "type": "tap", "key": "new-session-default"},
+            {"t": 0.60, "type": "tap", "key": "welcome-member-1"},
+            {"t": 1.00, "type": "tap", "key": "quick-gui.brand.compare"}
+        ]}"#,
+    )
+    .expect("write the welcome script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.85,1.35".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted welcome run must finish");
+    let first: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read first tree"),
+    )
+    .expect("first tree is JSON");
+    assert!(
+        tree_has_name(&first, "Hi, I'm Raven-Code"),
+        "the chosen member leads the greeting: {:?}",
+        tree_names(&first)
+    );
+    assert!(
+        tree_has_name(
+            &first,
+            "Raven can ask Raven-Code to write, debug and test software."
+        ),
+        "the greeting describes the chosen member"
+    );
+    let second: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read second tree"),
+    )
+    .expect("second tree is JSON");
+    assert_eq!(
+        tree_value(&second, "composer").as_deref(),
+        Some(
+            "Compare how three AI assistants handle teamwork. List the strengths and weaknesses of each."
+        ),
+        "the quick task appends its prompt to the draft"
+    );
+    let keys = tree_keys(&second);
+    assert!(
+        keys.iter().any(|found| found == "welcome-flock"),
+        "the welcome screen stays up while nothing is sent: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_live_row_sits_above_the_composer_card() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-live-row-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the live row directory");
+    let tree = dir.join("tree.json");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "live-row".to_owned(),
+            "--tree-at".to_owned(),
+            "0.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the live row scene must finish");
+    let tree: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the live tree"),
+    )
+    .expect("live tree is JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "live-meter",
+        "subagent-orbs",
+        "composer-area",
+        "composer-panel",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the running turn has no {key}: {keys:?}"
+        );
+    }
+    let label = tree_name(&tree, "live-meter").unwrap_or_default();
+    assert!(
+        label.starts_with("Working \u{b7} "),
+        "the live row names the turn and its clock: {label:?}"
+    );
+    let live = element_rect(&tree, "live-meter").expect("the live row is laid out");
+    let card = element_rect(&tree, "composer-panel").expect("the composer card is laid out");
+    assert!(
+        (live[1] + live[3] - card[1]).abs() <= 15.0,
+        "the live row rests 14px above the card: live {live:?}, card {card:?}"
+    );
+    assert!(
+        live[2] <= 1112.5 && (live[2] - card[2]).abs() < 1.0,
+        "the live row shares the 1112px composer column: {live:?}"
+    );
+    assert!(
+        ((live[0] + live[2] / 2.0) - (card[0] + card[2] / 2.0)).abs() < 1.0,
+        "the live row is centred over the composer card: live {live:?}, card {card:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn general_settings_offer_avatar_style_and_reduce_motion() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-general-look-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the general directory");
+    let script = dir.join("general.json");
+    let tree = dir.join("tree.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "settings"},
+            {"t": 0.50, "type": "tap", "key": "avatar-flat"},
+            {"t": 0.80, "type": "tap", "key": "motion-toggle"}
+        ]}"#,
+    )
+    .expect("write the general script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.10".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted general run must finish");
+    let tree: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the general tree"),
+    )
+    .expect("general tree is JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "general-avatar",
+        "avatar-material",
+        "avatar-flat",
+        "general-motion",
+        "motion-toggle",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "general settings have no {key}: {keys:?}"
+        );
+    }
+    let checked = |key: &str| {
+        tree.get("accessibility")
+            .and_then(|accessibility| a11y_node(accessibility, key))
+            .and_then(|node| node.get("states"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|states| {
+                states
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|state| state == "checked")
+            })
+    };
+    assert!(checked("avatar-flat"), "Flat is selected after the tap");
+    assert!(
+        checked("motion-toggle"),
+        "Reduce motion is switched on after the tap"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -9329,18 +9518,21 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
         "composer",
         "model-chip",
         "permission-chip",
-        "workdir-tag",
-        "session-title",
+        "welcome-flock",
+        "quick-tasks",
     ] {
         assert!(
             initial_keys.iter().any(|found| found == key),
             "the draft scene has no {key}: {initial_keys:?}"
         );
     }
-    assert_eq!(
-        tree_name(&initial, "workdir-tag").as_deref(),
-        Some("Workspace: raven"),
-        "the staged folder is shown on the draft"
+    assert!(
+        !initial_keys.iter().any(|found| found == "session-title"),
+        "the fresh header hides its title: {initial_keys:?}"
+    );
+    assert!(
+        !initial_keys.iter().any(|found| found == "workdir-tag"),
+        "the fresh header hides its folder tag: {initial_keys:?}"
     );
     let matched = read(1);
     assert_eq!(

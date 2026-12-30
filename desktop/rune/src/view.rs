@@ -19,19 +19,20 @@ use crate::app::ClarifyForm;
 use crate::app::knowledge::{BaseMark, BaseTab, PAGE_SIZE};
 use crate::app::trajectory;
 use crate::app::{
-    ASK_CLIP_LINES, Action, AgentFilter, AgentGridEntry, ChannelEdit, ChannelQrPhase, ChannelShown,
-    ChannelTab, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
-    ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn, PERMISSION_TIERS, Role,
-    RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb,
-    SubagentsTab, TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH, TaskBoardView, TasksView,
-    Theme, TrajectoryView, UpgradeCard, agent_last_test_title, agent_test_press_label,
-    ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot, channel_line,
-    channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap, is_image_path,
-    looks_binary, remedy_command, remedy_lead, remedy_why, role_clearable, role_everos_missing,
-    role_everos_section, role_follows_chat, role_kind, role_locked, role_media_kind, role_name,
-    role_offered_models, role_optional, role_provider_name, role_providers, role_use, role_value,
-    role_visible, split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file,
-    web_vendor, web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    ASK_CLIP_LINES, Action, AgentFilter, AgentGridEntry, AvatarStyle, ChannelEdit, ChannelQrPhase,
+    ChannelShown, ChannelTab, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
+    DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn,
+    PERMISSION_TIERS, Role, RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab,
+    State, SubagentOrb, SubagentsTab, TRAJECTORY_CHILD_CHUNK, TRAJECTORY_JSON_OPEN_DEPTH,
+    TaskBoardView, TasksView, Theme, TrajectoryView, UpgradeCard, agent_last_test_title,
+    agent_test_press_label, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
+    channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
+    is_image_path, looks_binary, remedy_command, remedy_lead, remedy_why, role_clearable,
+    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
+    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
+    role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
+    tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
+    web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::{self, Moment};
 use crate::cron::Freq;
@@ -406,11 +407,27 @@ fn provider_monogram(name: &str, slug: &str) -> String {
         .unwrap_or_else(|| "?".into())
 }
 
-fn provider_mark(name: &str, slug: &str, size: f32) -> El {
+fn provider_mark(state: &State, name: &str, slug: &str, size: f32) -> El {
+    let dark = !LIGHT.load(Ordering::Relaxed);
+    let radius = (size * 10.0 / 44.0).max(3.0);
+    if let Some(bytes) = crate::brand::provider_icon(slug, dark) {
+        let key = format!(
+            "provider:{slug}:{}:{size:.1}",
+            if dark { "dark" } else { "light" }
+        );
+        if let Some(pixels) = crate::brand::cached_pixels(state, &key, bytes, Some(size)) {
+            return el()
+                .key(format!("provider-mark-{slug}"))
+                .size(size, size)
+                .radius(radius)
+                .a11y_hidden()
+                .pixels_fit(&pixels, SurfaceFit::Fit);
+        }
+    }
     col()
         .size(size, size)
         .center()
-        .radius(size * 0.26)
+        .radius(radius)
         .fill(color(WASH))
         .border_sides([1.0; 4], color(RULE))
         .child(label(
@@ -419,6 +436,56 @@ fn provider_mark(name: &str, slug: &str, size: f32) -> El {
             650.0,
             GOLD,
         ))
+}
+
+fn agent_mark_el(
+    state: &State,
+    preset: Option<&str>,
+    own: bool,
+    agent: Option<&str>,
+    activity: &str,
+    hovered: bool,
+    size: f32,
+    key: String,
+) -> El {
+    if let Some(file) = crate::brand::mark_file(preset, own, agent) {
+        if own && activity != "still" {
+            let moving = activity == "live" || (activity == "hover" && hovered);
+            if let Some(pixels) =
+                crate::brand::avatar_image(state, file, state.avatar_style, moving, size)
+            {
+                return el()
+                    .key(key)
+                    .size(size, size)
+                    .a11y_hidden()
+                    .pixels_fit(&pixels, SurfaceFit::Fit);
+            }
+        }
+        if let Some(pixels) = crate::brand::mark_image(state, file, size * 0.7) {
+            return col()
+                .key(key)
+                .size(size, size)
+                .center()
+                .radius(size * 0.25)
+                .fill(color(PLATE))
+                .a11y_hidden()
+                .child(
+                    el().size(size * 0.7, size * 0.7)
+                        .pixels_fit(&pixels, SurfaceFit::Fit),
+                );
+        }
+    }
+    let mono = agent
+        .map(|name| orb_monogram(name))
+        .unwrap_or_else(|| "?".to_owned());
+    col()
+        .key(key)
+        .size(size, size)
+        .center()
+        .radius(size * 0.25)
+        .fill(color(PLATE))
+        .a11y_hidden()
+        .child(label(mono, size * 0.4, 650.0, Tone::fixed(0x2b2620)))
 }
 
 fn button_el(key: &str, title: &str, primary: bool, enabled: bool) -> El {
@@ -2492,29 +2559,7 @@ fn transcript(state: &State, layout: Layout) -> El {
         .on_scroll_tail_gap_if(JUMP_TAIL_GAP, |s: &mut State, far| {
             s.set_away_from_tail(far)
         });
-    if state.entries.is_empty() {
-        let (title, detail) = if state.selected.is_some() {
-            (
-                "Start the conversation",
-                "Send a message to Raven to begin this session.",
-            )
-        } else {
-            (
-                "Your conversations",
-                "Open a session from the sidebar or start a new one.",
-            )
-        };
-        viewport = viewport.child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .center()
-                .px(18.0)
-                .gap(8.0)
-                .child(label(title, 23.0, 600.0, TEXT))
-                .child(label(detail, 14.0, 450.0, MUTED).wrap_anywhere()),
-        );
-    } else {
+    if !state.entries.is_empty() {
         viewport = viewport.child(
             col()
                 .key("messages")
@@ -4295,24 +4340,40 @@ fn orb_monogram(name: &str) -> String {
     }
 }
 
-fn orb_ball(name: &str, own: bool, left: f32, key: String) -> El {
-    el().key(key)
+fn orb_ball(state: &State, orb: &SubagentOrb, left: f32) -> El {
+    let label = crate::i18n::shared_fill("gui.live.orb_label", &[("name", &orb.name)]);
+    let inner_size = if orb.own { ORB_D } else { 18.0 };
+    let mark = agent_mark_el(
+        state,
+        orb.preset.as_deref(),
+        orb.own,
+        Some(orb.name.as_str()),
+        "live",
+        false,
+        inner_size,
+        format!("orb-mark-{}", orb.key),
+    );
+    let mark = if orb.own {
+        mark
+    } else {
+        col().size(18.0, 18.0).center().child(mark)
+    };
+    el().key(format!("subagent-orb-{}", orb.key))
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(State::open_tasks)
         .absolute(left, 0.0)
         .size(ORB_D, ORB_D)
         .radius(ORB_D / 2.0)
         .fill(color(PLATE))
-        .border_sides([1.5; 4], color(if own { GOLD } else { AMBER_DP }))
+        .border_sides([1.5; 4], color(if orb.own { GOLD } else { AMBER_DP }))
         .center()
-        .a11y_hidden()
-        .child(label(
-            orb_monogram(name),
-            10.5,
-            650.0,
-            Tone::fixed(0x2b2620),
-        ))
+        .child(mark)
 }
 
-fn subagent_orbs(orbs: &[SubagentOrb]) -> Option<El> {
+fn subagent_orbs(state: &State, orbs: &[SubagentOrb]) -> Option<El> {
     if orbs.is_empty() {
         return None;
     }
@@ -4324,17 +4385,17 @@ fn subagent_orbs(orbs: &[SubagentOrb]) -> Option<El> {
         .collect::<Vec<_>>()
         .join(", ");
     let accessible = if orbs.len() == 1 {
-        crate::i18n::fill("1 subagent running: {names}", &[("names", &names)])
+        crate::i18n::shared_fill("gui.live.orbs_label_one", &[("names", &names)])
     } else {
-        crate::i18n::fill(
-            "{count} subagents running: {names}",
-            &[("count", &orbs.len().to_string()), ("names", &names)],
+        crate::i18n::shared_fill(
+            "gui.live.orbs_label_n",
+            &[("n", &orbs.len().to_string()), ("names", &names)],
         )
     };
     let width = ORB_STEP * fit as f32 + if more > 0 { ORB_CHIP } else { ORB_OVERLAP };
     let mut stack = row()
         .key("subagent-orbs")
-        .role("img")
+        .role("group")
         .label(accessible)
         .size(width, ORB_D);
     if more > 0 {
@@ -4351,52 +4412,237 @@ fn subagent_orbs(orbs: &[SubagentOrb]) -> Option<El> {
         );
     }
     for (index, orb) in orbs.iter().take(fit).enumerate().rev() {
-        stack = stack.child(orb_ball(
-            orb.name.as_str(),
-            orb.own,
-            ORB_STEP * index as f32,
-            format!("subagent-orb-{}", orb.key),
-        ));
+        stack = stack.child(orb_ball(state, orb, ORB_STEP * index as f32));
     }
     Some(stack)
+}
+
+const WELCOME_TEAM: [(&str, &str, &str); 5] = [
+    ("Raven-Research", "raven-research", "gui.brand.research"),
+    ("Raven-Code", "raven-code", "gui.brand.code"),
+    ("Raven", "raven", "gui.brand.team"),
+    ("Raven-Design", "raven-design", "gui.brand.design"),
+    ("Raven-Oncall", "raven-oncall", "gui.brand.oncall"),
+];
+
+fn is_fresh(state: &State) -> bool {
+    state.selected.is_none() && state.entries.is_empty()
+}
+
+fn welcome(state: &State) -> El {
+    let selected = state.welcome_selected.min(WELCOME_TEAM.len() - 1);
+    let (name, _, role_key) = WELCOME_TEAM[selected];
+    let hello = shared_word("gui.brand.hello", "Hi, I'm ");
+    let greeting = format!("{hello}{name}");
+    let role = crate::i18n::shared_fill(role_key, &[("name", name)]);
+    let greeting_block = col()
+        .key("welcome-greeting")
+        .w_full()
+        .max_w(355.0)
+        .items_center()
+        .gap(6.0)
+        .child(
+            label(greeting.as_str(), 40.0, 550.0, TEXT)
+                .center()
+                .max_w(355.0),
+        )
+        .child(
+            label(role.as_str(), 15.0, 400.0, MUTED)
+                .center()
+                .max_w(355.0)
+                .wrap_anywhere(),
+        );
+    let mut flock = row()
+        .key("welcome-flock")
+        .w_full()
+        .max_w(355.0)
+        .center_y()
+        .justify_between();
+    for (index, (member, file, _)) in WELCOME_TEAM.iter().enumerate() {
+        let chosen = index == selected;
+        let art_size = if index == 2 { 80.0 } else { 63.0 };
+        let art = agent_mark_el(
+            state,
+            None,
+            true,
+            Some(*file),
+            "live",
+            false,
+            art_size,
+            format!("welcome-mark-{index}"),
+        );
+        let mut caption = row().center_y().gap(5.0);
+        if chosen {
+            caption = caption.child(el().size(5.0, 5.0).radius(3.0).fill(color(GOLD)));
+        }
+        caption = caption.child(label(
+            *member,
+            13.5,
+            600.0,
+            if chosen { TEXT } else { MUTED },
+        ));
+        let button = col()
+            .key(format!("welcome-member-{index}"))
+            .role("button")
+            .label(*member)
+            .checked(chosen)
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .w(68.0)
+            .items_center()
+            .gap(6.0)
+            .on_press(move |s: &mut State| {
+                s.welcome_selected = index;
+            })
+            .child(art)
+            .child(caption);
+        flock = flock.child(button);
+    }
+    col()
+        .key("brand")
+        .w_full()
+        .items_center()
+        .gap(18.0)
+        .pb(34.0)
+        .px(12.0)
+        .child(greeting_block)
+        .child(flock)
+}
+
+fn quick_tasks(state: &State) -> El {
+    let tasks: [(&'static Icon, &str, &str, &str); 4] = [
+        (
+            &icons::SEARCH,
+            "gui.brand.compare",
+            "Compare products",
+            "gui.brand.compare_prompt",
+        ),
+        (
+            &icons::DOCUMENT_CODE,
+            "gui.brand.prototype",
+            "Build a prototype",
+            "gui.brand.prototype_prompt",
+        ),
+        (
+            &icons::LAYERS,
+            "gui.brand.design_page",
+            "Design a page",
+            "gui.brand.design_prompt",
+        ),
+        (
+            &icons::ALERT_CIRCLE,
+            "gui.brand.check",
+            "Check services",
+            "gui.brand.check_prompt",
+        ),
+    ];
+    let mut row_el = row()
+        .key("quick-tasks")
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .pt(20.0);
+    let _ = state;
+    for (icon, label_key, fallback, prompt_key) in tasks {
+        let caption = shared_word(label_key, fallback);
+        let prompt = shared_word(prompt_key, fallback);
+        let shown = caption.clone();
+        let help = prompt.clone();
+        let button = row()
+            .key(format!("quick-{label_key}"))
+            .role("button")
+            .label(caption.clone())
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .h(34.0)
+            .px(15.0)
+            .gap(8.0)
+            .center()
+            .radius(17.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .hover_fill(color(WASH))
+            .help(help)
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                s.append_prompt(&prompt, tx);
+            })
+            .child(glyph(icon, 14.0, MUTED))
+            .child(label(shown.as_str(), 13.0, 500.0, MUTED));
+        row_el = row_el.child(button);
+    }
+    row_el
+}
+
+fn live_feather() -> El {
+    let animated = MOTION.load(Ordering::Relaxed);
+    let mut feather = el().key("live-feather").size(40.0, 46.0).a11y_hidden();
+    let ink = Tone::fixed(0xe8edf2);
+    let streaks: [(f32, f32, f64, f32); 3] = [
+        (8.0, 2.5, 2.6, 0.32),
+        (19.0, 4.0, 2.9, 0.48),
+        (29.0, 3.0, 3.2, 0.4),
+    ];
+    for (index, (from_x, width, period, tilt)) in streaks.into_iter().enumerate() {
+        let mut piece = el()
+            .key(format!("live-feather-{index}"))
+            .absolute(
+                from_x,
+                if animated {
+                    -8.0
+                } else {
+                    12.0 + index as f32 * 8.0
+                },
+            )
+            .size(width, 9.0)
+            .radius(width / 2.0)
+            .fill(color(ink));
+        if animated {
+            piece = piece.looping(LoopSpec::slide(
+                period,
+                [from_x, -8.0],
+                [from_x + 5.0, 46.0],
+            ));
+        }
+        piece = piece.rotate(tilt);
+        feather = feather.child(piece);
+    }
+    feather
 }
 
 fn live_meter(state: &State, narrow: bool) -> El {
     let waiting = !state.running && state.waiting_for_subagents();
     let retry = state.transient_status();
-    let (text, accessible) = if let Some(status) = retry {
+    let (shown_text, accessible) = if let Some(status) = retry {
         (status.to_owned(), status.to_owned())
     } else if waiting {
-        ("Waiting".to_owned(), "Waiting".to_owned())
+        let word = shared_word("gui.live.waiting_subagents", "Waiting");
+        (word.clone(), word)
     } else {
         let started = state.turn_started.unwrap_or(state.clock_s);
         let elapsed_ms = ((state.clock_s - started).max(0.0) * 1000.0) as u64;
         let (verb, clock) = crate::app::live_status(state.turn_verb_seed, elapsed_ms);
-        (format!("{verb} | {clock}"), format!("{verb} - {clock}"))
+        let shown = format!("{verb} \u{00b7} {clock}");
+        let accessible = crate::i18n::shared_fill("gui.live.busy", &[("t", &clock)]);
+        (shown, accessible)
     };
     let mut line = row()
         .w_full()
-        .max_w(COLUMN_OUTER)
-        .px(GUTTER)
-        .pb(4.0)
         .center_y()
         .gap(8.0)
+        .child(live_feather())
         .child(
-            el().size(7.0, 7.0)
-                .radius(4.0)
-                .fill(color(GOLD))
-                .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0)),
-        )
-        .child(
-            mono_label(text, 12.0, 500.0, MUTED)
+            text(shown_text)
+                .font(TextStyle::new(11.0, 500.0).mono().lh(18.0))
+                .color(color(MUTED))
                 .w(if retry.is_some() {
                     if narrow { 220.0 } else { 300.0 }
                 } else {
-                    150.0
+                    125.0
                 })
+                .shrink()
                 .truncate(),
         );
-    if let Some(orbs) = subagent_orbs(&state.subagent_orbs()) {
+    if let Some(orbs) = subagent_orbs(state, &state.subagent_orbs()) {
         line = line.child(orbs);
     }
     col()
@@ -4404,7 +4650,9 @@ fn live_meter(state: &State, narrow: bool) -> El {
         .role("status")
         .label(accessible)
         .w_full()
+        .max_w(COLUMN)
         .items_center()
+        .pb(14.0)
         .child(line)
 }
 
@@ -5637,7 +5885,7 @@ fn model_picker(state: &State) -> El {
                     .w_full()
                     .center_y()
                     .gap(6.0)
-                    .child(provider_mark(&provider.name, &provider.slug, 16.0))
+                    .child(provider_mark(state, &provider.name, &provider.slug, 16.0))
                     .child(label(
                         format!("{} ({})", provider.name, provider.slug),
                         10.5,
@@ -7021,6 +7269,9 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         .pt(if typing { 6.0 } else { 10.0 })
         .pb(if typing { 6.0 } else { 22.0 })
         .gap(if narrow { 6.0 } else { 9.0 });
+    if (state.running || state.waiting_for_subagents()) && !typing {
+        footer = footer.child(live_meter(state, narrow));
+    }
     if let Some(held) = state.move_on_for() {
         footer = footer.child(move_on_bar(held));
     }
@@ -7565,7 +7816,11 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
                     )
             }
         });
-    footer.child(panel.key("composer-panel"))
+    let mut dock = footer.child(panel.key("composer-panel"));
+    if state.selected.is_none() && state.entries.is_empty() {
+        dock = dock.child(quick_tasks(state));
+    }
+    dock
 }
 
 fn export_step_names(flow: &str) -> Vec<(&'static str, &'static str)> {
@@ -9912,7 +10167,10 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     let light = crate::app::theme_is_light(state.theme, cx.system_dark());
     LIGHT.store(light, Ordering::Relaxed);
     cx.focus_ring(2.0, 1.0, color(FOCUS_WARM));
-    MOTION.store(!cx.is_reduced_motion(), Ordering::Relaxed);
+    MOTION.store(
+        state.motion_allowed(cx.is_reduced_motion()),
+        Ordering::Relaxed,
+    );
     let mut layer = notice_layer(state, light);
     // The upgrade stands over the page: the shade is the window's own.
     if let Some(shade) = upgrade_shade(state) {
@@ -10311,7 +10569,10 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
             ))
             .grow(1.0);
     }
-    if state.renaming.is_some() {
+    let fresh = is_fresh(state);
+    if fresh {
+        heading = heading.child(el().key("title-fresh").size(0.0, 0.0));
+    } else if state.renaming.is_some() {
         // The name is edited where the name is shown: the heading gives way
         // to a field, the way the web client's heading does.
         let rename = text_input(&state.rename, TextStyle::new(15.0, 600.0).lh(20.0))
@@ -10341,7 +10602,10 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     } else {
         heading = heading.child(session_title(state, title.as_str()));
     }
-    if !narrow && let Some(tag) = workdir_tag(state) {
+    if !fresh
+        && !narrow
+        && let Some(tag) = workdir_tag(state)
+    {
         heading = heading.child(tag);
     }
     let mut header = row()
@@ -10448,8 +10712,8 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
                 .child(turn_nav(state, cx)),
         )
         .child(header);
-    if (state.running || state.waiting_for_subagents()) && layout.keyboard <= 0.5 {
-        main = main.child(live_meter(state, narrow));
+    if fresh && layout.keyboard <= 0.5 {
+        main = main.child(welcome(state));
     }
     main = main.child(composer(state, composer_limit, layout));
     main = main
@@ -11352,7 +11616,7 @@ fn role_picker(state: &State, role: &str) -> El {
                 .w_full()
                 .center_y()
                 .gap(6.0)
-                .child(provider_mark(&provider.name, &provider.slug, 16.0))
+                .child(provider_mark(state, &provider.name, &provider.slug, 16.0))
                 .child(label(
                     format!("{} ({})", provider.name, provider.slug),
                     10.5,
@@ -11453,7 +11717,7 @@ fn provider_row(state: &State, provider: &ProviderModels) -> El {
             Color::TRANSPARENT
         })
         .hover_fill(color(WASH))
-        .child(provider_mark(&provider.name, &provider.slug, 20.0))
+        .child(provider_mark(state, &provider.name, &provider.slug, 20.0))
         .child(
             label(
                 provider.name.as_str(),
@@ -11627,7 +11891,7 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 .w_full()
                 .center_y()
                 .gap(10.0)
-                .child(provider_mark(&provider.name, &provider.slug, 34.0))
+                .child(provider_mark(state, &provider.name, &provider.slug, 44.0))
                 .child(
                     col()
                         .grow(1.0)
@@ -12882,7 +13146,97 @@ fn general_page(state: &State) -> El {
                     State::use_dark,
                 )),
         );
-    panel.child(language).child(theme)
+    panel = panel
+        .child(language)
+        .child(el().w_full().h(1.0).fill(color(RULE)))
+        .child(theme)
+        .child(el().w_full().h(1.0).fill(color(RULE)))
+        .child(
+            col()
+                .key("general-avatar")
+                .w_full()
+                .gap(8.0)
+                .child(label(
+                    shared_word("gui.settings.general.avatar", "Agent avatar style"),
+                    14.0,
+                    600.0,
+                    TEXT,
+                ))
+                .child(label(
+                    shared_word(
+                        "gui.settings.general.avatar_sub",
+                        "Choose how Raven and its team appear in new conversations, running tasks and the Agent Hub.",
+                    ),
+                    12.0,
+                    450.0,
+                    MUTED,
+                ))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .pt(4.0)
+                        .child(
+                            button(
+                                "avatar-material",
+                                &shared_word("gui.settings.general.avatar_material", "Material"),
+                                state.avatar_style == AvatarStyle::Material,
+                                true,
+                                |s| s.set_avatar_style(AvatarStyle::Material),
+                            )
+                            .checked(state.avatar_style == AvatarStyle::Material),
+                        )
+                        .child(
+                            button(
+                                "avatar-flat",
+                                &shared_word("gui.settings.general.avatar_flat", "Flat"),
+                                state.avatar_style == AvatarStyle::Flat,
+                                true,
+                                |s| s.set_avatar_style(AvatarStyle::Flat),
+                            )
+                            .checked(state.avatar_style == AvatarStyle::Flat),
+                        ),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(color(RULE)))
+        .child(
+            row()
+                .key("general-motion")
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    col()
+                        .gap(3.0)
+                        .child(label("Reduce motion", 14.0, 600.0, TEXT))
+                        .child(label(
+                            "Turns off every transition and animation except the streaming cursor.",
+                            12.0,
+                            450.0,
+                            MUTED,
+                        )),
+                )
+                .child(
+                    row()
+                        .key("motion-toggle")
+                        .role("switch")
+                        .label(shared_word("gui.set.motion", "Reduce motion"))
+                        .checked(state.reduce_motion)
+                        .focusable(true)
+                        .cursor(rune::Cursor::Pointer)
+                        .size(40.0, 24.0)
+                        .padding(3.0)
+                        .radius(12.0)
+                        .fill(color(if state.reduce_motion { GOLD } else { RULE }))
+                        .on_press(|s: &mut State| s.set_reduce_motion(!s.reduce_motion))
+                        .child(
+                            el()
+                                .size(18.0, 18.0)
+                                .radius(9.0)
+                                .fill(color(BASE)),
+                        ),
+                ),
+        );
+    panel
 }
 
 fn money(value: Option<f64>) -> String {
@@ -25626,11 +25980,36 @@ fn agent_row(state: &State, agent: &ExtAgentRow) -> El {
         })
         .hover_fill(color(WASH))
         .border_sides([1.0; 4], color(RULE))
+        .on_hover_change({
+            let name = name.clone();
+            move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+                let next = if inside {
+                    Some(name.clone())
+                } else if s.hover_agent.as_deref() == Some(name.as_str()) {
+                    None
+                } else {
+                    return;
+                };
+                if s.hover_agent != next {
+                    s.hover_agent = next;
+                }
+            }
+        })
         .child(
             row()
                 .w_full()
                 .center_y()
                 .gap(8.0)
+                .child(agent_mark_el(
+                    state,
+                    agent.preset.as_deref(),
+                    agent.own || agent.builtin || agent.vendored,
+                    Some(agent.name.as_str()),
+                    "hover",
+                    state.hover_agent.as_deref() == Some(agent.name.as_str()),
+                    28.0,
+                    format!("agent-mark-{}", agent.name),
+                ))
                 .child(
                     label(agent.name.as_str(), 14.0, 600.0, TEXT)
                         .grow(1.0)
@@ -25803,7 +26182,23 @@ fn agent_detail_view(state: &State) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(10.0)
-        .child(label(agent.name.as_str(), 16.0, 650.0, TEXT))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(13.0)
+                .child(agent_mark_el(
+                    state,
+                    agent.preset.as_deref(),
+                    agent.own || agent.builtin || agent.vendored,
+                    Some(agent.name.as_str()),
+                    "still",
+                    false,
+                    46.0,
+                    format!("agent-detail-mark-{}", agent.name),
+                ))
+                .child(label(agent.name.as_str(), 16.0, 650.0, TEXT)),
+        )
         .child(
             row()
                 .w_full()

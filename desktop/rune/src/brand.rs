@@ -231,7 +231,9 @@ pub fn avatar_still(file: &str) -> Option<&'static [u8]> {
         "raven-code" => Some(include_bytes!("../assets/avatars/raven-code-still.webp")),
         "raven-design" => Some(include_bytes!("../assets/avatars/raven-design-still.webp")),
         "raven-oncall" => Some(include_bytes!("../assets/avatars/raven-oncall-still.webp")),
-        "raven-research" => Some(include_bytes!("../assets/avatars/raven-research-still.webp")),
+        "raven-research" => Some(include_bytes!(
+            "../assets/avatars/raven-research-still.webp"
+        )),
         _ => None,
     }
 }
@@ -387,9 +389,7 @@ pub fn avatar_image(
         let key = format!("svg:{file}:{size:.1}");
         return cached_pixels(state, &key, bytes, Some(size));
     }
-    if moving
-        && let Some(bytes) = avatar_moving(file)
-    {
+    if moving && let Some(bytes) = avatar_moving(file) {
         let key = format!("avatar:{file}:move");
         if let Some(pixels) = cached_pixels(state, &key, bytes, None) {
             return Some(pixels);
@@ -404,4 +404,62 @@ pub fn mark_image(state: &State, file: &str, size: f32) -> Option<Pixels> {
     let bytes = agent_svg(file)?;
     let key = format!("svg:{file}:{size:.1}");
     cached_pixels(state, &key, bytes, Some(size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_marks_follow_the_shared_id_table() {
+        assert!(provider_icon("anthropic", false).is_some());
+        assert!(provider_icon("radeon_cloud", false).is_some());
+        assert!(provider_icon("openai", true).is_some());
+        assert_ne!(
+            provider_icon("openai", false),
+            provider_icon("openai", true)
+        );
+        assert!(provider_icon("not-a-vendor", false).is_none());
+    }
+
+    #[test]
+    fn agent_marks_resolve_presets_and_own_names() {
+        assert_eq!(mark_file(Some("codex"), false, None), Some("codex-color"));
+        assert_eq!(
+            mark_file(Some("mirasim_claude"), false, None),
+            Some("claudecode-color")
+        );
+        assert_eq!(
+            mark_file(Some("mirasim_unknown"), false, None),
+            Some("mirasim")
+        );
+        assert_eq!(
+            mark_file(None, true, Some("Raven-Design-1")),
+            Some("raven-design")
+        );
+        assert_eq!(mark_file(None, true, Some("Raven-PPT")), Some("raven"));
+        assert_eq!(
+            mark_file(Some("codex"), true, Some("Raven-Code")),
+            Some("raven-code")
+        );
+        assert_eq!(mark_file(None, false, None), None);
+    }
+
+    #[test]
+    fn every_team_avatar_ships_still_moving_and_flat_drawings() {
+        for file in [
+            "raven",
+            "raven-code",
+            "raven-design",
+            "raven-oncall",
+            "raven-research",
+        ] {
+            assert!(avatar_still(file).is_some(), "no still for {file}");
+            assert!(
+                avatar_moving(file).is_some(),
+                "no moving drawing for {file}"
+            );
+            assert!(agent_svg(file).is_some(), "no flat drawing for {file}");
+        }
+    }
 }
