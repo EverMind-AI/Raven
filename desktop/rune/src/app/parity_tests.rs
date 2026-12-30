@@ -490,9 +490,9 @@ fn a_hidden_desk_palette_keeps_new_changes_unread_until_it_returns() {
     state.desk_open_path("/tmp/c.md");
     state.toggle_desk();
     assert!(state.escape(&mut Tx::default()));
-    assert!(!state.desk_palette_visible());
-    assert_eq!(state.desk_panes.len(), 1);
-    state.desk_close_pane(state.desk_panes[0].id);
+    assert!(state.desk_panes.is_empty());
+    assert!(state.desk_palette_visible());
+    assert!(state.escape(&mut Tx::default()));
     assert!(!state.desk_open);
 }
 

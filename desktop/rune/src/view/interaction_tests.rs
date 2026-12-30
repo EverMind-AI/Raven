@@ -433,6 +433,7 @@ fn the_session_row_menu_anchors_to_its_button() {
 fn closing_the_search_dialog_returns_focus_to_its_opener() {
     let mut state = State::default();
     state.demo();
+    state.connection = crate::app::Connection::Online;
     let mut rt = runtime(state);
     settle(&mut rt);
     let [x, y, w, h] = rect(&rt, "rail-search");

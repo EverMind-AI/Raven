@@ -27713,11 +27713,16 @@ mod thinking_label_tests {
         ] {
             let values = crate::i18n::shared_values(key);
             assert_eq!(values.len(), 2, "{key} needs both languages");
-            assert!(
-                values[1].chars().any(|ch| ch as u32 >= 0x4e00),
-                "{key} has no Chinese: {}",
-                values[1]
-            );
+            if key == "gui.transcript.think_done" {
+                assert_eq!(values[0], "{label} for {t}");
+                assert!(values[1].contains("{label}") && values[1].contains("{t}"));
+            } else {
+                assert!(
+                    values[1].chars().any(|ch| ch as u32 >= 0x4e00),
+                    "{key} has no Chinese: {}",
+                    values[1]
+                );
+            }
         }
     }
 }
