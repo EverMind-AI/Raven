@@ -2543,7 +2543,7 @@ fn reply_foot(
                 }),
         );
     }
-    let mut foot = row().center_y().gap(8.0).ml(-5.0).child(acts);
+    let mut foot = row().center_y().gap(8.0).offset(-5.0, 0.0).child(acts);
     if let Some(when) = entry.when {
         foot = foot.child(mono_label(
             crate::clock::stamp(&when, now).as_str(),
@@ -2580,7 +2580,7 @@ fn date_line(when: Option<Moment>, previous: Option<&Moment>, now: &Moment) -> O
 /// words.
 fn ask_foot(entry: &Entry, copied: bool, now: &crate::clock::Moment) -> El {
     let body = split_attachments(&entry.text).0;
-    let mut foot = row().center_y().gap(8.0).mr(-5.0);
+    let mut foot = row().center_y().gap(8.0).offset(5.0, 0.0);
     if let Some(when) = entry.when {
         foot = foot.child(mono_label(
             crate::clock::stamp(&when, now).as_str(),
@@ -4766,12 +4766,13 @@ fn greeting_underline(ink: Color) -> El {
         })
 }
 
-fn welcome_dots(width: f32, height: f32) -> El {
+fn welcome_dots(width: f32, height: f32, box_width: f32) -> El {
     let step = 16.0;
     let mut layer = col()
         .key("welcome-dots")
-        .absolute(-width * 0.17, -55.0)
-        .size(width, height)
+        .absolute(0.0, -55.0)
+        .size(box_width, height)
+        .offset(-width * 0.17, 0.0)
         .a11y_hidden();
     let rx = width * 0.65;
     let ry = height * 0.59;
@@ -4945,7 +4946,11 @@ fn welcome(state: &State, layout: Layout) -> El {
         .key("welcome-flock-box")
         .w(flock_width)
         .items_center()
-        .child(welcome_dots(flock_width * 1.34, flock_height + 85.0))
+        .child(welcome_dots(
+            flock_width * 1.34,
+            flock_height + 85.0,
+            flock_width,
+        ))
         .child(flock_row);
     let brand = col()
         .key("brand")
@@ -14558,6 +14563,7 @@ fn browser_bar(state: &State, strip: bool, loading: bool) -> El {
     )
     .key("browser-url")
     .label(placeholder.clone())
+    .single_line()
     .grow(1.0)
     .min_w(0.0)
     .h(28.0)
@@ -20826,10 +20832,12 @@ fn json_node_el(state: &State, path: &str, node_path: &str, depth: usize, node: 
                     );
                 }
                 wrapper = wrapper.child(
-                    children
-                        .ml(14.0)
-                        .pl(8.0)
-                        .border_sides([0.0, 0.0, 0.0, 1.0], color(FAINT).alpha(0.35)),
+                    col().w_full().pl(14.0).child(
+                        children
+                            .w_full()
+                            .pl(8.0)
+                            .border_sides([0.0, 0.0, 0.0, 1.0], color(FAINT).alpha(0.35)),
+                    ),
                 );
             }
             wrapper
@@ -21750,29 +21758,31 @@ fn footnote_notes(state: &State, footnotes: &[crate::app::Footnote], kit: &Kit, 
                 .items_start()
                 .child(label(&number, 12.5, 650.0, GOLD))
                 .child(
-                    Markdown::new(&footnote.text)
-                        .key(format!("footnote-markdown-{}", footnote.number))
-                        .selectable(true)
-                        .wrap_code(true)
-                        .input_transform({
-                            let host_local = state.host_is_local;
-                            chip_transform(host_local)
-                        })
-                        .code_frame(code_copy_frame(surface.clone(), copied))
-                        .code_frame_key((light_mode(), surface, copied))
-                        .link_pill({
-                            let host_local = state.host_is_local;
-                            move |url: &str| path_pill(url, host_local)
-                        })
-                        .link_pill_key((light_mode(), state.host_is_local))
-                        .link_targets({
-                            let host_local = state.host_is_local;
-                            move |url: &str| crate::app::link_visible(url, host_local)
-                        })
-                        .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
-                            open_prose(s, url, tx)
-                        })
-                        .render(&prose(kit)),
+                    col().grow(1.0).min_w(0.0).child(
+                        Markdown::new(&footnote.text)
+                            .key(format!("footnote-markdown-{}", footnote.number))
+                            .selectable(true)
+                            .wrap_code(true)
+                            .input_transform({
+                                let host_local = state.host_is_local;
+                                chip_transform(host_local)
+                            })
+                            .code_frame(code_copy_frame(surface.clone(), copied))
+                            .code_frame_key((light_mode(), surface, copied))
+                            .link_pill({
+                                let host_local = state.host_is_local;
+                                move |url: &str| path_pill(url, host_local)
+                            })
+                            .link_pill_key((light_mode(), state.host_is_local))
+                            .link_targets({
+                                let host_local = state.host_is_local;
+                                move |url: &str| crate::app::link_visible(url, host_local)
+                            })
+                            .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
+                                open_prose(s, url, tx)
+                            })
+                            .render(&prose(kit)),
+                    ),
                 ),
         );
     }

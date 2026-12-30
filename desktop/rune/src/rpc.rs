@@ -35,8 +35,8 @@ use crate::protocol::{
     SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
     SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
     SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
-    SubagentInstancesReply, SubagentList, SubagentPresetsReply, SubagentStopReply, Subscription,
-    SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
+    SubagentInstancesReply, SubagentPresetsReply, SubagentStopReply, Subscription, SystemUpgrade,
+    SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
     TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
     TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
@@ -164,7 +164,10 @@ impl Failure {
                         "The gateway refused the selection; some turns may not belong to this session."
                             .into()
                     }
-                    _ => format!("The gateway refused {method} ({code})."),
+                    _ => crate::i18n::fill(
+                        "The gateway refused {method} ({code}).",
+                        &[("method", method), ("code", &code.to_string())],
+                    ),
                 }
             }
             Self::Rejected {
@@ -174,7 +177,10 @@ impl Failure {
                 ..
             } => {
                 if detail.is_empty() {
-                    format!("The gateway refused {method} ({code}).")
+                    crate::i18n::fill(
+                        "The gateway refused {method} ({code}).",
+                        &[("method", method), ("code", &code.to_string())],
+                    )
                 } else {
                     detail.clone()
                 }
@@ -389,12 +395,14 @@ fn channel_outcome(reply: &ChannelsConfigure, enabling: bool) -> Outcome {
         Some("unreachable") => {
             "The gateway did not answer; the change applies on its next launch.".into()
         }
-        Some(other) => format!("Channel outcome: {other}"),
+        Some(other) => crate::i18n::fill("Channel outcome: {other}", &[("other", other)]),
         None if reply.applied => "Saved.".into(),
         None => "The gateway did not apply the change.".into(),
     };
     let text = match reply.detail.as_deref() {
-        Some(detail) if !detail.is_empty() => format!("{base} {detail}"),
+        Some(detail) if !detail.is_empty() => {
+            crate::i18n::fill("{a} {b}", &[("a", &base), ("b", detail)])
+        }
         _ => base,
     };
     if refused {
@@ -1267,16 +1275,19 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     if reply.added {
                         Ok(())
                     } else {
-                        Err("The preset was not added.".to_string())
+                        Err(crate::i18n::localize("The preset was not added.".into()))
                     }
                 })
                 .map_err(|detail| {
-                    format!(
-                        "The old connection was removed. Reconnect the preset to retry. {detail}"
+                    crate::i18n::fill(
+                        "The old connection was removed. Reconnect the preset to retry. {detail}",
+                        &[("detail", &detail)],
                     )
                 })
             }
-            Ok(_) => Err("The old connection was not removed.".into()),
+            Ok(_) => Err(crate::i18n::localize(
+                "The old connection was not removed.".into(),
+            )),
             Err(detail) => Err(detail),
         };
         (self.notify)(Update::AgentConnected {
@@ -2398,20 +2409,22 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     reply
                         .path
                         .as_ref()
-                        .map(|path| format!("Exported to {path}"))
+                        .map(|path| crate::i18n::fill("Exported to {path}", &[("path", path)]))
                 } else {
                     Some(match reply.reason.as_deref() {
                         Some("not_found") => {
                             "This session is not on disk yet. Send a message, then export.".into()
                         }
-                        Some("ambiguous") => format!(
-                            "Several sessions match this id: {}",
-                            reply.candidates.join(", ")
+                        Some("ambiguous") => crate::i18n::fill(
+                            "Several sessions match this id: {candidates}",
+                            &[("candidates", &reply.candidates.join(", "))],
                         ),
                         Some("write_failed") => {
                             "The gateway could not write the export file.".into()
                         }
-                        Some(other) => format!("Export failed: {other}"),
+                        Some(other) => {
+                            crate::i18n::fill("Export failed: {error}", &[("error", other)])
+                        }
                         None => "The gateway did not export this session.".into(),
                     })
                 };
@@ -2456,7 +2469,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 (self.notify)(Update::TrajectoryExportStarted {
                     job_id: Some(job.job_id),
-                    notice: format!("Export started for {count} turns."),
+                    notice: crate::i18n::fill(
+                        "Export started for {count} turns.",
+                        &[("count", &count.to_string())],
+                    ),
                 });
             }
             Action::CheckTrajectoryExport { job_id } => {
@@ -3128,9 +3144,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await
                 {
                     Ok(reply) => {
-                        (self.notify)(Update::UpgradeInfo(format!(
-                            "Upgrade started: v{} -> v{} ({}).",
-                            reply.from_version, reply.to_version, reply.status
+                        (self.notify)(Update::UpgradeInfo(crate::i18n::fill(
+                            "Upgrade started: v{from} -> v{to} ({status}).",
+                            &[
+                                ("from", &reply.from_version),
+                                ("to", &reply.to_version),
+                                ("status", &reply.status),
+                            ],
                         )));
                     }
                     // The refusal is the card's business: it says what went
@@ -3162,9 +3182,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 (self.notify)(Update::ExtStatus(if enabled {
-                    format!("Enabled {name}.")
+                    crate::i18n::fill("Enabled {name}.", &[("name", &name)])
                 } else {
-                    format!("Disabled {name}.")
+                    crate::i18n::fill("Disabled {name}.", &[("name", &name)])
                 }));
                 self.load_ext().await?;
             }
@@ -3210,15 +3230,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("plug.toggle", json!({"name": name, "enabled": enabled}))
                     .await?;
                 (self.notify)(Update::ExtStatus(if enabled {
-                    format!("Enabled {name}.")
+                    crate::i18n::fill("Enabled {name}.", &[("name", &name)])
                 } else {
-                    format!("Disabled {name}.")
+                    crate::i18n::fill("Disabled {name}.", &[("name", &name)])
                 }));
                 self.load_ext().await?;
             }
             Action::RetryMcp { name } => {
                 let reply: PlugReply = self.rpc.call("plug.retry", json!({"name": name})).await?;
-                (self.notify)(Update::ExtStatus(format!("Retried {name}.")));
+                (self.notify)(Update::ExtStatus(crate::i18n::fill(
+                    "Retried {name}.",
+                    &[("name", &name)],
+                )));
                 if let Some(url) = reply.mcp.and_then(|server| server.auth_url) {
                     (self.notify)(Update::McpAuth {
                         name,
@@ -3448,7 +3471,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         ..
                     }) => {
                         let message = if detail.is_empty() {
-                            format!("The gateway refused {method} ({code}).")
+                            crate::i18n::fill(
+                                "The gateway refused {method} ({code}).",
+                                &[("method", method), ("code", &code.to_string())],
+                            )
                         } else {
                             detail
                         };
@@ -3550,7 +3576,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     params["project_dir"] = json!(dir);
                 }
                 let _: Value = self.rpc.call("skills.manage", params).await?;
-                (self.notify)(Update::ExtStatus(format!("Opened {label}.")));
+                (self.notify)(Update::ExtStatus(crate::i18n::fill(
+                    "Opened {file}.",
+                    &[("file", &label)],
+                )));
             }
             Action::UninstallSkill { name } => {
                 if !crate::app::skill_name_allowed(&name) {
@@ -3569,7 +3598,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }));
                     self.load_ext().await?;
                 } else {
-                    (self.notify)(Update::Failed(format!("{name} was not removed.")));
+                    (self.notify)(Update::Failed(crate::i18n::fill(
+                        "{name} was not removed.",
+                        &[("name", &name)],
+                    )));
                 }
             }
             Action::SetSkillBlocked {
@@ -4353,44 +4385,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     self.index_pending_documents(&base_id).await?;
                 }
                 self.reload_knowledge(&base_id).await?;
-            }
-            Action::LoadSubagents => {
-                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
-                    (self.notify)(Update::Subagents(Vec::new()));
-                    return Ok(());
-                };
-                let reply: SubagentList = self
-                    .rpc
-                    .call("subagent.list", json!({"session_id": session}))
-                    .await?;
-                (self.notify)(Update::Subagents(reply.items));
-            }
-            Action::LoadSubagentContext { id } => {
-                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
-                    return Ok(());
-                };
-                let reply: SubagentContext = self
-                    .rpc
-                    .call("subagent.context", json!({"id": id, "session_id": session}))
-                    .await?;
-                (self.notify)(Update::SubagentContext(Box::new(reply)));
-            }
-            Action::InterruptSubagent { id } => {
-                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
-                    return Ok(());
-                };
-                let found = self.interrupt(&session, &id).await?;
-                let message = if found {
-                    "Subagent interrupted."
-                } else {
-                    "That work was already done."
-                };
-                (self.notify)(Update::SubagentStatus(message.into()));
-                let reply: SubagentContext = self
-                    .rpc
-                    .call("subagent.context", json!({"id": id, "session_id": session}))
-                    .await?;
-                (self.notify)(Update::SubagentContext(Box::new(reply)));
             }
             Action::LoadSubagentInstances => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
@@ -5303,11 +5297,14 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 let saved: ModelSaveKey = self.rpc.call("model.save_key", params).await?;
                 let message = if saved.provider.authenticated {
-                    format!("{} is connected.", saved.provider.name)
+                    crate::i18n::fill("{name} is connected.", &[("name", &saved.provider.name)])
                 } else if saved.provider.has_key {
-                    format!("{} saved a key.", saved.provider.name)
+                    crate::i18n::fill("{name} saved a key.", &[("name", &saved.provider.name)])
                 } else {
-                    format!("{} saved without a key.", saved.provider.name)
+                    crate::i18n::fill(
+                        "{name} saved without a key.",
+                        &[("name", &saved.provider.name)],
+                    )
                 };
                 (self.notify)(Update::ProviderStatus(message));
                 self.load_models().await?;
@@ -5322,13 +5319,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 let reply: ModelCheckKey = self.rpc.call("model.check_key", params).await?;
                 let message = if reply.refused {
-                    format!("The vendor refused this key ({}).", reply.status)
+                    crate::i18n::fill(
+                        "The vendor refused this key ({status}).",
+                        &[("status", &reply.status)],
+                    )
                 } else if reply.ok {
                     "The vendor accepted this key.".into()
                 } else if let Some(error) = reply.error {
-                    format!("Key check: {error}")
+                    crate::i18n::fill("Key check: {error}", &[("error", &error)])
                 } else {
-                    format!("Key check: {}.", reply.status)
+                    crate::i18n::fill("Key check: {status}.", &[("status", &reply.status)])
                 };
                 (self.notify)(Update::ProviderStatus(message));
             }
@@ -5384,9 +5384,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"slug": slug, "model": model.clone()}),
                     )
                     .await?;
-                (self.notify)(Update::ProviderStatus(format!(
-                    "Added {model} to {}.",
-                    reply.provider.name
+                (self.notify)(Update::ProviderStatus(crate::i18n::fill(
+                    "Added {model} to {name}.",
+                    &[("model", &model), ("name", &reply.provider.name)],
                 )));
                 self.load_models().await?;
             }
@@ -5398,9 +5398,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"slug": slug, "model": model.clone()}),
                     )
                     .await?;
-                (self.notify)(Update::ProviderStatus(format!(
-                    "Removed {model} from {}.",
-                    reply.provider.name
+                (self.notify)(Update::ProviderStatus(crate::i18n::fill(
+                    "Removed {model} from {name}.",
+                    &[("model", &model), ("name", &reply.provider.name)],
                 )));
                 self.load_models().await?;
             }
@@ -5436,9 +5436,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 (self.notify)(Update::ProviderStatus(if value.is_some() {
-                    format!("Saved header {name}.")
+                    crate::i18n::fill("Saved header {name}.", &[("name", &name)])
                 } else {
-                    format!("Removed header {name}.")
+                    crate::i18n::fill("Removed header {name}.", &[("name", &name)])
                 }));
                 self.load_models().await?;
             }
@@ -5455,9 +5455,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 (self.notify)(Update::ProviderStatus(if protocol == "auto" {
-                    format!("Reset protocol for {model}.")
+                    crate::i18n::fill("Reset protocol for {model}.", &[("model", &model)])
                 } else {
-                    format!("Saved protocol {protocol} for {model}.")
+                    crate::i18n::fill(
+                        "Saved protocol {protocol} for {model}.",
+                        &[("protocol", &protocol), ("model", &model)],
+                    )
                 }));
                 let _ = reply;
                 self.load_models().await?;
@@ -5503,9 +5506,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 let _: ModelSaveKey = self.rpc.call("model.add_model", params).await?;
                 (self.notify)(Update::ProviderStatus(if clear {
-                    format!("Cleared display name for {model}.")
+                    crate::i18n::fill("Cleared display name for {model}.", &[("model", &model)])
                 } else {
-                    format!("Saved display name for {model}.")
+                    crate::i18n::fill("Saved display name for {model}.", &[("model", &model)])
                 }));
                 self.load_models().await?;
                 self.load_settings_info().await?;
@@ -5598,9 +5601,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         )
                         .await?;
                 }
-                let base = format!("{} model set to {model}.", role_name(&role));
+                let role_label = crate::i18n::localize(role_name(&role).to_owned());
+                let base = crate::i18n::fill(
+                    "{role} model set to {model}.",
+                    &[("role", &role_label), ("model", &model)],
+                );
                 let message = match warning {
-                    Some(note) => format!("{base} {note}"),
+                    Some(note) => crate::i18n::fill("{a} {b}", &[("a", &base), ("b", &note)]),
                     None => base,
                 };
                 self.load_roles().await?;
@@ -5656,9 +5663,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         .await?;
                 }
                 self.load_roles().await?;
-                (self.notify)(Update::RoleSaved(format!(
-                    "Cleared the {} model.",
-                    role_name(&role)
+                let role_label = crate::i18n::localize(role_name(&role).to_owned());
+                (self.notify)(Update::RoleSaved(crate::i18n::fill(
+                    "Cleared the {role} model.",
+                    &[("role", &role_label)],
                 )));
             }
             Action::SetChatSetting {
@@ -5671,7 +5679,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("settings.set", json!({"key": key, "value": value}))
                     .await?;
                 let message = match reply.warning {
-                    Some(note) => format!("{message} {note}"),
+                    Some(note) => crate::i18n::fill("{a} {b}", &[("a", &message), ("b", &note)]),
                     None => message,
                 };
                 self.load_roles().await?;

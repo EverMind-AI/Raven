@@ -11771,3 +11771,279 @@ fn onboard_full_flow_skips_the_connector_and_requires_embedding_for_sync() {
     assert!(tree_has_name(&tree, "Start sync"));
     assert!(tree_has_name(&tree, "Coming soon"));
 }
+
+fn element_path_opacity(tree: &serde_json::Value, suffix: &str) -> Option<f64> {
+    let elements = tree.get("elements")?.as_array()?;
+    let element = elements.iter().find(|element| {
+        element
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|path| path.ends_with(suffix))
+    })?;
+    element.get("opacity").and_then(serde_json::Value::as_f64)
+}
+
+fn element_opacity(tree: &serde_json::Value, key: &str) -> Option<f64> {
+    let elements = tree.get("elements")?.as_array()?;
+    let element = elements
+        .iter()
+        .find(|element| element.get("key").and_then(serde_json::Value::as_str) == Some(key))?;
+    element.get("opacity").and_then(serde_json::Value::as_f64)
+}
+
+#[test]
+fn keyboard_focus_reveals_and_hides_the_message_actions() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-focus-actions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the focus actions directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("focus-actions.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.30, "focus_key": "reply-copy-9"},
+            {"t": 0.80, "focus_key": "session-demo:plan"},
+            {"t": 1.30, "focus_key": "ask-copy-10"},
+            {"t": 1.80, "focus_key": "model-chip"},
+            {"t": 2.30, "focus_key": "session-menu-demo:plan"}
+        ]}"#,
+    )
+    .expect("write the focus actions script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.20,1.70,2.20,2.70".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted focus actions run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the focus actions tree is valid JSON")
+    };
+    let focused_reply = read(0);
+    assert_eq!(
+        element_path_opacity(&focused_reply, "/messages/9/#1"),
+        Some(1.0),
+        "keyboard focus on the answer copy reveals its footer"
+    );
+    assert_eq!(
+        element_opacity(&focused_reply, "reply-branch-9"),
+        Some(1.0),
+        "the sibling branch button is revealed with the copy button"
+    );
+    assert_eq!(
+        element_path_opacity(&focused_reply, "/messages/10/#3"),
+        Some(0.0),
+        "the unanswered message footer stays hidden"
+    );
+    let left = read(1);
+    assert_eq!(
+        element_path_opacity(&left, "/messages/9/#1"),
+        Some(0.0),
+        "leaving the answer hides its footer again"
+    );
+    let focused_ask = read(2);
+    assert_eq!(
+        element_path_opacity(&focused_ask, "/messages/10/#3"),
+        Some(1.0),
+        "keyboard focus on the question copy reveals its footer"
+    );
+    assert_eq!(
+        element_path_opacity(&focused_ask, "/messages/9/#1"),
+        Some(0.0),
+        "the other message footer stays hidden"
+    );
+    let left_ask = read(3);
+    assert_eq!(
+        element_path_opacity(&left_ask, "/messages/10/#3"),
+        Some(0.0),
+        "leaving the question hides its footer again"
+    );
+    let focused_row = read(4);
+    assert_eq!(
+        element_opacity(&focused_row, "session-menu-demo:plan"),
+        Some(1.0),
+        "keyboard focus on a session row reveals its menu button"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn keyboard_focus_reveals_an_inactive_browser_tab_close() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-focus-tab-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the focus tab directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("focus-tab.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.30, "focus_key": "browser-tab-1-close"},
+            {"t": 0.90, "focus_key": "browser-url"}
+        ]}"#,
+    )
+    .expect("write the focus tab script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "browser".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted focus tab run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the focus tab tree is valid JSON")
+    };
+    let focused = read(0);
+    assert_eq!(
+        element_opacity(&focused, "browser-tab-1-close"),
+        Some(1.0),
+        "keyboard focus reveals the close button of an inactive tab"
+    );
+    let left = read(1);
+    assert_eq!(
+        element_opacity(&left, "browser-tab-1-close"),
+        Some(0.0),
+        "leaving the tab hides its close button again"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_trajectory_tab_remembers_where_it_was_scrolled() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-tab-scroll-memory-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the tab scroll memory directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("tab-scroll-memory.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.30, "type": "wheel", "key": "trajectory-blocks", "dy": -1500},
+            {"t": 0.80, "type": "tap", "key": "trajectory-tab-overview"},
+            {"t": 1.30, "type": "tap", "key": "trajectory-tab-messages"}
+        ]}"#,
+    )
+    .expect("write the tab scroll memory script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "bench-block-400".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.15,1.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted tab scroll memory run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tab scroll memory tree is valid JSON")
+    };
+    let rows = |tree: &serde_json::Value| -> Vec<String> {
+        tree_keys(tree)
+            .into_iter()
+            .filter(|key| key.starts_with("trajectory-msg-row-"))
+            .collect()
+    };
+    let selected = |tree: &serde_json::Value, key: &str| -> bool {
+        tree.get("accessibility")
+            .and_then(|accessibility| a11y_node(accessibility, key))
+            .and_then(|node| node.get("states"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|states| {
+                states
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|state| state == "selected")
+            })
+    };
+    let scrolled = read(0);
+    assert!(selected(&scrolled, "trajectory-tab-messages"));
+    let first_seen = rows(&scrolled);
+    assert!(
+        !first_seen.iter().any(|key| key == "trajectory-msg-row-0"),
+        "the list scrolled away from the top: {first_seen:?}"
+    );
+    let overview = read(1);
+    assert!(selected(&overview, "trajectory-tab-overview"));
+    let returned = read(2);
+    assert!(selected(&returned, "trajectory-tab-messages"));
+    let second_seen = rows(&returned);
+    assert!(
+        !second_seen.iter().any(|key| key == "trajectory-msg-row-0"),
+        "switching back restores the scroll instead of returning to the top: {second_seen:?}"
+    );
+    assert!(
+        first_seen.iter().any(|key| second_seen.contains(key)),
+        "the restored list shows the rows it was scrolled to: {first_seen:?} vs {second_seen:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_double_tap_on_a_trajectory_row_resets_the_zoom() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-waterfall-double-tap-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the waterfall double tap directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("waterfall-double-tap.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.30, "type": "wheel", "key": "trajectory-waterfall", "dy": -20, "cmd": true},
+            {"t": 0.50, "type": "wheel", "key": "trajectory-waterfall", "dy": -20, "cmd": true},
+            {"t": 0.90, "type": "tap", "key": "trajectory-wf-turn-main:T1"},
+            {"t": 1.20, "type": "tap", "key": "trajectory-wf-turn-main:T1"}
+        ]}"#,
+    )
+    .expect("write the waterfall double tap script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "trajectory-waterfall-long".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted waterfall double tap run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the waterfall double tap tree is valid JSON")
+    };
+    let zoomed = read(0);
+    assert!(
+        !control_checked(&zoomed, "trajectory-wf-zoom-fit"),
+        "the wheel zoomed the waterfall"
+    );
+    let reset = read(1);
+    assert!(
+        control_checked(&reset, "trajectory-wf-zoom-fit"),
+        "a double tap on a turn row returns the waterfall to the whole run"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

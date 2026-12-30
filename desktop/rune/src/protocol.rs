@@ -1803,29 +1803,6 @@ pub struct AgentTest {
 }
 
 #[derive(Clone, Deserialize)]
-pub struct SubagentCall {
-    pub id: String,
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub agent: Option<String>,
-    #[serde(default)]
-    pub instance: Option<String>,
-    #[serde(default)]
-    pub message_count: u64,
-}
-
-#[derive(Deserialize)]
-pub struct SubagentList {
-    #[serde(default)]
-    pub items: Vec<SubagentCall>,
-}
-
-#[derive(Clone, Deserialize)]
 pub struct SubagentMessage {
     #[serde(default)]
     pub role: String,

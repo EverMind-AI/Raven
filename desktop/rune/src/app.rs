@@ -57,12 +57,12 @@ use crate::protocol::{
     MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem,
     MemoryStats, ModelCandidate, ModelChoice, ModelOptions, PictureSearch, PlughubDetailReply,
     PresetChoice, PresetOffEntry, ProjectSkillsReply, ProviderModels, Remedy, SearchHit, Session,
-    SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall,
-    SubagentContext, SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentMessage,
-    SubagentModeOption, TaskBoardCard, TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards,
-    TaskGroupRow, TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor,
-    TrajectoryChangesReply, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus,
-    TrajectoryIndexState, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
+    SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentContext,
+    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentMessage, SubagentModeOption,
+    TaskBoardCard, TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow,
+    TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor, TrajectoryChangesReply,
+    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryIndexState,
+    TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 /// What the pages read for one block: the renderer that drew them, whether
@@ -3655,13 +3655,6 @@ pub enum Action {
         image_context_size: u64,
         separator: String,
     },
-    LoadSubagents,
-    LoadSubagentContext {
-        id: String,
-    },
-    InterruptSubagent {
-        id: String,
-    },
     /// Read the sub-agent instances this session has used.
     LoadSubagentInstances,
     /// Read one instance's own conversation.
@@ -4506,9 +4499,6 @@ pub enum Update {
     KnowledgeHits(String, Vec<KnowledgeHit>),
     KnowledgeCreated(KnowledgeBase),
     KnowledgeFolders(String, Vec<KnowledgeFolder>),
-    Subagents(Vec<SubagentCall>),
-    SubagentContext(Box<SubagentContext>),
-    SubagentStatus(String),
     /// The sub-agent instances this session has used, and how many direct-chat
     /// entries it still owes its main agent.
     SubagentInstances {
@@ -7623,12 +7613,6 @@ pub struct State {
     pub knowledge_move_naming: bool,
     pub knowledge_move_folder_name: TextEdit,
     pub subagents_open: bool,
-    pub subagent_calls: Option<Vec<SubagentCall>>,
-    pub subagent_busy: bool,
-    pub subagent_selected: Option<String>,
-    pub subagent_context: Option<SubagentContext>,
-    pub subagent_context_busy: bool,
-    pub subagent_status: Option<String>,
     /// The sub-agent instances this session has used.
     pub subagent_instances: Option<Vec<InstanceRow>>,
     pub subagent_instances_busy: bool,
@@ -7888,6 +7872,12 @@ pub struct State {
     /// The tab chosen for each entry, and the entry whose arrival is still to
     /// be decided by the pinned tab.
     pub trajectory_tabs: BTreeMap<String, String>,
+    /// Where each entry's tab was last scrolled to, by entry and tab.
+    pub trajectory_tab_scrolls: BTreeMap<(String, String), f32>,
+    /// The details pane's last reported scroll offset.
+    pub trajectory_pane_offset: f32,
+    /// A tab scroll waiting for its body to arrive before it can be restored.
+    pub trajectory_scroll_pending: Option<(String, String, f32)>,
     pub trajectory_tab_arrival: Option<String>,
     /// The pinned tab by conversation.
     pub trajectory_pins: BTreeMap<String, String>,
@@ -8475,12 +8465,6 @@ impl Default for State {
             knowledge_move_naming: false,
             knowledge_move_folder_name: TextEdit::new(""),
             subagents_open: false,
-            subagent_calls: None,
-            subagent_busy: false,
-            subagent_selected: None,
-            subagent_context: None,
-            subagent_context_busy: false,
-            subagent_status: None,
             subagent_instances: None,
             subagent_instances_busy: false,
             subagent_instance_selected: None,
@@ -8669,6 +8653,9 @@ impl Default for State {
             trajectory_more_busy: false,
             trajectory_entries_version: 0,
             trajectory_tabs: BTreeMap::new(),
+            trajectory_tab_scrolls: BTreeMap::new(),
+            trajectory_pane_offset: 0.0,
+            trajectory_scroll_pending: None,
             trajectory_tab_arrival: None,
             trajectory_pins: BTreeMap::new(),
             trajectory_agent_folds: BTreeMap::new(),
@@ -10082,8 +10069,10 @@ impl State {
                 });
             }
             _ => {
-                self.composer_status =
-                    Some(format!("Unknown command {name}. Try /compress or /clear."));
+                self.composer_status = Some(crate::i18n::fill(
+                    "Unknown command {name}. Try /compress or /clear.",
+                    &[("name", name)],
+                ));
             }
         }
     }
@@ -13747,8 +13736,6 @@ impl State {
 
     pub fn close_subagents(&mut self) {
         self.subagents_open = false;
-        self.subagent_busy = false;
-        self.subagent_context_busy = false;
     }
 
     /// Read the instances this session has used.
@@ -14022,66 +14009,6 @@ impl State {
         let _ = self.dispatch(Action::ForgetSubagentInstance {
             agent: agent.to_owned(),
             handle: handle.to_owned(),
-        });
-    }
-
-    pub fn select_subagent(&mut self, id: &str) {
-        self.subagent_selected = Some(id.to_owned());
-        self.subagent_context = None;
-        self.subagent_context_busy = true;
-        if !self.dispatch(Action::LoadSubagentContext { id: id.to_owned() }) {
-            self.subagent_context_busy = false;
-        }
-    }
-
-    pub fn interrupt_subagent(&mut self) {
-        let Some(id) = self.subagent_selected.clone() else {
-            return;
-        };
-        if self.subagent_busy {
-            return;
-        }
-        self.subagent_status = Some("Interrupting subagent...".into());
-        self.subagent_busy = self.dispatch(Action::InterruptSubagent { id });
-    }
-
-    pub fn open_subagent_in_desk(&mut self) {
-        let Some(context) = self.subagent_context.clone() else {
-            return;
-        };
-        self.subagents_open = false;
-        self.desk_tab = "tasks".into();
-        self.show_desk_panes();
-        if self
-            .desk_panes
-            .iter()
-            .any(|pane| pane.kind == DeskPaneKind::Agent && pane.path == context.id)
-        {
-            self.remember_session_view(true);
-            return;
-        }
-        let title = if context.label.trim().is_empty() {
-            context.id.clone()
-        } else {
-            context.label.clone()
-        };
-        let id = self.desk_next_id;
-        self.desk_next_id += 1;
-        self.desk_push(DeskPane {
-            id,
-            kind: DeskPaneKind::Agent,
-            title,
-            path: context.id.clone(),
-            body: agent_context_body(&context),
-            agent: String::new(),
-            handle: String::new(),
-            loading: false,
-            added: 0,
-            deleted: 0,
-            x: 0.0,
-            y: 0.0,
-            w: 624.0,
-            h: 330.0,
         });
     }
 
@@ -16709,7 +16636,18 @@ impl State {
     /// Escape takes back the topmost thing on screen, in the web client's
     /// order: menus, overlays, dialogs, module pages, the desk, the composer
     /// popovers, and finally the running turn.
-    pub fn escape(&mut self, _tx: &mut Tx) -> bool {
+    pub fn escape(&mut self, tx: &mut Tx) -> bool {
+        if self.credential.is_some() {
+            self.skip_credential();
+            return true;
+        }
+        if let Some(id) = self
+            .approval_for()
+            .map(|pending| pending.approval_id.clone())
+        {
+            self.respond(&id, Decision::Deny);
+            return true;
+        }
         if self.ctx_menu.is_some() || self.ctx_menu_point.is_some() {
             self.close_ctx_menu();
             return true;
@@ -16812,7 +16750,7 @@ impl State {
             } else if self.trajectory_strip_drag.is_some() {
                 self.strip_drag_cancel();
             } else if self.trajectory_details_open {
-                self.close_trajectory_details();
+                self.close_trajectory_details(tx);
             } else {
                 self.close_trajectory();
             }
@@ -17237,8 +17175,10 @@ impl State {
             None => Value::Null,
         };
         let message = match effort {
-            Some(effort) => format!("Reasoning effort set to {effort}."),
-            None => "Reasoning effort reset to the provider default.".into(),
+            Some(effort) => {
+                crate::i18n::fill("Reasoning effort set to {effort}.", &[("effort", effort)])
+            }
+            None => crate::i18n::localize("Reasoning effort reset to the provider default.".into()),
         };
         self.roles_busy = self.dispatch(Action::SetChatSetting {
             key: "agents.defaults.reasoningEffort".into(),
@@ -17268,7 +17208,10 @@ impl State {
         self.roles_busy = self.dispatch(Action::SetChatSetting {
             key: "agents.defaults.maxToolIterations".into(),
             value: json!(next),
-            message: format!("Tool iteration cap set to {next}."),
+            message: crate::i18n::fill(
+                "Tool iteration cap set to {next}.",
+                &[("next", &next.to_string())],
+            ),
         });
     }
 
@@ -17293,7 +17236,10 @@ impl State {
         self.roles_busy = self.dispatch(Action::SetChatSetting {
             key: "agents.defaults.contextWindowTokens".into(),
             value: json!(value),
-            message: format!("Context window fixed at {value} tokens."),
+            message: crate::i18n::fill(
+                "Context window fixed at {value} tokens.",
+                &[("value", &value.to_string())],
+            ),
         });
     }
 
@@ -17558,10 +17504,16 @@ impl State {
         };
         if let Err(error) = tx.open_url_then(&uri, |s: &mut State, result, _| {
             if let Err(error) = result {
-                s.provider_status = Some(format!("Could not open the sign-in page: {error}"));
+                s.provider_status = Some(crate::i18n::fill(
+                    "Could not open the sign-in page: {error}",
+                    &[("error", &error.to_string())],
+                ));
             }
         }) {
-            self.provider_status = Some(format!("Could not open the sign-in page: {error}"));
+            self.provider_status = Some(crate::i18n::fill(
+                "Could not open the sign-in page: {error}",
+                &[("error", &error.to_string())],
+            ));
         }
     }
 
@@ -17713,11 +17665,16 @@ impl State {
                 self.origin = origin;
             }
             Update::DownloadSaved(path) => {
-                self.download_notice = Some(format!("Downloaded to {path}"));
+                self.download_notice = Some(crate::i18n::fill(
+                    "Downloaded to {path}",
+                    &[("path", &path)],
+                ));
             }
             Update::DownloadFailed(message) => {
-                self.download_notice = Some(format!("Download failed: {message}"));
-                self.error = Some(format!("Download failed: {message}"));
+                let notice =
+                    crate::i18n::fill("Download failed: {message}", &[("message", &message)]);
+                self.download_notice = Some(notice.clone());
+                self.error = Some(notice);
             }
             Update::Connected => {
                 self.connection = Connection::Online;
@@ -17824,8 +17781,6 @@ impl State {
                 self.memory_local_busy = false;
                 self.memory_cloud_busy = false;
                 self.knowledge_busy = false;
-                self.subagent_busy = false;
-                self.subagent_context_busy = false;
                 self.subagent_instances_busy = false;
                 self.subagent_instance_turns_busy = false;
                 self.extagents_busy = false;
@@ -17895,11 +17850,14 @@ impl State {
                 Some(child) => {
                     let name = title.unwrap_or(child);
                     let count = if messages == 1 {
-                        "1 message".to_owned()
+                        crate::i18n::localize("1 message".into())
                     } else {
-                        format!("{messages} messages")
+                        crate::i18n::fill("{n} messages", &[("n", &messages.to_string())])
                     };
-                    self.branch_notice = Some(format!("{name} - {count}"));
+                    self.branch_notice = Some(crate::i18n::fill(
+                        "{a} - {b}",
+                        &[("a", &name), ("b", &count)],
+                    ));
                     self.branch_notice_at = Some(self.clock_s);
                     tx.wake_after_key(
                         rune::WakeKey::new(1),
@@ -18529,29 +18487,36 @@ impl State {
             Update::TrajectoryExportStatus(status) => {
                 let status = *status;
                 let notice = match status.state.as_str() {
-                    "running" => format!(
-                        "Export running: {}",
+                    "running" => crate::i18n::localize(
                         if status.phase == "writing" {
-                            "writing the package"
+                            "Export running: writing the package"
                         } else {
-                            "collecting spans"
+                            "Export running: collecting spans"
                         }
+                        .into(),
                     ),
                     "done" => match status.size_bytes {
-                        Some(size) => {
-                            format!("Export ready: {} ({size} bytes).", status.file_name)
-                        }
-                        None => format!("Export ready: {}.", status.file_name),
+                        Some(size) => crate::i18n::fill(
+                            "Export ready: {file} ({size} bytes).",
+                            &[
+                                ("file", status.file_name.as_str()),
+                                ("size", &size.to_string()),
+                            ],
+                        ),
+                        None => crate::i18n::fill(
+                            "Export ready: {file}.",
+                            &[("file", status.file_name.as_str())],
+                        ),
                     },
-                    "failed" => format!(
-                        "Export failed: {}",
-                        status
+                    "failed" => {
+                        let error = status
                             .error
                             .clone()
-                            .unwrap_or_else(|| "unknown error".into())
-                    ),
-                    "cancelled" => "Export cancelled.".into(),
-                    other => format!("Export state: {other}"),
+                            .unwrap_or_else(|| crate::i18n::localize("unknown error".into()));
+                        crate::i18n::fill("Export failed: {error}", &[("error", &error)])
+                    }
+                    "cancelled" => crate::i18n::localize("Export cancelled.".into()),
+                    other => crate::i18n::fill("Export state: {other}", &[("other", other)]),
                 };
                 self.queue_export_download(true, &status);
                 self.trajectory_export_status = Some(status);
@@ -18571,9 +18536,12 @@ impl State {
                 detail,
             } => {
                 self.import_notice = Some(if started {
-                    format!("Import started with {total} sources queued.")
+                    crate::i18n::fill(
+                        "Import started with {total} sources queued.",
+                        &[("total", &total.to_string())],
+                    )
                 } else {
-                    format!("Import did not start: {detail}")
+                    crate::i18n::fill("Import did not start: {detail}", &[("detail", &detail)])
                 });
                 self.import_starting = false;
                 self.import_busy = false;
@@ -18985,7 +18953,10 @@ impl State {
                         self.ext_status = Some("The sign-in link is ready.".to_owned());
                     }
                     None => {
-                        self.ext_status = Some(format!("{name} returned no sign-in link."));
+                        self.ext_status = Some(crate::i18n::fill(
+                            "{name} returned no sign-in link.",
+                            &[("name", &name)],
+                        ));
                     }
                 }
             }
@@ -19555,34 +19526,6 @@ impl State {
                 self.knowledge_folder_naming = false;
                 self.knowledge_folder_name = TextEdit::new("");
                 self.knowledge_busy = false;
-            }
-            Update::Subagents(calls) => {
-                self.subagent_calls = Some(calls);
-                self.subagent_busy = false;
-            }
-            Update::SubagentContext(context) => {
-                let context = *context;
-                let title = if context.label.trim().is_empty() {
-                    context.id.clone()
-                } else {
-                    context.label.clone()
-                };
-                let body = agent_context_body(&context);
-                if let Some(pane) = self
-                    .desk_panes
-                    .iter_mut()
-                    .find(|pane| pane.kind == DeskPaneKind::Agent && pane.path == context.id)
-                {
-                    pane.title = title;
-                    pane.body = body;
-                }
-                self.subagent_context = Some(context);
-                self.subagent_context_busy = false;
-                self.subagent_busy = false;
-            }
-            Update::SubagentStatus(message) => {
-                self.subagent_status = Some(message);
-                self.subagent_busy = false;
             }
             Update::SubagentInstances {
                 instances,
@@ -20326,21 +20269,24 @@ impl State {
                 total_items,
                 integrity,
                 truncated,
-            } => self.apply_trajectory_resource(
-                request,
-                resource,
-                entry_id,
-                entry_revision,
-                epoch,
-                renderer,
-                availability,
-                reason,
-                data,
-                next_cursor,
-                total_items,
-                integrity,
-                truncated,
-            ),
+            } => {
+                self.apply_trajectory_resource(
+                    request,
+                    resource,
+                    entry_id,
+                    entry_revision,
+                    epoch,
+                    renderer,
+                    availability,
+                    reason,
+                    data,
+                    next_cursor,
+                    total_items,
+                    integrity,
+                    truncated,
+                );
+                self.restore_trajectory_scroll_when_ready(tx);
+            }
             Update::TrajectoryResourceFailed {
                 request,
                 resource,
@@ -20465,6 +20411,7 @@ impl State {
                 if changed_tab {
                     self.read_trajectory_tab();
                 }
+                self.restore_trajectory_scroll_when_ready(tx);
             }
             Update::TrajectoryStatus(message) => {
                 self.trajectory_status = Some(message);
@@ -20710,8 +20657,13 @@ impl State {
                             .or_else(|| (!headline.is_empty()).then_some(headline))
                             .unwrap_or_else(|| "Nothing to compact.".into())
                     } else {
-                        let mut message = format!(
-                            "Compressed {removed} messages: {before_tokens} -> {after_tokens} tokens."
+                        let mut message = crate::i18n::fill(
+                            "Compressed {removed} messages: {before_tokens} -> {after_tokens} tokens.",
+                            &[
+                                ("removed", &removed.to_string()),
+                                ("before_tokens", &before_tokens.to_string()),
+                                ("after_tokens", &after_tokens.to_string()),
+                            ],
                         );
                         if !headline.is_empty() {
                             message.push(' ');
@@ -20768,7 +20720,10 @@ impl State {
             Update::AttachmentFailed { name, message } => {
                 self.attachments
                     .retain(|attachment| !(attachment.uploading && attachment.name == name));
-                self.attach_status = Some(format!("{name}: {message}"));
+                self.attach_status = Some(crate::i18n::fill(
+                    "{a}: {b}",
+                    &[("a", &name), ("b", &message)],
+                ));
             }
             Update::KnowledgePicked(skipped) => {
                 self.knowledge_add_file_busy = false;
@@ -20781,7 +20736,10 @@ impl State {
             }
             Update::KnowledgeDocumentAdded(document) => {
                 self.knowledge_add_file_busy = false;
-                self.knowledge_add_file_status = Some(format!("{} was added.", document.source));
+                self.knowledge_add_file_status = Some(crate::i18n::fill(
+                    "{name} was added.",
+                    &[("name", &document.source)],
+                ));
             }
             Update::KnowledgeDocumentFailed(message) => {
                 self.knowledge_add_file_busy = false;
@@ -21793,7 +21751,12 @@ impl State {
                     } else {
                         code.map_or_else(
                             || "The turn failed.".into(),
-                            |code| format!("The turn failed ({code})."),
+                            |code| {
+                                crate::i18n::fill(
+                                    "The turn failed ({code}).",
+                                    &[("code", &code.to_string())],
+                                )
+                            },
                         )
                     },
                 );

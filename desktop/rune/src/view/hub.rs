@@ -225,6 +225,7 @@ pub(super) fn agent_tile(
             .and_then(|preset| crate::brand::mark_file(Some(preset), false, None))
             .unwrap_or("mirasim");
         let badge_size = (size * 0.42).max(12.0);
+        let badge_inset = size - badge_size;
         let badge = mark_plate(
             state,
             badge_file,
@@ -232,7 +233,8 @@ pub(super) fn agent_tile(
             format!("{key}-badge"),
             badge_size * 0.62,
         )
-        .absolute(size - badge_size * 0.72, size - badge_size * 0.72);
+        .absolute(badge_inset, badge_inset)
+        .offset(badge_size * 0.28, badge_size * 0.28);
         return col().key(key).size(size, size).child(base).child(badge);
     }
     if own && !plain {

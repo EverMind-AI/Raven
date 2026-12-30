@@ -286,31 +286,24 @@ fn raster_image_duplicates_are_recognized_for_paste_filtering() {
 }
 
 #[test]
-fn desk_agent_pane_opens_once_from_a_subagent_context() {
+fn an_agent_record_opens_a_desk_pane_once() {
     let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
     state.subagents_open = true;
-    state.subagent_context = Some(
-        serde_json::from_value(serde_json::json!({
-            "id": "agent-1",
-            "label": "Review helper",
-            "status": "run",
-            "agent": "hermes",
-            "tokens": 120,
-            "tool_calls": ["read_file"],
-            "messages": [{"role": "user", "text": "check the diff"}]
-        }))
-        .unwrap(),
-    );
-    state.open_subagent_in_desk();
+    state.open_subagent_record("agent-1");
     assert!(!state.subagents_open);
     assert!(state.desk_open);
     assert_eq!(state.desk_panes.len(), 1);
     let pane = &state.desk_panes[0];
     assert!(pane.kind == DeskPaneKind::Agent);
-    assert_eq!(pane.title, "Review helper");
-    assert!(pane.body.contains("run / hermes"));
-    assert!(pane.body.contains("check the diff"));
-    state.open_subagent_in_desk();
+    assert_eq!(pane.path, "agent-1");
+    assert!(pane.loading);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadDeskAgent { id, .. }) if id == "agent-1"
+    ));
+    state.open_subagent_record("agent-1");
     assert_eq!(state.desk_panes.len(), 1);
 }
 
@@ -813,6 +806,51 @@ fn desk_geometry_round_trips_through_prefs() {
     let mut state = State::default();
     state.adopt_prefs(prefs);
     assert_eq!(state.desk_geometry(), geometry);
+}
+
+#[test]
+fn escape_answers_the_credential_and_approval_cards_without_stopping_the_turn() {
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    let mut tx = Tx::default();
+    state.credential = Some(CredentialRequest {
+        request_id: "cred-1".into(),
+        conversation_id: "s1".into(),
+        label: "API key".into(),
+        note: String::new(),
+        replaces: false,
+    });
+    assert!(state.escape(&mut tx));
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::SkipCredential { request_id, .. }) if request_id == "cred-1"
+    ));
+    assert!(state.running && state.turn.is_some());
+    state.ask_busy = false;
+    state.credential = None;
+    state.approvals.insert(
+        "ap-1".into(),
+        Approval {
+            approval_id: "ap-1".into(),
+            conversation_id: Some("s1".into()),
+            command: "git status".into(),
+            description: "A read of the working tree.".into(),
+            kind: "shell.exec".into(),
+            suggested_pattern: String::new(),
+            origin: None,
+            evidence: Value::Null,
+        },
+    );
+    assert!(state.escape(&mut tx));
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Respond {
+            decision: Decision::Deny,
+            ..
+        })
+    ));
+    assert!(state.running && state.turn.is_some());
 }
 
 #[test]

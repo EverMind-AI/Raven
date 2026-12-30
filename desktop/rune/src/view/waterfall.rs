@@ -1462,6 +1462,7 @@ fn agent_row(
         .h(ROW)
         .hover_fill(color(WF_HOVER))
         .on_press(move |s: &mut State| s.toggle_trajectory_agent(&agent_key))
+        .on_double_press(|s: &mut State| s.reset_trajectory_zoom())
         .child(label_col)
         .child(track_col)
 }
@@ -1573,6 +1574,7 @@ fn turn_row(
             let turn_key = turn_key.clone();
             move |s: &mut State| s.toggle_trajectory_turn(&turn_key)
         })
+        .on_double_press(|s: &mut State| s.reset_trajectory_zoom())
         .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
             if inside {
                 s.trajectory_hover_turn = Some(hover_key.clone());
@@ -1678,7 +1680,8 @@ fn span_row(
                 .child(label("\u{2197}", 12.0, 450.0, WF_QUIET))
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.enter_trajectory_scope(&scope, tx);
-                }),
+                })
+                .on_double_press(|s: &mut State| s.reset_trajectory_zoom()),
         );
     }
     label_col = label_col.child(busy_cell(
@@ -1717,6 +1720,7 @@ fn span_row(
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.pick_trajectory_entry(&id, revision, tx);
         })
+        .on_double_press(|s: &mut State| s.reset_trajectory_zoom())
         .child(
             el().absolute(GUIDE_X, 0.0)
                 .w(1.0)
@@ -1829,6 +1833,7 @@ fn fold_row(state: &State, display: &DisplayRow, gutter: f32, track: f32) -> El 
         .h(ROW)
         .hover_fill(color(WF_HOVER))
         .on_press(move |s: &mut State| s.toggle_trajectory_fold(side_value))
+        .on_double_press(|s: &mut State| s.reset_trajectory_zoom())
         .child(label_col)
         .child(track_col)
 }

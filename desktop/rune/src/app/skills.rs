@@ -911,9 +911,9 @@ impl State {
             return;
         }
         self.ext_status = Some(if blocked {
-            format!("Blocking {name}...")
+            crate::i18n::fill("Blocking {name}...", &[("name", name)])
         } else {
-            format!("Unblocking {name}...")
+            crate::i18n::fill("Unblocking {name}...", &[("name", name)])
         });
         self.ext_busy = self.dispatch(Action::SetSkillBlocked {
             name: name.to_owned(),
@@ -1010,9 +1010,9 @@ impl State {
             return;
         }
         self.ext_status = Some(if enabled {
-            format!("Starting the servers of {name}...")
+            crate::i18n::fill("Starting the servers of {name}...", &[("name", name)])
         } else {
-            format!("Stopping the servers of {name}...")
+            crate::i18n::fill("Stopping the servers of {name}...", &[("name", name)])
         });
         self.ext_packages_busy = self.dispatch(Action::SetPackageMcp {
             name: name.to_owned(),
@@ -1044,9 +1044,9 @@ impl State {
             disabled.push(name.to_owned());
         }
         self.ext_status = Some(if enabled {
-            format!("Enabling {name}...")
+            crate::i18n::fill("Enabling {name}...", &[("name", name)])
         } else {
-            format!("Disabling {name}...")
+            crate::i18n::fill("Disabling {name}...", &[("name", name)])
         });
         self.ext_disabled_tools = disabled.clone();
         self.ext_busy = self.dispatch(Action::ToggleTool {
@@ -1150,9 +1150,9 @@ impl State {
             return;
         }
         self.ext_status = Some(if enabled {
-            format!("Enabling {name}...")
+            crate::i18n::fill("Enabling {name}...", &[("name", name)])
         } else {
-            format!("Disabling {name}...")
+            crate::i18n::fill("Disabling {name}...", &[("name", name)])
         });
         self.ext_busy = self.dispatch(Action::ToggleMcp {
             name: name.to_owned(),
@@ -1164,7 +1164,7 @@ impl State {
         if self.ext_busy {
             return;
         }
-        self.ext_status = Some(format!("Retrying {name}..."));
+        self.ext_status = Some(crate::i18n::fill("Retrying {name}...", &[("name", name)]));
         self.ext_busy = self.dispatch(Action::RetryMcp {
             name: name.to_owned(),
         });
@@ -1186,10 +1186,16 @@ impl State {
         self.ext_auth_urls.remove(name);
         if let Err(error) = tx.open_url_then(&url, |s: &mut State, result, _| {
             if let Err(error) = result {
-                s.ext_status = Some(format!("Could not open the sign-in page: {error}"));
+                s.ext_status = Some(crate::i18n::fill(
+                    "Could not open the sign-in page: {error}",
+                    &[("error", &error.to_string())],
+                ));
             }
         }) {
-            self.ext_status = Some(format!("Could not open the sign-in page: {error}"));
+            self.ext_status = Some(crate::i18n::fill(
+                "Could not open the sign-in page: {error}",
+                &[("error", &error.to_string())],
+            ));
         }
     }
 
@@ -1198,7 +1204,7 @@ impl State {
         if self.ext_busy {
             return;
         }
-        self.ext_status = Some(format!("Signing in {name}..."));
+        self.ext_status = Some(crate::i18n::fill("Signing in {name}...", &[("name", name)]));
         self.ext_busy = self.dispatch(Action::SignInMcp {
             name: name.to_owned(),
         });
@@ -1263,9 +1269,9 @@ impl State {
         let mut form = Map::new();
         form.insert(field.key.clone(), Value::String(value));
         self.ext_status = Some(if clear {
-            format!("Clearing {}...", field.label)
+            crate::i18n::fill("Clearing {label}...", &[("label", field.label.as_str())])
         } else {
-            format!("Saving {}...", field.label)
+            crate::i18n::fill("Saving {label}...", &[("label", field.label.as_str())])
         });
         self.ext_busy = self.dispatch(Action::ConfigureMcp {
             name: name.to_owned(),

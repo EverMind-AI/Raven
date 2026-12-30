@@ -262,6 +262,111 @@ impl State {
             .map(String::as_str)
     }
 
+    fn trajectory_tab_scroll_key(&self) -> Option<(String, String)> {
+        let detail = self.trajectory_detail.as_ref()?;
+        Some((detail.entry_id.clone(), self.trajectory_tab().to_owned()))
+    }
+
+    fn trajectory_tab_body_ready(&self, tab: &str) -> bool {
+        match tab {
+            "overview" => true,
+            "messages" => self
+                .trajectory_outline
+                .as_ref()
+                .is_some_and(|outline| !outline.items.is_empty() || outline.done),
+            _ => self.trajectory_blocks.contains_key(tab),
+        }
+    }
+
+    fn remember_trajectory_pane_scroll(&mut self) {
+        let Some(key) = self.trajectory_tab_scroll_key() else {
+            return;
+        };
+        self.trajectory_tab_scrolls
+            .insert(key, self.trajectory_pane_offset.max(0.0));
+    }
+
+    pub fn record_trajectory_pane_scroll(&mut self, pos: rune::ScrollPos) {
+        let Some(key) = self.trajectory_tab_scroll_key() else {
+            return;
+        };
+        let y = pos.offset[1].max(0.0);
+        self.trajectory_pane_offset = y;
+        let user = matches!(
+            pos.source,
+            rune::ScrollSource::Direct
+                | rune::ScrollSource::Momentum
+                | rune::ScrollSource::EdgeReturn
+        );
+        if !user {
+            return;
+        }
+        if self
+            .trajectory_scroll_pending
+            .as_ref()
+            .is_some_and(|(entry, tab, _)| *entry == key.0 && *tab == key.1)
+        {
+            self.trajectory_scroll_pending = None;
+        }
+        self.trajectory_tab_scrolls.insert(key, y);
+    }
+
+    fn restore_trajectory_scroll(&mut self, tx: &mut Tx) {
+        let Some((entry, tab)) = self.trajectory_tab_scroll_key() else {
+            return;
+        };
+        let y = self
+            .trajectory_tab_scrolls
+            .get(&(entry.clone(), tab.clone()))
+            .copied()
+            .unwrap_or(0.0);
+        if y <= 0.0 {
+            self.trajectory_scroll_pending = None;
+            tx.scroll_to_instant("trajectory-blocks", 0.0, 0.0);
+            return;
+        }
+        tx.scroll_to_instant("trajectory-blocks", 0.0, y);
+        self.trajectory_scroll_pending =
+            (!self.trajectory_tab_body_ready(&tab)).then_some((entry, tab, y));
+    }
+
+    pub(crate) fn restore_trajectory_scroll_on_mount(&mut self, tx: &mut Tx) {
+        if self.trajectory_scroll_pending.is_some() {
+            return;
+        }
+        let Some((entry, tab)) = self.trajectory_tab_scroll_key() else {
+            return;
+        };
+        let Some(y) = self
+            .trajectory_tab_scrolls
+            .get(&(entry.clone(), tab.clone()))
+            .copied()
+        else {
+            return;
+        };
+        if y <= 0.0 {
+            return;
+        }
+        tx.scroll_to_instant("trajectory-blocks", 0.0, y);
+        if !self.trajectory_tab_body_ready(&tab) {
+            self.trajectory_scroll_pending = Some((entry, tab, y));
+        }
+    }
+
+    pub(super) fn restore_trajectory_scroll_when_ready(&mut self, tx: &mut Tx) {
+        let Some((entry, tab, y)) = self.trajectory_scroll_pending.clone() else {
+            return;
+        };
+        if self.trajectory_tab_scroll_key() != Some((entry, tab.clone())) {
+            return;
+        }
+        if !self.trajectory_tab_body_ready(&tab) {
+            return;
+        }
+        tx.scroll_to_instant("trajectory-blocks", 0.0, y);
+        self.trajectory_scroll_pending = None;
+    }
+
     pub fn set_trajectory_tab(&mut self, tab: &str, tx: &mut Tx) {
         let Some(detail) = &self.trajectory_detail else {
             return;
@@ -272,9 +377,13 @@ impl State {
         {
             return;
         }
+        let entry_id = detail.entry_id.clone();
+        if self.trajectory_tab() == tab {
+            return;
+        }
+        self.remember_trajectory_pane_scroll();
         self.trajectory_detail_unstable = false;
-        self.trajectory_tabs
-            .insert(detail.entry_id.clone(), tab.to_owned());
+        self.trajectory_tabs.insert(entry_id, tab.to_owned());
         self.show_trajectory_tab(tx);
     }
 
@@ -283,7 +392,7 @@ impl State {
             "trajectory-tabs",
             format!("trajectory-tab-{}", self.trajectory_tab()),
         );
-        tx.scroll_to_instant("trajectory-blocks", 0.0, 0.0);
+        self.restore_trajectory_scroll(tx);
         self.read_trajectory_tab();
     }
 
@@ -621,6 +730,9 @@ impl State {
             self.trajectory_card_place = None;
             self.clear_trajectory_selection();
             self.trajectory_tabs.clear();
+            self.trajectory_tab_scrolls.clear();
+            self.trajectory_pane_offset = 0.0;
+            self.trajectory_scroll_pending = None;
             self.trajectory_agent_folds.clear();
             self.trajectory_open_turns.clear();
             self.trajectory_preferred.clear();
@@ -710,6 +822,7 @@ impl State {
         }
         let switching = self.trajectory_selected.as_deref() != Some(entry_id);
         if switching {
+            self.remember_trajectory_pane_scroll();
             self.trajectory_tab_arrival = Some(entry_id.to_owned());
             self.trajectory_selected = Some(entry_id.to_owned());
             if self
@@ -733,6 +846,7 @@ impl State {
         }
         let switching = self.trajectory_selected.as_deref() != Some(entry_id);
         if switching {
+            self.remember_trajectory_pane_scroll();
             self.trajectory_selected = Some(entry_id.to_owned());
             if self
                 .trajectory_detail
@@ -772,8 +886,11 @@ impl State {
         self.read_trajectory_detail(&id, revision, &mut tx);
     }
 
-    pub fn close_trajectory_details(&mut self) {
+    pub fn close_trajectory_details(&mut self, tx: &mut Tx) {
         self.trajectory_details_open = false;
+        if self.trajectory_open {
+            tx.focus("trajectory-waterfall", false);
+        }
     }
 
     pub fn pick_trajectory_entry(&mut self, entry_id: &str, revision: u64, tx: &mut Tx) {
@@ -2285,6 +2402,126 @@ mod tests {
     }
 
     #[test]
+    fn each_entry_and_tab_keeps_its_own_scroll() {
+        let mut state = State::default();
+        let mut tx = Tx::default();
+        state.trajectory_session = Some("s1".into());
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.select_trajectory("a", 1, &mut tx);
+        land(&mut state, "a", 1, &["raw"]);
+        let mut pos = rune::ScrollPos::default();
+        pos.offset[1] = 120.0;
+        pos.source = rune::ScrollSource::Direct;
+        state.record_trajectory_pane_scroll(pos);
+        assert_eq!(
+            state
+                .trajectory_tab_scrolls
+                .get(&("a".into(), "overview".into())),
+            Some(&120.0)
+        );
+        pos.offset[1] = 10.0;
+        pos.source = rune::ScrollSource::Programmatic;
+        state.record_trajectory_pane_scroll(pos);
+        assert_eq!(
+            state
+                .trajectory_tab_scrolls
+                .get(&("a".into(), "overview".into())),
+            Some(&120.0)
+        );
+        state.set_trajectory_tab("raw", &mut tx);
+        assert_eq!(
+            state
+                .trajectory_tab_scrolls
+                .get(&("a".into(), "overview".into())),
+            Some(&10.0)
+        );
+        assert!(
+            !state
+                .trajectory_tab_scrolls
+                .contains_key(&("a".into(), "raw".into()))
+        );
+        pos.offset[1] = 44.0;
+        pos.source = rune::ScrollSource::Direct;
+        state.record_trajectory_pane_scroll(pos);
+        state.trajectory_pane_offset = 0.0;
+        state.set_trajectory_tab("raw", &mut tx);
+        assert_eq!(
+            state
+                .trajectory_tab_scrolls
+                .get(&("a".into(), "raw".into())),
+            Some(&44.0)
+        );
+        state.set_trajectory_tab("overview", &mut tx);
+        state.trajectory_pane_offset = 27.0;
+        state.select_trajectory("b", 2, &mut tx);
+        assert_eq!(
+            state
+                .trajectory_tab_scrolls
+                .get(&("a".into(), "overview".into())),
+            Some(&27.0)
+        );
+        land(&mut state, "b", 2, &["raw"]);
+        pos.offset[1] = 80.0;
+        pos.source = rune::ScrollSource::Direct;
+        state.record_trajectory_pane_scroll(pos);
+        assert_eq!(
+            state
+                .trajectory_tab_scrolls
+                .get(&("b".into(), "overview".into())),
+            Some(&80.0)
+        );
+        state.select_trajectory("a", 1, &mut tx);
+        land(&mut state, "a", 1, &["raw"]);
+        assert_eq!(
+            state
+                .trajectory_tab_scrolls
+                .get(&("a".into(), "overview".into())),
+            Some(&27.0)
+        );
+        state.selected = Some(Session::new("s2".into(), "Other".into()));
+        state.open_trajectory();
+        assert!(state.trajectory_tab_scrolls.is_empty());
+    }
+
+    #[test]
+    fn a_scroll_restore_waits_for_the_block_body() {
+        let mut state = State::default();
+        let mut tx = Tx::default();
+        state.trajectory_session = Some("s1".into());
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.select_trajectory("a", 1, &mut tx);
+        land(&mut state, "a", 1, &["raw"]);
+        state
+            .trajectory_tab_scrolls
+            .insert(("a".into(), "raw".into()), 60.0);
+        state.set_trajectory_tab("raw", &mut tx);
+        assert_eq!(
+            state.trajectory_scroll_pending,
+            Some(("a".into(), "raw".into(), 60.0))
+        );
+        state.apply(
+            Update::TrajectoryBlock {
+                request: state.trajectory_detail_version,
+                block_id: "raw".into(),
+                renderer: "text".into(),
+                availability: "available".into(),
+                integrity: Vec::new(),
+                truncated: false,
+                total_items: None,
+                reason: None,
+                data: Some(json!({"text": "raw body"})),
+                next_cursor: None,
+                append: false,
+            },
+            &mut tx,
+        );
+        assert!(state.trajectory_blocks.contains_key("raw"));
+        assert!(state.trajectory_scroll_pending.is_none());
+    }
+
+    #[test]
     fn a_pin_applies_on_arrival_only_and_survives_a_missing_tab() {
         let mut state = State::default();
         let mut tx = Tx::default();
@@ -2591,12 +2828,12 @@ mod parity_tests {
         let mut tx = Tx::default();
         assert!(state.trajectory_details_open);
         assert_eq!(state.trajectory_selected.as_deref(), Some("entry-1"));
-        state.close_trajectory_details();
+        state.close_trajectory_details(&mut tx);
         assert!(!state.trajectory_details_open);
         assert_eq!(state.trajectory_selected.as_deref(), Some("entry-1"));
         state.open_trajectory_details();
         assert!(state.trajectory_details_open);
-        state.close_trajectory_details();
+        state.close_trajectory_details(&mut tx);
         state.select_trajectory("entry-4", 1, &mut tx);
         assert!(state.trajectory_details_open);
         assert_eq!(

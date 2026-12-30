@@ -175,7 +175,7 @@ fn trajectory_json_value(
     if let Some(said) = placeholder_text(value) {
         return row()
             .w_full()
-            .ml(depth as f32 * 16.0)
+            .pl(depth as f32 * 16.0)
             .gap(6.0)
             .child(match name {
                 Some(name) => mono_label(
@@ -213,7 +213,7 @@ fn trajectory_json_value(
     let Some((children, shape)) = container else {
         return row()
             .w_full()
-            .ml(depth as f32 * 16.0)
+            .pl(depth as f32 * 16.0)
             .gap(6.0)
             .child(match name {
                 Some(name) => mono_label(
@@ -250,7 +250,7 @@ fn trajectory_json_value(
         .label(header_text.as_str())
         .focusable(true)
         .w_full()
-        .ml(depth as f32 * 16.0)
+        .pl(depth as f32 * 16.0)
         .gap(2.0)
         .radius(3.0)
         .hover_fill(color(WASH))
@@ -290,7 +290,7 @@ fn trajectory_json_value(
                 &[("n", &more.to_string())],
             );
             kids =
-                kids.child(label(said.as_str(), 11.0, 450.0, FAINT).ml((depth + 1) as f32 * 16.0));
+                kids.child(label(said.as_str(), 11.0, 450.0, FAINT).pl((depth + 1) as f32 * 16.0));
         }
         if count > shown {
             let rest = count - shown;
@@ -310,7 +310,7 @@ fn trajectory_json_value(
                         s.show_more_trajectory_json(&more_path, shown + TRAJECTORY_CHILD_CHUNK)
                     },
                 )
-                .ml((depth + 1) as f32 * 16.0),
+                .pl((depth + 1) as f32 * 16.0),
             );
         }
         outer = outer.child(kids);
@@ -2399,6 +2399,13 @@ fn details_pane(state: &State, detail: Option<&TrajectoryDetail>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .on_mount(|s: &mut State, tx: &mut rune::Tx| {
+            s.restore_trajectory_scroll_on_mount(tx);
+        })
+        .on_scroll_offset_state(|s: &mut State, pos, tx: &mut rune::Tx| {
+            tx.live_only();
+            s.record_trajectory_pane_scroll(pos);
+        })
         .px(14.0)
         .pt(12.0)
         .pb(20.0)
@@ -2836,7 +2843,7 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
         .center()
         .radius(7.0)
         .hover_fill(color(WASH))
-        .on_press(State::close_trajectory_details);
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.close_trajectory_details(tx));
     let close = if narrow {
         close.child(label(close_label.as_str(), 12.0, 450.0, MUTED))
     } else {

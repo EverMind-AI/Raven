@@ -7,6 +7,29 @@ use crate::app::Action;
 
 const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 
+fn over_limit_message(size: u64) -> String {
+    let megabyte = format!("{:.1}", size as f64 / 1_048_576.0);
+    crate::i18n::fill(
+        "The file is {size} MB; the limit is 100 MB.",
+        &[("size", &megabyte)],
+    )
+}
+
+fn read_failed_message(error: &impl std::fmt::Display) -> String {
+    crate::i18n::fill(
+        "cannot read the file: {error}",
+        &[("error", &error.to_string())],
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn picker_failed_message(error: &impl std::fmt::Display) -> String {
+    crate::i18n::fill(
+        "could not open the file picker: {error}",
+        &[("error", &error.to_string())],
+    )
+}
+
 /// What a picked file is for. The bytes are the same either way; what they
 /// are put to is not.
 #[derive(Clone)]
@@ -78,17 +101,14 @@ fn send_bytes(
     if bytes.len() > MAX_UPLOAD_BYTES {
         let _ = sender.send(Action::AttachmentRejected {
             name,
-            message: format!(
-                "The file is {:.1} MB; the limit is 100 MB.",
-                bytes.len() as f64 / 1_048_576.0
-            ),
+            message: over_limit_message(bytes.len() as u64),
         });
         return;
     }
     if bytes.is_empty() {
         let _ = sender.send(Action::AttachmentRejected {
             name,
-            message: "The file is empty.".into(),
+            message: crate::i18n::localize("The file is empty.".into()),
         });
         return;
     }
@@ -134,7 +154,7 @@ mod host {
         if spawned.is_err() {
             let _ = spare.send(Action::AttachmentRejected {
                 name: label.into(),
-                message: "Could not start the upload.".into(),
+                message: crate::i18n::localize("Could not start the upload.".into()),
             });
         }
     }
@@ -150,10 +170,7 @@ mod host {
         {
             let _ = sender.send(Action::AttachmentRejected {
                 name,
-                message: format!(
-                    "The file is {:.1} MB; the limit is 100 MB.",
-                    size as f64 / 1_048_576.0
-                ),
+                message: super::over_limit_message(size),
             });
             return;
         }
@@ -162,7 +179,7 @@ mod host {
             Err(error) => {
                 let _ = sender.send(Action::AttachmentRejected {
                     name,
-                    message: format!("cannot read the file: {error}"),
+                    message: super::read_failed_message(&error),
                 });
             }
         }
@@ -206,7 +223,7 @@ mod host {
                     Err(message) => {
                         let _ = sender.send(Action::AttachmentRejected {
                             name: "file picker".into(),
-                            message,
+                            message: crate::i18n::localize(message),
                         });
                         return;
                     }
@@ -227,7 +244,7 @@ mod host {
                         Err(error) => {
                             let _ = sender.send(Action::AttachmentRejected {
                                 name,
-                                message: format!("cannot read the file: {error}"),
+                                message: super::read_failed_message(&error),
                             });
                             continue;
                         }
@@ -235,10 +252,7 @@ mod host {
                     if size as usize > MAX_UPLOAD_BYTES {
                         let _ = sender.send(Action::AttachmentRejected {
                             name,
-                            message: format!(
-                                "The file is {:.1} MB; the limit is 100 MB.",
-                                size as f64 / 1_048_576.0
-                            ),
+                            message: super::over_limit_message(size),
                         });
                         continue;
                     }
@@ -263,13 +277,13 @@ mod host {
                         Ok(_) => {
                             let _ = sender.send(Action::AttachmentRejected {
                                 name,
-                                message: "The file is empty.".into(),
+                                message: crate::i18n::localize("The file is empty.".into()),
                             });
                         }
                         Err(error) => {
                             let _ = sender.send(Action::AttachmentRejected {
                                 name,
-                                message: format!("cannot read the file: {error}"),
+                                message: super::read_failed_message(&error),
                             });
                         }
                     }
@@ -281,7 +295,7 @@ mod host {
         if spawned.is_err() {
             let _ = spare.send(Action::AttachmentRejected {
                 name: "file picker".into(),
-                message: "Could not start the file picker.".into(),
+                message: crate::i18n::localize("Could not start the file picker.".into()),
             });
         }
     }
@@ -363,7 +377,7 @@ mod host {
         let output = Command::new("osascript")
             .args(["-e", script])
             .output()
-            .map_err(|error| format!("could not open the file picker: {error}"))?;
+            .map_err(|error| super::picker_failed_message(&error))?;
         if !output.status.success() {
             return Ok(Vec::new());
         }
@@ -428,10 +442,10 @@ mod host {
                         "No file chooser is installed. Install zenity or kdialog, or use Path."
                             .into(),
                     ),
-                    Err(error) => Err(format!("could not open the file picker: {error}")),
+                    Err(error) => Err(super::picker_failed_message(&error)),
                 }
             }
-            Err(error) => Err(format!("could not open the file picker: {error}")),
+            Err(error) => Err(super::picker_failed_message(&error)),
         }
     }
 
@@ -455,7 +469,7 @@ mod host {
         let output = Command::new("powershell")
             .args(["-NoProfile", "-Command", &script])
             .output()
-            .map_err(|error| format!("could not open the file picker: {error}"))?;
+            .map_err(|error| super::picker_failed_message(&error))?;
         if !output.status.success() {
             return Ok(Vec::new());
         }
@@ -542,10 +556,7 @@ mod host {
                 {
                     let _ = sender.send(Action::AttachmentRejected {
                         name,
-                        message: format!(
-                            "The file is {:.1} MB; the limit is 100 MB.",
-                            size as f64 / 1_048_576.0
-                        ),
+                        message: super::over_limit_message(size),
                     });
                     return;
                 }
@@ -557,7 +568,7 @@ mod host {
                         bytes,
                         handle.size(),
                     ),
-                    Err(error) => reject(&sender, name, &format!("cannot read the file: {error}")),
+                    Err(error) => reject(&sender, name, &super::read_failed_message(&error)),
                 }
             });
         }
@@ -574,10 +585,7 @@ mod host {
                 if size as usize > MAX_UPLOAD_BYTES {
                     let _ = sender.send(Action::AttachmentRejected {
                         name,
-                        message: format!(
-                            "The file is {:.1} MB; the limit is 100 MB.",
-                            size as f64 / 1_048_576.0
-                        ),
+                        message: super::over_limit_message(size),
                     });
                     return;
                 }
@@ -585,7 +593,11 @@ mod host {
                     Some(bytes) => {
                         upload_bytes(&sender, &PickPurpose::Attachment, name, bytes, Some(size))
                     }
-                    None => reject(&sender, name, "The file is empty or could not be read."),
+                    None => reject(
+                        &sender,
+                        name,
+                        &crate::i18n::localize("The file is empty or could not be read.".into()),
+                    ),
                 }
             });
         }
@@ -645,13 +657,25 @@ mod host {
                             }
                             let size = file.size() as u64;
                             if size as usize > MAX_UPLOAD_BYTES {
-                                reject(&sender, name, "The file exceeds the 100 MB upload limit.");
+                                reject(
+                                    &sender,
+                                    name,
+                                    &crate::i18n::localize(
+                                        "The file exceeds the 100 MB upload limit.".into(),
+                                    ),
+                                );
                                 continue;
                             }
                             let Ok(buffer) =
                                 wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
                             else {
-                                reject(&sender, name, "The file is empty or could not be read.");
+                                reject(
+                                    &sender,
+                                    name,
+                                    &crate::i18n::localize(
+                                        "The file is empty or could not be read.".into(),
+                                    ),
+                                );
                                 continue;
                             };
                             let (done, wait) = tokio::sync::oneshot::channel();
@@ -683,10 +707,7 @@ mod host {
                     if size as usize > MAX_UPLOAD_BYTES {
                         send(Action::AttachmentRejected {
                             name,
-                            message: format!(
-                                "The file is {:.1} MB; the limit is 100 MB.",
-                                size as f64 / 1_048_576.0
-                            ),
+                            message: super::over_limit_message(size),
                         });
                         continue;
                     }
@@ -711,7 +732,9 @@ mod host {
                         if content_b64.is_empty() {
                             send(Action::AttachmentRejected {
                                 name: name_for_load.clone(),
-                                message: "The file is empty or unreadable.".into(),
+                                message: crate::i18n::localize(
+                                    "The file is empty or unreadable.".into(),
+                                ),
                             });
                             return;
                         }
