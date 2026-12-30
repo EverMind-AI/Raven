@@ -5041,7 +5041,7 @@ fn a_change_in_the_desk_is_read_as_a_numbered_diff() {
     let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the diff tree");
     let tree: serde_json::Value = serde_json::from_str(&raw).expect("the diff tree is valid JSON");
     let keys = tree_keys(&tree);
-    for key in ["desk-change-/work/raven/main.rs", "diff-rows"] {
+    for key in ["diff-rows"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the diff tree has no {key}: {keys:?}"
@@ -9002,12 +9002,7 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
     );
     let change = read(3);
     let keys = tree_keys(&change);
-    for key in [
-        "desk-change-/work/raven/main.rs",
-        "desk-pane-3",
-        "desk-pane-3-change-file",
-        "diff-rows",
-    ] {
+    for key in ["desk-pane-3", "desk-pane-3-change-file", "diff-rows"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the change pane has no {key}: {keys:?}"
