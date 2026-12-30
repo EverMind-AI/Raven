@@ -213,3 +213,25 @@
 .cp-orb-btn:focus-visible { outline: none; }
 .cp-orb-btn:focus-visible .cp-ball { outline: 2px solid var(--focus-warm); outline-offset: 2px; }
 .cp-orb-btn[data-leave] { pointer-events: none; }
+
+.cp-quote {
+  display: flex; align-items: center; gap: 6px; flex: 1 0 100%; min-width: 0;
+  border-inline-start: 2px solid var(--focus-warm); padding-inline-start: 8px;
+}
+.cp-quote button { color: var(--muted); font-size: 13px; padding: 5px; cursor: pointer; }
+.cp-quote button:first-child {
+  flex: 1; min-width: 0; text-align: start; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.cp-quote button:hover { text-decoration: underline; }
+.cp-quote[data-selected] {
+  position: relative; flex: 0 0 auto; gap: 0; padding: 0 2px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--att-bg);
+}
+.cp-quote[data-selected] button { display: flex; align-items: center; color: var(--composer-ink); }
+.cp-quote [role="tooltip"] {
+  visibility: hidden; position: absolute; z-index: var(--z-pop); inset-inline-start: 0; bottom: calc(100% + 6px);
+  width: max-content; max-width: min(320px, 70vw); max-height: 30vh; overflow: auto; overflow-wrap: anywhere;
+  white-space: pre-wrap; background: var(--paper); color: var(--composer-ink); box-shadow: var(--shadow);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 13px;
+}
+.cp-quote:hover [role="tooltip"], .cp-quote:focus-within [role="tooltip"] { visibility: visible; }

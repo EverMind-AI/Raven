@@ -37,6 +37,17 @@ loopback listener and adjust the local port in the URL if necessary.
     and restart the gateway to revoke it. To sign out existing browsers too,
     also set `RAVEN_SERVE_COOKIE` to a separate fresh random value before restarting.
 
+## Quote part of an answer
+
+Select text in one completed assistant answer and click **Quote selection**.
+Hover over or focus **1 quote** to check the excerpt. Your draft stays in
+place. Type your follow-up and send it to include just the selected passage
+as context. Click the quote in the transcript to return to its source.
+
+To replace the quote, select another passage. To remove it without losing
+your draft, click **Remove quote** or press Escape in the message box.
+Switching chats also clears an unsent quote.
+
 ## Trajectory view
 
 Once a session has content, a Session | Trajectory switch appears at

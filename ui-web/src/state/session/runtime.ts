@@ -35,6 +35,7 @@ import { $ } from '../../lib/dom'
 import { formatDuration as dur } from '../../lib/duration'
 import { isImportedKey } from '../../lib/imported'
 import { show as ntfPush } from '../../lib/notifications'
+import { quotedMessage } from '../../lib/quote'
 import { current as sessionCurrent, setCurrent as sessionSet } from '../../lib/session'
 import { hasNamingFlag, hasTurnDuration } from '../../rpc/capabilities'
 import { gateway } from '../../rpc/gateway'
@@ -422,7 +423,7 @@ function route({ text, moveOn }: QueuedMessage): void {
      queue then delivers anyway. It waits in the queue, as it always has; so
      does a message about a Task Group (BeforeSend, above). */
   if (turn.busy()) {
-    if (moveOn || registryIsDraft() || viewRuntime().promoting) queuePush(text, moveOn)
+    if (moveOn || registryIsDraft() || viewRuntime().promoting || quotedMessage(text)) queuePush(text, moveOn)
     else sendMidTurn(text)
     return
   }

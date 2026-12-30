@@ -5,6 +5,7 @@ import { formatDuration } from '../../lib/duration'
 import * as hunks from '../../lib/hunks'
 import { readingImported } from '../../lib/imported'
 import { md, mdBlocks as blocksOf } from '../../lib/prose'
+import { quotedMessage } from '../../lib/quote'
 import { ds, sources } from '../../state/sources'
 import { show as toast } from '../../state/toast'
 import { pane } from '../../state/wsPane'
@@ -413,12 +414,13 @@ function push(lane: Lane, seg: Seg): void {
 
 function ask(
   lane: Lane, body: string, atts: string[], when?: string | null,
-  opts?: { auto?: { origin: string; note: string }; midTurn?: boolean; at?: number; md?: boolean; imageSizes?: AskData['imageSizes'] } | null,
+  opts?: { auto?: { origin: string; note: string }; midTurn?: boolean; at?: number; md?: boolean; quote?: AskData['quote']; imageSizes?: AskData['imageSizes'] } | null,
 ): AskData {
   const o = opts || {}
   const seg: AskData = {
     v: 0, id: nextId(), kind: 'ask', ...(o.auto ? { auto: o.auto } : {}),
     ...(o.midTurn ? { midTurn: true } : {}), ...(o.md ? { md: true } : {}), body, atts,
+    ...(o.quote ? { quote: o.quote } : {}),
     ...(o.imageSizes ? { imageSizes: o.imageSizes } : {}),
     when: when != null ? when : stamp(Date.now()),
     at: o.at != null ? o.at : when != null ? 0 : Date.now(), expanded: false,
@@ -2164,7 +2166,10 @@ export function askText(
 ): AskData {
   const raw = String(text)
   const { body, atts } = readMessage(raw)
-  return ask(lane, body, atts, when, { ...opts, imageSizes: atts.length ? runtimeImageSizes(raw) : undefined })
+  const reply = lane.main ? quotedMessage(raw) : null
+  return ask(lane, reply?.body ?? body, atts, when, {
+    ...opts, quote: reply?.quote, imageSizes: atts.length ? runtimeImageSizes(raw) : undefined,
+  })
 }
 
 /* ── the agent stage: a delegated run drawn with this same renderer ─────

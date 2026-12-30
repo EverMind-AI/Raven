@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest'
+
+import { excerpt, quotedMessage, withQuote } from './quote'
+
+describe('a quoted answer in a user message', () => {
+  it('round trips multiline text, even an example of the quote format', () => {
+    const text = withQuote('example', { answer: 1, text: 'nested' })
+    const quote = { answer: 2, text }
+    expect(quotedMessage(withQuote('yes', quote))).toEqual({ body: 'yes', quote })
+  })
+
+  it('bounds the excerpt without splitting a surrogate pair', () => {
+    const prefix = 'a'.repeat(1998)
+    expect(excerpt(`${prefix}🐦more`)).toBe(`${prefix}…`)
+  })
+
+  it('preserves a 4000-character selection without truncation and rejects malformed excerpts', () => {
+    const quote = { answer: 1, text: 'a'.repeat(4000), selected: true } as const
+    expect(quotedMessage(withQuote('question', quote))?.quote).toEqual(quote)
+    for (const text of ['   ', '\ud800', quote.text + 'x']) {
+      expect(quotedMessage(withQuote('question', { ...quote, text }))).toBeNull()
+    }
+  })
+
+  it('leaves incomplete notes, examples with trailing text and invalid references alone', () => {
+    const raw = withQuote('question', { answer: 1, text: 'answer' })
+    expect(quotedMessage(raw.slice(0, -1))).toBeNull()
+    expect(quotedMessage(`${raw}\nmore`)).toBeNull()
+    expect(quotedMessage(withQuote('test', { answer: 0, text: 'invalid' }))).toBeNull()
+  })
+})

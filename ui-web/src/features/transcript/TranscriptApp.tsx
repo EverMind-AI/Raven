@@ -10,11 +10,12 @@
 import { useSyncExternalStore } from 'react'
 
 import * as lang from '../../state/lang'
+import { SelectionQuote } from './SelectionQuote'
 import { TurnNav } from './TurnNav'
 
 import type { JSX } from 'react'
 
 export function TranscriptApp(): JSX.Element {
   useSyncExternalStore(lang.subscribe, lang.get)
-  return <TurnNav />
+  return <><TurnNav /><SelectionQuote /></>
 }

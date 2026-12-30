@@ -789,6 +789,24 @@ describe('transcript island, history', () => {
     expect(branched).toEqual(['the token had expired'])
   })
 
+  it('quotes the selected answer and restores the separate preview from history', async () => {
+    const { withQuote } = await import('../../lib/quote')
+    const quote = vi.fn()
+    wire({ quote })
+    act(() => mount.history([
+      { role: 'user', text: 'start' },
+      { role: 'assistant', text: 'First answer' },
+      { role: 'user', text: withQuote('follow up', { answer: 1, text: 'First answer' }) },
+      { role: 'assistant', text: 'Later answer' },
+    ]))
+    const actions = document.querySelectorAll<HTMLButtonElement>('[aria-label="en:gui.answer.quote"]')
+    expect(actions).toHaveLength(2)
+    act(() => actions[0]!.click())
+    expect(quote).toHaveBeenCalledWith(mount.shownLane(), expect.objectContaining({ text: 'First answer' }))
+    expect(document.querySelector('.transcript-quote')?.textContent).toContain('First answer')
+    expect(document.querySelector('#stage')?.textContent).not.toContain('untrusted context')
+  })
+
   /* An edit's detail header names the file through the workspace source's
      shortener, reached as sources.workspace rather than through ds(). The
      fixture answers shortPath with the identity, so bypassing the call is

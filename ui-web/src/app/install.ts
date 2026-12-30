@@ -16,7 +16,7 @@ import { onFrameBytes, onFrameJson, browserSource } from '../features/browser/so
 import { open as approveSheet } from '../features/composer/approve'
 import { closeCredential, openCredential } from '../features/composer/credential'
 import { answerInChat, askInChat, focusChat, startTaskWith } from '../features/composer/startTaskWith'
-import { setSubagentWork } from '../features/composer/store'
+import { quoteAnswer, setSubagentWork } from '../features/composer/store'
 import { connSource } from '../features/connections/source'
 import { cronSource } from '../features/cron/source'
 import { openDeskTask, openDeskTaskNode } from '../features/desk/store'
@@ -57,7 +57,7 @@ import * as trajectoryPoll from '../features/trajectory/poll'
 import { trajectorySource } from '../features/trajectory/source'
 import * as trajectoryStore from '../features/trajectory/store'
 import {
-  branch, cleanPreview, dagRun, okOf, openDagRun, openSpawn, spawnList, stagePaint,
+  branch, cleanPreview, dagRun, okOf, openDagRun, openSpawn, revealQuote, spawnList, stagePaint,
 } from '../features/transcript/source'
 import {
   proseSource, setHostPlatformReader, setShortener, workspaceSource,
@@ -152,6 +152,8 @@ export function installSources(): void {
      the live row does. */
   transcript.openDagRun = openDagRun
   transcript.branch = branch
+  transcript.quote = quoteAnswer
+  transcript.revealQuote = revealQuote
   transcript.dagRun = dagRun
   transcript.spawnList = spawnList
   transcript.openSpawn = openSpawn

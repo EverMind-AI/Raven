@@ -170,6 +170,145 @@ afterEach(() => {
   resetSources()
 })
 
+describe('quoting an answer', () => {
+  async function chat() {
+    const transcript = await import('../transcript/store')
+    const mount = await import('../transcript/mount')
+    const { calls } = wire()
+    const box = mountTray()
+    const lane = transcript.newLane('main', true)
+    vi.spyOn(mount, 'shownLane').mockReturnValue(lane)
+    const first = transcript.answer(lane, 'First answer')
+    const second = transcript.answer(lane, 'Next <img>')
+    const pick = (answer = first, selection?: string) => act(() => store.quoteAnswer(lane, answer, selection))
+    return { box, calls, lane, pick, second, transcript }
+  }
+
+  it('stages only the highlighted rendered words and sends them separately from the draft', async () => {
+    const { SelectionQuote } = await import('../transcript/SelectionQuote')
+    const { box, calls, lane, transcript } = await chat()
+    const source = transcript.answer(lane, 'Before **selected** words after.\n\nAnother paragraph.')
+    setSources({ transcript: { clean: String, okOf: () => true, quote: store.quoteAnswer } })
+    const stage = document.getElementById('stage')!
+    stage.innerHTML = `<div class="answer" data-answer="${source.id}"><div class="prose"><p>Before <strong>selected</strong> words after.</p><p>Another paragraph.</p></div></div>`
+      + '<div class="answer" data-answer="2"><div class="prose">Other answer</div></div>'
+    vi.spyOn(document.getElementById('scroll')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 500, 500))
+    vi.spyOn(document.querySelector('.dock')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 450, 500, 50))
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 90, 120, 20))
+    render(<SelectionQuote />)
+    const select = (across = false) => {
+      const range = document.createRange()
+      const bold = stage.querySelector('strong')!
+      range.setStart(bold.firstChild!, 0)
+      range.setEnd(across ? stage.querySelectorAll('.prose')[1]!.firstChild! : bold.nextSibling!, 6)
+      const selection = document.getSelection()!
+      act(() => {
+        selection.removeAllRanges()
+        selection.addRange(range)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+    }
+    const action = () => document.querySelector<HTMLButtonElement>('.transcript-selection-quote')
+    ta().value = 'Can you clarify?'
+    select()
+    expect(action()?.style.top).toBe('52px')
+    select(true)
+    expect(action()).toBeNull()
+    select()
+    fireEvent.keyDown(action()!, { key: 'Escape' })
+    expect(action()).toBeNull()
+    select()
+    fireEvent.click(action()!)
+    expect(action()).toBeNull()
+    expect(document.activeElement).toBe(ta())
+    expect(box.querySelector('strong')?.textContent).toBe('gui.composer.one_quote')
+    expect(box.querySelector('[role=tooltip]')?.textContent).toBe('selected words')
+    expect(ta().value).toBe('Can you clarify?')
+    expect(calls.sent).toEqual([])
+    act(() => store.fireSend())
+    expect(calls.sent).toHaveLength(1)
+    const sent = calls.sent[0]!
+    expect(sent.split('\n\n')[0]).toBe('Can you clarify?')
+    expect(sent).not.toMatch(/Before|after|Another paragraph|Other answer|\*\*/)
+    expect(JSON.parse(sent.slice(sent.indexOf('{')))).toEqual({ answer: 3, text: 'selected words', selected: true })
+    expect(transcript.askText(lane, sent)).toMatchObject({ body: 'Can you clarify?', quote: { text: 'selected words', selected: true } })
+    expect(box.hidden).toBe(true)
+  })
+
+  it('replaces the preview, keeps the draft, and renders the sent quote as data', async () => {
+    const { box, calls, lane, pick, second, transcript } = await chat()
+    ta().value = 'follow up'
+    pick()
+    expect(document.activeElement).toBe(ta())
+    expect(box.hidden).toBe(false)
+    expect(box.textContent).toContain('First answer')
+    pick(second)
+    expect(box.textContent).toContain('Next <img>')
+    expect(box.querySelector('img')).toBeNull()
+    expect(ta().value).toBe('follow up')
+    act(() => store.fireSend())
+    expect(box.hidden).toBe(true)
+    expect(calls.sent).toHaveLength(1)
+    expect(transcript.askText(lane, calls.sent[0]!)).toMatchObject({
+      body: 'follow up', quote: { answer: 2, text: 'Next <img>' },
+    })
+    act(() => { store.queuePush(calls.sent[0]!); store.commitRow(0, 'revised') })
+    expect(transcript.askText(lane, store.queue()[0]!.text)).toMatchObject({
+      body: 'revised', quote: { answer: 2, text: 'Next <img>' },
+    })
+  })
+
+  it('removes only the quote on cancel or switching sessions, even after switching back', async () => {
+    const { box, calls, pick } = await chat()
+    act(() => store.loadDraft('one'))
+    ta().value = 'draft'
+    pick(undefined, 'First')
+    fireEvent.click(box.querySelector('button:last-child')!)
+    expect(box.hidden).toBe(true)
+    expect(ta().value).toBe('draft')
+    pick(undefined, 'First')
+    act(() => { store.parkDraft(); store.loadDraft('two') })
+    expect(box.hidden).toBe(true)
+    act(() => store.loadDraft('one'))
+    expect(ta().value).toBe('draft')
+    act(() => store.fireSend())
+    expect(calls.sent).toEqual(['draft'])
+  })
+
+  it('respects IME and key repeat and consumes Escape before interrupt', async () => {
+    const { box, pick } = await chat()
+    const key = (key: string, options = {}) => {
+      const e = new KeyboardEvent('keydown', { key, cancelable: true, ...options })
+      act(() => store.fieldKeydown(e))
+      return e.defaultPrevented
+    }
+    pick()
+    key('Escape', { isComposing: true })
+    key('Backspace', { repeat: true })
+    expect(box.hidden).toBe(false)
+    expect(key('Backspace')).toBe(true)
+    expect(box.hidden).toBe(true)
+    pick()
+    ta().value = 'draft'
+    expect(key('Escape')).toBe(true)
+    expect(box.hidden).toBe(true)
+    expect(ta().value).toBe('draft')
+  })
+
+  it('keeps a blocked send intact instead of silently dropping its reference', async () => {
+    const { calls, lane, pick } = await chat()
+    pick()
+    ta().value = '/clear'
+    act(() => store.fireSend())
+    ta().value = 'draft'
+    lane.segs = []
+    act(() => store.fireSend())
+    expect(calls.sent).toEqual([])
+    expect(calls.toasts).toEqual(['gui.composer.quote_command', 'gui.composer.missing'])
+    expect(ta().value).toBe('draft')
+  })
+})
+
 describe('a sentence sent from outside the field', () => {
   it('goes through the source trimmed, and an empty one goes nowhere', () => {
     const { calls } = wire()

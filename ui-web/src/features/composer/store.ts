@@ -6,6 +6,7 @@ import * as attachmentCache from '../../lib/attachmentCache'
 import { formatDuration } from '../../lib/duration'
 import { readingImported } from '../../lib/imported'
 import { IMG_EXT } from '../../lib/pictureExt'
+import { excerpt, quotedMessage, validSelection, withQuote } from '../../lib/quote'
 import { current as currentSession } from '../../lib/session'
 import { draw as plusDraw } from '../../state/plus'
 import { ds } from '../../state/sources'
@@ -17,6 +18,8 @@ import * as history from './history'
 import * as turn from './turn'
 import { previousUserTop } from './userjump'
 
+import type { Quote } from '../../lib/quote'
+import type { AnswerData, Lane } from '../transcript/types'
 import type { Attachment, ComposerSource, QueuedMessage, SlashCmd, TemplateRow } from './types'
 
 /* Plain external store, same shape as the other islands: the dock is driven
@@ -50,6 +53,7 @@ export interface ComposerState {
   /* The open conversation's tray, mirrored for the views: what is staged
      belongs to `trays`, keyed like the text draft. */
   atts: Attachment[]
+  quote: { source: AnswerData; original: string; note: Quote } | null
   queue: QueuedMessage[]
   /* The queue row being edited, by index, or null. The text itself stays in
      the uncontrolled input until it is committed, exactly as before: a store
@@ -77,7 +81,7 @@ export interface ComposerState {
 }
 
 const initial: ComposerState = {
-  atts: [], queue: [], editing: null, slashOpen: false, slashRows: [], slashSel: 0,
+  atts: [], quote: null, queue: [], editing: null, slashOpen: false, slashRows: [], slashSel: 0,
   live: false, tick: 0, subagentRuns: 0, subagentOrbs: [], v: 0,
 }
 
@@ -150,6 +154,7 @@ export function parkDraft(): void {
 }
 
 export function loadDraft(id: string | null): void {
+  if (get().quote) trayPaint(get().atts, null)
   draftOwner = id || 'new'
   /* A browse belongs to the conversation it started in: the text captured as
      its draft must not be written into another conversation's field. */
@@ -603,7 +608,11 @@ export function editRow(i: number): void {
 export function commitRow(i: number, text: string): void {
   const next = [...get().queue]
   const row = next[i]
-  if (row && text.trim()) next[i] = { ...row, text: text.trim() }
+  if (row && text.trim()) {
+    const reply = quotedMessage(row.text)
+    const suffix = reply ? row.text.slice(reply.body.length) : ''
+    next[i] = { ...row, text: text.trim() + (reply && !reply.body ? '\n\n' : '') + suffix }
+  }
   set({ queue: next, editing: null })
 }
 
@@ -705,10 +714,28 @@ export const fmtSize = (n: number | null): string => (n === null ? ''
 
 /* The tray's own container is the root React draws into, so its hidden flag is
    set here rather than rendered. */
-function trayPaint(atts: Attachment[]): void {
+function trayPaint(atts: Attachment[], quote = get().quote): void {
   const box = el('atts')
-  if (box) box.hidden = !atts.length
-  set({ atts })
+  if (box) box.hidden = !atts.length && !quote
+  set({ atts, quote })
+}
+
+export function quoteAnswer(lane: Lane, source: AnswerData, selection?: string): void {
+  const ta = field()
+  if (!ta || ta.disabled || ta.readOnly || readingImported() || !lane.main || lane !== shownLane()) return
+  const answer = lane.segs.filter(seg => seg.kind === 'answer').indexOf(source) + 1
+  if (!answer || source.shown != null || !source.text.trim()) return
+  if (selection !== undefined && !validSelection(selection)) return
+  const note: Quote = selection === undefined
+    ? { answer, text: excerpt(source.text) }
+    : { answer, text: selection.trim(), selected: true }
+  trayPaint(get().atts, { source, original: source.text, note })
+  ta.focus()
+}
+
+export function removeQuote(): void {
+  trayPaint(get().atts, null)
+  field()?.focus()
 }
 
 /* One tray per conversation, filed under the draft's key: a file staged in one
@@ -988,6 +1015,7 @@ export function moveSlash(d: number): void {
 
 export function runSlash(x: SlashCmd | undefined): void {
   if (!x) return
+  if (get().quote) { toast(t('gui.composer.quote_command')); return }
   closeSlash()
   const ta = field()
   if (ta) {
@@ -1013,6 +1041,13 @@ export function fireSend(): void {
   const ta = field()
   const v = ta ? ta.value.trim() : ''
   if (!v && !hasAtts()) return
+  const quote = get().quote
+  if (quote && v.startsWith('/')) { toast(t('gui.composer.quote_command')); return }
+  if (quote && (quote.source.text !== quote.original
+    || shownLane()?.segs.filter(seg => seg.kind === 'answer')[quote.note.answer - 1] !== quote.source)) {
+    toast(t('gui.composer.missing'))
+    return
+  }
   if (source().beforeSend?.()) return
   /* The tray is this island's, and so is what becomes of a staged file when the
      message leaves: the note is what the reader's own bubble renders from and
@@ -1028,7 +1063,8 @@ export function fireSend(): void {
   /* What the reader typed, not the generated "Files for you" block below:
      recalling an attachment-only message should not replay a file note. */
   history.append(v)
-  let text = v
+  let text = quote ? withQuote(v, quote.note) : v
+  if (quote) trayPaint(get().atts, null)
   const staged = takeAtts()
   if (staged.length) {
     const list = staged.map((p) => `- ${p}`).join('\n')
@@ -1158,6 +1194,12 @@ export function fieldKeydown(e: KeyboardEvent): void {
       closeSlash()
       return
     }
+  }
+  if (get().quote && (e.key === 'Escape' || (e.key === 'Backspace' && !e.repeat && !field()?.value))) {
+    e.preventDefault()
+    e.stopPropagation()
+    removeQuote()
+    return
   }
   /* History comes after the slash menu and before Enter, and only for a plain
      arrow: Shift is selecting text, Ctrl/Alt are the platform's own caret
