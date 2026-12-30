@@ -308,6 +308,7 @@ impl State {
 
     fn restore_desk_layout(&mut self, view: &SessionView) {
         self.desk_open = view.desk_open;
+        self.desk_palette_open = view.desk_open && view.desk_solo.is_none();
         if matches!(view.desk_tab.as_str(), "deliverables" | "tasks" | "changes") {
             self.desk_tab = view.desk_tab.clone();
         }

@@ -9462,9 +9462,9 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
     panel.child(handle)
 }
 
-fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
+fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) -> El {
     let id = pane.id;
-    let drag_start = [pane.x, pane.y, pane.w, pane.h];
+    let drag_start = slot;
     let kind = match pane.kind {
         DeskPaneKind::File => "File",
         DeskPaneKind::Change => "Change",
@@ -9798,9 +9798,9 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
                 }
             });
         card = card
-            .absolute(pane.x, pane.y)
-            .w(pane.w)
-            .h(pane.h)
+            .absolute(slot[0], slot[1])
+            .w(slot[2])
+            .h(slot[3])
             .child(resize);
     }
     card
@@ -9939,17 +9939,49 @@ fn desk_panes(state: &State) -> El {
                 )),
         );
     } else {
-        for pane in &state.desk_panes {
-            if let Some(only) = state.desk_solo
-                && only != pane.id
-            {
-                continue;
-            }
-            area = area.child(desk_pane_view(
-                state,
-                pane,
-                state.desk_solo == Some(pane.id),
-            ));
+        let visible: Vec<&DeskPane> = state
+            .desk_panes
+            .iter()
+            .filter(|pane| state.desk_solo.is_none_or(|only| only == pane.id))
+            .collect();
+        let count = visible.len();
+        let gap = 6.0_f32;
+        let half = gap * 0.5;
+        let width = 640.0_f32;
+        let height = 700.0_f32;
+        let left_w = width * 0.5 - half;
+        let right_x = width * 0.5 + half;
+        let right_w = width - right_x;
+        let top_h = height * 0.5 - half;
+        let bottom_y = height * 0.5 + half;
+        let bottom_h = height - bottom_y;
+        let slots: Vec<[f32; 4]> = match (count, state.desk_duo_cols) {
+            (1, _) => vec![[0.0, 0.0, width, height]],
+            (2, true) => vec![[0.0, 0.0, left_w, height], [right_x, 0.0, right_w, height]],
+            (2, false) => vec![[0.0, 0.0, width, top_h], [0.0, bottom_y, width, bottom_h]],
+            (3, _) => vec![
+                [0.0, 0.0, left_w, top_h],
+                [0.0, bottom_y, left_w, bottom_h],
+                [right_x, 0.0, right_w, height],
+            ],
+            (4, _) => vec![
+                [0.0, 0.0, left_w, top_h],
+                [0.0, bottom_y, left_w, bottom_h],
+                [right_x, 0.0, right_w, top_h],
+                [right_x, bottom_y, right_w, bottom_h],
+            ],
+            _ => visible
+                .iter()
+                .map(|pane| [pane.x, pane.y, pane.w, pane.h])
+                .collect(),
+        };
+        let solo_id = state.desk_solo;
+        for (index, pane) in visible.into_iter().enumerate() {
+            let slot = slots
+                .get(index)
+                .copied()
+                .unwrap_or([pane.x, pane.y, pane.w, pane.h]);
+            area = area.child(desk_pane_view(state, pane, solo_id == Some(pane.id), slot));
         }
     }
     area
@@ -10150,14 +10182,14 @@ fn session_title(state: &State, title: &str) -> El {
 /// badge that counts what has arrived unread. The rest of what the desk is
 /// doing is in the button's name, the way the web client's chip says it.
 fn desk_button(state: &State, compact: bool) -> El {
-    let caption = if state.desk_open {
+    let caption = if state.desk_palette_open {
         crate::i18n::localize("Hide desk".into())
     } else {
         crate::i18n::localize("Desk".into())
     };
     let name = state.desk_button_name();
     let unseen = state.desk_unread_count();
-    let (bg, hover, ink) = if state.desk_open {
+    let (bg, hover, ink) = if state.desk_palette_open {
         (GO, GO_HOVER, GO_INK)
     } else {
         (PANEL, WASH, TEXT)
@@ -10174,7 +10206,11 @@ fn desk_button(state: &State, compact: bool) -> El {
         .radius(CTL_R)
         .fill(color(bg))
         .hover_fill(color(hover))
-        .press_fill(color(if state.desk_open { GO_PRESS } else { SELECTED }))
+        .press_fill(color(if state.desk_palette_open {
+            GO_PRESS
+        } else {
+            SELECTED
+        }))
         .press_scale(0.97)
         .child(glyph(&icons::DESK, 15.0, ink));
     if !compact {
@@ -10555,8 +10591,10 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
         root = root.child(workspace_pane(state, layout));
     }
     if state.desk_open {
-        root = root.child(desk_panes(state));
-        if state.desk_solo.is_none() {
+        if !state.desk_panes.is_empty() {
+            root = root.child(desk_panes(state));
+        }
+        if state.desk_palette_open && state.desk_solo.is_none() {
             let composer_h = cx
                 .layout_size("composer-area")
                 .map(|size| size[1])

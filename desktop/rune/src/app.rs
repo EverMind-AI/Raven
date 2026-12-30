@@ -7835,6 +7835,8 @@ pub struct State {
     pub export_fault: Option<ExportFault>,
     pub export_close_confirm: bool,
     pub desk_open: bool,
+    pub desk_palette_open: bool,
+    pub desk_duo_cols: bool,
     pub desk_tab: String,
     pub desk_panes: Vec<DeskPane>,
     /// The conversation of each instance pane, by the pane it belongs to.
@@ -8622,6 +8624,8 @@ impl Default for State {
             export_fault: None,
             export_close_confirm: false,
             desk_open: false,
+            desk_palette_open: false,
+            desk_duo_cols: false,
             desk_tab: "deliverables".into(),
             desk_panes: Vec::new(),
             desk_instance_turns: BTreeMap::new(),
@@ -15808,13 +15812,34 @@ impl State {
     }
 
     pub fn toggle_desk(&mut self) {
+        if self.desk_open && self.desk_palette_open {
+            self.desk_palette_open = false;
+            if self.desk_panes.is_empty() {
+                self.desk_open = false;
+                self.desk_solo = None;
+            }
+            self.remember_session_view(true);
+            return;
+        }
+        if self.desk_open && !self.desk_palette_open && !self.desk_panes.is_empty() {
+            self.desk_palette_open = true;
+            self.desk_solo = None;
+            self.mark_desk_tab_seen(&self.desk_tab.clone());
+            if self.desk_deliverables.is_none() && !self.desk_busy {
+                self.refresh_desk();
+            }
+            self.remember_session_view(true);
+            return;
+        }
         if self.desk_open {
             self.desk_open = false;
+            self.desk_palette_open = false;
             self.desk_solo = None;
             self.remember_session_view(true);
             return;
         }
         self.desk_open = true;
+        self.desk_palette_open = true;
         self.desk_tab = "deliverables".into();
         self.desk_solo = None;
         self.mark_desk_tab_seen("deliverables");
@@ -15826,6 +15851,7 @@ impl State {
 
     pub fn close_desk(&mut self) {
         self.desk_open = false;
+        self.desk_palette_open = false;
         self.desk_solo = None;
         self.remember_session_view(true);
     }
@@ -15859,6 +15885,7 @@ impl State {
         pane.h = 330.0;
         self.desk_panes.push(pane);
         self.desk_solo = None;
+        self.desk_palette_open = false;
         self.remember_session_view(true);
         id
     }
@@ -15876,6 +15903,9 @@ impl State {
             let max_y = (700.0 - pane.h.min(700.0)).max(0.0);
             pane.x = (start[0] + dx).clamp(0.0, max_x);
             pane.y = (start[1] + dy).clamp(0.0, max_y);
+        }
+        if self.desk_panes.len() == 2 && dx.abs() + dy.abs() > 8.0 {
+            self.desk_duo_cols = dx.abs() > dy.abs();
         }
         self.remember_session_view(false);
     }
@@ -16784,6 +16814,13 @@ impl State {
             return true;
         }
         if self.desk_open || !self.desk_panes.is_empty() {
+            if self.desk_palette_open && self.desk_solo.is_none() {
+                self.desk_palette_open = false;
+                if self.desk_panes.is_empty() {
+                    self.desk_open = false;
+                }
+                return true;
+            }
             if let Some(solo) = self.desk_solo {
                 self.desk_toggle_solo(solo);
                 return true;
