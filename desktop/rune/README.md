@@ -2,9 +2,8 @@
 
 A native Rune UI for Raven, shared by the desktop window and the browser
 build. The session rail, transcript, composer, approvals and stop control
-are drawn by Rune; the Gateway protocol is unchanged. The native window runs
-on macOS, Linux and Windows, and the same view compiles to WebAssembly for
-`raven web`.
+are drawn by Rune. The native window runs on macOS, Linux and Windows.
+The same view compiles to WebAssembly for `raven web`.
 
 Rune is the only desktop and browser client. The React page and the macOS
 WebKit host have been removed. The terminal client still uses React/Ink.
@@ -32,7 +31,12 @@ Subagents opens directly on instances. Open an instance in Desk to change
 its mode or model. Choosing a pane hides the Desk palette. Use the header
 button to bring the palette back without closing the panes. With two panes,
 drag a pane header horizontally to switch to columns or vertically to stack
-them. Each conversation remembers its layout.
+them. Drag the dividers to resize the panes. Each conversation remembers
+the orientation and split ratios. Release the palette within 34 logical
+pixels of its dock on both axes to snap it back.
+
+Browser tabs show a letter until the Gateway returns an icon through
+`browser.favicon`. The letter stays visible if the icon is unavailable.
 
 Below 640 logical pixels the rail becomes a drawer. The bottom bar links to
 Chat, Connectors, Skills & Tools, Memory and Task Board. It folds on scroll,
@@ -68,7 +72,7 @@ use `shared()` or `shared_fill()`.
 After editing the catalogue, run `node ui-tui/scripts/gen-i18n.mjs` from
 the repository root to regenerate the terminal client messages.
 
-The catalogue has 3,728 shared UI keys and 1,919 Rune entries. Composed
+The catalogue has 3,728 shared UI keys and 1,977 Rune entries. Composed
 labels use whole templates so each language controls word order and
 punctuation. Run
 `python3 desktop/rune/scripts/check_i18n_parity.py` from the repository
@@ -282,8 +286,8 @@ cargo test --locked --lib
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 ```
 
-On Linux, `cargo test --locked --lib` runs 905 unit tests for the shared
-state machine, protocol and view helpers. To include all 181 smoke tests
+On Linux, `cargo test --locked --lib` runs 911 unit tests for the shared
+state machine, protocol and view helpers. To include all 188 smoke tests
 and six virtualization tests, run `cargo test --locked -- --test-threads=1`.
 
 The snapshot uses built-in data and runs without a Gateway or a display
@@ -308,13 +312,15 @@ exercise the additional Agents and Sync steps.
 In Trajectory, expand an agent and a turn to compare calls on the waterfall.
 Zoom or pan the time axis, drag a range to filter rows, or replay the session.
 Select an entry to open the floating details card. Overview summarizes the
-entry, and Files and Messages load content on demand.
+entry, and Files and Messages load content on demand. Each tab remembers
+its scroll position for that entry. Close the card to return focus to the
+waterfall. Double-click a row to reset the zoom.
 The pin beside the detail tabs opens that tab on other entries in the
 conversation when available. Pins last until the app closes or the browser
 page reloads. The two waterfall scenes show overlapping workers and a
 300-turn scroll test.
 
-The 181 smoke tests drive the window headlessly. Run them serially because
+The 188 smoke tests drive the window headlessly. Run them serially because
 each starts its own graphics context.
 
 ```sh
