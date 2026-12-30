@@ -9973,7 +9973,9 @@ fn desk_pane_view(
         );
         if let Some(clock) = instance.as_ref().and_then(instance_turn_clock) {
             grip = grip.child(
-                mono_label(clock.as_str(), 11.0, 600.0, GOLD).key(format!("desk-pane-{id}-clock")),
+                mono_label(clock.as_str(), 11.0, 600.0, GOLD)
+                    .key(format!("desk-pane-{id}-clock"))
+                    .help(instance_turn_clock_title(&clock)),
             );
         }
     }
@@ -10393,7 +10395,8 @@ fn desk_instance_composer(
     let ready = state
         .desk_instance_input
         .get(&pane_id)
-        .is_some_and(|edit| !edit.text.trim().is_empty());
+        .is_some_and(|edit| !edit.text.trim().is_empty())
+        || !state.instance_files(agent, handle).is_empty();
     actions = actions.child(button(
         &format!("desk-instance-send-{pane_id}"),
         "Send",
@@ -10408,8 +10411,13 @@ fn desk_instance_composer(
     let mut composer = col()
         .key(format!("desk-instance-composer-{pane_id}"))
         .w_full()
-        .gap(6.0)
-        .child(editor);
+        .gap(6.0);
+    if let Some(queue) =
+        instance_queue_view(state, agent, handle, &format!("desk-instance-{pane_id}"))
+    {
+        composer = composer.child(queue);
+    }
+    composer = composer.child(editor);
     if let Some(tray) =
         instance_attach_view(state, agent, handle, &format!("desk-instance-{pane_id}"))
     {
@@ -29311,21 +29319,36 @@ fn instance_new_row(state: &State) -> El {
     for agent in addressable {
         let name = agent.name.clone();
         let starting = state.subagent_instance_starting.as_deref() == Some(name.as_str());
-        list = list.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(label(name.as_str(), 12.0, 450.0, TEXT).grow(1.0).truncate())
-                .child(caption_button(
-                    &format!("instance-new-{name}"),
-                    "Start",
-                    !starting,
-                    {
-                        let name = name.clone();
-                        move |s: &mut State| s.create_subagent_instance(&name)
-                    },
-                )),
-        );
+        let hint = crate::i18n::shared_fill("gui.ws.instance_new_hint", &[("name", &name)]);
+        let start = caption_button(&format!("instance-new-{name}"), "Start", !starting, {
+            let name = name.clone();
+            move |s: &mut State| s.create_subagent_instance(&name)
+        })
+        .label(hint.clone())
+        .help(hint);
+        let mut entry = col()
+            .key(format!("instance-new-entry-{name}"))
+            .w_full()
+            .gap(2.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(label(name.as_str(), 12.0, 450.0, TEXT).grow(1.0).truncate())
+                    .child(start),
+            );
+        if let Some((failed_agent, why)) = state.subagent_instance_start_fail.as_ref()
+            && failed_agent == &name
+        {
+            let said =
+                crate::i18n::shared_fill("gui.ws.instance_new_fail", &[("why", why.as_str())]);
+            entry = entry.child(
+                label(said.as_str(), 11.0, 450.0, CLAY)
+                    .key(format!("instance-new-fail-{name}"))
+                    .wrap_anywhere(),
+            );
+        }
+        list = list.child(entry);
     }
     panel = panel.child(list);
     panel.child(caption_button(
@@ -29338,6 +29361,10 @@ fn instance_new_row(state: &State) -> El {
 
 /// How long the turn an instance is answering has been running. The turn's
 /// own start is what the server publishes, and only while there is a turn.
+fn instance_turn_clock_title(clock: &str) -> String {
+    crate::i18n::shared_fill("gui.ws.instance_turn_elapsed", &[("d", clock)])
+}
+
 fn instance_turn_clock(instance: &InstanceRow) -> Option<String> {
     let began = instance.turn_started_at_ms?;
     if began == 0 {
@@ -29639,6 +29666,81 @@ fn instance_model_menu(state: &State, agent: &str, handle: &str) -> Option<El> {
                 .on_press(move |s: &mut State| {
                     s.set_subagent_instance_model(&row_agent, &row_handle, Some(value.clone()))
                 }),
+        );
+    }
+    Some(list)
+}
+
+fn instance_queued_text(item: &crate::app::InstanceQueued) -> String {
+    if !item.text.trim().is_empty() {
+        return item.text.clone();
+    }
+    let heading = crate::app::attachment_note_word();
+    let files = item
+        .media
+        .iter()
+        .map(|path| format!("- {path}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{heading}\n{files}")
+}
+
+/// The messages waiting behind the turn an instance is answering.
+fn instance_queue_view(state: &State, agent: &str, handle: &str, key: &str) -> Option<El> {
+    let queued = state.instance_queued(agent, handle);
+    if queued.is_empty() {
+        return None;
+    }
+    let title = crate::i18n::localize("Queued messages".into());
+    let remove_title = shared_word("gui.q.remove", "Remove");
+    let mut list = col()
+        .key(format!("{key}-queue"))
+        .role("group")
+        .label(title)
+        .w_full()
+        .max_h(86.0)
+        .scroll(ScrollSpec::default())
+        .gap(4.0)
+        .mb(8.0);
+    for (index, item) in queued.iter().enumerate() {
+        let remove_index = index;
+        let remove_agent = agent.to_owned();
+        let remove_handle = handle.to_owned();
+        let text = instance_queued_text(item);
+        list = list.child(
+            row()
+                .key(format!("{key}-queue-{index}"))
+                .w_full()
+                .min_h(28.0)
+                .pl(9.0)
+                .pr(7.0)
+                .py(4.0)
+                .gap(8.0)
+                .center_y()
+                .radius(8.0)
+                .fill(color(RAISED))
+                .child(
+                    label(text.as_str(), 11.5, 450.0, MUTED)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key(format!("{key}-queue-remove-{index}"))
+                        .role("button")
+                        .label(remove_title.clone())
+                        .help(remove_title.clone())
+                        .focusable(true)
+                        .size(20.0, 20.0)
+                        .center()
+                        .radius(5.0)
+                        .hover_fill(color(WASH))
+                        .child(glyph(&icons::CLOSE, 11.0, FAINT))
+                        .on_press(move |s: &mut State| {
+                            s.remove_queued_instance(&remove_agent, &remove_handle, remove_index)
+                        }),
+                ),
         );
     }
     Some(list)

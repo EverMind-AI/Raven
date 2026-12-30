@@ -159,7 +159,8 @@ fn instance_row(state: &State, instance: &InstanceRow) -> El {
     if let Some(clock) = instance_turn_clock(instance) {
         line = line.child(
             mono_label(clock.as_str(), 10.5, 500.0, GOLD)
-                .key(format!("instance-clock-{agent}-{handle}")),
+                .key(format!("instance-clock-{agent}-{handle}"))
+                .help(instance_turn_clock_title(&clock)),
         );
     }
     list_row = list_row.child(
@@ -511,8 +512,11 @@ fn instance_composer(state: &State, agent: &str, handle: &str, name: &str) -> El
                 .key("instance-handoff")
                 .help(note)
                 .truncate(),
-        )
-        .child(editor);
+        );
+    if let Some(queue) = super::instance_queue_view(state, agent, handle, "instance") {
+        panel = panel.child(queue);
+    }
+    panel = panel.child(editor);
     if let Some(tray) = super::instance_attach_view(state, agent, handle, "instance") {
         panel = panel.child(tray);
     }
@@ -522,8 +526,8 @@ fn instance_composer(state: &State, agent: &str, handle: &str, name: &str) -> El
         .center_y()
         .child(instance_attach_icon());
     let send_label = hub_say("gui.ws.instance_say", "Send");
-    let ready =
-        !state.subagent_instance_send_busy && !state.subagent_instance_input.text.trim().is_empty();
+    let ready = !state.subagent_instance_input.text.trim().is_empty()
+        || !state.instance_files(agent, handle).is_empty();
     let send_agent = agent.to_owned();
     let send_handle = handle.to_owned();
     if running {

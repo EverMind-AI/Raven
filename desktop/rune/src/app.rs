@@ -845,6 +845,13 @@ pub struct InstanceAttach {
     pub files: Vec<String>,
 }
 
+/// One message waiting behind the turn an instance is answering.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstanceQueued {
+    pub text: String,
+    pub media: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct DeckTemplate {
     pub name: String,
@@ -4790,6 +4797,11 @@ pub enum Update {
     },
     /// The server refused a write on one instance.
     SubagentInstanceFailed(String),
+    /// A fresh instance could not be started, for this agent.
+    SubagentInstanceCreateFailed {
+        agent: String,
+        why: String,
+    },
     /// A fresh instance was made, and it joins the list.
     SubagentInstanceCreated(Box<InstanceRow>),
     ExtAgents {
@@ -7914,9 +7926,13 @@ pub struct State {
     pub subagent_instance_input: TextEdit,
     /// The instance whose turn is in flight, by (agent, handle).
     pub subagent_instance_running: Option<(String, String)>,
+    /// Messages typed while an instance is answering, by the instance.
+    pub instance_queue: BTreeMap<(String, String), Vec<InstanceQueued>>,
     /// The files each instance is about to receive, by the instance.
     pub instance_attach: BTreeMap<(String, String), InstanceAttach>,
     pub subagent_instance_send_busy: bool,
+    subagent_instance_send_target: Option<(String, String)>,
+    subagent_instance_sent_queued: Option<(String, String)>,
     /// When the instance list is read again.
     pub subagent_instance_poll_at: f64,
     /// How many times the running instance's conversation has been read.
@@ -7931,6 +7947,8 @@ pub struct State {
     pub subagent_instance_new_open: bool,
     /// The agent whose instance is being started.
     pub subagent_instance_starting: Option<String>,
+    /// The refusal of the last start, addressed to the agent it was for.
+    pub subagent_instance_start_fail: Option<(String, String)>,
     pub subagent_instance_status: Option<String>,
     /// How many direct-chat entries this session still owes its main agent.
     pub subagent_pending_handoff: usize,
@@ -8811,8 +8829,11 @@ impl Default for State {
             subagent_pending_handoff: 0,
             subagent_instance_input: TextEdit::new(""),
             subagent_instance_running: None,
+            instance_queue: BTreeMap::new(),
             instance_attach: BTreeMap::new(),
             subagent_instance_send_busy: false,
+            subagent_instance_send_target: None,
+            subagent_instance_sent_queued: None,
             subagent_instance_poll_at: 0.0,
             subagent_instance_polls: 0,
             instance_modes: BTreeMap::new(),
@@ -8821,6 +8842,7 @@ impl Default for State {
             instance_model_open: None,
             subagent_instance_new_open: false,
             subagent_instance_starting: None,
+            subagent_instance_start_fail: None,
             extagents_open: false,
             extagents_rows: None,
             extagents_busy: false,
@@ -14372,6 +14394,7 @@ impl State {
             return;
         };
         self.subagent_instance_starting = Some(agent.to_owned());
+        self.subagent_instance_start_fail = None;
         self.subagent_instance_status = None;
         if !self.dispatch(Action::CreateSubagentInstance {
             session,
@@ -14406,20 +14429,30 @@ impl State {
         self.subagent_instance_forget = None;
     }
 
-    /// Say something to the instance that is open.
+    /// Say something to the instance that is open. A message typed while the
+    /// instance is answering waits in its queue, drained when the turn ends.
     pub fn send_to_subagent_instance(&mut self, agent: &str, handle: &str) {
-        if self.subagent_instance_send_busy {
-            return;
-        }
         let text = self.subagent_instance_input.text.trim().to_owned();
-        if text.is_empty() {
+        let media = self.instance_files(agent, handle);
+        if text.is_empty() && media.is_empty() {
             return;
         }
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
-        let media = self.instance_files(agent, handle);
+        let key = (agent.to_owned(), handle.to_owned());
+        if self.subagent_instance_is_busy(&key) {
+            self.instance_queue
+                .entry(key.clone())
+                .or_default()
+                .push(InstanceQueued { text, media });
+            self.subagent_instance_input = TextEdit::new("");
+            self.clear_instance_files(&key);
+            return;
+        }
         self.subagent_instance_send_busy = true;
+        self.subagent_instance_send_target = Some(key.clone());
+        self.subagent_instance_sent_queued = None;
         self.subagent_instance_status = None;
         if !self.dispatch(Action::SendToInstance {
             session,
@@ -14429,6 +14462,91 @@ impl State {
             media,
         }) {
             self.subagent_instance_send_busy = false;
+            self.subagent_instance_send_target = None;
+        }
+    }
+
+    fn clear_instance_files(&mut self, key: &(String, String)) {
+        if let Some(entry) = self.instance_attach.get_mut(key) {
+            entry.files.clear();
+        }
+    }
+
+    fn subagent_instance_is_busy(&self, key: &(String, String)) -> bool {
+        self.subagent_instance_running.as_ref() == Some(key)
+            || (self.subagent_instance_send_busy
+                && self
+                    .subagent_instance_send_target
+                    .as_ref()
+                    .is_none_or(|target| target == key))
+    }
+
+    pub fn instance_queued(&self, agent: &str, handle: &str) -> &[InstanceQueued] {
+        self.instance_queue
+            .get(&(agent.to_owned(), handle.to_owned()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn remove_queued_instance(&mut self, agent: &str, handle: &str, index: usize) {
+        let key = (agent.to_owned(), handle.to_owned());
+        let Some(queue) = self.instance_queue.get_mut(&key) else {
+            return;
+        };
+        if index < queue.len() {
+            queue.remove(index);
+        }
+        if queue.is_empty() {
+            self.instance_queue.remove(&key);
+        }
+    }
+
+    pub fn drain_instance_queue(&mut self, agent: &str, handle: &str) {
+        if self.subagent_instance_send_busy {
+            return;
+        }
+        let key = (agent.to_owned(), handle.to_owned());
+        if self.subagent_instance_running.as_ref() == Some(&key) {
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        let Some(item) = self.instance_queue.get_mut(&key).and_then(|queue| {
+            if queue.is_empty() {
+                None
+            } else {
+                Some(queue.remove(0))
+            }
+        }) else {
+            self.instance_queue.remove(&key);
+            return;
+        };
+        if self
+            .instance_queue
+            .get(&key)
+            .is_some_and(|queue| queue.is_empty())
+        {
+            self.instance_queue.remove(&key);
+        }
+        self.subagent_instance_send_busy = true;
+        self.subagent_instance_send_target = Some(key.clone());
+        self.subagent_instance_sent_queued = Some(key);
+        self.subagent_instance_status = None;
+        if !self.dispatch(Action::SendToInstance {
+            session,
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+            text: item.text.clone(),
+            media: item.media.clone(),
+        }) {
+            self.subagent_instance_send_busy = false;
+            self.subagent_instance_send_target = None;
+            self.subagent_instance_sent_queued = None;
+            self.instance_queue
+                .entry((agent.to_owned(), handle.to_owned()))
+                .or_default()
+                .insert(0, item);
         }
     }
 
@@ -14686,34 +14804,42 @@ impl State {
 
     /// Say something to the instance a desk pane holds.
     pub fn send_to_desk_instance(&mut self, pane_id: u64, agent: &str, handle: &str) {
-        if self
-            .subagent_instance_running
-            .as_ref()
-            .is_some_and(|(running_agent, running_handle)| {
-                running_agent == agent && running_handle == handle
-            })
-        {
-            return;
-        }
-        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
-            return;
-        };
         let text = self
             .desk_instance_input
             .get(&pane_id)
             .map(|edit| edit.text.trim().to_owned())
             .unwrap_or_default();
-        if text.is_empty() {
+        let media = self.instance_files(agent, handle);
+        if text.is_empty() && media.is_empty() {
             return;
         }
-        let media = self.instance_files(agent, handle);
-        self.dispatch(Action::SendToInstance {
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        let key = (agent.to_owned(), handle.to_owned());
+        if self.subagent_instance_is_busy(&key) {
+            self.instance_queue
+                .entry(key.clone())
+                .or_default()
+                .push(InstanceQueued { text, media });
+            self.desk_instance_input.insert(pane_id, TextEdit::new(""));
+            self.clear_instance_files(&key);
+            return;
+        }
+        self.subagent_instance_send_busy = true;
+        self.subagent_instance_send_target = Some(key);
+        self.subagent_instance_sent_queued = None;
+        self.subagent_instance_status = None;
+        if !self.dispatch(Action::SendToInstance {
             session,
             agent: agent.to_owned(),
             handle: handle.to_owned(),
             text,
             media,
-        });
+        }) {
+            self.subagent_instance_send_busy = false;
+            self.subagent_instance_send_target = None;
+        }
     }
 
     /// A desk pane that holds a live instance keeps reading it while the
@@ -19599,7 +19725,8 @@ impl State {
                 let answered = turns
                     .last()
                     .is_some_and(|turn| turn.role != "user" || turn.interrupted);
-                if running && answered {
+                let finished = running && answered;
+                if finished {
                     self.subagent_instance_running = None;
                 }
                 if self.subagent_instance_selected.as_ref()
@@ -19626,6 +19753,9 @@ impl State {
                     if let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
                         pane.loading = false;
                     }
+                }
+                if finished {
+                    self.drain_instance_queue(&agent, &handle);
                 }
             }
             Update::SubagentInstanceTurnsFailed {
@@ -19654,41 +19784,56 @@ impl State {
                 }
             }
             Update::InstanceTurnSent { agent, handle } => {
+                let queued = self.subagent_instance_sent_queued.as_ref()
+                    == Some(&(agent.clone(), handle.clone()));
                 self.subagent_instance_send_busy = false;
-                self.subagent_instance_input = TextEdit::new("");
+                self.subagent_instance_send_target = None;
+                self.subagent_instance_sent_queued = None;
+                if !queued {
+                    self.subagent_instance_input = TextEdit::new("");
+                }
                 self.subagent_instance_running = Some((agent.clone(), handle.clone()));
                 self.subagent_instance_polls = 0;
                 self.subagent_instance_status = Some("Sent.".into());
-                // The files went with the message, so the tray is empty again:
-                // they are the next message's business now.
-                if let Some(entry) = self
-                    .instance_attach
-                    .get_mut(&(agent.clone(), handle.clone()))
-                {
-                    entry.files.clear();
-                }
-                // The desk pane that sent it empties its own box: the words
-                // have been sent, and leaving them there reads as unsent.
-                let panes: Vec<u64> = self
-                    .desk_panes
-                    .iter()
-                    .filter(|pane| {
-                        pane.kind == DeskPaneKind::Instance
-                            && pane.agent == agent
-                            && pane.handle == handle
-                    })
-                    .map(|pane| pane.id)
-                    .collect();
-                for id in panes {
-                    self.desk_instance_input.insert(id, TextEdit::new(""));
+                if !queued {
+                    // The files went with the message, so the tray is empty
+                    // again: they are the next message's business now.
+                    if let Some(entry) = self
+                        .instance_attach
+                        .get_mut(&(agent.clone(), handle.clone()))
+                    {
+                        entry.files.clear();
+                    }
+                    // The desk pane that sent it empties its own box: the
+                    // words have been sent, and leaving them there reads as
+                    // unsent.
+                    let panes: Vec<u64> = self
+                        .desk_panes
+                        .iter()
+                        .filter(|pane| {
+                            pane.kind == DeskPaneKind::Instance
+                                && pane.agent == agent
+                                && pane.handle == handle
+                        })
+                        .map(|pane| pane.id)
+                        .collect();
+                    for id in panes {
+                        self.desk_instance_input.insert(id, TextEdit::new(""));
+                    }
                 }
             }
-            Update::InstanceTurnStopped { .. } => {
-                self.subagent_instance_running = None;
+            Update::InstanceTurnStopped { agent, handle } => {
+                if self.subagent_instance_running.as_ref() == Some(&(agent.clone(), handle.clone()))
+                {
+                    self.subagent_instance_running = None;
+                }
                 self.subagent_instance_status = Some("The turn was stopped.".into());
+                self.drain_instance_queue(&agent, &handle);
             }
             Update::InstanceTurnFailed(message) => {
                 self.subagent_instance_send_busy = false;
+                self.subagent_instance_send_target = None;
+                self.subagent_instance_sent_queued = None;
                 self.subagent_instance_status = Some(message);
             }
             Update::SubagentInstanceMode {
@@ -19708,9 +19853,16 @@ impl State {
             Update::SubagentInstanceFailed(message) => {
                 self.subagent_instance_status = Some(message);
             }
+            Update::SubagentInstanceCreateFailed { agent, why } => {
+                self.subagent_instance_starting = None;
+                self.subagent_instance_start_fail = Some((agent, why.clone()));
+                let said = crate::i18n::shared_fill("gui.ws.instance_new_fail", &[("why", &why)]);
+                self.subagent_instance_status = Some(said);
+            }
             Update::SubagentInstanceCreated(instance) => {
                 let instance = *instance;
                 self.subagent_instance_starting = None;
+                self.subagent_instance_start_fail = None;
                 self.subagent_instance_new_open = false;
                 if let Some(rows) = self.subagent_instances.as_mut() {
                     rows.insert(0, instance.clone());

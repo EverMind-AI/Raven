@@ -568,3 +568,127 @@ fn one_instance_tray_holds_another_instances_files_apart() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_message_typed_while_an_instance_answers_waits_in_its_queue() {
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = State::default();
+    state.commands = Some(sender);
+    state.selected = Some(Session::new("demo:one".into(), "One"));
+    state.subagent_instance_running = Some(("hermes".into(), "hermes-1".into()));
+    state.subagent_instance_input.text = "  queued question  ".into();
+    state.send_to_subagent_instance("hermes", "hermes-1");
+    assert!(actions.try_recv().is_err());
+    assert_eq!(state.instance_queued("hermes", "hermes-1").len(), 1);
+    assert_eq!(
+        state.instance_queued("hermes", "hermes-1")[0].text,
+        "queued question"
+    );
+    assert!(state.subagent_instance_input.text.is_empty());
+
+    state.remove_queued_instance("hermes", "hermes-1", 0);
+    assert!(state.instance_queued("hermes", "hermes-1").is_empty());
+}
+
+#[test]
+fn a_queued_message_runs_once_the_turn_finishes() {
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = State::default();
+    state.commands = Some(sender);
+    state.selected = Some(Session::new("demo:one".into(), "One"));
+    state.subagent_instance_running = Some(("hermes".into(), "hermes-1".into()));
+    for text in ["first queued", "second queued"] {
+        state.subagent_instance_input.text = text.into();
+        state.send_to_subagent_instance("hermes", "hermes-1");
+    }
+    assert_eq!(state.instance_queued("hermes", "hermes-1").len(), 2);
+
+    state.apply(
+        Update::SubagentInstanceTurns {
+            session: "demo:one".into(),
+            agent: "hermes".into(),
+            handle: "hermes-1".into(),
+            turns: vec![DirectTurn {
+                call_id: "log-1".into(),
+                role: "assistant".into(),
+                content: "Done.".into(),
+                at_ms: None,
+                reasoning_content: None,
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+                live: false,
+                steer: false,
+                interrupted: false,
+            }],
+        },
+        &mut Tx::default(),
+    );
+    assert!(state.subagent_instance_running.is_none());
+    match actions.try_recv() {
+        Ok(Action::SendToInstance { text, .. }) => assert_eq!(text, "first queued"),
+        _ => panic!("expected the first queued message to be sent"),
+    }
+    assert_eq!(state.instance_queued("hermes", "hermes-1").len(), 1);
+    assert_eq!(
+        state.instance_queued("hermes", "hermes-1")[0].text,
+        "second queued"
+    );
+    assert!(state.subagent_instance_send_busy);
+}
+
+#[test]
+fn an_attachment_only_message_is_sent() {
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = State::default();
+    state.commands = Some(sender);
+    state.selected = Some(Session::new("demo:one".into(), "One"));
+    state.toggle_instance_attach("hermes", "hermes-1");
+    state
+        .instance_attach
+        .get_mut(&("hermes".to_owned(), "hermes-1".to_owned()))
+        .expect("the tray is there")
+        .input
+        .text = "/tmp/demo/spec.md".into();
+    state.add_instance_attachment("hermes", "hermes-1");
+    state.send_to_subagent_instance("hermes", "hermes-1");
+    match actions.try_recv() {
+        Ok(Action::SendToInstance { text, media, .. }) => {
+            assert!(text.is_empty());
+            assert_eq!(media, vec!["/tmp/demo/spec.md".to_owned()]);
+        }
+        _ => panic!("expected the attachment-only message to be sent"),
+    }
+}
+
+#[test]
+fn a_failed_instance_start_is_addressed_to_its_agent() {
+    let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = State::default();
+    state.commands = Some(sender);
+    state.selected = Some(Session::new("demo:one".into(), "One"));
+    state.create_subagent_instance("mira_agent");
+    assert_eq!(
+        state.subagent_instance_starting.as_deref(),
+        Some("mira_agent")
+    );
+    state.apply(
+        Update::SubagentInstanceCreateFailed {
+            agent: "mira_agent".into(),
+            why: "agent unavailable".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert!(state.subagent_instance_starting.is_none());
+    assert_eq!(
+        state.subagent_instance_start_fail,
+        Some(("mira_agent".into(), "agent unavailable".into()))
+    );
+    assert!(
+        state
+            .subagent_instance_status
+            .as_deref()
+            .is_some_and(|said| said.contains("agent unavailable"))
+    );
+    state.create_subagent_instance("mira_agent");
+    assert!(state.subagent_instance_start_fail.is_none());
+}
