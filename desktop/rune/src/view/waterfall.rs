@@ -957,7 +957,7 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
                     .border(1.0, color(TEXT)),
             );
     }
-    Some(
+    Some(trajectory_view::entrance(
         row()
             .key("trajectory-act")
             .w(gutter + track)
@@ -966,7 +966,10 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
             .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE))
             .child(key_col)
             .child(plot),
-    )
+        -4.0,
+        1.0,
+        0.24,
+    ))
 }
 
 // -- ruler and head ------------------------------------------------------
@@ -2028,8 +2031,9 @@ fn turn_tip(state: &State, gutter: f32, track: f32, view: Viewport) -> Option<El
     let mut tip = col()
         .key("trajectory-wf-tip")
         .role("tooltip")
-        .w(262.0)
-        .padding(10.0)
+        .w(262.0_f32.min(track + gutter))
+        .py(10.0)
+        .px(12.0)
         .gap(3.0)
         .radius(10.0)
         .fill(color(TEXT));
@@ -2038,7 +2042,9 @@ fn turn_tip(state: &State, gutter: f32, track: f32, view: Viewport) -> Option<El
         .bar_in(view, turn_data.start, turn_data.end)
         .map(|(left, _)| (left as f32).clamp(0.0, 0.72))
         .unwrap_or(0.0);
-    tip = tip.absolute(gutter + track * left, (at as f32 + 1.0) * ROW + 4.0);
+    let x = (gutter + track * left).min((gutter + track - 262.0).max(0.0));
+    tip =
+        trajectory_view::entrance(tip, -4.0, 0.97, 0.14).absolute(x, (at as f32 + 1.0) * ROW + 4.0);
     tip = tip.child(
         text(head.as_str())
             .font(TextStyle::new(11.5, 600.0).lh(16.0))

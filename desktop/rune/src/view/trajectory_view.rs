@@ -2496,6 +2496,19 @@ fn details_pane(state: &State, detail: Option<&TrajectoryDetail>) -> El {
     pane.child(skeleton_lines("trajectory-skel"))
 }
 
+pub(super) fn entrance(node: El, dy: f32, scale: f32, duration: f32) -> El {
+    if !motion_allowed() {
+        return node.transition(Transition::none());
+    }
+    let ease = Easing::cubic(0.22, 1.0, 0.36, 1.0);
+    let enter = Transition::scale_anchor(scale, rune::Vec2::new(0.5, 0.0))
+        .combined(Transition::offset(0.0, dy));
+    node.transition(Transition::asymmetric(enter, Transition::none()))
+        .transition_motion(Curve::tween(duration, ease), Anim::INSTANT)
+        .transition_opacity_motion(Curve::tween(duration, ease), Anim::INSTANT)
+        .enter_in_instant()
+}
+
 fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> {
     if !state.trajectory_details_open {
         return None;
@@ -2554,6 +2567,7 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
             ),
         ])
         .clip_rounded(14.0);
+    card = entrance(card, -6.0, 0.985, 0.24);
     if !narrow {
         let moved = state.trajectory_card_place.is_some();
         let corner_x = if moved { width - 18.0 } else { 0.0 };
