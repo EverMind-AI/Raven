@@ -77,6 +77,29 @@ fn opening_the_subagents_page_reads_the_instances_of_the_session() {
 }
 
 #[test]
+fn polling_the_instances_page_never_requests_the_calls_list() {
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = State::default();
+    state.commands = Some(sender);
+    state.selected = Some(Session::new("demo:one".into(), "One"));
+    state.open_subagents();
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadSubagentInstances)
+    ));
+    assert!(matches!(actions.try_recv(), Ok(Action::LoadExtRoster)));
+    assert!(state.poll_subagent_instance(0.0));
+    assert!(actions.try_recv().is_err());
+    state.subagent_instances_busy = false;
+    assert!(state.poll_subagent_instance(2.0));
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadSubagentInstances)
+    ));
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
 fn an_instance_already_read_is_not_read_again() {
     let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
     let mut state = State::default();

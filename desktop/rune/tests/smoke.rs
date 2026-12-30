@@ -277,7 +277,11 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 52] = [
         &[],
     ),
     ("8.08", &["dag-page", "dag-close"], &[]),
-    ("8.68", &["subagents-page", "ws-close"], &[]),
+    (
+        "8.68",
+        &["subagents-page", "ws-close"],
+        &["subagents-tabs", "subagents-tab-calls"],
+    ),
     (
         "8.94",
         &["raven-window", "session-rail"],
@@ -308,6 +312,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 52] = [
         "9.62",
         &[
             "trajectory-page",
+            "trajectory-island",
             "trajectory-wf",
             "trajectory-wf-stats",
             "trajectory-wf-agent-main",
@@ -5041,12 +5046,8 @@ fn a_change_in_the_desk_is_read_as_a_numbered_diff() {
     let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the diff tree");
     let tree: serde_json::Value = serde_json::from_str(&raw).expect("the diff tree is valid JSON");
     let keys = tree_keys(&tree);
-    for key in ["diff-rows"] {
-        assert!(
-            keys.iter().any(|found| found == key),
-            "the diff tree has no {key}: {keys:?}"
-        );
-    }
+    assert!(keys.iter().any(|key| key == "diff-rows"));
+    assert!(!keys.iter().any(|key| key == "desk-palette"));
     // The pane's own keys carry its number, which the demo's own panes may
     // have taken before it.
     assert!(
@@ -8001,13 +8002,24 @@ fn a_trajectory_that_cannot_be_read_offers_a_retry() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+fn scene_directory(scene: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "raven-rune-{scene}-{}-{sequence}",
+        std::process::id()
+    ))
+}
+
 fn scene_snapshots(
     spec: raven_rune::AppSpec<raven_rune::app::State>,
     scene: &str,
     events: serde_json::Value,
     times: &str,
 ) -> Vec<serde_json::Value> {
-    let dir = std::env::temp_dir().join(format!("raven-rune-{scene}-{}", std::process::id()));
+    let dir = scene_directory(scene);
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("events.json");
     std::fs::write(&script, serde_json::json!({"events": events}).to_string()).unwrap();
@@ -9002,6 +9014,17 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
     );
     let change = read(3);
     let keys = tree_keys(&change);
+    assert!(!keys.iter().any(|key| key == "desk-palette"));
+    assert!(
+        !keys
+            .iter()
+            .any(|key| key == "desk-change-/work/raven/main.rs")
+    );
+    assert!(
+        tree_name(&change, "desk-toggle")
+            .unwrap()
+            .starts_with("Desk")
+    );
     for key in ["desk-pane-3", "desk-pane-3-change-file", "diff-rows"] {
         assert!(
             keys.iter().any(|found| found == key),
@@ -11090,7 +11113,7 @@ fn run_scene_script(
     trees: &[&[&str]],
     absent: &[&[&str]],
 ) -> Vec<serde_json::Value> {
-    let dir = std::env::temp_dir().join(format!("raven-rune-{}-{}", scene, std::process::id()));
+    let dir = scene_directory(scene);
     std::fs::create_dir_all(&dir).expect("create the smoke directory");
     let tree = dir.join("tree.json");
     let script = dir.join("script.json");
@@ -11629,7 +11652,7 @@ fn the_agent_hub_offers_an_install_for_an_absent_agent() {
 }
 
 fn flow_scene(scene: &str, events: serde_json::Value) -> serde_json::Value {
-    let dir = std::env::temp_dir().join(format!("raven-rune-{scene}-flow-{}", std::process::id()));
+    let dir = scene_directory(scene);
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("actions.json");
     let tree = dir.join("tree.json");
