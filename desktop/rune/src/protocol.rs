@@ -2319,7 +2319,7 @@ pub struct DagRunList {
     pub tasks: Vec<DagRunRow>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct DagSnapshotNode {
     pub node: String,
     #[serde(default)]
@@ -2333,6 +2333,22 @@ pub struct DagSnapshotNode {
     pub node_summary: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub instance: Option<String>,
+    #[serde(default)]
+    pub attempt_agents: Option<Vec<String>>,
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    #[serde(default)]
+    pub ended_at: Option<i64>,
+    #[serde(default)]
+    pub prompt_template: Option<String>,
+    #[serde(default)]
+    pub inputs: Option<Map<String, Value>>,
+    #[serde(default)]
+    pub selected_routes: Option<Vec<String>>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize)]

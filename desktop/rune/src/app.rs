@@ -13551,6 +13551,7 @@ impl State {
         self.dag_node = None;
         self.dag_node_busy = false;
         self.dag_snapshot_busy = true;
+        self.dag_zoom = ZoomPan::new();
         if !self.dispatch(Action::LoadDag {
             run_id: run_id.to_owned(),
         }) {
@@ -22661,6 +22662,7 @@ mod tests {
             status: "completed".to_owned(),
             node_summary: None,
             error: None,
+            ..Default::default()
         }
     }
 

@@ -688,6 +688,7 @@ impl State {
                     status: "completed".into(),
                     node_summary: Some("The notes name version 1.4.".into()),
                     error: None,
+                    ..Default::default()
                 },
                 DagSnapshotNode {
                     node: "compare".into(),
@@ -696,6 +697,7 @@ impl State {
                     status: "failed".into(),
                     node_summary: Some("The comparison could not run.".into()),
                     error: Some("the model gave up".into()),
+                    ..Default::default()
                 },
             ],
             summary: DagSummary {

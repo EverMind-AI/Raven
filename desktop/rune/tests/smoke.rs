@@ -3749,18 +3749,18 @@ fn the_graph_of_a_run_shows_its_nodes_in_the_layers_they_belong_to() {
         .get("bounds")
         .and_then(serde_json::Value::as_array)
         .expect("the second node has bounds");
-    let first_right = first_bounds[0]
+    let first_bottom = first_bounds[1]
         .as_f64()
-        .expect("the first node has a left edge")
-        + first_bounds[2]
+        .expect("the first node has a top edge")
+        + first_bounds[3]
             .as_f64()
-            .expect("the first node has a width");
-    let second_left = second_bounds[0]
+            .expect("the first node has a height");
+    let second_top = second_bounds[1]
         .as_f64()
-        .expect("the second node has a left edge");
+        .expect("the second node has a top edge");
     assert!(
-        second_left >= first_right,
-        "a node that waits for another sits to the right of it, got {second_left} and {first_right}"
+        second_top >= first_bottom,
+        "a node that waits for another sits below it, got {second_top} and {first_bottom}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -8738,12 +8738,15 @@ fn the_running_dag_scene_offers_interrupt_and_labels_its_nodes() {
     for said in [
         "Running",
         "Interrupt",
-        "3 nodes: 1 completed / 0 failed / 0 skipped / 0 cancelled",
-        "completed",
-        "running",
-        "pending",
+        "1/3 done",
+        "Done",
+        "Pending",
+        "Waits for",
+        "Node ID",
+        "Fit the whole graph",
         "Read the release notes and flag anything stale.",
         "The notes name version 1.4 while the build is 1.5.",
+        "@notes-session",
     ] {
         assert!(
             tree_has_name(&tree, said),
@@ -8783,8 +8786,8 @@ fn the_running_dag_scene_offers_interrupt_and_labels_its_nodes() {
     let second = bounds("dag-graph-node-compare");
     let third = bounds("dag-graph-node-summarize");
     assert!(
-        second[0] >= first[0] + first[2] && third[0] >= second[0] + second[2],
-        "the three layers run left to right: {first:?} {second:?} {third:?}"
+        second[1] >= first[1] + first[3] && third[1] >= second[1] + second[3],
+        "the three layers run top to bottom: {first:?} {second:?} {third:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

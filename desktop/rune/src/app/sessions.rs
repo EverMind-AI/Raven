@@ -1134,6 +1134,7 @@ mod tests {
                 status: status.to_owned(),
                 node_summary: None,
                 error: None,
+                ..Default::default()
             }],
             summary: DagSummary {
                 total: 1,

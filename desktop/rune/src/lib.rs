@@ -650,6 +650,7 @@ fn browser_frame() -> rune::Pixels {
 /// layers, so the live summary, interrupt action and node states are shown.
 fn dag_scene(state: &mut State) {
     state.demo();
+    let now = crate::clock::now_ms() as i64;
     state.dag_runs = Some(vec![crate::protocol::DagRunRow {
         id: "run-1".into(),
         kind: "dag".into(),
@@ -669,6 +670,19 @@ fn dag_scene(state: &mut State) {
                 status: "completed".into(),
                 node_summary: Some("The notes name version 1.4.".into()),
                 error: None,
+                instance: Some("notes-session".into()),
+                started_at: Some(now - 60_000),
+                ended_at: Some(now - 48_000),
+                prompt_template: Some("Read {{ inputs.topic }}".into()),
+                inputs: Some(
+                    [(
+                        "topic".to_owned(),
+                        serde_json::Value::String("release notes".into()),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..Default::default()
             },
             crate::protocol::DagSnapshotNode {
                 node: "compare".into(),
@@ -677,6 +691,10 @@ fn dag_scene(state: &mut State) {
                 status: "running".into(),
                 node_summary: Some("Comparing the notes with the build.".into()),
                 error: None,
+                instance: Some("review-session".into()),
+                started_at: Some(now - 48_000),
+                selected_routes: Some(vec!["publish".into()]),
+                ..Default::default()
             },
             crate::protocol::DagSnapshotNode {
                 node: "summarize".into(),
@@ -685,6 +703,7 @@ fn dag_scene(state: &mut State) {
                 status: "pending".into(),
                 node_summary: None,
                 error: None,
+                ..Default::default()
             },
         ],
         summary: crate::protocol::DagSummary {
@@ -792,6 +811,7 @@ fn session_restore_scene(state: &mut State) {
             status: "completed".into(),
             node_summary: Some("The older run read the notes.".into()),
             error: None,
+            ..Default::default()
         }],
         summary: crate::protocol::DagSummary {
             total: 1,

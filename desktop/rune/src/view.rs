@@ -24944,96 +24944,267 @@ fn dag_state_ink(status: &str) -> Tone {
 }
 
 const DAG_NODE_W: f32 = 196.0;
-const DAG_NODE_H: f32 = 54.0;
-const DAG_GAP_X: f32 = 74.0;
-const DAG_GAP_Y: f32 = 22.0;
+const DAG_NODE_H: f32 = 78.0;
+const DAG_COL_GAP: f32 = 14.0;
+const DAG_ROW_GAP: f32 = 44.0;
+const DAG_PAD: f32 = 12.0;
 
-/// The size the graph of a run takes on its own: as many columns as it
-/// has layers, as many rows as the busiest layer has nodes.
+/// The size the graph of a run takes on its own: as many columns as the
+/// busiest layer holds, and as many rows as the graph has layers.
 fn dag_graph_size(snapshot: &DagRunSnapshot) -> [f32; 2] {
     let placements = crate::app::dag_layers(&snapshot.files);
-    let layers = placements
+    if placements.is_empty() {
+        return [DAG_PAD * 2.0, DAG_PAD * 2.0];
+    }
+    let cols = placements.iter().map(|place| place.row).max().unwrap_or(0) + 1;
+    let rows = placements
         .iter()
         .map(|place| place.layer)
         .max()
         .unwrap_or(0)
         + 1;
-    let rows = placements.iter().map(|place| place.row).max().unwrap_or(0) + 1;
     [
-        layers as f32 * (DAG_NODE_W + DAG_GAP_X),
-        rows as f32 * (DAG_NODE_H + DAG_GAP_Y),
+        DAG_PAD * 2.0 + cols as f32 * DAG_NODE_W + cols.saturating_sub(1) as f32 * DAG_COL_GAP,
+        DAG_PAD * 2.0 + rows as f32 * DAG_NODE_H + rows.saturating_sub(1) as f32 * DAG_ROW_GAP,
     ]
+}
+
+fn dag_node_at(placements: &[crate::app::DagPlacement], name: &str) -> Option<(f32, f32)> {
+    placements
+        .iter()
+        .find(|place| place.node == name)
+        .map(|place| {
+            (
+                DAG_PAD + place.row as f32 * (DAG_NODE_W + DAG_COL_GAP),
+                DAG_PAD + place.layer as f32 * (DAG_NODE_H + DAG_ROW_GAP),
+            )
+        })
+}
+
+fn dag_vertical_points(from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 2]> {
+    let mid = (from[1] + to[1]) / 2.0;
+    let first = [from[0], mid];
+    let second = [to[0], mid];
+    (0..=16)
+        .map(|step| {
+            let t = step as f32 / 16.0;
+            let one = 1.0 - t;
+            [
+                one * one * one * from[0]
+                    + 3.0 * one * one * t * first[0]
+                    + 3.0 * one * t * t * second[0]
+                    + t * t * t * to[0],
+                one * one * one * from[1]
+                    + 3.0 * one * one * t * first[1]
+                    + 3.0 * one * t * t * second[1]
+                    + t * t * t * to[1],
+            ]
+        })
+        .collect()
+}
+
+fn dag_node_duration(node: &DagSnapshotNode) -> String {
+    let Some(started) = node.started_at else {
+        return String::new();
+    };
+    let ended = match node.ended_at {
+        Some(ended) => ended,
+        None if node.status == "running" => clock::now_ms() as i64,
+        None => return String::new(),
+    };
+    clock::duration_text(ended.saturating_sub(started).max(0) as u64)
+}
+
+fn dag_node_cluster(node: &DagSnapshotNode) -> El {
+    let ink = match node.status.as_str() {
+        "completed" => GREEN,
+        "running" => GOLD,
+        _ => MUTED,
+    };
+    let duration = dag_node_duration(node);
+    let mut cluster = row().gap(4.0).center_y();
+    match node.status.as_str() {
+        "completed" => {
+            cluster = cluster.child(glyph(&icons::TICK_02, 11.0, ink));
+            if !duration.is_empty() {
+                cluster = cluster.child(
+                    text(duration)
+                        .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                        .color(color(ink)),
+                );
+            }
+        }
+        "running" => {
+            cluster = cluster.child(spinner(11.0, ink));
+            if !duration.is_empty() {
+                cluster = cluster.child(
+                    text(duration)
+                        .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                        .color(color(ink)),
+                );
+            }
+        }
+        "failed" => {
+            let mut said = task_state_word("failed");
+            if !duration.is_empty() {
+                said.push(' ');
+                said.push_str(&duration);
+            }
+            cluster = cluster.child(
+                text(said)
+                    .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                    .color(color(ink)),
+            );
+        }
+        status => {
+            cluster = cluster.child(
+                text(task_state_word(status))
+                    .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
+                    .color(color(ink)),
+            );
+        }
+    }
+    cluster
+}
+
+/// One node of the graph: the two-line title, the agent line and the status
+/// cluster in the corner. Pressing it reads the node in full.
+fn dag_graph_card(run_id: &str, node: &DagSnapshotNode, selected: bool) -> El {
+    let title = node
+        .node_summary
+        .as_deref()
+        .filter(|summary| !summary.trim().is_empty())
+        .unwrap_or(node.node.as_str())
+        .to_owned();
+    let running = node.status == "running";
+    let border = if selected {
+        FOCUS_WARM
+    } else if running {
+        GOLD
+    } else {
+        LINE
+    };
+    let mut card = col()
+        .key(format!("dag-graph-node-{}", node.node))
+        .role("button")
+        .label(title.as_str())
+        .help(title.clone())
+        .checked(selected)
+        .focusable(true)
+        .press_on_return()
+        .hit()
+        .w(DAG_NODE_W)
+        .h(DAG_NODE_H)
+        .px(14.0)
+        .py(11.0)
+        .gap(4.0)
+        .radius(10.0)
+        .fill(color(INK))
+        .border_sides([1.0; 4], color(border))
+        .on_press({
+            let run = run_id.to_owned();
+            let name = node.node.clone();
+            move |s: &mut State| s.open_dag_node(&run, &name)
+        });
+    card = card.child(
+        text(title)
+            .font(TextStyle::new(13.0, if selected { 600.0 } else { 500.0 }).lh(18.0))
+            .color(color(TEXT))
+            .max_lines(2)
+            .wrap_anywhere()
+            .pr(48.0),
+    );
+    let mut line = row().w_full().min_w(0.0).gap(6.0).center_y();
+    if !node.subagent.trim().is_empty() {
+        line = line.child(
+            text(node.subagent.clone())
+                .font(TextStyle::new(12.0, 450.0).lh(16.0))
+                .color(color(TEXT_3))
+                .shrink()
+                .truncate(),
+        );
+    }
+    if let Some(instance) = node
+        .instance
+        .as_deref()
+        .filter(|instance| !instance.is_empty())
+    {
+        line = line.child(
+            text(format!("@{instance}"))
+                .font(TextStyle::new(10.5, 450.0).mono().lh(14.0))
+                .color(color(SKY))
+                .shrink()
+                .truncate(),
+        );
+    }
+    if let Some(routes) = node.selected_routes.as_ref() {
+        let said = if routes.is_empty() {
+            shared_word("gui.tasks.node_sel_none", "(none)")
+        } else {
+            routes.join(", ")
+        };
+        line = line.child(
+            text(format!("\u{2192} {said}"))
+                .font(TextStyle::new(10.5, 450.0).mono().lh(14.0))
+                .color(color(GREEN))
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
+    card = card
+        .child(line)
+        .child(dag_node_cluster(node).pin(None, Some(8.0), Some(9.0), None));
+    card
 }
 
 /// The graph of a run: its nodes in the layers they belong to, and the lines
 /// that say which node waits for which.
-fn dag_graph(run_id: &str, snapshot: &DagRunSnapshot) -> El {
+fn dag_graph(run_id: &str, snapshot: &DagRunSnapshot, selected: Option<&str>) -> El {
     let placements = crate::app::dag_layers(&snapshot.files);
     let [width, height] = dag_graph_size(snapshot);
-    let at = |name: &str| -> Option<(f32, f32)> {
-        placements
-            .iter()
-            .find(|place| place.node == name)
-            .map(|place| {
-                (
-                    place.layer as f32 * (DAG_NODE_W + DAG_GAP_X),
-                    place.row as f32 * (DAG_NODE_H + DAG_GAP_Y),
-                )
-            })
-    };
+    let statuses: BTreeMap<&str, &str> = snapshot
+        .files
+        .iter()
+        .map(|node| (node.node.as_str(), node.status.as_str()))
+        .collect();
     // The lines first, so the nodes sit on top of them.
     let mut shape = rune::Shape::new();
     for node in &snapshot.files {
-        let Some((x, y)) = at(&node.node) else {
+        let Some((x, y)) = dag_node_at(&placements, &node.node) else {
             continue;
         };
         for dep in &node.depends_on {
-            let Some((from_x, from_y)) = at(dep) else {
+            let Some((from_x, from_y)) = dag_node_at(&placements, dep) else {
                 continue;
             };
-            let from = [from_x + DAG_NODE_W, from_y + DAG_NODE_H / 2.0];
-            let to = [x, y + DAG_NODE_H / 2.0];
-            shape = shape.stroke(edge_points(from, to), 1.5, color(RULE));
+            let from = [from_x + DAG_NODE_W / 2.0, from_y + DAG_NODE_H];
+            let to = [x + DAG_NODE_W / 2.0, y];
+            let flowed = statuses.get(dep.as_str()).copied() == Some("completed");
+            let ink = if flowed { LINE_SOFT } else { RULE };
+            shape = shape.stroke(dag_vertical_points(from, to), 1.4, color(ink));
+            shape = shape.stroke(
+                vec![[to[0] - 3.5, to[1] - 4.5], [to[0], to[1]]],
+                1.4,
+                color(ink),
+            );
+            shape = shape.stroke(
+                vec![[to[0] + 3.5, to[1] - 4.5], [to[0], to[1]]],
+                1.4,
+                color(ink),
+            );
         }
     }
     let mut area = col().key("dag-graph").w(width).h(height);
     area = area.child(el().absolute(0.0, 0.0).w(width).h(height).shape(shape));
     for node in &snapshot.files {
-        let Some((x, y)) = at(&node.node) else {
+        let Some((x, y)) = dag_node_at(&placements, &node.node) else {
             continue;
         };
-        area = area.child(dag_graph_card(run_id, node).absolute(x, y));
+        let is_selected = selected == Some(node.node.as_str());
+        area = area.child(dag_graph_card(run_id, node, is_selected).absolute(x, y));
     }
     area
-}
-
-/// One node of the graph: the name it ran under, the state it ended in and
-/// the agent that ran it. Pressing it reads the node in full.
-fn dag_graph_card(run_id: &str, node: &DagSnapshotNode) -> El {
-    let ink = dag_state_ink(&node.status);
-    let name = node.node.clone();
-    let run = run_id.to_owned();
-    row()
-        .key(format!("dag-graph-node-{}", node.node))
-        .role("button")
-        .label(node.node.as_str())
-        .focusable(true)
-        .w(DAG_NODE_W)
-        .h(DAG_NODE_H)
-        .px(9.0)
-        .gap(8.0)
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .on_press(move |s: &mut State| s.open_dag_node(&run, &name))
-        .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
-        .child(
-            col()
-                .grow(1.0)
-                .gap(2.0)
-                .child(label(node.node.as_str(), 11.5, 600.0, TEXT).truncate())
-                .child(label(node.subagent.as_str(), 10.5, 450.0, MUTED).truncate()),
-        )
 }
 
 /// The points of the curve between two nodes: the line leaves the first card
@@ -25068,13 +25239,31 @@ fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
         .is_some_and(|detail| detail.node == node.node);
     let name = node.node.clone();
     let run = run_id.to_owned();
+    let title = node
+        .node_summary
+        .as_deref()
+        .filter(|summary| !summary.trim().is_empty())
+        .unwrap_or(node.node.as_str())
+        .to_owned();
+    let mut meta = node.subagent.clone();
+    if let Some(instance) = node
+        .instance
+        .as_deref()
+        .filter(|instance| !instance.is_empty())
+    {
+        if !meta.is_empty() {
+            meta.push_str(" \u{b7} ");
+        }
+        meta.push('@');
+        meta.push_str(instance);
+    }
     let mut panel = col()
         .w_full()
         .padding(9.0)
         .gap(3.0)
         .radius(CTL_R)
         .fill(color(if opened { SELECTED } else { PANEL }))
-        .border_sides([1.0; 4], color(RULE))
+        .border_sides([1.0; 4], color(if opened { FOCUS_WARM } else { RULE }))
         .child(
             row()
                 .w_full()
@@ -25082,11 +25271,16 @@ fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
                 .gap(8.0)
                 .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
                 .child(
-                    label(node.node.as_str(), 12.5, 600.0, TEXT)
+                    label(title.as_str(), 12.5, 600.0, TEXT)
                         .grow(1.0)
                         .truncate(),
                 )
-                .child(label(node.status.as_str(), 11.0, 600.0, ink))
+                .child(label(
+                    task_state_word(&node.status).as_str(),
+                    11.0,
+                    600.0,
+                    ink,
+                ))
                 .child(caption_button(
                     &format!("dag-node-open-{}", node.node),
                     if opened { "Hide" } else { "Read" },
@@ -25100,16 +25294,30 @@ fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
                     },
                 )),
         );
-    if !node.subagent.is_empty() {
-        panel = panel.child(label(node.subagent.as_str(), 11.0, 450.0, MUTED).truncate());
-    }
-    if let Some(summary) = &node.node_summary {
-        panel = panel.child(label(summary.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+    if !meta.trim().is_empty() {
+        panel = panel.child(
+            text(meta)
+                .font(TextStyle::new(11.0, 450.0).lh(16.0))
+                .color(color(MUTED))
+                .truncate(),
+        );
     }
     if let Some(error) = &node.error {
         panel = panel.child(label(error.as_str(), 11.5, 450.0, ERROR).wrap_anywhere());
     }
     panel
+}
+
+fn dag_run_word(status: &str) -> String {
+    let key = match status {
+        "running" => "gui.tasks.running",
+        "completed" => "gui.tasks.st_completed",
+        "failed" => "gui.tasks.st_failed",
+        "cancelled" => "gui.tasks.st_cancelled",
+        "interrupted" => "gui.tasks.st_interrupted",
+        _ => return task_state_word(status),
+    };
+    crate::i18n::shared(key).unwrap_or_else(|| task_state_word(status))
 }
 
 fn dag_run_row(state: &State, run: &DagRunRow) -> El {
@@ -25124,11 +25332,19 @@ fn dag_run_row(state: &State, run: &DagRunRow) -> El {
     } else {
         RULE
     };
+    let title = run
+        .task_summary
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(run.id.as_str())
+        .to_owned();
     let mut item = row()
         .key(format!("dag-run-{}", run.id))
         .role("button")
-        .label(run.id.as_str())
+        .label(title.as_str())
         .focusable(true)
+        .press_on_return()
+        .hit()
         .h(44.0)
         .center_y()
         .gap(8.0)
@@ -25149,17 +25365,24 @@ fn dag_run_row(state: &State, run: &DagRunRow) -> El {
                 .gap(1.0)
                 .child(
                     label(
-                        run.task_summary.as_deref().unwrap_or(run.id.as_str()),
+                        title.as_str(),
                         12.5,
-                        500.0,
+                        if selected { 600.0 } else { 500.0 },
                         if selected { TEXT } else { MUTED },
                     )
                     .truncate(),
                 )
-                .child(label(run.status.as_str(), 10.5, 450.0, MUTED)),
+                .child(label(
+                    dag_run_word(&run.status).as_str(),
+                    10.5,
+                    450.0,
+                    MUTED,
+                )),
         );
-    item = item.on_press(move |s: &mut State| s.select_dag(&id));
-    item
+    if selected {
+        item = item.current(rune::Current::True);
+    }
+    item.on_press(move |s: &mut State| s.select_dag(&id))
 }
 
 /// One node of the graph, read in full: what it was asked, what it did
@@ -25176,19 +25399,39 @@ fn dag_node_detail_view(state: &State) -> El {
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE));
     let Some(node) = &state.dag_node else {
-        return detail.child(label("Loading...", 12.0, 450.0, MUTED));
+        let word = shared_word("gui.tasks.ctx_loading", "Reading this node's record...");
+        return detail.child(col().w_full().grow(1.0).center().child(label(
+            word.as_str(),
+            12.0,
+            450.0,
+            MUTED,
+        )));
     };
+    let snapshot_node = state
+        .dag_snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.files.iter().find(|entry| entry.node == node.node));
+    let title = snapshot_node
+        .and_then(|entry| entry.node_summary.as_deref())
+        .filter(|summary| !summary.trim().is_empty())
+        .unwrap_or(node.node.as_str())
+        .to_owned();
+    let status = node
+        .status
+        .as_deref()
+        .or_else(|| snapshot_node.map(|entry| entry.status.as_str()));
+    let close_title = shared_word("gui.dag.close", "Dismiss");
     let heading = row()
         .w_full()
         .center_y()
         .gap(8.0)
         .child(
-            label(node.node.as_str(), 14.0, 600.0, TEXT)
+            label(title.as_str(), 14.0, 600.0, TEXT)
                 .grow(1.0)
                 .truncate(),
         )
         .child(label(
-            node.status.as_deref().unwrap_or(""),
+            status.map(task_state_word).unwrap_or_default().as_str(),
             11.0,
             500.0,
             MUTED,
@@ -25196,7 +25439,7 @@ fn dag_node_detail_view(state: &State) -> El {
         .child(icon_button(
             "dag-node-close",
             &icons::CLOSE,
-            "Hide details",
+            close_title.as_str(),
             false,
             true,
             |s: &mut State| s.dag_node = None,
@@ -25207,7 +25450,7 @@ fn dag_node_detail_view(state: &State) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .gap(6.0);
+        .gap(8.0);
     if let Some(error) = &node.error {
         panel = panel.child(
             label(error.as_str(), 11.5, 450.0, ERROR)
@@ -25215,14 +25458,86 @@ fn dag_node_detail_view(state: &State) -> El {
                 .wrap_anywhere(),
         );
     }
-    if let Some(prompt) = &node.prompt {
+    if let Some(entry) = snapshot_node {
+        let deps = crate::i18n::shared("gui.dag.deps").unwrap_or_else(|| "Waits for".into());
+        let value = if entry.depends_on.is_empty() {
+            crate::i18n::shared("gui.dag.deps_none")
+                .unwrap_or_else(|| "nothing - starts with the graph".into())
+        } else {
+            entry.depends_on.join(" \u{b7} ")
+        };
+        panel = panel.child(
+            col()
+                .key("dag-node-deps")
+                .w_full()
+                .gap(2.0)
+                .child(label(deps.as_str(), 10.5, 600.0, MUTED))
+                .child(
+                    text(value)
+                        .font(TextStyle::new(11.5, 450.0).mono().lh(17.0))
+                        .color(color(if entry.depends_on.is_empty() {
+                            MUTED
+                        } else {
+                            TEXT
+                        }))
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
+    }
+    let id_word = crate::i18n::shared("gui.dag.node_id").unwrap_or_else(|| "Node ID".into());
+    let copy_word = shared_word("gui.answer.copy", "Copy");
+    panel = panel.child(
+        row()
+            .key("dag-node-id")
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .child(label(id_word.as_str(), 10.5, 600.0, MUTED))
+            .child(
+                text(node.node.clone())
+                    .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
+                    .color(color(TEXT))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .selectable(true),
+            )
+            .child(
+                row()
+                    .key("dag-node-copy")
+                    .role("button")
+                    .label(copy_word.as_str())
+                    .help(copy_word)
+                    .focusable(true)
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(6.0)
+                    .hover_fill(color(WASH))
+                    .child(glyph(&icons::COPY, 12.0, MUTED))
+                    .on_press({
+                        let text_value = node.node.clone();
+                        move |_s: &mut State, tx: &mut rune::Tx| {
+                            tx.copy(text_value.clone());
+                        }
+                    }),
+            ),
+    );
+    let prompt = node
+        .prompt
+        .clone()
+        .or_else(|| snapshot_node.and_then(|entry| entry.prompt_template.clone()))
+        .filter(|prompt| !prompt.trim().is_empty());
+    if let Some(prompt) = prompt {
+        let label_word = crate::i18n::shared("gui.dag.tpl").unwrap_or_else(|| "Asked".into());
         panel = panel.child(
             col()
                 .key("dag-node-prompt")
+                .w_full()
                 .gap(3.0)
-                .child(label("What it was asked", 11.0, 500.0, MUTED))
+                .child(label(label_word.as_str(), 10.5, 600.0, MUTED))
                 .child(
-                    text(prompt.as_str())
+                    text(prompt)
                         .color(color(TEXT))
                         .font(TextStyle::new(11.5, 450.0).lh(17.0))
                         .wrap_anywhere()
@@ -25230,77 +25545,132 @@ fn dag_node_detail_view(state: &State) -> El {
                 ),
         );
     }
-    if let Some(output) = &node.output {
-        panel = panel.child(
-            col()
-                .key("dag-node-output")
-                .gap(3.0)
-                .child(label("What it answered", 11.0, 500.0, MUTED))
-                .child(
-                    text(output.as_str())
-                        .color(color(TEXT))
-                        .font(TextStyle::new(11.5, 450.0).lh(17.0))
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
-        );
+    let output_word = crate::i18n::shared("gui.deleg.body_cap_node")
+        .unwrap_or_else(|| "What the node returned".into());
+    let output = node
+        .output
+        .as_deref()
+        .filter(|output| !output.trim().is_empty());
+    let mut output_block = col().key("dag-node-output").w_full().gap(3.0).child(label(
+        output_word.as_str(),
+        10.5,
+        600.0,
+        MUTED,
+    ));
+    match output {
+        Some(output) => {
+            output_block = output_block.child(
+                text(output.to_owned())
+                    .color(color(TEXT))
+                    .font(TextStyle::new(11.5, 450.0).lh(17.0))
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
+        None => {
+            let empty = crate::i18n::shared("gui.dag.node_empty")
+                .unwrap_or_else(|| "This node has not written anything yet.".into());
+            output_block =
+                output_block.child(label(empty.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+        }
     }
     if node.output_truncated {
-        panel = panel.child(
-            label("The answer was cut short.", 10.5, 450.0, MUTED).key("dag-node-truncated"),
+        let cut = crate::i18n::shared("gui.dag.truncated")
+            .unwrap_or_else(|| "Output truncated; the file on disk is complete.".into());
+        output_block = output_block.child(
+            label(cut.as_str(), 10.5, 450.0, MUTED)
+                .key("dag-node-truncated")
+                .wrap_anywhere(),
         );
     }
+    panel = panel.child(output_block);
     for (index, message) in node.messages.iter().enumerate() {
+        let role = if message.role == "user" {
+            crate::i18n::shared("gui.find.role_user").unwrap_or_else(|| "You".into())
+        } else if message.role == "assistant" {
+            crate::i18n::shared("gui.find.role_assistant").unwrap_or_else(|| "Raven".into())
+        } else {
+            message.role.clone()
+        };
         panel = panel.child(
             col()
                 .key(format!("dag-node-message-{index}"))
+                .w_full()
                 .gap(2.0)
-                .child(label(message.role.as_str(), 10.5, 500.0, MUTED))
-                .child(label(message.text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere()),
+                .child(label(role.as_str(), 10.5, 500.0, MUTED))
+                .child(
+                    text(message.text.clone())
+                        .font(TextStyle::new(11.5, 450.0).lh(17.0))
+                        .color(color(TEXT))
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
         );
     }
     detail.child(heading).child(panel)
 }
 
 fn dag_summary(snapshot: &DagRunSnapshot) -> String {
-    let summary = &snapshot.summary;
-    let interrupted = snapshot
-        .files
-        .iter()
-        .filter(|node| node.status == "interrupted")
-        .count();
-    let mut text = crate::i18n::fill(
-        if summary.total == 1 {
-            "1 node: {completed} completed / {failed} failed / {skipped} skipped / {cancelled} cancelled"
-        } else {
-            "{total} nodes: {completed} completed / {failed} failed / {skipped} skipped / {cancelled} cancelled"
-        },
+    let total = if snapshot.summary.total > 0 {
+        snapshot.summary.total
+    } else {
+        snapshot.files.len() as u64
+    };
+    let mut bits = vec![crate::i18n::shared_fill(
+        "gui.dag.done",
         &[
-            ("total", &summary.total.to_string()),
-            ("completed", &summary.completed.to_string()),
-            ("failed", &summary.failed.to_string()),
-            ("skipped", &summary.skipped.to_string()),
-            ("cancelled", &summary.cancelled.to_string()),
+            ("n", &snapshot.summary.completed.to_string()),
+            ("t", &total.to_string()),
         ],
-    );
-    if interrupted > 0 {
-        text.push_str(&crate::i18n::fill(
-            " / {count} interrupted",
-            &[("count", &interrupted.to_string())],
+    )];
+    if snapshot.summary.failed > 0 {
+        bits.push(crate::i18n::shared_fill(
+            "gui.dag.failed",
+            &[("n", &snapshot.summary.failed.to_string())],
         ));
     }
-    text
+    if snapshot.summary.skipped > 0 {
+        bits.push(crate::i18n::shared_fill(
+            "gui.dag.skipped",
+            &[("n", &snapshot.summary.skipped.to_string())],
+        ));
+    }
+    bits.join(" \u{b7} ")
 }
 
-fn dag_run_state(finalized: bool, status: Option<&str>) -> (&'static str, bool) {
-    // An interrupted run can leave an unfinalized manifest on disk.
+fn dag_run_state(finalized: bool, status: Option<&str>) -> (String, bool) {
     match status {
-        Some("cancelled" | "interrupted") => ("Stopped", false),
-        Some("failed") => ("Failed", false),
-        Some("completed") => ("Finalized", false),
-        _ if finalized => ("Finalized", false),
-        _ => ("Running", true),
+        Some("cancelled" | "interrupted") => (dag_run_word("cancelled"), false),
+        Some("failed") => (dag_run_word("failed"), false),
+        Some("completed") => (dag_run_word("completed"), false),
+        _ if finalized => (dag_run_word("completed"), false),
+        _ => (dag_run_word("running"), true),
     }
+}
+
+fn dag_zoom_button(
+    key: &str,
+    caption: String,
+    label: &str,
+    help: Option<String>,
+    wide: bool,
+    action: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    let tip = help.unwrap_or_else(|| label.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .help(tip)
+        .focusable(true)
+        .h(22.0)
+        .min_w(if wide { 44.0 } else { 22.0 })
+        .px(if wide { 8.0 } else { 0.0 })
+        .center()
+        .radius(6.0)
+        .hover_fill(color(PANEL))
+        .child(mono_label(caption, 10.5, 500.0, MUTED))
+        .on_press(action)
 }
 
 fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
@@ -25308,6 +25678,7 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
     let stacked = width <= SPLIT_COMPACT;
     let compact = stacked || height < 620.0;
     let rail_width = (width * 0.25).clamp(180.0, 340.0);
+    let title_word = shared_word("gui.dag.title", "Orchestration");
     let mut panel = col()
         .key("dag-page")
         .w_full()
@@ -25315,7 +25686,12 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
         .padding(if compact { 16.0 } else { 28.0 })
         .gap(if compact { 8.0 } else { 14.0 })
         .fill(color(PAGE));
-    panel = panel.child(page_bar("DAG", Vec::new(), "dag-close", State::close_dag));
+    panel = panel.child(page_bar(
+        title_word.as_str(),
+        Vec::new(),
+        "dag-close",
+        State::close_dag,
+    ));
     if let Some(error) = &state.error {
         panel = panel.child(
             label(error, 13.0, 500.0, ERROR)
@@ -25354,7 +25730,7 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
         .w(rail_width)
         .h_full()
         .scroll(ScrollSpec::default())
-        .gap(4.0);
+        .gap(2.0);
     if runs.is_empty() {
         list = list.child(label("No DAG runs in this session.", 12.0, 450.0, MUTED));
     }
@@ -25368,22 +25744,18 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                 .find(|run| run.id == snapshot.run_id)
                 .map(|run| run.status.as_str());
             let (phase, running) = dag_run_state(snapshot.finalized, status);
+            let heading_title = snapshot
+                .task_summary
+                .as_deref()
+                .filter(|summary| !summary.trim().is_empty())
+                .unwrap_or(&snapshot.run_id);
             let mut heading = row()
                 .w_full()
                 .center_y()
                 .gap(10.0)
-                .child(
-                    label(
-                        snapshot.task_summary.as_deref().unwrap_or(&snapshot.run_id),
-                        15.0,
-                        620.0,
-                        TEXT,
-                    )
-                    .grow(1.0)
-                    .truncate(),
-                )
+                .child(label(heading_title, 15.0, 620.0, TEXT).grow(1.0).truncate())
                 .child(label(
-                    phase,
+                    phase.as_str(),
                     12.0,
                     500.0,
                     if running { GOLD } else { MUTED },
@@ -25404,21 +25776,76 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                 .gap(8.0)
                 .child(heading)
                 .child(label(dag_summary(snapshot), 11.5, 450.0, MUTED).wrap_anywhere());
-            // The shape of the graph, before the nodes one by one. It is
-            // read in a pane of its own, so a reader can pan it and go
-            // closer to it, the way the web client does.
-            let pane = cx.layout_size("dag-canvas").unwrap_or([620.0, 320.0]);
+            let pane = cx.layout_size("dag-canvas").unwrap_or([620.0, 340.0]);
+            let selected_node = state.dag_node.as_ref().map(|node| node.node.as_str());
+            let [graph_w, graph_h] = dag_graph_size(snapshot);
+            let canvas_label = shared_word(
+                "gui.tasks.canvas",
+                "Graph - drag to pan, ctrl and scroll to zoom",
+            );
+            let canvas = rune_kit::Canvas::new(
+                |s: &mut State| &mut s.dag_zoom,
+                [graph_w, graph_h],
+                dag_graph(snapshot.run_id.as_str(), snapshot, selected_node),
+            )
+            .key("dag-canvas")
+            .label(canvas_label.as_str())
+            .padding(14.0)
+            .min_scale(0.3)
+            .max_scale(2.0)
+            .build(&state.dag_zoom, pane);
+            let zoom_out = shared_word("gui.dag.zoom_out", "Zoom out");
+            let zoom_in = shared_word("gui.dag.zoom_in", "Zoom in");
+            let zoom_fit = shared_word("gui.dag.zoom_fit", "Fit the whole graph");
+            let pct = format!("{}%", (state.dag_zoom.scale() * 100.0).round() as i32);
+            let zoom = row()
+                .key("dag-zoom")
+                .gap(1.0)
+                .padding(2.0)
+                .radius(9.0)
+                .fill(color(INK))
+                .border_sides([1.0; 4], color(LINE))
+                .box_shadow(popover_shadow(light_mode()))
+                .pin(None, None, Some(10.0), Some(10.0))
+                .child(dag_zoom_button(
+                    "dag-zoom-out",
+                    "-".into(),
+                    zoom_out.as_str(),
+                    None,
+                    false,
+                    |s: &mut State, tx: &mut rune::Tx| {
+                        s.dag_zoom.zoom_by(1.0 / 1.15, tx);
+                    },
+                ))
+                .child(dag_zoom_button(
+                    "dag-zoom-fit",
+                    pct,
+                    zoom_fit.as_str(),
+                    Some(zoom_fit.clone()),
+                    true,
+                    |s: &mut State, tx: &mut rune::Tx| {
+                        s.dag_zoom.fit(tx);
+                    },
+                ))
+                .child(dag_zoom_button(
+                    "dag-zoom-in",
+                    "+".into(),
+                    zoom_in.as_str(),
+                    None,
+                    false,
+                    |s: &mut State, tx: &mut rune::Tx| {
+                        s.dag_zoom.zoom_by(1.15, tx);
+                    },
+                ));
             detail = detail.child(
-                col().grow(1.0).min_h(0.0).max_h(320.0).child(
-                    rune_kit::Canvas::new(
-                        |s: &mut State| &mut s.dag_zoom,
-                        dag_graph_size(snapshot),
-                        dag_graph(snapshot.run_id.as_str(), snapshot),
-                    )
-                    .key("dag-canvas")
-                    .label(crate::i18n::localize("Task graph".into()))
-                    .build(&state.dag_zoom, pane),
-                ),
+                col()
+                    .key("dag-canvas-box")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .max_h(360.0)
+                    .child(canvas)
+                    .child(zoom),
             );
             let mut nodes = col()
                 .key("dag-nodes")
@@ -28095,7 +28522,7 @@ mod task_words_tests {
     }
 
     #[test]
-    fn an_interrupted_node_is_counted_separately_from_cancelled_nodes() {
+    fn a_run_summary_counts_done_failed_and_skipped_nodes() {
         crate::i18n::set_language("en");
         let snapshot = serde_json::from_value(serde_json::json!({
             "run_id": "run", "finalized": false,
@@ -28103,27 +28530,25 @@ mod task_words_tests {
             "files": [{"node":"step","status":"interrupted"}]
         }))
         .unwrap();
-        assert_eq!(
-            super::dag_summary(&snapshot),
-            "1 node: 0 completed / 0 failed / 0 skipped / 0 cancelled / 1 interrupted"
-        );
+        assert_eq!(super::dag_summary(&snapshot), "0/1 done");
     }
 
     #[test]
     fn a_stopped_dag_without_a_final_manifest_cannot_be_interrupted_again() {
+        crate::i18n::set_language("en");
         for status in ["interrupted", "cancelled"] {
             assert_eq!(
                 super::dag_run_state(false, Some(status)),
-                ("Stopped", false)
+                ("Cancelled".to_owned(), false)
             );
         }
         assert_eq!(
             super::dag_run_state(false, Some("running")),
-            ("Running", true)
+            ("Running".to_owned(), true)
         );
         assert_eq!(
             super::dag_run_state(true, Some("running")),
-            ("Finalized", false)
+            ("Completed".to_owned(), false)
         );
     }
 
