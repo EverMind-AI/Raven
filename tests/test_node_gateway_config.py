@@ -409,7 +409,7 @@ async def grants(node, daemon, tmp_path_factory, monkeypatch):
         client._resolve(reply)
 
     client = _GatewayClient(name="lab", endpoint=SimpleNamespace(returncode=None, write=write))
-    link = SimpleNamespace(client=client, target=SimpleNamespace(label="lab"), calls=0)
+    link = SimpleNamespace(client=client, target=SimpleNamespace(label="lab"), calls=0, channels={})
     monkeypatch.setattr(pool, "_acquire", AsyncMock(return_value=link))
     return SimpleNamespace(
         params=params, pool=pool, secret=secret, methods=methods, client=client, keys=keys, workspace=workspace
@@ -489,6 +489,105 @@ async def test_failed_preflight_never_issues_or_transmits_a_key(grants, daemon, 
     assert len(grants.keys.audit()) == 1
     assert protocol.MODEL_GRANT_INSTALL not in grants.methods
     daemon.gateway.install.assert_not_called()
+
+
+async def test_gateway_dispatch_separates_sessions_and_dag_attempts(grants, monkeypatch):
+    from raven.acp_client import gateway_dispatch
+    from raven.agent.subagent import activity
+    from raven.agent.subagent.backends import build_third_party_backend
+    from raven.agent.subagent.backends.gateway_host import HostPolicy
+    from raven.agent.subagent.presets import third_party_subagent_preset
+    from raven.ops import remote_path
+
+    cfg = grants.params["config"]
+    row = {
+        **third_party_subagent_preset("opencode"),
+        "machine": "lab",
+        "ravenModelTransport": "gateway",
+        "ravenModel": {"provider": PLAN.provider, "model": PLAN.stored_model},
+    }
+    agent = build_third_party_backend(Config.model_validate({"subagents": {"agents": [row]}}).subagents.agents[0])
+    policy = HostPolicy(grants.workspace, "alice", CONFIG, None, ())
+    monkeypatch.setattr(gateway_dispatch, "execution", lambda _: (policy, PLAN, cfg, grants.keys))
+    monkeypatch.setattr(gateway_dispatch, "synchronize", AsyncMock())
+    monkeypatch.setattr(remote, "machine", lambda _: remote.Machine("lab", "lab", {}))
+    monkeypatch.setattr(remote_path, "nodes", lambda: grants.pool)
+    monkeypatch.setattr(grants.pool, "session_dir", AsyncMock(return_value=(str(grants.workspace), 0)))
+
+    async def dispatch(session):
+        result = await agent._dispatch_machine("worker", "review", session, None, None)
+        return result.managed.dispatch_id
+
+    first = await dispatch("one")
+    assert first == await dispatch("one")
+    assert first != await dispatch("two")
+    with activity.collecting(live_key="dag:run:review"):
+        attempt = await dispatch("one")
+        assert attempt == await dispatch("one")
+    with activity.collecting(live_key="dag:run:review"):
+        assert attempt != await dispatch("one")
+
+
+async def test_gateway_rotation_during_sync_uses_current_source(grants, daemon, monkeypatch):
+    from raven.acp_client import gateway_dispatch
+    from raven.agent.subagent.backends.gateway_host import HostPolicy
+    from raven.config import loader
+
+    cfg = grants.params["config"]
+    updated = cfg.model_copy(deep=True)
+    rotated = secrets.token_urlsafe(32)
+    updated.providers.custom.api_key = rotated
+    policy = HostPolicy(grants.workspace, "alice", CONFIG, None, ())
+    monkeypatch.setattr(gateway_dispatch, "execution", lambda _: (policy, PLAN, cfg, grants.keys))
+
+    async def synchronize(_):
+        monkeypatch.setattr(loader, "load_config", lambda: updated)
+        grants.keys.rotate("key")
+
+    monkeypatch.setattr(gateway_dispatch, "synchronize", synchronize)
+    dispatch = await gateway_dispatch.GatewayDispatch.prepare(
+        SimpleNamespace(name="OpenCode", machine="lab"), grants.pool, str(grants.workspace), "dispatch"
+    )
+    receipt = Mock()
+
+    async def install(delivery, **kwargs):
+        receipt(delivery.grant.key_version, delivery.upstream_key() == rotated)
+        return await daemon.gateway.install(delivery)
+
+    monkeypatch.setattr(grants.client, "install_grant", install)
+    async with dispatch.lifecycle():
+        await dispatch._install()
+        receipt.assert_called_once_with(2, True)
+        grants.keys.note_session(dispatch.grant, "session", "task")
+    assert not grants.keys.abandoned_installs(DEVICE)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+async def test_abandoned_install_reconciles_after_restart_without_resend(grants, daemon, monkeypatch, installed):
+    pool, keys = grants.pool, grants.keys
+    install = grants.client.install_grant
+
+    async def lose_receipt(delivery, **kwargs):
+        if installed:
+            await install(delivery, **kwargs)
+        raise AcpConnectionError("lost")
+
+    monkeypatch.setattr(grants.client, "install_grant", lose_receipt)
+    monkeypatch.setattr(pool, "_confirm_install", AsyncMock(side_effect=NodeError("offline")))
+    other = GatewayKeys(grants.workspace / "host.db", authority_id=DEVICE.authority_id)
+    with keys.install_owner(DEVICE, "dispatch"):
+        with pytest.raises(NodeError, match="offline"):
+            await pool.install_model_grant("lab", PLAN, new_dispatch=True, **grants.params)
+        assert other.abandoned_installs(DEVICE) == ()
+        with pytest.raises(ContractError, match="dispatch_conflict"), other.install_owner(DEVICE, "dispatch"):
+            pytest.fail("a second owner must not claim the install")
+    (grant,) = other.abandoned_installs(DEVICE)
+    daemon.gateway.pull = AsyncMock(return_value=UsageBatch(()))
+    await pool.sync_model_gateway("lab", keys=other, device=DEVICE)
+    assert not other.abandoned_installs(DEVICE)
+    assert grants.methods.count(protocol.MODEL_GRANT_INSTALL) == int(installed)
+    assert daemon.gateway.revoke.await_count == int(installed)
+    assert (await daemon.gateway.status(grant.target)).grant_status == ("released" if installed else "unknown")
 
 
 async def test_repeated_dispatch_only_confirms_matching_binding(grants, daemon):
@@ -686,6 +785,90 @@ async def test_terminal_counts_and_delivery_both_required_for_result_ack(grants,
     assert not keys.pending_results(DEVICE)
 
 
+async def test_delivered_result_recovers_lost_exit_before_ack_on_reconnect(grants, daemon):
+    pool, keys = grants.pool, grants.keys
+    await pool.install_model_grant("lab", PLAN, **grants.params)
+    grant = keys.issued(DEVICE, "dispatch")
+    daemon.gateway.pull = AsyncMock(return_value=UsageBatch(()))
+    record = daemon.record_dir(grant.task)
+    record.mkdir()
+    path = record / "task.json"
+    info = dict(task=grant.task, target=grant.target.to_wire(), state="running", frames=0, stderr_lines=0)
+    path.write_text(json.dumps(info))
+    keys.note_result(grant, delivered=True)
+    reopened = GatewayKeys(grants.workspace / "host.db", authority_id=DEVICE.authority_id)
+    pool._acquire.return_value.channels[1] = SimpleNamespace(grant=grant)
+    await pool.sync_model_gateway("lab", keys=reopened, device=DEVICE)
+    assert protocol.RESULT_STATUS not in grants.methods
+    pool._acquire.return_value.channels.clear()
+    await pool.sync_model_gateway("lab", keys=reopened, device=DEVICE)
+    assert reopened.pending_results(DEVICE) == ((grant, None, None),)
+    assert protocol.RESULT_ACK not in grants.methods
+    path.write_text(json.dumps({**info, "state": "exited", "frames": 4, "stderr_lines": 2}))
+    await pool.sync_model_gateway("lab", keys=reopened, device=DEVICE)
+    assert json.loads(path.read_text())["result_ack"] is True
+    assert not reopened.pending_results(DEVICE)
+    assert grants.methods.count(protocol.RESULT_STATUS) == 2
+    assert grants.methods.count(protocol.RESULT_ACK) == 1
+    assert protocol.AGENT_ATTACH not in grants.methods
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_reconcile_serializes_with_prompt_acceptance(grants, daemon, accepted):
+    pool, keys = grants.pool, grants.keys
+    await pool.install_model_grant("lab", PLAN, **grants.params)
+    grant = keys.issued(DEVICE, "dispatch")
+    dispatch = SimpleNamespace(prompt=None, terminal=None)
+    lock = asyncio.Lock()
+    task = SimpleNamespace(target=grant.target, dispatch=dispatch, end=Mock(), _dispatch_lock=lock)
+    daemon.tasks[grant.task] = task
+    entered = asyncio.Event()
+    pending = DispatchStatus(grant.target, grant.task, "pending", "installed")
+    settled = (
+        replace(pending, status="accepted")
+        if accepted
+        else replace(pending, status="cancelled", grant_status="released")
+    )
+
+    async def status(target):
+        assert target == grant.target
+        if not entered.is_set():
+            entered.set()
+            return pending
+        return settled
+
+    daemon.gateway.status.side_effect = status
+    async with lock:
+        outcome = asyncio.create_task(
+            pool._call_node("lab", pool._acquire.return_value, protocol.DISPATCH_RECONCILE, grant.target.to_wire())
+        )
+        await asyncio.wait_for(entered.wait(), 3)
+        assert not outcome.done()
+        if accepted:
+            dispatch.prompt = 3
+    assert await outcome == settled.to_wire()
+    if accepted:
+        daemon.gateway.revoke.assert_not_called()
+        task.end.assert_not_called()
+        assert dispatch.terminal is None
+    else:
+        daemon.gateway.revoke.assert_awaited_once_with(grant.target)
+        task.end.assert_called_once()
+        assert dispatch.terminal == "cancelled"
+
+
+@pytest.mark.parametrize("state", ["lost", "exited"])
+def test_failed_startup_without_prompt_has_no_turn_result(daemon, state):
+    record = daemon.record_dir("startup")
+    record.mkdir()
+    path = record / "task.json"
+    info = dict(state=state, target={"dispatch_id": "startup"}, result_ack=False, prompt_id=None, accepted=False)
+    path.write_text(json.dumps(info))
+    assert not daemon.unconfirmed_results()
+    path.write_text(json.dumps({**info, "prompt_id": 3}))
+    assert daemon.unconfirmed_results()
+
+
 async def test_managed_reconnect_reconciles_without_replaying_prompt(grants, monkeypatch):
     pool, keys = grants.pool, grants.keys
     await pool.install_model_grant("lab", PLAN, **grants.params)
@@ -711,7 +894,7 @@ async def test_managed_reconnect_reconciles_without_replaying_prompt(grants, mon
                 "managed_launch": True,
                 "device": DEVICE.to_wire(),
             }
-        if method == protocol.DISPATCH_STATUS:
+        if method in (protocol.DISPATCH_STATUS, protocol.DISPATCH_RECONCILE):
             return status.to_wire()
         assert method == protocol.AGENT_ATTACH
         assert params["target"] == grant.target.to_wire()
@@ -735,7 +918,7 @@ async def test_managed_reconnect_reconciles_without_replaying_prompt(grants, mon
     status = replace(status, status="pending")
     pool._parked["lab"] = [endpoint]
     await pool._reattach("lab")
-    assert endpoint.ended() and called[-1] == protocol.DISPATCH_STATUS
+    assert endpoint.ended() and called[-1] == protocol.DISPATCH_RECONCILE
 
 
 async def test_downgrade_requires_pause_drain_confirmations_and_explicit_migration(grants, daemon):

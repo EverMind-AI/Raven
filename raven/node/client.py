@@ -618,7 +618,12 @@ class NodePool:
         self, machine_id: str, method: str, params: dict[str, Any], *, timeout: float = _CALL_TIMEOUT_S
     ) -> dict[str, Any]:
         """``method`` on the node of ``machine_id``, starting one if none is live."""
-        if method in (protocol.MODEL_GRANT_INSTALL, protocol.USAGE_ACK, protocol.RESULT_ACK):
+        if method in (
+            protocol.MODEL_GRANT_INSTALL,
+            protocol.USAGE_ACK,
+            protocol.RESULT_ACK,
+            protocol.DISPATCH_RECONCILE,
+        ):
             raise NodeError(Refusal.OPERATION_DENIED.value)
         node = await self._acquire(machine_id)
         return await self._call_node(machine_id, node, method, params, timeout=timeout)
@@ -781,6 +786,17 @@ class NodePool:
     async def _send_revocations(self, node: _Node, device: Device, keys: GatewayKeys) -> None:
         for grant in await asyncio.to_thread(keys.pending_revocations, device):
             await self._release_grant(node, grant.target, keys)
+        for grant in await asyncio.to_thread(keys.abandoned_installs, device):
+            result = await self._call_node(device.machine, node, protocol.DISPATCH_RECONCILE, grant.target.to_wire())
+            status = DispatchStatus.from_wire(result)
+            if status.target != grant.target:
+                raise NodeError(Refusal.DISPATCH_CONFLICT.value)
+            if status != DispatchStatus(grant.target, None, "unknown", "unknown"):
+                if status.task != grant.task:
+                    raise NodeError(Refusal.DISPATCH_CONFLICT.value)
+                if status.status != "accepted" and status.grant_status != "released":
+                    raise NodeError(Refusal.GATEWAY_UNAVAILABLE.value)
+            await asyncio.to_thread(keys.finish_install, grant)
 
     async def _recover_gateway(self, machine_id: str, endpoint: ChannelEndpoint, node: _Node) -> None:
         grant, keys = endpoint.grant, endpoint.keys
@@ -795,6 +811,11 @@ class NodePool:
         if status.target != grant.target or status.task != endpoint.task or status.status == "unknown":
             raise NodeError(Refusal.DISPATCH_CONFLICT.value)
         await self._send_revocations(node, device, keys)
+        if endpoint._prompt_uncertain and status.status == "pending":
+            result = await self._call_node(machine_id, node, protocol.DISPATCH_RECONCILE, grant.target.to_wire())
+            status = DispatchStatus.from_wire(result)
+            if status.target != grant.target or status.task != endpoint.task:
+                raise NodeError(Refusal.DISPATCH_CONFLICT.value)
         if endpoint._prompt_uncertain and status.status != "interrupted":
             endpoint.confirm_prompt(status)
         self.schedule_gateway_sync(device, keys)
@@ -822,14 +843,35 @@ class NodePool:
     async def sync_model_gateway(self, machine_id: str, *, keys: GatewayKeys, device: Device) -> UsageAck:
         """Deliver outstanding releases before replay. Never advance the Node past a committed Host cursor."""
         async with self._sync_locks.setdefault(device, asyncio.Lock()):
-            node = await self._gateway_node(machine_id, device)
+            try:
+                node = await self._gateway_node(machine_id, device)
+            except NodeError:
+                if device.machine == machine_id:
+                    self._sync_retry[machine_id] = (device, keys)
+                raise
             self._sync_retry[machine_id] = (device, keys)
             try:
                 await self._send_revocations(node, device, keys)
                 results_pending = False
                 for grant, after, stderr_after in await asyncio.to_thread(keys.pending_results, device):
-                    params = {"grant": grant.to_wire(), "after": after, "stderr_after": stderr_after}
                     try:
+                        if after is None or stderr_after is None:
+                            if any(channel.grant == grant for channel in node.channels.values()):
+                                results_pending = True
+                                continue
+                            # The answer was delivered but the Host missed AGENT_EXIT. Never replay the answer.
+                            query = {"grant": grant.to_wire()}
+                            terminal = await self._call_node(machine_id, node, protocol.RESULT_STATUS, query)
+                            after, stderr_after = terminal.get("after"), terminal.get("stderr_after")
+                            if (
+                                terminal.get("grant") != query["grant"]
+                                or type(after) is not int
+                                or type(stderr_after) is not int
+                                or min(after, stderr_after) < 0
+                            ):
+                                raise NodeError(Refusal.INVALID_MESSAGE.value)
+                            await asyncio.to_thread(keys.note_result, grant, counts=(after, stderr_after))
+                        params = {"grant": grant.to_wire(), "after": after, "stderr_after": stderr_after}
                         result = await self._call_node(machine_id, node, protocol.RESULT_ACK, params)
                         if result != params:
                             raise NodeError(Refusal.INVALID_MESSAGE.value)
@@ -909,7 +951,7 @@ class NodePool:
         plan: RoutePlan,
         *,
         keys: GatewayKeys,
-        config: Config,
+        config: Config | Callable[[], Config],
         subject: str,
         device: Device,
         workspace: str,
@@ -950,7 +992,8 @@ class NodePool:
                 delivery = await asyncio.to_thread(
                     keys.issue,
                     plan,
-                    config=config,
+                    # Read the source after selection. The issue transaction rechecks this version.
+                    config=await asyncio.to_thread(config) if callable(config) else config,
                     subject=subject,
                     device=device,
                     dispatch_id=dispatch_id,
@@ -958,6 +1001,7 @@ class NodePool:
                     grant_id=grant.grant_id,
                     expected=policy,
                     workspace=workspace,
+                    track_install=new_dispatch,
                 )
                 node.calls += 1
                 try:

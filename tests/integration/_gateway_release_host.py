@@ -102,7 +102,8 @@ async def main(home: Path, phase: str) -> None:
         raise AssertionError("Host was expected to stop before the answer")
 
     keys.pause_device(device)
-    grant = keys.issued(device, "dispatch")
+    (issue,) = (event for event in keys.audit() if event.action == "issue")
+    grant = keys.issued(device, issue.dispatch_id)
     assert grant is not None
     if phase == "drop":
         original = link._call_node

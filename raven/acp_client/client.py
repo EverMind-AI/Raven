@@ -534,6 +534,7 @@ class AcpClient:
         command: str | Sequence[str],
         cwd: str | None = None,
         env: dict[str, str] | None = None,
+        package_env: dict[str, str] | None = None,
         on_request: RequestHandler | None = None,
         on_notification: NotificationHandler | None = None,
         journal: FrameJournal | None = None,
@@ -587,12 +588,15 @@ class AcpClient:
         # already running. Asked before the fetch below, for the npx case:
         # that fetch goes to the default registry, the very one this decides
         # about, and would fail before this could answer.
-        argv = await mirrors.package_launch_async(argv, merge_env(base_env, env or {}), cwd)
+        # Private model credentials belong to the ACP process alone. Even an
+        # empty package environment must stay separate from the launch map.
+        fetch_env = env if package_env is None else package_env
+        argv = await mirrors.package_launch_async(argv, merge_env(base_env, fetch_env or {}), cwd)
         # The fetch holds what npx would fetch, so that the handshake is not
         # cut off by a download. It is given the answer above: an npx launch
         # the mirror took over is started from what the mirror installed, and
         # there is nothing left for npx to fetch.
-        await npx_fetch.ensure_fetched(name, argv, env=env, cwd=cwd)
+        await npx_fetch.ensure_fetched(name, argv, env=fetch_env, cwd=cwd)
         # The role goes on before the caller's own map, so a config ``env`` entry
         # is the way to hand one agent back its full registry. The mark goes on
         # last, so no entry can make an agent pass for another host's.

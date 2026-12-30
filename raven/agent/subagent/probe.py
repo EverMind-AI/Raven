@@ -734,6 +734,24 @@ def _probe_acp(cfg: Any, *, source: Source, path: str | None) -> ProbeResult:
         resolve_directory_program(exe, base) if in_row_cwd else exe,
         path=cfg_path or path,
     )
+    managed = getattr(cfg, "raven_model_transport", None) == "gateway"
+    if managed or (source == "preset" and resolved is None and getattr(cfg, "preset", None) == "opencode"):
+        from raven.agent.subagent.backends.gateway_host import gateway_menu, host_policy
+        from raven.config.loader import load_config
+
+        try:
+            executable = host_policy(None).executable
+            choices = gateway_menu(cfg, load_config())["gateway_choices"]
+        except (ValueError, OSError):
+            executable, choices = None, []
+        if managed:
+            if not executable or not any(
+                (c["provider"], c["model"]) == (cfg.raven_model.provider, cfg.raven_model.model) for c in choices
+            ):
+                return done("attention", "Check the Host gateway route and executable.")
+            resolved = str(executable)
+        elif executable and choices:
+            return done("attention", "Choose a gateway model to use the Host installation.", str(executable))
     if resolved is None:
         if in_row_cwd:
             return replace(done("missing", f"{exe} is not in {base}", exe), absent=exe)

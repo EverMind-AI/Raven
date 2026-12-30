@@ -14,8 +14,8 @@ from raven.agent.subagent.backends import build_third_party_backend
 from raven.agent.subagent.backends.gateway_host import gateway_menu, refresh_gateway_menu, validate_gateway
 from raven.agent.subagent.backends.model_reuse import ModelReuseError, prepare_launch
 from raven.agent.subagent.presets import third_party_subagent_preset
-from raven.agent.subagent.probe import measure_capabilities
-from raven.config.schema import Config
+from raven.agent.subagent.probe import _probe_acp, measure_capabilities
+from raven.config.schema import Config, RavenModelRef
 from raven.ops import remote_path
 from raven.providers.gateway_keys import GatewayKeys, ProviderKeyPolicy
 from raven.rpc.models import SubagentGatewayChoice, SubagentGatewayStatus
@@ -72,6 +72,75 @@ def _host(tmp_path, monkeypatch, machine=None):
     entry = {"catalogue": ConfigApply(device, 4, (plan,)).to_wire(), "executable": sys.executable}
     (root / "host.json").write_text(json.dumps({"subject": "owner", "devices": [entry]}))
     return host, host.subagents.agents[0], keys, plan
+
+
+def test_local_gateway_probe_uses_private_executable_without_claiming_native_installation(tmp_path, monkeypatch):
+    from raven.rpc.methods.subagents import _as_configs
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host, row, keys, _ = _host(tmp_path, monkeypatch)
+    preset = _as_configs([third_party_subagent_preset("opencode")])[0]
+    before = keys.audit()
+    assert gateway_menu(preset, host)["gateway_choices"]
+    for cfg, source in [(preset, "preset"), (row, "config")]:
+        result = _probe_acp(cfg, source=source, path=str(tmp_path))
+        assert result.status == "attention"
+        assert result.target == sys.executable
+    assert _probe_acp(preset, source="config", path=str(tmp_path)).status == "missing"
+    assert keys.audit() == before
+    keys.disable("test-key")
+    assert _probe_acp(preset, source="preset", path=str(tmp_path)).status == "missing"
+
+
+def test_gateway_status_only_reports_selected_model_and_key_version(tmp_path, monkeypatch):
+    from raven.utils.model_gateway import UsageBatch, UsageEvent
+
+    host, row, keys, plan = _host(tmp_path, monkeypatch)
+    device = plan.device
+    keys.add(ProviderKeyPolicy("other", "openai", "owner", (device,), ("openai/gpt-4.1",)))
+    keys.mark_provider_disabled("other")
+    status = gateway_menu(row, host)["gateway_status"]
+    assert status["key_id"] == "test-key"
+    assert not status["provider_disabled"] and not status["issuance_stopped"]
+    other = row.model_copy(update={"raven_model": RavenModelRef(provider="openai", model="openai/gpt-4.1")})
+    disabled = gateway_menu(other, host)["gateway_status"]
+    assert disabled["key_id"] == "other" and disabled["provider_disabled"] and disabled["issuance_stopped"]
+
+    grant = keys.issue(
+        plan,
+        config=host,
+        subject="owner",
+        device=device,
+        dispatch_id="dispatch",
+        grant_id="grant",
+        task="agent",
+        workspace="/work",
+    ).grant
+    keys.request_revoke(grant.target)
+    event = UsageEvent(
+        device,
+        1,
+        "dispatch",
+        "request",
+        1,
+        plan.revision,
+        plan.provider,
+        plan.wire_model,
+        "failed",
+        None,
+        upstream_unreachable=True,
+    )
+    keys.ingest(keys.usage_pull(device), UsageBatch((event,)))
+    active = gateway_menu(row, host)["gateway_status"]
+    assert (active["upstream"], active["revocation"]) == ("unreachable", "pending")
+    for cfg in [other, row.model_copy(update={"raven_model": None, "raven_model_transport": None})]:
+        unrelated = gateway_menu(cfg, host)["gateway_status"]
+        assert unrelated["last_sync_ms"] == active["last_sync_ms"]
+        assert (unrelated["upstream"], unrelated["revocation"]) == ("unknown", "none")
+    keys.rotate("test-key")
+    rotated = gateway_menu(row, host)["gateway_status"]
+    assert (rotated["key_version"], rotated["upstream"], rotated["revocation"]) == (2, "unknown", "none")
+    assert keys.gateway_status(device)["revocation"] == "pending"
 
 
 async def test_local_draft_and_measurement_never_issue_or_fall_back(tmp_path, monkeypatch):

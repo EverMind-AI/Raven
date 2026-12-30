@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import secrets
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -29,7 +30,7 @@ class GatewayDispatch:
     link: NodePool
     policy: HostPolicy
     plan: RoutePlan
-    config: Config
+    config: Config | Callable[[], Config]
     keys: GatewayKeys
     endpoint: ChannelEndpoint | None = None
     grant: Grant | None = None
@@ -38,11 +39,13 @@ class GatewayDispatch:
     async def prepare(
         cls, cfg: ThirdPartyAcpSubagentConfig, link: NodePool, workspace: str, dispatch_id: str
     ) -> GatewayDispatch:
-        policy, plan, config, keys = await asyncio.to_thread(execution, cfg)
+        from raven.config import loader
+
+        policy, plan, _, keys = await asyncio.to_thread(execution, cfg)
         if not cfg.machine or cfg.machine != policy.device.machine:
             raise ContractError(Refusal.DEVICE_MISMATCH)
         await synchronize(policy)
-        return cls(cfg.name, workspace, dispatch_id, link, policy, plan, config, keys)
+        return cls(cfg.name, workspace, dispatch_id, link, policy, plan, loader.load_config, keys)
 
     def model(self, binding: dict[str, str]) -> ModelLaunch:
         plan = self.plan
@@ -101,9 +104,22 @@ class GatewayDispatch:
         )
         return self.endpoint
 
+    @asynccontextmanager
+    async def lifecycle(self) -> AsyncIterator[None]:
+        device = self.policy.device
+        try:
+            with self.keys.install_owner(device, self.dispatch_id):
+                yield
+        except BaseException:
+            await self.failed()
+            raise
+
     async def failed(self) -> None:
         """Release failed startups while respecting the daemon's ownership after Host shutdown."""
-        if self.grant is None or (remote.leaving() and self.endpoint is not None):
+        if self.grant is None:
+            self.link.schedule_gateway_sync(self.policy.device, self.keys)
+            return
+        if remote.leaving() and self.endpoint is not None:
             return
         if self.endpoint is not None:
             with suppress(NodeCallError):

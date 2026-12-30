@@ -13,6 +13,7 @@ import {
   buildSubagentView,
   failureDetailLine,
   flattenSubagentRows,
+  gatewayOptions,
   mergeProbeColumns,
   runningTestNames,
   SubagentsHub,
@@ -1251,6 +1252,29 @@ describe('SubagentsHub form and delete confirm', () => {
     expect(frame).toContain('coding')
 
     h.unmount()
+  })
+
+  it('keeps the device connection but drops the stored key status when browsing a different model', () => {
+    const row: SubagentRow = {
+      ...OPENCODE_ROW,
+      gateway_status: {
+        connection: 'disconnected',
+        upstream: 'unreachable',
+        key_id: 'stored',
+        key_version: 1,
+        last_sync_ms: 1,
+        revocation: 'pending',
+        shared_key: false,
+        issuance_stopped: true,
+        provider_disabled: true
+      }
+    }
+    expect(gatewayOptions(row, true).summary).toContain('Provider key disabled')
+    const draft = gatewayOptions(row, false).summary
+    expect(draft).toContain('Host disconnected')
+    expect(draft).not.toContain('Provider key disabled')
+    expect(draft).not.toContain('Provider unreachable')
+    expect(draft).not.toContain('Revocation pending delivery')
   })
 
   it('selects an authorized remote route and keeps native credentials out of the write', async () => {

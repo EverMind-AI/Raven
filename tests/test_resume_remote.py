@@ -758,7 +758,10 @@ async def test_a_cancelled_pick_up_releases_its_claim(tmp_path, monkeypatch):
     remote_runs.release(run.task)
 
 
-async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prompt_received", [True, False])
+async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_once(
+    tmp_path, monkeypatch, prompt_received
+):
     from dataclasses import replace
     from unittest.mock import AsyncMock, Mock
 
@@ -804,6 +807,9 @@ async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_
         endpoint = ChannelEndpoint(client, 1, target=target, agent=run.agent, task=grant.task)
         endpoint.received, endpoint.stderr_received = 2, 1
         endpoint.grant = grant
+        if not prompt_received:
+            endpoint.exited(1)
+            return endpoint, {"rc": 1, "prompt_received": False}
         update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Recovered."}}
         params = {"sessionId": run.session_id, "update": update}
         endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}), 3)
@@ -820,8 +826,12 @@ async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_
     remote_runs.record(run)
     assert await resume_remote.resume_remote_runs(manager) == 0
     assert len(manager.announced) == 1
-    assert manager.announced[0]["result"].startswith("Recovered.")
-    assert keys.pending_results(device) == ((grant, 4, 2),)
+    if prompt_received:
+        assert manager.announced[0]["result"].startswith("Recovered.")
+        assert keys.pending_results(device) == ((grant, 4, 2),)
+    else:
+        assert "ended before receiving its prompt" in manager.announced[0]["result"]
+        assert keys.pending_results(device) == ((grant, None, None),)
     pool.attach.assert_awaited_once()
     assert pool.schedule_gateway_sync.call_count == 2
     client.request.assert_not_called()

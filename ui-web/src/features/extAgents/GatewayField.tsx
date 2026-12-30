@@ -43,7 +43,8 @@ export function GatewayField({ name, machine, configured = false, initial, selec
       if (id === request.current) setBusy(false)
     }
   }
-  const key = selected ?? (selection ? status : undefined)
+  const binding = selection?.gateway_binding_id ? undefined : status
+  const key = selected ?? (selection ? binding : undefined)
   return (
     <div className="extAgents-fld">
       <span className="extAgents-k">{t('gui.agent.model_gateway')}</span>
@@ -77,11 +78,11 @@ export function GatewayField({ name, machine, configured = false, initial, selec
           selected && [selected.agent_protocol, '→', selected.upstream_protocol, ...selected.capabilities].join(' '),
           status?.last_sync_ms ? t('gui.agent.model_last_sync', { time: new Date(status.last_sync_ms).toLocaleString() }) : t('gui.agent.model_never'),
           status?.connection === 'disconnected' && t('gui.agent.model_disconnected'),
-          status?.upstream === 'unreachable' && t('gui.agent.model_unreachable'),
-          status && t('gui.agent.model_' + status.revocation),
-          status?.shared_key && t('gui.agent.model_shared'),
-          status?.issuance_stopped && t('gui.agent.model_stopped'),
-          status?.provider_disabled && t('gui.agent.model_disabled'),
+          binding?.upstream === 'unreachable' && t('gui.agent.model_unreachable'),
+          binding && t('gui.agent.model_' + binding.revocation),
+          binding?.shared_key && t('gui.agent.model_shared'),
+          binding?.issuance_stopped && t('gui.agent.model_stopped'),
+          binding?.provider_disabled && t('gui.agent.model_disabled'),
           current?.gateway_unavailable,
           selection && !selected && !current?.gateway_unavailable && t('gui.agent.model_missing'),
         ].filter(Boolean).join(' · ')}

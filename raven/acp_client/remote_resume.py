@@ -106,6 +106,10 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
         if exc.reason in ("unknown_task", None) and "no longer runs" in str(exc):
             return PickedUp("error", str(exc))
         raise UnreachableError(str(exc)) from None
+    if run.grant is not None and attached.get("prompt_received") is False:
+        return PickedUp(
+            "error", f"the run of {run.agent!r} on machine {target.label} ended before receiving its prompt"
+        )
     connection, held = await get_pool().adopt(
         name=run.agent,
         endpoint=endpoint,

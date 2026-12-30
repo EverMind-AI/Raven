@@ -104,6 +104,26 @@ async def test_non_streaming_alias_and_credentials_never_cross_boundaries(lab, c
         assert body == {**CHAT, "model": "internal"}
 
 
+@pytest.mark.parametrize("options", [{}, {"parallel_tool_calls": False}])
+async def test_serial_tool_route_disables_the_providers_parallel_default(lab, options):
+    client, url, provider, received, *_ = lab
+
+    async def respond(request):
+        body = await request.json()
+        function = {"name": "read_proof", "arguments": "{}"}
+        calls = [
+            {"index": i, "id": str(i), "type": "function", "function": function}
+            for i in range(2 if body.get("parallel_tool_calls", True) else 1)
+        ]
+        return sse(chunk({"tool_calls": calls}, "tool_calls") + DONE)
+
+    provider.side_effect = respond
+    async with client.post(url, json={**STREAM, "tools": TOOLS, **options}) as response:
+        assert response.status == 200
+        assert (await response.read()).endswith(DONE)
+    assert received[0][1]["parallel_tool_calls"] is False
+
+
 async def test_stream_multiline_utf8_and_two_round_function_call(lab):
     client, url, provider, received, observe, _, _, _, grant = lab
     name = "read_proof"

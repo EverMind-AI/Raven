@@ -76,6 +76,7 @@ from raven.node.gateway_process import GatewayProcess, GatewayUnavailableError
 from raven.node.model_gateway import (
     ContractError,
     Device,
+    DispatchStatus,
     Grant,
     GrantInstall,
     GrantReceipt,
@@ -1300,6 +1301,7 @@ class Daemon:
         self.ephemeral = ephemeral
         self.gateway = GatewayProcess(root=root)
         self.gateway_config = GatewayConfig(root)
+        self._grant_lock = asyncio.Lock()
         self.tasks: dict[str, _Task] = {}
         self._starting: set[str] = set()
         """The task ids whose launch is under way: they take a place before their task is registered."""
@@ -1464,9 +1466,10 @@ class Daemon:
                 if params.keys() != {"task", "channel", "target", "cwd", "local_tools"}:
                     raise ContractError(Refusal.OPERATION_DENIED)
                 tools = self.gateway_config.tools(params["local_tools"])
-                grant = self.gateway.installed(target, task_id, params["cwd"], tools)
-                node._check_task(task_id)
-                self._starting.add(task_id)
+                async with self._grant_lock:
+                    grant = self.gateway.installed(target, task_id, params["cwd"], tools)
+                    node._check_task(task_id)
+                    self._starting.add(task_id)
                 try:
                     task = await self._managed_launch(params, grant, tools)
                     task.subscribe(node, channel)
@@ -1633,23 +1636,57 @@ class Daemon:
                 }
         return sorted(out.values(), key=lambda row: row.get("started") or 0)
 
-    def ack_result(self, grant: Grant, *, after: int, stderr_after: int) -> None:
-        """Confirm a terminal result only after the Host has committed both output streams and exit."""
+    async def reconcile(self, target: GrantTarget) -> DispatchStatus:
+        """Release abandoned startups, serializing with prompt writes before deciding."""
+        for connection in self.connections:
+            if connection._preflight and connection._preflight[0].target == target:
+                connection._preflight = None
+        status = await self.gateway.status(target)
+        if status.status != "pending" or status.task is None:
+            return status
+        if status.task in self._starting:
+            raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
+        task = self.tasks.get(status.task)
+        if task is None:
+            await self.gateway.revoke(target)
+        elif task.target != target:
+            raise ContractError(Refusal.DISPATCH_CONFLICT)
+        else:
+            async with task._dispatch_lock:
+                dispatch = task.dispatch
+                if dispatch is not None and dispatch.prompt is None:
+                    dispatch.terminal = "cancelled"
+                    task.end()
+                    await self.gateway.revoke(target)
+        return await self.gateway.status(target)
+
+    def terminal_record(self, grant: Grant) -> dict[str, Any]:
+        """Both cursors must come from the terminal record of the same grant."""
         record = self.record_dir(grant.task)
         info = _read_record(record)
         if info is None or info.get("target") != grant.target.to_wire() or info.get("task") != grant.task:
             raise ContractError(Refusal.DISPATCH_CONFLICT)
-        if info.get("state") not in ("exited", "lost") or type(after) is not int or type(stderr_after) is not int:
+        if info.get("state") not in ("exited", "lost"):
             raise ContractError()
         if info["state"] == "lost":
             # A killed daemon only wrote the initial counts. Use the same line numbering as attach.
             for name, key in (("frames.jsonl", "frames"), ("stderr.log", "stderr_lines")):
                 with (record / name).open("rb") as handle:
                     info[key] = sum(1 for _ in handle)
-        if after != info.get("frames") or stderr_after != info.get("stderr_lines"):
+        for field in ("frames", "stderr_lines"):
+            if type(info.get(field)) is not int or info[field] < 0:
+                raise ContractError()
+        return info
+
+    def ack_result(self, grant: Grant, *, after: int, stderr_after: int) -> None:
+        """Confirm a terminal result only after the Host has committed both output streams and exit."""
+        info = self.terminal_record(grant)
+        if type(after) is not int or type(stderr_after) is not int:
+            raise ContractError()
+        if after != info["frames"] or stderr_after != info["stderr_lines"]:
             raise ContractError()
         info["result_ack"] = True
-        _write_json(record / "task.json", info)
+        _write_json(self.record_dir(grant.task) / "task.json", info, durable=True)
 
     def unconfirmed_results(self) -> bool:
         """Treat unreadable records as unsafe to discard during a downgrade."""
@@ -1687,7 +1724,14 @@ class Daemon:
         await self.gateway.close()
 
 
+def _unsubmitted(info: dict[str, Any]) -> bool:
+    return "prompt_id" in info and info["prompt_id"] is None and info.get("accepted") is False
+
+
 def _pending_result(info: dict[str, Any]) -> bool:
+    # A startup that never received a prompt has no turn result to deliver.
+    if info.get("state") in ("exited", "lost") and _unsubmitted(info):
+        return False
     return "target" in info and info.get("result_ack") is not True
 
 
@@ -1879,6 +1923,12 @@ class Node:
         return answer
 
     async def gateway_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method in (protocol.MODEL_GRANT_INSTALL, protocol.DISPATCH_RECONCILE):
+            async with self.daemon._grant_lock:
+                return await self._gateway_request(method, params)
+        return await self._gateway_request(method, params)
+
+    async def _gateway_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         try:
             if self.daemon.ephemeral or self._gateway_config is None or self.stream is not None:
                 raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
@@ -1930,12 +1980,16 @@ class Node:
                 if batch.events or gateway.usage_degraded or gateway.has_grants:
                     raise ContractError(Refusal.OPERATION_DENIED)
                 return cursor.to_wire()
-            if method == protocol.RESULT_ACK:
-                if params.keys() != {"grant", "after", "stderr_after"}:
+            if method in (protocol.RESULT_ACK, protocol.RESULT_STATUS):
+                fields = {"grant"} if method == protocol.RESULT_STATUS else {"grant", "after", "stderr_after"}
+                if params.keys() != fields:
                     raise ContractError()
                 grant = Grant.from_wire(params["grant"])
                 if grant.plan.device != device:
                     raise ContractError(Refusal.DEVICE_MISMATCH)
+                if method == protocol.RESULT_STATUS:
+                    info = await asyncio.to_thread(self.daemon.terminal_record, grant)
+                    return {"grant": grant.to_wire(), "after": info["frames"], "stderr_after": info["stderr_lines"]}
                 self.daemon.ack_result(grant, after=params["after"], stderr_after=params["stderr_after"])
                 return params
             target = public_params(method, params, device=device)
@@ -1945,6 +1999,8 @@ class Node:
                 return (await gateway.ack(target)).to_wire()
             if not isinstance(target, GrantTarget):
                 raise ContractError()
+            if method == protocol.DISPATCH_RECONCILE:
+                return (await self.daemon.reconcile(target)).to_wire()
             if method == protocol.MODEL_GRANT_REVOKE:
                 if self._preflight and self._preflight[0].target == target:
                     self._preflight = None
@@ -2008,6 +2064,8 @@ class Node:
         task = self.daemon.tasks.get(task_id)
         if task is not None and task.rc is None:
             self.channels[channel] = task
+        if info and "target" in info and _unsubmitted(info):
+            answer["prompt_received"] = False
         return answer
 
     async def frame(self, params: dict[str, Any]) -> dict | None:

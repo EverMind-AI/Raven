@@ -954,7 +954,8 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
   const draft = s.pickedRaven[row.name]
   const gateway = row.preset === 'opencode' && row.gateway_choices && !row.vendored ? (
     <GatewayField
-      key={JSON.stringify([row.name, device, row.gateway_choices.map(c => c.binding_id), store.source().installationSession?.()])}
+      key={JSON.stringify([row.name, device, menuRow.raven_model_transport, menuRow.raven_model,
+        row.gateway_choices.map(c => c.binding_id), store.source().installationSession?.()])}
       configured={row.configured}
       disabled={!!s.joining[row.name] || testing}
       initial={device && !row.configured ? undefined : row}
@@ -971,9 +972,10 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
   const offersMachines = ms.rows.some(m => m.transport === 'ssh') && !row.configured && !row.builtin && !row.vendored
   let actions: JSX.Element | null
   const installation = installationView(row, s)
-  if (installation?.action && !store.whereOf(row.name).machine) {
+  const localGateway = !row.configured && !device && !!draft?.gateway_binding_id
+  if (installation?.action && !store.whereOf(row.name).machine && !localGateway) {
     actions = <InstallControl row={row} s={s} />
-  } else if (shown === 'missing') {
+  } else if (shown === 'missing' && !localGateway) {
     actions = (
       <>
         <button
@@ -1062,7 +1064,7 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
             {s.stillMissing.includes(row.name) && !s.loading ? (
               <div className="extAgents-probe extAgents-probe-bad">{t('gui.agent.still_missing')}</div>
             ) : null}
-            {row.configured && gateway}
+            {(row.configured || (!device && !!row.gateway_choices?.length)) && gateway}
             {offersMachines ? (
               <>
                 <div className="extAgents-about">{t('gui.machine.missing_but_machine')}</div>

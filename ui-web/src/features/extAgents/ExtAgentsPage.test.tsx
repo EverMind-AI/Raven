@@ -2446,6 +2446,9 @@ describe('the model pill', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(acts).toEqual([])
+    expect(sheet()!.textContent).toContain('gui.agent.model_disconnected')
+    expect(sheet()!.textContent).not.toContain('gui.agent.model_pending')
+    expect(sheet()!.textContent).not.toContain('gui.agent.model_unreachable')
     await act(async () => store.connectRow(original))
     expect(acts).toEqual([['connect', 'OpenCode', { machine: 'box', raven_model_transport: 'gateway',
       gateway_binding_id: 'verified', raven_model: { model: 'custom/sample', provider: 'custom' } }]])
@@ -4939,6 +4942,27 @@ describe('one-click installation', () => {
       await click(buttonOf(r.name))
       expect(f.acts.map(([op]) => op)).toEqual(['connect'])
     }
+  })
+
+  it.each(['missing', 'attention'])('connects local OpenCode through the Host installation when native is %s', async probe_status => {
+    const choice = { provider: 'custom', model: 'custom/demo', key_id: 'alias', key_version: 1,
+      binding_id: 'verified', revision: 1, capabilities: ['tools'], agent_protocol: 'chat', upstream_protocol: 'chat' }
+    const r = row({ name: 'OpenCode', preset: 'opencode', configured: false, enabled: false,
+      probe_status, installation: metadata(), gateway_choices: [choice], model_source: 'agent' })
+    const start = vi.fn()
+    const { acts } = install([r], { install: start })
+    await mount()
+    await openSheet(r.name)
+    const picker = sheet()!.querySelector<HTMLSelectElement>('select[aria-label="gui.agent.model_gateway"]')!
+    act(() => {
+      picker.value = 'verified'
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(sheetActs()).toEqual(['gui.agent.connect'])
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    expect(start).not.toHaveBeenCalled()
+    expect(acts).toEqual([['connect', 'OpenCode', { raven_model_transport: 'gateway', gateway_binding_id: 'verified',
+      raven_model: { model: 'custom/demo', provider: 'custom' } }]])
   })
 
   it('keeps the original Qoder login refusal, Retry, Raven handoff and Model after automatic installation', async () => {

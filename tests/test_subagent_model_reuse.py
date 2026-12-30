@@ -468,6 +468,75 @@ async def test_an_instance_native_override_never_inherits_the_rows_raven_connect
     assert binding == {}
 
 
+@pytest.mark.parametrize("probe", [True, False])
+@pytest.mark.parametrize("row_env", [{}, {"npm_config_registry": "https://registry.example.test"}])
+async def test_model_credentials_skip_package_resolution_and_fetch(probe, row_env, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client import npx_fetch
+    from raven.acp_client.pool import AcpConnectionPool
+    from raven.acp_client.protocol import AcpConnectionError
+    from raven.agent.subagent.backends import build_third_party_backend, env
+    from raven.agent.subagent.probe import measure_capabilities
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("codex", "responses")
+    host.providers.custom.extra_headers = {"X-Client": "synthetic-header"}
+    agent.env = row_env
+    agent.raven_model = ref
+    monkeypatch.setattr("raven.config.loader.load_config", lambda: host)
+    monkeypatch.setattr(env, "login_shell_env", lambda: {})
+    fetch = AsyncMock()
+    mirror = AsyncMock(side_effect=lambda argv, *_: argv)
+    monkeypatch.setattr(npx_fetch, "ensure_fetched", fetch)
+    monkeypatch.setattr(npx_fetch.mirrors, "package_launch_async", mirror)
+    child = {}
+
+    def capture(argv, environ, **kwargs):
+        child.update(environ)
+        raise AcpConnectionError("stopped before launch")
+
+    monkeypatch.setattr(env, "resolve_program", capture)
+    if probe:
+        assert not (await measure_capabilities(agent)).usable
+    else:
+        pool = AcpConnectionPool()
+        backend = build_third_party_backend(agent, pool=pool)
+        try:
+            with pytest.raises(AcpConnectionError, match="stopped before launch"):
+                await backend.run("task", task_id="task", workspace=tmp_path, executor=None)
+        finally:
+            await pool.close_all()
+    assert fetch.await_count == (1 if probe else 2)
+    assert all(call.kwargs["env"] == row_env for call in fetch.await_args_list)
+    assert mirror.await_count == 1 and mirror.await_args.args[1] == env.merge_env(row_env)
+    assert child["CODEX_API_KEY"] == child["OPENAI_API_KEY"] == child["RAVEN_CONNECTOR_API_KEY"]
+    assert child["CODEX_API_KEY"] == "synthetic-private-credential"
+    assert child["RAVEN_CONNECTOR_HEADER_0"] == "synthetic-header"
+
+
+async def test_direct_probe_uses_the_candidate_launcher_and_live_provider(tmp_path, monkeypatch):
+    from raven.agent.subagent.backends import build_third_party_backend
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured()
+    agent.raven_model = ref
+    agent.raven_model_transport = "direct"
+    managed = agent.model_copy(update={"raven_model_transport": "gateway"})
+    host.subagents.agents = [managed]
+    monkeypatch.setattr("raven.config.loader.load_config", lambda: host)
+    backend = build_third_party_backend(agent)
+    host.providers.custom.api_key = "synthetic-replacement"
+    launch = await backend._model_launch(None, {})
+    assert launch.env["RAVEN_CONNECTOR_API_KEY"] == "synthetic-replacement"
+    host.subagents.agents = [agent]
+    with pytest.raises(ModelReuseError, match="gateway launcher"):
+        await build_third_party_backend(managed)._model_launch(None, {})
+    changed = agent.model_copy(update={"command": "custom acp"})
+    with pytest.raises(ModelReuseError, match="custom agent command"):
+        await build_third_party_backend(changed)._model_launch(None, {})
+
+
 def test_native_package_build_is_read_without_executing_the_agent(tmp_path, monkeypatch):
     agent, host, _ = configured("qwen_code")
     package = tmp_path / "package.json"

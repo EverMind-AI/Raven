@@ -1560,6 +1560,7 @@ async def verify_agent(
                     command=command,
                     cwd=getattr(cfg, "cwd", None),
                     env=agent_env,
+                    package_env=getattr(cfg, "env", None) or {},
                     on_request=auto_approver(name),
                 )
             except AcpConnectionError as exc:

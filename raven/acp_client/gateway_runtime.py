@@ -8,6 +8,7 @@ import json
 import secrets
 import shutil
 import tempfile
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,6 +76,7 @@ class OpenCodeBinding:
     policy: RoutePolicy
     subject: str
     executable: Path
+    config_loader: Callable[[], Config] | None = None
 
     async def prepare(self, binding: dict[str, str], cwd: str) -> PreparedOpenCode:
         runtime = self.runtime
@@ -132,7 +134,7 @@ class PreparedOpenCode:
                 prepare_grant,
                 runtime.keys,
                 self.plan,
-                config=source.config,
+                config=await asyncio.to_thread(source.config_loader) if source.config_loader else source.config,
                 subject=source.subject,
                 device=runtime.device,
                 dispatch_id=secrets.token_hex(16),

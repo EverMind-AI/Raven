@@ -211,6 +211,8 @@ for a rejection, never the offending input.
 | `model/grant.install` | Sensitive `GrantInstall`, the fields of `Grant` plus `api_key` | `GrantReceipt(task, grant_id, key_version, "installed")` |
 | `model/grant.revoke` | `GrantTarget(device, dispatch_id, grant_id)` | `GrantReceipt(task, grant_id, key_version, "released")` |
 | `dispatch/status` | `GrantTarget` | `DispatchStatus(target, task, status, grant_status)` |
+| `dispatch/reconcile` | Abandoned or uncertain `GrantTarget` | `DispatchStatus` after releasing only an unsubmitted startup |
+| `agent/result.status` | Grant for an already delivered result | Grant and final output and stderr cursors |
 | `agent/result.ack` | Grant and final output and stderr cursors | Confirmed request |
 | `usage/pull` | `UsagePull(device, after)` | `UsageBatch(events)` in ascending contiguous sequence |
 | `usage/ack` | `UsageAck(device, through)` | The acknowledged `UsageAck`, including for a repeated ACK |
@@ -266,6 +268,17 @@ and rejects reuse of their IDs. It cannot recover the in-memory credential.
 
 ## Managed dispatch and recovery
 
+The Host keeps the caller's task ID for reports. It derives a separate dispatch
+ID from the session, task ID and scheduled attempt identity. A retry of a DAG
+node has a new attempt identity. Recovery uses the original persisted grant.
+
+Before sending the credential the Host records the pending installation in
+the same transaction as issuance. An exclusive per-dispatch file lock keeps
+concurrent synchronization from claiming a live startup. Recording the
+session transfers responsibility to run recovery. If the Host loses the
+receipt and cannot verify the outcome, a later sync asks the Node to
+reconcile the abandoned installation without sending another credential.
+
 The Host creates a dedicated process per remote dispatch. The launch message
 carries a grant target, workspace, task, channel and approved tool list.
 The Node constructs an isolated environment and injects only the local token.
@@ -273,6 +286,13 @@ A launch receipt means the process exists. The Node records the ACP session,
 prompt ID and input digest and acknowledges acceptance after writing the
 prompt. An uncertain outcome triggers a status lookup. The prompt never
 enters the reconnect resend queue.
+
+When a Host restarts after recording a prompt ID but before sending it, the
+Node serializes reconciliation with pending prompt writes. Only an unsubmitted
+startup is stopped. Failed startups without a prompt have no turn result to
+acknowledge. If delivery succeeded but the exit notification was lost, the
+Host retrieves and commits the terminal cursors before acknowledging the
+result. It never redisplays the answer.
 
 The first release accepts text prompts. A local read requires an explicit
 approval on both machines and a file under the resolved workspace. The Node
@@ -310,6 +330,8 @@ receipt, query status first. Repeating the same install is idempotent.
 Reject changed contents, stale versions and closed grants. An unknown
 outcome needs reconciliation. Never replay inference.
 
+For configured Agents the Host reads the credential source after selecting
+the key version and rechecks that version inside the issuance transaction.
 Rotation affects future tasks. Completion, failed startup, delivered
 cancellation or explicit revocation releases the key and token. A disconnected
 revocation remains pending. A gateway restart loses the in-memory key and

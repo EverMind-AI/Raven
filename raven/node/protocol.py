@@ -54,9 +54,11 @@ MODEL_DRAIN_CHECK = "model/drain.check"
 MODEL_GRANT_PREFLIGHT = "model/grant.preflight"
 MODEL_GRANT_REVOKE = "model/grant.revoke"
 DISPATCH_STATUS = "dispatch/status"
+DISPATCH_RECONCILE = "dispatch/reconcile"
 USAGE_PULL = "usage/pull"
 USAGE_ACK = "usage/ack"
 RESULT_ACK = "agent/result.ack"
+RESULT_STATUS = "agent/result.status"
 MODEL_CONTROL = frozenset(
     {
         MODEL_CONFIG_APPLY,
@@ -65,9 +67,11 @@ MODEL_CONTROL = frozenset(
         MODEL_GRANT_INSTALL,
         MODEL_GRANT_REVOKE,
         DISPATCH_STATUS,
+        DISPATCH_RECONCILE,
         USAGE_PULL,
         USAGE_ACK,
         RESULT_ACK,
+        RESULT_STATUS,
     }
 )
 
@@ -180,6 +184,7 @@ __all__ = [
     "BUSY",
     "CHANGED",
     "CHUNK",
+    "DISPATCH_RECONCILE",
     "DISPATCH_STATUS",
     "EDIT",
     "FIND",
@@ -206,6 +211,7 @@ __all__ = [
     "READ",
     "REQUIREMENTS",
     "RESULT_ACK",
+    "RESULT_STATUS",
     "SEARCH_REQUIREMENT",
     "SESSION_DIR",
     "SHUTDOWN",

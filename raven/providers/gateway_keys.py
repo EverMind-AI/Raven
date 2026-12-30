@@ -163,6 +163,10 @@ class GatewayKeys:
                     binding TEXT NOT NULL, workspace TEXT NOT NULL,
                     PRIMARY KEY(authority_id, installation_id, dispatch_id)
                 );
+                CREATE TABLE IF NOT EXISTS pending_installs (
+                    authority_id TEXT NOT NULL, installation_id TEXT NOT NULL, dispatch_id TEXT NOT NULL,
+                    PRIMARY KEY(authority_id, installation_id, dispatch_id)
+                );
                 CREATE TABLE IF NOT EXISTS delivery (
                     authority_id TEXT NOT NULL, installation_id TEXT NOT NULL, dispatch_id TEXT NOT NULL,
                     revoke TEXT NOT NULL DEFAULT 'none', frames INTEGER, stderr INTEGER, delivered INTEGER DEFAULT 0,
@@ -375,6 +379,7 @@ class GatewayKeys:
         grant_id: str,
         expected: ProviderKeyPolicy | None = None,
         workspace: str | None = None,
+        track_install: bool = False,
     ) -> GrantInstall:
         """Prepare one new dispatch after Host preflight. Reconcile a lost receipt separately."""
         with self._transaction() as db:
@@ -406,7 +411,57 @@ class GatewayKeys:
                     "INSERT INTO issued_grants VALUES (?, ?, ?, ?, ?)",
                     (self._authority, device.installation_id, dispatch_id, json.dumps(grant.to_wire()), workspace),
                 )
+                if track_install:
+                    db.execute(
+                        "INSERT INTO pending_installs VALUES(?,?,?)",
+                        (*self._scope(device), dispatch_id),
+                    )
             return install
+
+    @contextmanager
+    def install_owner(self, device: Device, dispatch_id: str) -> Iterator[None]:
+        """Only an abandoned startup may be reconciled, including after a Host crash."""
+        from raven.utils.portable_lock import LockTimeoutError, file_lock
+
+        scope = (*self._scope(device), dispatch_id)
+        anchor = self._path.parent / ("install-" + hashlib.sha256(repr(scope).encode()).hexdigest() + ".lock")
+        try:
+            with file_lock(anchor, blocking=False, cleanup=True):
+                yield
+        except LockTimeoutError:
+            raise ContractError(Refusal.DISPATCH_CONFLICT) from None
+
+    def abandoned_installs(self, device: Device) -> tuple[Grant, ...]:
+        scope = self._scope(device)
+        abandoned = []
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT dispatch_id FROM pending_installs WHERE authority_id=? AND installation_id=?", scope
+            ).fetchall()
+            for (dispatch_id,) in rows:
+                try:
+                    with self.install_owner(device, dispatch_id):
+                        if db.execute(
+                            "SELECT 1 FROM pending_installs WHERE authority_id=? AND installation_id=? AND dispatch_id=?",
+                            (*scope, dispatch_id),
+                        ).fetchone():
+                            abandoned.append(dispatch_id)
+                except ContractError as exc:
+                    if exc.code != Refusal.DISPATCH_CONFLICT:
+                        raise
+            return tuple(self._binding(db, device, dispatch_id) for dispatch_id in abandoned)
+
+    def _finish_install(self, db: sqlite3.Connection, grant: Grant) -> None:
+        db.execute(
+            "DELETE FROM pending_installs WHERE authority_id=? AND installation_id=? AND dispatch_id=?",
+            (*self._scope(grant.plan.device), grant.dispatch_id),
+        )
+
+    def finish_install(self, grant: Grant) -> None:
+        with self._transaction() as db:
+            if self._binding(db, grant.plan.device, grant.dispatch_id) != grant:
+                raise ContractError(Refusal.GRANT_CONFLICT)
+            self._finish_install(db, grant)
 
     def _scope(self, device: Device) -> tuple[str, str]:
         if type(device) is not Device or device.authority_id != self._authority:
@@ -450,6 +505,7 @@ class GatewayKeys:
             grant = self._delivery(db, target)
             if receipt != GrantReceipt(grant.task, grant.grant_id, grant.key_version, "released"):
                 raise ContractError(Refusal.GRANT_CONFLICT)
+            self._finish_install(db, grant)
             db.execute(
                 "UPDATE delivery SET revoke='revoked' WHERE authority_id=? AND installation_id=? AND dispatch_id=?",
                 (*self._scope(target.device), target.dispatch_id),
@@ -487,11 +543,11 @@ class GatewayKeys:
                 (*self._scope(grant.plan.device), grant.dispatch_id),
             ).fetchone() == (1,)
 
-    def pending_results(self, device: Device) -> tuple[tuple[Grant, int, int], ...]:
+    def pending_results(self, device: Device) -> tuple[tuple[Grant, int | None, int | None], ...]:
         with closing(self._connect()) as db:
             rows = db.execute(
                 """SELECT dispatch_id, frames, stderr FROM delivery WHERE authority_id=? AND installation_id=?
-                   AND delivered=1 AND frames IS NOT NULL AND stderr IS NOT NULL AND acked=0""",
+                   AND delivered=1 AND acked=0""",
                 self._scope(device),
             )
             return tuple((self._binding(db, device, row[0]), row[1], row[2]) for row in rows)
@@ -501,6 +557,7 @@ class GatewayKeys:
         with self._transaction() as db:
             if grant != self._binding(db, grant.plan.device, grant.dispatch_id):
                 raise ContractError(Refusal.GRANT_CONFLICT)
+            self._finish_install(db, grant)
             db.execute(
                 "INSERT OR IGNORE INTO usage_roots VALUES(?,?,?,?,?)",
                 (*self._scope(grant.plan.device), grant.dispatch_id, session_key, task_id),
@@ -596,12 +653,24 @@ class GatewayKeys:
                     )
                     self._record(db, "disable", policy)
 
-    def gateway_status(self, device: Device) -> dict[str, object]:
-        """Return only last-known observations and public policy state."""
+    def gateway_status(
+        self, device: Device, *, subject: str | None = None, model: RavenModelRef | None = None
+    ) -> dict[str, object]:
+        """Scope menu observations to the selected route. Administrators can request a device summary."""
         scope = self._scope(device)
         with closing(self._connect()) as db:
             policies = self._policies(db)
             selected = [p for p in policies if device in p.devices]
+            if subject is not None:
+                selected = [
+                    p
+                    for p in selected
+                    if model
+                    and p.subject == subject
+                    and p.provider == model.provider
+                    and model.model in p.stored_models
+                ]
+                selected = [p for p in selected if p.enabled] or selected
             shared = any(
                 len(p.devices) > 1
                 or any(q != p and (q.provider, q.endpoint_label) == (p.provider, p.endpoint_label) for q in policies)
@@ -609,12 +678,16 @@ class GatewayKeys:
             )
             summary: dict[str, object] = {
                 "shared_key": shared,
-                "issuance_stopped": self._paused(db, device) or not any(p.enabled for p in selected),
+                "issuance_stopped": self._paused(db, device)
+                or ((subject is None or model is not None) and not any(p.enabled for p in selected)),
                 "provider_disabled": False,
                 "last_sync_ms": None,
                 "revocation": "none",
                 "upstream": "unknown",
             }
+            key = selected[0] if subject is not None and len(selected) == 1 else None
+            if subject is not None:
+                summary.update(key_id=key.key_id if key else "", key_version=key.key_version if key else None)
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery'").fetchone():
                 return summary
             summary["provider_disabled"] = any(
@@ -624,21 +697,37 @@ class GatewayKeys:
                 ).fetchone()
                 for p in selected
             )
-            revoked = db.execute(
-                """SELECT revoke FROM delivery WHERE authority_id=? AND installation_id=? AND revoke!='none'
-                   ORDER BY revoke='pending' DESC, rowid DESC LIMIT 1""",
-                scope,
-            ).fetchone()
-            if revoked:
-                summary["revocation"] = revoked[0]
             sync = db.execute(
                 "SELECT synced FROM gateway_sync WHERE authority_id=? AND installation_id=?", scope
             ).fetchone()
             if sync:
                 summary["last_sync_ms"] = sync[0]
+            if subject is not None and not key:
+                return summary
+            route = ""
+            params: tuple = scope
+            if key and model:
+                route = """
+                    AND EXISTS (
+                        SELECT 1 FROM issued_grants AS g WHERE g.authority_id=r.authority_id
+                        AND g.installation_id=r.installation_id AND g.dispatch_id=r.dispatch_id
+                        AND json_extract(binding, '$.key_id')=? AND json_extract(binding, '$.key_version')=?
+                        AND json_extract(binding, '$.plan.provider')=? AND json_extract(binding, '$.plan.stored_model')=?
+                    )"""
+                params += (key.key_id, key.key_version, model.provider, model.model)
+            revoked = db.execute(
+                "SELECT revoke FROM delivery AS r WHERE authority_id=? AND installation_id=? AND revoke!='none'"
+                + route
+                + " ORDER BY revoke='pending' DESC, rowid DESC LIMIT 1",
+                params,
+            ).fetchone()
+            if revoked:
+                summary["revocation"] = revoked[0]
             last = db.execute(
-                "SELECT payload FROM usage_events WHERE authority_id=? AND installation_id=? ORDER BY seq DESC LIMIT 1",
-                scope,
+                "SELECT payload FROM usage_events AS r WHERE authority_id=? AND installation_id=?"
+                + route
+                + " ORDER BY seq DESC LIMIT 1",
+                params,
             ).fetchone()
             if last:
                 event = json.loads(last[0])

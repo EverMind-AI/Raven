@@ -2550,11 +2550,8 @@ class AcpAgentBackend:
         if (managed := getattr(launched, "managed", None)) is not None:
             if grant.granted or grant.withheld or grant.missing:
                 raise AcpConnectionError("A managed remote dispatch cannot depend on Host MCP servers.")
-            try:
+            async with managed.lifecycle():
                 yield []
-            except BaseException:
-                await managed.failed()
-                raise
             return
         provider = getattr(self.mcp_source, "executor_provider", None)
         endpoints = McpEndpoints(
@@ -2710,26 +2707,13 @@ class AcpAgentBackend:
         """Resolve a row's current connection without putting credentials in its pool identity."""
         if self.raven_model is None or session_model:
             return None
-        from types import SimpleNamespace
-
         from raven.agent.subagent.backends.model_reuse import prepare_launch
         from raven.config.loader import load_config
 
-        config = load_config()
-        cfg = next((row for row in config.subagents.agents if row.name == self.name), None)
-        if cfg is None:
-            cfg = SimpleNamespace(
-                name=self.name,
-                kind="acp",
-                preset=self.preset,
-                command=self.command,
-                env=self.env,
-                machine=self.machine,
-                cwd=self.cwd,
-                ready_timeout_ms=self.ready_timeout_ms,
-                raven_model=self.raven_model,
-            )
-        launch = prepare_launch(cfg, self.raven_model, config, workspace=workspace, binding=binding)
+        # A connect probe runs before the candidate row is saved. Only the
+        # provider settings may come from disk, never the launcher's identity.
+        cfg = self._gateway_config or self
+        launch = prepare_launch(cfg, self.raven_model, load_config(), workspace=workspace, binding=binding)
         await launch.warm_catalog()
         binding["RAVEN_CONNECTOR_MODEL_BINDING"] = launch.identity
         return launch
@@ -2783,7 +2767,7 @@ class AcpAgentBackend:
         # starts it in the entry's root there, and the session works in a
         # directory made under that root (`_on_machine`), never in this
         # computer's workspace, which does not exist there.
-        launched = await self._dispatch_machine(handle, task_id, session_model, mcps)
+        launched = await self._dispatch_machine(handle, task_id, skey, session_model, mcps)
         if launched is not None:
             launch_cwd = launched.root
             session_cwd = launched.session_cwd
@@ -3475,7 +3459,7 @@ class AcpAgentBackend:
             activity.note_settle(why, [] if why == "done" else settle.running_tasks())
 
     async def _dispatch_machine(
-        self, handle: str, task_id: str, session_model: str | None, mcps: list[str] | None
+        self, handle: str, task_id: str, session_key: str, session_model: str | None, mcps: list[str] | None
     ) -> _OnMachine | None:
         if not self.machine:
             return None
@@ -3489,7 +3473,11 @@ class AcpAgentBackend:
         target = await asyncio.to_thread(remote.machine, self.machine)
         link = gateway_nodes()
         cwd, since = await link.session_dir(target.id, remote.session_root(self.remote_cwd, handle))
-        managed = await GatewayDispatch.prepare(self._gateway_config, link, cwd, task_id)
+        # DAG node names are session-scoped. Each scheduled attempt has its own activity.
+        run = activity.current()
+        scope = (session_key, task_id, run.uid if run else None)
+        dispatch_id = hashlib.sha256(repr(scope).encode()).hexdigest()
+        managed = await GatewayDispatch.prepare(self._gateway_config, link, cwd, dispatch_id)
         return _OnMachine(target, remote.root_of(self.remote_cwd), cwd, since, link, managed.launch, managed)
 
     async def _on_machine(self, handle: str) -> _OnMachine:

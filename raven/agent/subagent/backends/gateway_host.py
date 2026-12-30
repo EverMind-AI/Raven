@@ -153,8 +153,9 @@ def gateway_menu(cfg: ThirdPartyAcpSubagentConfig, host: Config) -> dict:
 
         policy = host_policy(cfg.machine)
         keys = policy.keys()
-        status = dict(keys.gateway_status(policy.device))
-        status.update(connection="connected", key_id="", key_version=None)
+        model = cfg.raven_model if cfg.raven_model_transport == "gateway" else None
+        status = keys.gateway_status(policy.device, subject=policy.subject, model=model)
+        status["connection"] = "connected"
         unavailable["gateway_status"] = status
         verified = True
         if cfg.machine:
@@ -173,11 +174,6 @@ def gateway_menu(cfg: ThirdPartyAcpSubagentConfig, host: Config) -> dict:
                 key = keys.select(plan, subject=policy.subject, device=policy.device)
             except (ValueError, TypeError):
                 continue
-            if cfg.raven_model and (plan.provider, plan.stored_model) == (
-                cfg.raven_model.provider,
-                cfg.raven_model.model,
-            ):
-                status.update(key_id=key.key_id, key_version=key.key_version)
             if verified:
                 choices.append(_choice(policy, plan, key))
         return {
@@ -262,6 +258,7 @@ def execution(cfg: ThirdPartyAcpSubagentConfig) -> tuple[HostPolicy, RoutePlan, 
 
 async def local_binding(cfg: ThirdPartyAcpSubagentConfig, pool: Any):
     from raven.acp_client.gateway_runtime import GatewayRuntime, OpenCodeBinding
+    from raven.config.loader import load_config
 
     policy, plan, config, keys = await asyncio.to_thread(execution, cfg)
     if policy.executable is None or cfg.raven_model is None:
@@ -274,7 +271,7 @@ async def local_binding(cfg: ThirdPartyAcpSubagentConfig, pool: Any):
         runtime = GatewayRuntime(policy.device, keys, local_endpoints=endpoints)
         pool.model_gateways[identity] = runtime
     return OpenCodeBinding(
-        runtime, draft, cfg.raven_model, public, policy.policy(plan), policy.subject, policy.executable
+        runtime, draft, cfg.raven_model, public, policy.policy(plan), policy.subject, policy.executable, load_config
     )
 
 

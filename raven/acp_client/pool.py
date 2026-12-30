@@ -1019,7 +1019,7 @@ class AcpConnectionPool:
         if launcher is None:
             # Ahead of the lock, which `drop` waits on too: a first fetch can run for
             # minutes. Launches that overlap still share the one fetch (`npx_fetch`).
-            await npx_fetch.ensure_fetched(name, effective_command, env=launch_env, cwd=cwd)
+            await npx_fetch.ensure_fetched(name, effective_command, env=env, cwd=cwd)
         async with self._lock_for(name):
             with self._registry_lock:
                 held = self._connections.setdefault(name, {})
@@ -1102,6 +1102,7 @@ class AcpConnectionPool:
                         command=effective_command,
                         cwd=cwd,
                         env=launch_env,
+                        package_env=env or {},
                         on_request=answering,
                         on_notification=notifying,
                         journal=journal,

@@ -6303,6 +6303,20 @@ async def test_gateway_draft_sync_and_write_do_not_expose_key_material(config_pa
     assert stored["machine"] == "lab"
 
 
+@pytest.mark.parametrize("change", [{"mcps": ["github"]}, {"allow_mcp_secrets": True}])
+async def test_gateway_rejects_incompatible_access_edits(config_path, remote_gateway, change):
+    from raven.rpc.methods import subagents
+
+    await subagents.subagents_add({"preset": "opencode", "machine": "lab", **remote_gateway})
+    before = config_path.read_bytes()
+    with pytest.raises(ConfigValidationError, match="Host MCP"):
+        await subagents.subagents_update({"name": "opencode@lab", **change})
+    assert config_path.read_bytes() == before
+    await subagents.subagents_update({"name": "opencode@lab", "clear_model": True, **change})
+    stored = json.loads(config_path.read_text())["subagents"]["agents"][0]
+    assert stored.get("mcps") or stored.get("allowMcpSecrets")
+
+
 async def test_gateway_change_rechecks_device_after_readiness(config_path, remote_gateway, monkeypatch):
     from raven.agent.subagent.presets import third_party_subagent_preset
     from raven.rpc.methods import subagents

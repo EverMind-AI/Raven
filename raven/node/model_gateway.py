@@ -52,7 +52,7 @@ def public_params(method: str, params: Any, *, device: Device) -> ConfigApply | 
     """Validate against the authenticated peer. Sensitive install has no ordinary decode path."""
     if method == protocol.MODEL_CONFIG_APPLY:
         request = ConfigApply.from_wire(params)
-    elif method in (protocol.MODEL_GRANT_REVOKE, protocol.DISPATCH_STATUS):
+    elif method in (protocol.MODEL_GRANT_REVOKE, protocol.DISPATCH_STATUS, protocol.DISPATCH_RECONCILE):
         request = GrantTarget.from_wire(params)
     elif method == protocol.USAGE_PULL:
         request = UsagePull.from_wire(params)

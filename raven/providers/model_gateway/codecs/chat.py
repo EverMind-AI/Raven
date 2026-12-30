@@ -162,6 +162,8 @@ def chat_body(raw: bytes, grant: Grant, *, local_token: str) -> Body:
         _require(isinstance(stop, str) or (isinstance(stop, list) and all(isinstance(s, str) for s in stop)))
     _tools(body)
     _messages(body.get("messages"), "tools" in plan.capabilities, "parallel_tools" in plan.capabilities)
+    if body.get("tools") and "parallel_tools" not in plan.capabilities:
+        body["parallel_tool_calls"] = False
     body["model"] = plan.wire_model
     return body
 

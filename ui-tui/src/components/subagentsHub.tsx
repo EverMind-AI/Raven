@@ -452,7 +452,7 @@ type Stage = 'confirm-delete' | 'form' | 'list'
 type FormMode = 'add' | 'edit'
 type FormField = 'description' | 'key' | 'name'
 
-function gatewayOptions(row: SubagentRow, refreshed?: SubagentsRefreshModelsResult) {
+export function gatewayOptions(row: SubagentRow, current: boolean, refreshed?: SubagentsRefreshModelsResult) {
   const menu = refreshed ?? row
   const status = menu.gateway_status
   const choices = [
@@ -497,17 +497,18 @@ function gatewayOptions(row: SubagentRow, refreshed?: SubagentsRefreshModelsResu
       args: { raven_model_transport: 'direct', raven_model: { provider: c.provider, model: c.model } }
     }))
   ]
+  const binding = current ? status : undefined
   const summary = [
     row.machine || 'local',
     status?.last_sync_ms
       ? uiText('gui.agent.model_last_sync', '', { time: new Date(status.last_sync_ms).toLocaleString() })
       : uiText('gui.agent.model_never'),
-    status && uiText('gui.agent.model_' + status.revocation),
-    status?.shared_key && uiText('gui.agent.model_shared'),
-    status?.issuance_stopped && uiText('gui.agent.model_stopped'),
-    status?.provider_disabled && uiText('gui.agent.model_disabled'),
+    binding && uiText('gui.agent.model_' + binding.revocation),
+    binding?.shared_key && uiText('gui.agent.model_shared'),
+    binding?.issuance_stopped && uiText('gui.agent.model_stopped'),
+    binding?.provider_disabled && uiText('gui.agent.model_disabled'),
     status?.connection === 'disconnected' && uiText('gui.agent.model_disconnected'),
-    status?.upstream === 'unreachable' && uiText('gui.agent.model_unreachable'),
+    binding?.upstream === 'unreachable' && uiText('gui.agent.model_unreachable'),
     menu.gateway_unavailable
   ]
     .filter(Boolean)
@@ -668,7 +669,7 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
   const selected = selectedItem?.kind === 'row' ? selectedItem.row : undefined
   const gateway =
     selected?.preset === 'opencode' && selected.kind === 'acp' && !selected.vendored && selected.gateway_choices
-      ? gatewayOptions(selected, gatewayMenu)
+      ? gatewayOptions(selected, gatewayId === 'current', gatewayMenu)
       : undefined
   const model = gateway?.choices.find(choice => choice.id === gatewayId)
   const runningNames = useMemo(() => runningTestNames(rows, testing), [rows, testing])
