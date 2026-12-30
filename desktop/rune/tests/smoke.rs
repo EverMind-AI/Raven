@@ -7002,7 +7002,7 @@ fn everme_memories_can_be_found_by_session() {
     );
     assert_eq!(
         tree_name(&topic, "memory-search").as_deref(),
-        Some("Search memories")
+        Some("Search this memory semantically...")
     );
     let session = read(1);
     assert_eq!(

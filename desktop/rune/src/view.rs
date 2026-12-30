@@ -26208,9 +26208,14 @@ fn memory_pager(state: &State) -> Option<El> {
         return None;
     }
     let position = if state.memory_by_session {
-        crate::i18n::fill("Page {p}", &[("p", &state.memory_page.to_string())])
+        shared_fill(
+            "gui.mem.everme_page",
+            "Page {p}",
+            &[("p", &state.memory_page.to_string())],
+        )
     } else {
-        crate::i18n::fill(
+        shared_fill(
+            "gui.mem.page",
             "Page {p} of {n}",
             &[
                 ("p", &state.memory_page.to_string()),
@@ -26224,6 +26229,8 @@ fn memory_pager(state: &State) -> Option<El> {
         } else {
             state.memory_page < pages
         };
+    let prev_label = shared_word("gui.mem.prev", "Previous");
+    let next_label = shared_word("gui.mem.next", "Next");
     Some(
         row()
             .key("memory-pager")
@@ -26232,14 +26239,14 @@ fn memory_pager(state: &State) -> Option<El> {
             .justify_between()
             .child(caption_button(
                 "memory-prev",
-                "Previous page",
+                prev_label.as_str(),
                 !state.memory_busy && state.memory_page > 1,
                 |s: &mut State| s.memory_page_by(-1),
             ))
             .child(label(position.as_str(), 11.0, 450.0, MUTED))
             .child(caption_button(
                 "memory-next",
-                "Next page",
+                next_label.as_str(),
                 next_enabled,
                 |s: &mut State| s.memory_page_by(1),
             )),
@@ -26269,41 +26276,44 @@ fn memory_side(state: &State, width: Option<f32>) -> El {
         .is_some_and(|stats| stats.backend.as_deref() == Some("everme"))
         && (state.memory_kind == "episode" || state.memory_kind == "agent_case");
     if can_read_session {
+        let lookup_title = shared_word("gui.mem.everme_lookup", "Find memories by");
+        let search_tab = shared_word("gui.mem.everme_search", "Search");
+        let session_tab = shared_word("gui.mem.everme_session", "By session");
         side = side.child(
             row()
                 .key("memory-lookup")
                 .role("group")
-                .label(crate::i18n::localize("Find memories by".into()))
+                .label(lookup_title.as_str())
                 .gap(4.0)
                 .child(button(
                     "memory-lookup-search",
-                    "Search",
+                    search_tab.as_str(),
                     !state.memory_by_session,
                     true,
                     |s| s.set_memory_by_session(false),
                 ))
                 .child(button(
                     "memory-lookup-session",
-                    "By session",
+                    session_tab.as_str(),
                     state.memory_by_session,
                     true,
                     |s| s.set_memory_by_session(true),
                 )),
         );
     }
-    let search_name = if state.memory_by_session {
-        "Raven session ID"
+    let search_label = if state.memory_by_session {
+        shared_word("gui.mem.everme_session_ph", "Raven session ID")
     } else {
-        "Search memories"
+        shared_word("gui.mem.search_ph", "Search this memory semantically...")
     };
     let mut search = text_input(&state.memory_query, TextStyle::new(12.5, 450.0))
         .key("memory-search")
-        .label(crate::i18n::localize(search_name.into()))
+        .label(search_label.clone())
         .w_full()
         .h(32.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder(crate::i18n::localize(search_name.into()), color(MUTED))
+        .placeholder(search_label, color(MUTED))
         .on_edit(|s: &mut State| &mut s.memory_query)
         .on_submit(|s: &mut State, _| s.search_memory());
     if state.memory_busy {
@@ -26338,7 +26348,11 @@ fn memory_side(state: &State, width: Option<f32>) -> El {
             {
                 list = list.child(label(note, 12.0, 450.0, MUTED).wrap_anywhere());
             } else if !query.is_empty() {
-                let said = crate::i18n::fill("No memories match \"{q}\"", &[("q", query)]);
+                let said = shared_fill(
+                    "gui.mem.none_found",
+                    "No memories match \"{q}\"",
+                    &[("q", query)],
+                );
                 list = list.child(label(said.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
             }
         }
@@ -26352,9 +26366,9 @@ fn memory_side(state: &State, width: Option<f32>) -> El {
         if !state.memory_by_session && !items.is_empty() {
             let total = state.memory_total.to_string();
             let said = if !query.is_empty() {
-                crate::i18n::fill("{n} matches", &[("n", &total)])
+                shared_fill("gui.mem.n_hits", "{n} matches", &[("n", &total)])
             } else {
-                crate::i18n::fill("{n} total", &[("n", &total)])
+                shared_fill("gui.mem.n_total", "{n} total", &[("n", &total)])
             };
             side = side.child(
                 row()
