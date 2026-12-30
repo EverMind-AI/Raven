@@ -153,6 +153,7 @@ fn export_download_urls_resolve_and_queue_once_per_job() {
         file_name: "Plan.zip".into(),
         download_url: Some("/trajectory/export/download?token=abc".into()),
         size_bytes: Some(2048),
+        counts: None,
         error: None,
     };
     state.queue_export_download(false, &status);
@@ -220,6 +221,7 @@ fn running_exports_are_polled_until_done() {
         file_name: "out.zip".into(),
         download_url: None,
         size_bytes: None,
+        counts: None,
         error: None,
     });
     assert!(!state.poll_exports(20.0));
@@ -951,4 +953,121 @@ fn a_row_menu_opens_where_the_reader_pressed_and_closes_again() {
     assert!(state.ctx_menu_point.is_none());
     state.close_ctx_menu();
     assert!(state.ctx_menu.is_none());
+}
+
+#[test]
+fn export_turn_refresh_preserves_the_draft_and_lists_disappeared_refusals() {
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.open_export();
+    let mut tx = Tx::default();
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadExportTurns { .. })
+    ));
+    let listed = |rows| Update::ExportTurns {
+        title: "Summary".into(),
+        turns: serde_json::from_value(rows).unwrap(),
+    };
+    state.apply(
+        listed(serde_json::json!([
+            {"trace_id":"a","number":1,"input_preview":"First"},
+            {"trace_id":"b","number":2},
+            {"trace_id":"c","in_progress":true}
+        ])),
+        &mut tx,
+    );
+    assert_eq!(state.export_all_state(), "all");
+    state.export_toggle_turn("c");
+    assert_eq!(state.export_selected, ["a", "b"]);
+    state.export_toggle_turn("b");
+    assert_eq!(state.export_all_state(), "some");
+    state.export_toggle_all();
+    assert_eq!(state.export_all_state(), "all");
+    state.export_next();
+    state.export_file_name = TextEdit::new("draft.tar.gz");
+    state.export_start();
+    state.export_start();
+    assert!(
+        matches!(actions.try_recv(),Ok(Action::StartExport{file_name,trace_ids,..}) if file_name=="draft.tar.gz" && trace_ids==["a","b"])
+    );
+    state.apply(
+        Update::ExportRefused(Box::new(ExportRefusal {
+            fault: ExportFault::Changed,
+            invalid: vec![("a".into(), "not_in_session".into())],
+            flow_report: false,
+        })),
+        &mut tx,
+    );
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadExportTurns { .. })
+    ));
+    state.apply(
+        listed(serde_json::json!([{"trace_id":"b","number":2}])),
+        &mut tx,
+    );
+    assert_eq!(state.export_step, "turns");
+    assert_eq!(state.export_selected, ["b"]);
+    assert_eq!(state.export_file_name.text, "draft.tar.gz");
+    assert_eq!(state.export_refused[0].input_preview, "First");
+    assert_eq!(state.export_fault, Some(ExportFault::Changed));
+}
+
+#[test]
+fn export_single_turn_retries_lost_progress_and_ignores_late_results() {
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    let mut tx = Tx::default();
+    state.open_export();
+    state.apply(
+        Update::ExportTurns {
+            title: "Only".into(),
+            turns: serde_json::from_value(serde_json::json!([{"trace_id":"only"}])).unwrap(),
+        },
+        &mut tx,
+    );
+    assert_eq!(state.export_step, "export");
+    state.export_start();
+    state.apply(
+        Update::ExportJob {
+            job_id: "job".into(),
+        },
+        &mut tx,
+    );
+    state.apply(Update::ExportJobLost("offline".into()), &mut tx);
+    assert_eq!(state.export_job_lost.as_deref(), Some("offline"));
+    state.dismiss_export();
+    assert!(state.export_close_confirm);
+    state.cancel_export_close();
+    state.export_requery();
+    assert!(state.export_busy);
+    let done =
+        || {
+            Update::ExportJobStatus(Box::new(serde_json::from_value(serde_json::json!({
+        "job_id":"job","state":"done","file_name":"result.tar.gz","download_url":"/file",
+        "counts":{"spans":2,"messages":1,"artifacts":0}
+    })).unwrap()))
+        };
+    state.apply(done(), &mut tx);
+    state.apply(done(), &mut tx);
+    assert!(state.export_job_lost.is_none());
+    assert_eq!(state.take_downloads().len(), 1);
+    state.request_download("/file", "result.tar.gz");
+    assert_eq!(state.take_downloads().len(), 1);
+    state.dismiss_export();
+    state.apply(done(), &mut tx);
+    assert!(state.take_downloads().is_empty());
+    assert!(!state.export_open);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadExportTurns { .. })
+    ));
+    assert!(matches!(actions.try_recv(), Ok(Action::StartExport { .. })));
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::CheckExportStatus { .. })
+    ));
 }

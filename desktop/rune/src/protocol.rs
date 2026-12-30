@@ -1159,12 +1159,24 @@ pub struct BugReportOk {
 #[derive(Deserialize)]
 pub struct TrajectoryTurns {
     #[serde(default)]
+    pub title: String,
+    #[serde(default)]
     pub turns: Vec<TrajectoryTurn>,
 }
 
 #[derive(Deserialize)]
 pub struct TrajectoryExportJob {
     pub job_id: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct TrajectoryExportCounts {
+    #[serde(default)]
+    pub spans: u64,
+    #[serde(default)]
+    pub artifacts: u64,
+    #[serde(default)]
+    pub messages: u64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1180,6 +1192,8 @@ pub struct TrajectoryExportStatus {
     pub download_url: Option<String>,
     #[serde(default)]
     pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub counts: Option<TrajectoryExportCounts>,
     #[serde(default)]
     pub error: Option<String>,
 }

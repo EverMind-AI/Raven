@@ -4325,7 +4325,7 @@ fn the_conversation_menu_offers_the_export_and_the_report() {
     assert!(
         tree_keys(&chosen)
             .iter()
-            .any(|found| found == "export-flow-report"),
+            .any(|found| found == "export-step-problem"),
         "the report did not open: {:?}",
         tree_keys(&chosen)
     );
@@ -11548,4 +11548,58 @@ fn the_agent_hub_offers_an_install_for_an_absent_agent() {
         );
     }
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn flow_scene(scene: &str, events: serde_json::Value) -> serde_json::Value {
+    let dir = std::env::temp_dir().join(format!("raven-rune-{scene}-flow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("actions.json");
+    let tree = dir.join("tree.json");
+    std::fs::write(&script, serde_json::json!({"events":events}).to_string()).unwrap();
+    App::new(raven_rune::headless_spec())
+        .args(
+            [
+                "--scene",
+                scene,
+                "--script",
+                script.to_str().unwrap(),
+                "--at",
+                "1.50",
+                "--tree",
+                tree.to_str().unwrap(),
+            ]
+            .map(str::to_owned),
+        )
+        .try_run()
+        .unwrap();
+    let result = serde_json::from_slice(&std::fs::read(tree).unwrap()).unwrap();
+    std::fs::remove_dir_all(dir).ok();
+    result
+}
+
+#[test]
+fn export_flow_selects_only_settled_turns_and_warns_before_download() {
+    let turns = flow_scene("export", serde_json::json!([]));
+    let keys = tree_keys(&turns);
+    for key in [
+        "export-select-all",
+        "export-turn-first",
+        "export-turn-live",
+        "export-turn-failed",
+        "export-selected-count",
+    ] {
+        assert!(keys.iter().any(|k| k == key), "{key}: {keys:?}");
+    }
+    let package = flow_scene(
+        "export",
+        serde_json::json!([
+            {"t":0.20,"type":"tap","key":"export-turn-live"},
+            {"t":0.40,"type":"tap","key":"export-turn-first"},
+            {"t":0.65,"type":"tap","key":"export-next"}
+        ]),
+    );
+    let keys = tree_keys(&package);
+    for key in ["export-file-name", "export-warning", "export-back"] {
+        assert!(keys.iter().any(|k| k == key), "{key}: {keys:?}");
+    }
 }

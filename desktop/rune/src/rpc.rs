@@ -9,8 +9,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::app::{
     Action, AskKind, ChannelQrPhase, Command, DEFAULT_PERMISSION, DEFAULT_UPGRADE_COMMAND,
-    MEMORY_PAGE_SIZE, Outcome, PERMISSION_TIERS, TemplateEntry, Update, role_everos_section,
-    role_name, role_stated_tags,
+    ExportFault, ExportRefusal, MEMORY_PAGE_SIZE, Outcome, PERMISSION_TIERS, TemplateEntry, Update,
+    role_everos_section, role_name, role_stated_tags,
 };
 use crate::protocol::{
     AgentBuild, AgentInstallReply, AgentMenu, AgentPluginList, AgentTest, AgentWrite, ApprovalList,
@@ -69,8 +69,7 @@ pub enum Failure {
         code: i64,
         /// The server's own sentence about the refusal, when it sent one.
         detail: String,
-        /// Whether the refusal reports a name collision at the target.
-        conflict: bool,
+        data: Value,
         /// The command the reader can run by hand, when the refusal named
         /// one.
         command: Command,
@@ -86,6 +85,24 @@ impl Failure {
             Self::Rejected { remedy, .. } => remedy.as_ref(),
             _ => None,
         }
+    }
+
+    fn data(&self) -> Option<&Value> {
+        match self {
+            Self::Rejected { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
+    fn code(&self) -> Option<i64> {
+        match self {
+            Self::Rejected { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
+    fn answered(&self) -> bool {
+        self.code().is_some_and(|code| code != -1)
     }
 
     pub fn message(&self) -> String {
@@ -163,6 +180,79 @@ impl Failure {
             }
         }
     }
+}
+
+fn invalid_selection(failure: &Failure) -> Vec<(String, String)> {
+    let Some(data) = failure.data() else {
+        return Vec::new();
+    };
+    if failure.code() != Some(-32602) {
+        return Vec::new();
+    }
+    if data.get("reason").and_then(Value::as_str) != Some("invalid_selection") {
+        return Vec::new();
+    }
+    data.get("invalid")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let trace_id = row.get("trace_id").and_then(Value::as_str)?;
+                    let why = row.get("why").and_then(Value::as_str)?;
+                    Some((trace_id.to_owned(), why.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn id_list(failure: &Failure) -> Vec<String> {
+    failure
+        .data()
+        .and_then(|data| data.get("item_ids"))
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn report_state_reason(failure: &Failure) -> Option<String> {
+    if failure.code() != Some(-32028) {
+        return None;
+    }
+    failure
+        .data()
+        .and_then(|data| data.get("reason"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn export_fault(failure: &Failure, flow_report: bool) -> ExportFault {
+    if failure.code() == Some(-32025) {
+        return if flow_report {
+            ExportFault::ReportLimit
+        } else {
+            ExportFault::Limit
+        };
+    }
+    if failure.code() == Some(-32020) {
+        return ExportFault::Disabled;
+    }
+    if failure.code() == Some(-32026) {
+        return ExportFault::Unavailable;
+    }
+    if failure.code() == Some(-32024) {
+        return if flow_report {
+            ExportFault::ReportGone
+        } else {
+            ExportFault::Gone
+        };
+    }
+    ExportFault::Error(failure.message())
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
@@ -614,14 +704,12 @@ impl<W: Wire> Rpc<'_, W> {
                             // from it, and may say there is none.
                             let command = refusal_command(&reply["error"]["data"]);
                             let remedy = refusal_remedy(&reply["error"]["data"]);
-                            let conflict = reply["error"]["data"]["conflict"]
-                                .as_bool()
-                                .unwrap_or(false);
+                            let data = reply["error"]["data"].clone();
                             return Err(Failure::Rejected {
                                 method,
                                 code,
                                 detail,
-                                conflict,
+                                data,
                                 command,
                                 remedy,
                             });
@@ -1389,20 +1477,65 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     }
 
     async fn load_export_turns(&mut self, session_key: String) -> Result<()> {
-        let reply: TrajectoryTurns = self
+        match self
             .rpc
-            .call("trajectory.turns", json!({"session_key": session_key}))
-            .await?;
-        (self.notify)(Update::ExportTurns(reply.turns));
+            .call::<TrajectoryTurns>("trajectory.turns", json!({"session_key": session_key}))
+            .await
+        {
+            Ok(reply) => {
+                (self.notify)(Update::ExportTurns {
+                    title: reply.title,
+                    turns: reply.turns,
+                });
+            }
+            Err(error) => (self.notify)(Update::ExportTurnsFailed(error.message())),
+        }
         Ok(())
     }
 
     async fn refresh_report(&mut self, report_id: String) -> Result<()> {
-        let status: BugReportStatus = self
+        match self
             .rpc
-            .call("bugreport.status", json!({"report_id": report_id}))
-            .await?;
-        (self.notify)(Update::ReportStatus(Box::new(status)));
+            .call::<BugReportStatus>("bugreport.status", json!({"report_id": report_id}))
+            .await
+        {
+            Ok(status) => (self.notify)(Update::ReportStatus(Box::new(status))),
+            Err(error) if error.code() == Some(-32024) => (self.notify)(Update::ReportGone),
+            Err(error) => (self.notify)(Update::ReportLost(error.message())),
+        }
+        Ok(())
+    }
+
+    async fn report_act_error(&mut self, report_id: String, failure: Failure) -> Result<()> {
+        if failure.code() == Some(-32024) {
+            (self.notify)(Update::ReportGone);
+            return Ok(());
+        }
+        if failure.code() == Some(-32027) {
+            (self.notify)(Update::ReportConflict(id_list(&failure)));
+            return Ok(());
+        }
+        if let Some(reason) = report_state_reason(&failure) {
+            match reason.as_str() {
+                "not_acknowledged" | "undecided" | "risk_not_accepted" => {
+                    (self.notify)(Update::ReportStateRefused {
+                        reason,
+                        item_ids: id_list(&failure),
+                    });
+                    return Ok(());
+                }
+                "wrong_phase" | "not_retryable" => {
+                    self.refresh_report(report_id).await?;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if !failure.answered() {
+            self.refresh_report(report_id).await?;
+            return Ok(());
+        }
+        (self.notify)(Update::ReportFault(failure.message()));
         Ok(())
     }
 
@@ -2331,149 +2464,219 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 trace_ids,
                 file_name,
             } => {
-                let job: TrajectoryExportJob = self
-                    .rpc
-                    .call(
-                        "trajectory.export",
-                        json!({
-                            "session_key": session_key,
-                            "trace_ids": trace_ids,
-                            "file_name": file_name,
-                        }),
-                    )
-                    .await?;
-                (self.notify)(Update::ExportJob {
-                    job_id: job.job_id.clone(),
+                let params = json!({
+                    "session_key": session_key,
+                    "trace_ids": trace_ids,
+                    "file_name": file_name,
                 });
-                let status: TrajectoryExportStatus = self
+                match self
                     .rpc
-                    .call("trajectory.export_status", json!({"job_id": job.job_id}))
-                    .await?;
-                (self.notify)(Update::ExportJobStatus(Box::new(status)));
+                    .call::<TrajectoryExportJob>("trajectory.export", params)
+                    .await
+                {
+                    Ok(job) => {
+                        let job_id = job.job_id.clone();
+                        (self.notify)(Update::ExportJob {
+                            job_id: job_id.clone(),
+                        });
+                        match self
+                            .rpc
+                            .call::<TrajectoryExportStatus>(
+                                "trajectory.export_status",
+                                json!({"job_id": job_id}),
+                            )
+                            .await
+                        {
+                            Ok(status) => {
+                                (self.notify)(Update::ExportJobStatus(Box::new(status)));
+                            }
+                            Err(error) if error.code() == Some(-32024) => {
+                                (self.notify)(Update::ExportJobGone);
+                            }
+                            Err(error) => {
+                                (self.notify)(Update::ExportJobLost(error.message()));
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let invalid = invalid_selection(&error);
+                        (self.notify)(Update::ExportRefused(Box::new(ExportRefusal {
+                            fault: export_fault(&error, false),
+                            invalid,
+                            flow_report: false,
+                        })));
+                    }
+                }
             }
             Action::CheckExportStatus { job_id } => {
-                let status: TrajectoryExportStatus = self
+                match self
                     .rpc
-                    .call("trajectory.export_status", json!({"job_id": job_id}))
-                    .await?;
-                (self.notify)(Update::ExportJobStatus(Box::new(status)));
+                    .call::<TrajectoryExportStatus>(
+                        "trajectory.export_status",
+                        json!({"job_id": job_id}),
+                    )
+                    .await
+                {
+                    Ok(status) => {
+                        (self.notify)(Update::ExportJobStatus(Box::new(status)));
+                    }
+                    Err(error) if error.code() == Some(-32024) => {
+                        (self.notify)(Update::ExportJobGone);
+                    }
+                    Err(error) => {
+                        (self.notify)(Update::ExportJobLost(error.message()));
+                    }
+                }
             }
             Action::CancelExport { job_id } => {
-                let _: Value = self
+                let _ = self
                     .rpc
-                    .call(
+                    .call::<Value>(
                         "trajectory.export_cancel",
                         json!({"job_id": job_id.clone()}),
                     )
-                    .await?;
-                let status: TrajectoryExportStatus = self
-                    .rpc
-                    .call("trajectory.export_status", json!({"job_id": job_id}))
-                    .await?;
-                (self.notify)(Update::ExportJobStatus(Box::new(status)));
-                (self.notify)(Update::ExportNotice("Export cancelled.".into()));
+                    .await;
             }
             Action::ProbeBugReport => {
-                let probe: BugReportProbe = self.rpc.call("bugreport.probe", json!({})).await?;
-                (self.notify)(Update::BugProbe(probe));
+                match self
+                    .rpc
+                    .call::<BugReportProbe>("bugreport.probe", json!({}))
+                    .await
+                {
+                    Ok(probe) => (self.notify)(Update::BugProbe(probe)),
+                    Err(error) => {
+                        (self.notify)(Update::BugProbeFailed(Some(error.message())));
+                    }
+                }
             }
             Action::StartReport {
                 session_key,
                 trace_ids,
                 problem,
             } => {
-                let reply: BugReportStart = self
-                    .rpc
-                    .call(
-                        "bugreport.start",
-                        json!({
-                            "session_key": session_key,
-                            "trace_ids": trace_ids,
-                            "problem": problem,
-                        }),
-                    )
-                    .await?;
-                let report_id = reply.report_id;
-                (self.notify)(Update::ReportStarted {
-                    report_id: report_id.clone(),
+                let params = json!({
+                    "session_key": session_key,
+                    "trace_ids": trace_ids,
+                    "problem": problem,
                 });
-                self.refresh_report(report_id).await?;
+                match self
+                    .rpc
+                    .call::<BugReportStart>("bugreport.start", params)
+                    .await
+                {
+                    Ok(reply) => {
+                        let report_id = reply.report_id;
+                        (self.notify)(Update::ReportStarted {
+                            report_id: report_id.clone(),
+                        });
+                        self.refresh_report(report_id).await?;
+                    }
+                    Err(error) => {
+                        let invalid = invalid_selection(&error);
+                        (self.notify)(Update::ExportRefused(Box::new(ExportRefusal {
+                            fault: export_fault(&error, true),
+                            invalid,
+                            flow_report: true,
+                        })));
+                    }
+                }
             }
             Action::RefreshReport { report_id } => {
                 self.refresh_report(report_id).await?;
             }
             Action::LoadReportItem { report_id, item_id } => {
-                let answer: BugReportItemResult = self
+                match self
                     .rpc
-                    .call(
+                    .call::<BugReportItemResult>(
                         "bugreport.item",
                         json!({"report_id": report_id, "item_id": item_id.clone()}),
                     )
-                    .await?;
-                (self.notify)(Update::ReportItem { item_id, answer });
+                    .await
+                {
+                    Ok(answer) => (self.notify)(Update::ReportItem { item_id, answer }),
+                    Err(error) => {
+                        (self.notify)(Update::ReportItemFailed {
+                            item_id,
+                            message: error.message(),
+                        });
+                    }
+                }
             }
             Action::DecideReport {
                 report_id,
                 decisions,
                 acknowledged,
             } => {
-                let reply: BugReportOk = self
+                let params = json!({
+                    "report_id": report_id,
+                    "decisions": decisions,
+                    "acknowledged": acknowledged,
+                });
+                match self
                     .rpc
-                    .call(
-                        "bugreport.decide",
-                        json!({
-                            "report_id": report_id,
-                            "decisions": decisions,
-                            "acknowledged": acknowledged,
-                        }),
-                    )
-                    .await?;
-                if !reply.ok {
-                    (self.notify)(Update::ReportNotice(
-                        "The gateway did not apply the decisions.".into(),
-                    ));
+                    .call::<BugReportOk>("bugreport.decide", params)
+                    .await
+                {
+                    Ok(reply) => {
+                        if !reply.ok {
+                            (self.notify)(Update::ReportFault(
+                                "The gateway did not apply the decisions.".into(),
+                            ));
+                        } else {
+                            self.refresh_report(report_id).await?;
+                        }
+                    }
+                    Err(error) => self.report_act_error(report_id, error).await?,
                 }
-                self.refresh_report(report_id).await?;
             }
             Action::UploadReport {
                 report_id,
                 risk_accepted,
             } => {
-                let reply: BugReportOk = self
+                let params = json!({"report_id": report_id, "risk_accepted": risk_accepted});
+                match self
                     .rpc
-                    .call(
-                        "bugreport.upload",
-                        json!({"report_id": report_id, "risk_accepted": risk_accepted}),
-                    )
-                    .await?;
-                if !reply.ok {
-                    (self.notify)(Update::ReportNotice(
-                        "The gateway did not start the upload.".into(),
-                    ));
+                    .call::<BugReportOk>("bugreport.upload", params)
+                    .await
+                {
+                    Ok(reply) => {
+                        if !reply.ok {
+                            (self.notify)(Update::ReportFault(
+                                "The gateway did not start the upload.".into(),
+                            ));
+                        } else {
+                            self.refresh_report(report_id).await?;
+                        }
+                    }
+                    Err(error) => self.report_act_error(report_id, error).await?,
                 }
-                self.refresh_report(report_id).await?;
             }
             Action::RetryUpload { report_id } => {
-                let reply: BugReportOk = self
+                match self
                     .rpc
-                    .call(
+                    .call::<BugReportOk>(
                         "bugreport.retry_upload",
                         json!({"report_id": report_id.clone()}),
                     )
-                    .await?;
-                if !reply.ok {
-                    (self.notify)(Update::ReportNotice(
-                        "The gateway did not retry the upload.".into(),
-                    ));
+                    .await
+                {
+                    Ok(reply) => {
+                        if !reply.ok {
+                            (self.notify)(Update::ReportFault(
+                                "The gateway did not retry the upload.".into(),
+                            ));
+                        } else {
+                            self.refresh_report(report_id).await?;
+                        }
+                    }
+                    Err(error) => self.report_act_error(report_id, error).await?,
                 }
-                self.refresh_report(report_id).await?;
             }
             Action::CancelReport { report_id } => {
-                let _: Value = self
+                let _ = self
                     .rpc
-                    .call("bugreport.cancel", json!({"report_id": report_id.clone()}))
-                    .await?;
-                self.refresh_report(report_id).await?;
+                    .call::<Value>("bugreport.cancel", json!({"report_id": report_id.clone()}))
+                    .await;
             }
             Action::CheckSetup => {
                 let status: SetupStatus = self.rpc.call("setup.status", json!({})).await?;
@@ -3216,7 +3419,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }
                     Err(Failure::Rejected {
                         detail,
-                        conflict,
+                        data,
                         method,
                         code,
                         ..
@@ -3229,7 +3432,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         (self.notify)(Update::HubInstallFailed {
                             item_id: id,
                             message,
-                            conflict,
+                            conflict: data["conflict"].as_bool().unwrap_or(false),
                         });
                     }
                     Err(error) => return Err(error),

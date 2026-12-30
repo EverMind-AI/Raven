@@ -484,6 +484,23 @@ fn trajectory_waterfall_long_scene(state: &mut State) {
     state.open_trajectory();
 }
 
+fn export_scene(state: &mut State) {
+    state.demo();
+    state.open_export();
+    let turns = serde_json::from_value(serde_json::json!([
+        {"trace_id":"first","number":1,"start":"2026-05-01T09:15:00Z","input_preview":"Review the change","stopped_by":"wall_clock"},
+        {"trace_id":"live","number":2,"input_preview":"Check the tests","in_progress":true},
+        {"trace_id":"failed","number":3,"input_preview":"Try again","failure":"timeout"}
+    ])).expect("preview turns");
+    state.apply(
+        app::Update::ExportTurns {
+            title: "Demo".into(),
+            turns,
+        },
+        &mut rune::Tx::default(),
+    );
+}
+
 /// The preview scene with the onboarding wizard open on a provider and model
 /// already chosen, and a search key on file, so both steps can be read.
 fn onboard_scene(state: &mut State) {
@@ -1295,6 +1312,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("trajectory-relations", trajectory_relations_scene),
             ("trajectory-waterfall", trajectory_waterfall_scene),
             ("trajectory-waterfall-long", trajectory_waterfall_long_scene),
+            ("export", export_scene),
             ("onboard", onboard_scene),
             ("browser", browser_scene),
             ("dag", dag_scene),
