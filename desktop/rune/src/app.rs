@@ -9278,7 +9278,7 @@ impl State {
         self.model_picker_open = false;
     }
 
-    fn escape_settings_overlay(&mut self) -> bool {
+    pub(crate) fn escape_settings_overlay(&mut self) -> bool {
         if self.role_picker.is_some() {
             self.role_picker = None;
             return true;

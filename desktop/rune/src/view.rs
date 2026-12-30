@@ -14946,6 +14946,11 @@ fn settings_modal(state: &State, layout: Layout) -> El {
         .role("dialog")
         .label(shared_word("gui.page.set", "Settings"))
         .modal(true, State::close_settings)
+        .on_escape(|s: &mut State, _tx: &mut rune::Tx| {
+            if !s.escape_settings_overlay() {
+                s.close_settings();
+            }
+        })
         .w(width)
         .h(height)
         .radius(MODAL_R)
