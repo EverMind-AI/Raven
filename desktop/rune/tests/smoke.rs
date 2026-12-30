@@ -9896,7 +9896,7 @@ fn the_fresh_screen_welcomes_and_quick_tasks_append_to_the_draft() {
     )
     .expect("first tree is JSON");
     assert!(
-        tree_has_name(&first, "Hi, I'm Raven-Code"),
+        tree_has_name(&first, "Raven-Code") && !tree_has_name(&first, "Hi, I'm Raven-Code"),
         "the chosen member leads the greeting: {:?}",
         tree_names(&first)
     );

@@ -4767,54 +4767,79 @@ fn greeting_underline(ink: Color) -> El {
         })
 }
 
-fn welcome_dots(width: f32, height: f32, box_width: f32) -> El {
-    let step = 16.0;
-    let mut layer = col()
-        .key("welcome-dots")
-        .absolute(0.0, -55.0)
-        .size(box_width, height)
-        .offset(-width * 0.17, 0.0)
-        .a11y_hidden();
-    let rx = width * 0.65;
-    let ry = height * 0.59;
-    let cx = width / 2.0;
-    let cy = height / 2.0;
-    let mut y = step / 2.0;
+fn welcome_dots(width: f32, height: f32) -> El {
+    let mut dots = rune::Shape::new();
+    let cx = width * 0.5;
+    let cy = height * 0.5;
+    let mut y = cy % 16.0;
     while y < height {
-        let mut x = step / 2.0;
+        let mut x = cx % 16.0;
         while x < width {
-            let nx = (x - cx) / rx;
-            let ny = (y - cy) / ry;
-            let distance = (nx * nx + ny * ny).sqrt();
-            let falloff = (1.0 - distance / 0.87).clamp(0.0, 1.0);
-            if falloff > 0.01 {
-                let alpha = 0.3 * falloff * falloff;
-                layer = layer.child(
-                    el().absolute(x - 1.0, y - 1.0)
-                        .size(2.0, 2.0)
-                        .radius(1.0)
-                        .fill(color(WARM).alpha(alpha)),
+            let distance = ((x - cx) / (width * 0.65)).hypot((y - cy) / (height * 0.59));
+            if distance < 0.87 {
+                let alpha = 0.3 * (1.0 - distance / 0.87);
+                dots = dots.fill(
+                    vec![
+                        [x - 1.0, y - 0.4],
+                        [x - 0.4, y - 1.0],
+                        [x + 0.4, y - 1.0],
+                        [x + 1.0, y - 0.4],
+                        [x + 1.0, y + 0.4],
+                        [x + 0.4, y + 1.0],
+                        [x - 0.4, y + 1.0],
+                        [x - 1.0, y + 0.4],
+                    ],
+                    color(WARM).alpha(alpha),
                 );
             }
-            x += step;
+            x += 16.0;
         }
-        y += step;
+        y += 16.0;
     }
-    layer
+    el().key("welcome-dots")
+        .size(width, height)
+        .shape(dots)
+        .a11y_hidden()
 }
 
-fn welcome(state: &State, layout: Layout) -> El {
-    let brand_width = (layout.width * 0.25 + 105.0).clamp(265.0, 355.0);
-    let greeting_size = (brand_width * 0.066).clamp(22.0, 30.0);
+const WELCOME_COLUMN: f32 = 800.0;
+
+fn welcome(state: &State, layout: Layout, available: f32) -> El {
+    let brand_width = layout.chat_width(state);
+    let height = (layout.width * 0.25 + 105.0)
+        .clamp(265.0, 355.0)
+        .min(available);
+    let room = height - 34.0;
+    if room <= 160.0 || brand_width <= 280.0 {
+        return col().key("brand");
+    }
+    let compact = brand_width <= 730.0 || room <= 315.0;
+    let (greeting_size, max_ratio) = if room <= 285.0 {
+        (24.0, 1.5)
+    } else if compact {
+        ((brand_width * 0.066).clamp(22.0, 30.0), 2.15)
+    } else {
+        ((brand_width * 0.04).clamp(28.0, 44.0), 2.5)
+    };
     let content_width = brand_width * 0.92;
-    let flock_width = content_width.min(250.0 * (layout.visible_height() * 0.25));
+    let flock_width = content_width.min(WELCOME_COLUMN).min(room * max_ratio);
     let cell = flock_width / 5.17;
     let selected = state.welcome_selected.min(WELCOME_TEAM.len() - 1);
     let (name, _, role_key) = WELCOME_TEAM[selected];
-    let hello = shared_word("gui.brand.hello", "Hi, I'm ");
+    let hello = if name == "Raven" {
+        shared_word("gui.brand.hello", "Hi, I'm ")
+    } else {
+        String::new()
+    };
     let greeting = format!("{hello}{name}");
     let role = crate::i18n::shared_fill(role_key, &[("name", name)]);
-    let caption_size = (brand_width * 0.0345).clamp(11.0, 14.0);
+    let caption_size = if compact {
+        (brand_width * 0.0345).min(room * 0.06).clamp(11.0, 14.0)
+    } else {
+        (8.0 + brand_width * 0.0085).clamp(14.0, 15.0)
+    };
+    let caption_height = caption_size * if compact { 2.5 } else { 1.35 };
+    let role_size = if compact { 13.0 } else { 15.0 };
     let hover_motion = Anim::new(Curve::tween(
         if motion_allowed() { 0.22 } else { 0.0 },
         Easing::EASE,
@@ -4854,25 +4879,26 @@ fn welcome(state: &State, layout: Layout) -> El {
                 .ml(greeting_size * 0.4)
                 .mt(greeting_size * 0.4),
         );
-    let greeting_block = col()
+    let mut greeting_block = col()
         .key("welcome-greeting")
         .w_full()
         .items_center()
-        .gap(0.0)
-        .child(greeting_line)
-        .child(
-            label(role.as_str(), 13.0, 400.0, MUTED)
-                .font(TextStyle::new(13.0, 400.0).lh(20.8))
-                .center()
-                .max_w(content_width)
-                .min_h(41.6)
-                .mt(14.0)
-                .wrap_anywhere(),
-        );
+        .gap(if compact { 14.0 } else { 17.0 });
+    if room > 220.0 {
+        greeting_block = greeting_block.child(greeting_line);
+    }
+    greeting_block = greeting_block.child(
+        label(role.as_str(), role_size, 400.0, MUTED)
+            .font(TextStyle::new(role_size, 400.0).lh(role_size * 1.6))
+            .center()
+            .max_w(content_width)
+            .min_h(if compact { 41.6 } else { 24.0 })
+            .wrap_anywhere(),
+    );
     let mut flock_row = row().key("welcome-flock").w(flock_width).items_end();
     for (index, (member, file, _)) in WELCOME_TEAM.iter().enumerate() {
         let chosen = index == selected;
-        let hovered = state.welcome_hover == Some(index);
+        let hovered = motion_allowed() && state.welcome_hover == Some(index);
         let slot = if index == 2 { cell * 1.17 } else { cell };
         let art_size = if index == 2 { slot } else { slot * 0.92 }.min(160.0);
         let art = agent_mark_el(
@@ -4887,12 +4913,17 @@ fn welcome(state: &State, layout: Layout) -> El {
         )
         .offset(0.0, if hovered { -5.0 } else { 0.0 })
         .offset_motion(hover_motion)
-        .hover_scale(1.05)
+        .hover_scale(if motion_allowed() { 1.05 } else { 1.0 })
         .hover_motion_within(hover_motion, hover_motion);
         let mut art_slot = col().size(art_size, art_size).center().child(art);
         if chosen {
             art_slot = art_slot.child(
-                star_decoration(art_size * 0.15, art_size * 0.15, color(WARM))
+                el().size(art_size * 0.15, art_size * 0.15)
+                    .a11y_hidden()
+                    .shape(rune::Shape::new().view_box(100.0, 100.0).fill_svg(
+                        "M0 65H38V73L0 74Z M8 17L14 11L50 41L44 48Z M65 0H74L78 34L69 35Z",
+                        color(WARM),
+                    ))
                     .absolute(art_size * 0.12, art_size * 0.12),
             );
         }
@@ -4909,10 +4940,10 @@ fn welcome(state: &State, layout: Layout) -> El {
             )
             .font(
                 TextStyle::new(caption_size, if chosen { 600.0 } else { 500.0 })
-                    .lh(caption_size * 1.25),
+                    .lh(caption_size * if compact { 1.25 } else { 1.35 }),
             )
-            .max_w(caption_size * 5.0)
-            .min_h(caption_size * 2.5)
+            .max_w(if compact { caption_size * 5.0 } else { slot })
+            .min_h(caption_height)
             .shrink()
             .min_w(0.0)
             .wrap_anywhere()
@@ -4927,7 +4958,6 @@ fn welcome(state: &State, layout: Layout) -> El {
             .cursor(rune::Cursor::Pointer)
             .w(slot)
             .items_center()
-            .gap(6.0)
             .on_hover_change(move |s: &mut State, inside: bool, _| {
                 if inside {
                     s.welcome_hover = Some(index);
@@ -4942,30 +4972,26 @@ fn welcome(state: &State, layout: Layout) -> El {
             .child(caption);
         flock_row = flock_row.child(button);
     }
-    let flock_height = cell + caption_size * 2.5 + 6.0;
+    let flock_height = (cell * 1.17).min(160.0) + caption_height;
+    let dots_width = (flock_width * 1.34).min(brand_width);
     let flock = col()
         .key("welcome-flock-box")
-        .w(flock_width)
+        .w(brand_width)
         .items_center()
-        .child(welcome_dots(
-            flock_width * 1.34,
-            flock_height + 85.0,
-            flock_width,
-        ))
+        .child(
+            welcome_dots(dots_width, flock_height + 85.0)
+                .absolute((brand_width - dots_width) * 0.5, 0.0)
+                .offset(0.0, -55.0),
+        )
         .child(flock_row);
-    let brand = col()
+    col()
         .key("brand")
         .w(brand_width)
         .items_center()
         .gap(18.0)
         .pb(34.0)
         .child(greeting_block)
-        .child(flock);
-    if layout.visible_height() <= 440.0 {
-        col().key("brand")
-    } else {
-        brand
-    }
+        .child(flock)
 }
 
 fn quick_tasks(width: f32) -> El {
@@ -8614,12 +8640,13 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     let fresh = is_fresh(state);
     let width = layout.chat_width(state);
     let gutter = if fresh { width * 0.04 } else { GUTTER };
-    let dock_width = (width - gutter * 2.0).clamp(0.0, COLUMN);
+    let column = if fresh { WELCOME_COLUMN } else { COLUMN };
+    let dock_width = (width - gutter * 2.0).clamp(0.0, column);
     let typing = layout.keyboard > 0.5;
     let mut footer = col()
         .key("composer-area")
         .w_full()
-        .max_w(COLUMN + gutter * 2.0)
+        .max_w(column + gutter * 2.0)
         .px(gutter)
         .pt(if typing { 6.0 } else { 10.0 })
         .pb(if typing { 6.0 } else { 22.0 })
@@ -8815,11 +8842,6 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         } else {
             color(COMPOSER_BG)
         })
-        .shadow(
-            0.0,
-            if state.composer_focused { 24.0 } else { 20.0 },
-            color(COMPOSER_SH),
-        )
         .border_sides(
             if state.drop_active || fresh {
                 [1.0; 4]
@@ -8837,6 +8859,19 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
             }),
         )
         .on_focus_within_change(|s: &mut State, within, _| s.composer_focused = within);
+    panel = if fresh && state.composer_focused {
+        panel.box_shadow(shadow(0.0, 0.0, 3.0, color(FOCUS_WARM).alpha(0.18)))
+    } else if fresh {
+        panel
+            .box_shadow(shadow(12.0, 32.0, 0.0, color(RING)))
+            .box_shadow(shadow(2.0, 6.0, 0.0, color(RING)))
+    } else {
+        panel.shadow(
+            0.0,
+            if state.composer_focused { 24.0 } else { 20.0 },
+            color(COMPOSER_SH),
+        )
+    };
     if state.drop_active {
         panel = panel.box_shadow(rune::Shadow {
             x: 0.0,
@@ -10585,9 +10620,17 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
         && layout.chat_width(state) > 280.0
         && layout.visible_height() > 440.0
     {
-        main = main.child(welcome(state, layout));
+        let dock_height = cx
+            .layout_size("composer-area")
+            .map_or(190.0, |size| size[1]);
+        let available =
+            layout.visible_height() - layout.bottom_inset() - layout.topbar() - dock_height;
+        main = main.child(welcome(state, layout, available));
     }
     main = main.child(composer(state, composer_limit, layout));
+    if fresh && layout.keyboard <= 0.5 && layout.visible_height() > 440.0 {
+        main = main.child(el().grow(1.0).min_h(0.0).a11y_hidden());
+    }
     main = main
         .pl(layout.safe_left)
         .pr(layout.safe_right)

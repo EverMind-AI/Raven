@@ -441,15 +441,19 @@ pub fn avatar_image(
         let key = format!("svg:{file}:{size:.1}");
         return cached_pixels(state, &key, bytes, Some(size));
     }
+    let still = cached_pixels(
+        state,
+        &format!("avatar:{file}:still"),
+        avatar_still(file)?,
+        None,
+    )?;
     if moving && let Some(bytes) = avatar_moving(file) {
         let key = format!("avatar:{file}:move");
         if let Some(pixels) = cached_pixels(state, &key, bytes, None) {
             return Some(pixels);
         }
     }
-    let bytes = avatar_still(file)?;
-    let key = format!("avatar:{file}:still");
-    cached_pixels(state, &key, bytes, None)
+    Some(still)
 }
 
 pub fn mark_image(state: &State, file: &str, size: f32) -> Option<Pixels> {
@@ -519,7 +523,16 @@ mod tests {
             );
             assert!(avatar_image(&state, file, AvatarStyle::Flat, true, 32.0).is_some());
             assert!(avatar_image(&state, file, AvatarStyle::Flat, false, 32.0).is_some());
+            assert!(avatar_image(&state, file, AvatarStyle::Material, true, 32.0).is_some());
             let assets = state.assets.lock().unwrap();
+            assert!(
+                !assets[&format!("avatar:{file}:still")].is_animated(),
+                "{file}"
+            );
+            assert!(
+                assets[&format!("avatar:{file}:move")].is_animated(),
+                "{file}"
+            );
             assert!(assets[&format!("flat:{file}:move")].is_animated(), "{file}");
             assert!(!assets[&format!("svg:{file}:32.0")].is_animated(), "{file}");
         }
