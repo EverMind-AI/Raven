@@ -16775,16 +16775,20 @@ impl State {
         if self.trajectory_open {
             if self.trajectory_picked.is_some() {
                 self.set_trajectory_pick(None);
-            } else if self.trajectory_ruler_drag.is_some() {
-                self.ruler_drag_cancel();
-            } else if self.trajectory_strip_drag.is_some() {
-                self.strip_drag_cancel();
-            } else if self.trajectory_details_open {
-                self.close_trajectory_details(tx);
-            } else {
-                self.close_trajectory();
+                return true;
             }
-            return true;
+            if self.trajectory_ruler_drag.is_some() {
+                self.ruler_drag_cancel();
+                return true;
+            }
+            if self.trajectory_strip_drag.is_some() {
+                self.strip_drag_cancel();
+                return true;
+            }
+            if self.trajectory_details_open && tx.focus_within("trajectory-details") {
+                self.close_trajectory_details(tx);
+                return true;
+            }
         }
         if self.dag_open {
             self.close_dag();

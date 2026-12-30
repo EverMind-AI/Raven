@@ -2546,6 +2546,8 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
         .key("trajectory-details")
         .role("region")
         .label(region_label.as_str())
+        .focusable(true)
+        .tab_index(-1)
         .absolute(left, top)
         .w(width)
         .h(height)
@@ -2761,9 +2763,10 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
             );
         }
         if !narrow {
-            let surface =
-                surface.on_drag(move |s: &mut State, d: &mut rune::Drag, _| match d.phase {
+            let surface = surface.on_drag(
+                move |s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| match d.phase {
                     rune::Phase::Down => {
+                        tx.focus("trajectory-details", false);
                         let place = s
                             .trajectory_card_place
                             .unwrap_or((home_x, model::WF_CARD_TOP));
@@ -2801,7 +2804,8 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
                         );
                         let _ = (start_width, start_height);
                     }
-                });
+                },
+            );
             head = head.child(surface);
         } else {
             head = head.child(surface);

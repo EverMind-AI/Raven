@@ -1512,20 +1512,58 @@ fn export_report_checks_the_receiver_acknowledgements_and_upload_risk() {
 }
 
 #[test]
-fn escape_clears_the_trajectory_selection_and_details_before_leaving() {
+fn escape_clears_the_trajectory_pick_and_closes_details_only_inside_the_pane() {
     let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
     let mut tx = Tx::default();
     state.trajectory_open = true;
     state.trajectory_details_open = true;
     state.set_trajectory_pick(Some((10, 50)));
+    tx.focused_path = Some(std::rc::Rc::from(
+        "kit-root/trajectory-page/trajectory-island/trajectory-body/trajectory-details/trajectory-pin",
+    ));
     assert!(state.escape(&mut tx));
     assert!(state.trajectory_picked.is_none());
     assert!(state.trajectory_details_open);
+    assert!(actions.try_recv().is_err());
+
+    tx.focused_path = Some(std::rc::Rc::from(
+        "kit-root/trajectory-page/trajectory-island/trajectory-body/trajectory-waterfall",
+    ));
+    assert!(state.escape(&mut tx));
+    assert!(state.trajectory_details_open);
+    assert!(state.trajectory_open);
+    assert!(matches!(actions.try_recv(), Ok(Action::Stop { .. })));
+
+    let mut state = online_state();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.trajectory_open = true;
+    state.trajectory_details_open = true;
+    let mut tx = Tx::default();
+    tx.focused_path = Some(std::rc::Rc::from(
+        "kit-root/trajectory-page/trajectory-island/trajectory-body/trajectory-details/trajectory-tabs/trajectory-tab-overview",
+    ));
     assert!(state.escape(&mut tx));
     assert!(!state.trajectory_details_open);
     assert!(state.trajectory_open);
-    assert!(state.escape(&mut tx));
-    assert!(!state.trajectory_open);
+    assert!(actions.try_recv().is_err());
+
+    state.trajectory_details_open = true;
+    state.running = false;
+    state.turn = None;
+    tx.focused_path = Some(std::rc::Rc::from(
+        "kit-root/trajectory-page/trajectory-island/trajectory-body/trajectory-waterfall",
+    ));
+    assert!(!state.escape(&mut tx));
+    assert!(state.trajectory_details_open);
+    assert!(state.trajectory_open);
+
+    state.trajectory_details_open = false;
+    tx.focused_path = None;
+    assert!(!state.escape(&mut tx));
+    assert!(state.trajectory_open);
 }
 
 #[test]
@@ -1562,8 +1600,11 @@ fn escape_ignores_hidden_skill_controls_and_closes_a_connector_drawer_first() {
     state.hub_sort_open = true;
     state.open_trajectory();
     state.trajectory_details_open = false;
-    assert!(state.escape(&mut tx));
-    assert!(!state.trajectory_open);
+    state.running = false;
+    state.turn = None;
+    assert!(!state.escape(&mut tx));
+    assert!(state.trajectory_open);
+    state.close_trajectory();
     state.open_skills();
     assert!(!state.hub_sort_open);
     state.close_skills();

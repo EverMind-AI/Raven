@@ -3490,6 +3490,111 @@ fn the_composer_shows_the_picture_it_carries() {
 }
 
 #[test]
+fn attachment_remove_buttons_reveal_on_hover_and_focus() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-attach-reveal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the attach reveal directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("attach-reveal.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.20, "type": "move", "key": "attach-picture-0"},
+            {"t": 0.60, "type": "move", "key": "session-demo:plan"},
+            {"t": 0.90, "type": "focus_key", "focus_key": "attach-remove-1"},
+            {"t": 1.20, "type": "focus_key", "focus_key": "attach-remove-0"},
+            {"t": 1.60, "type": "key", "name": "Enter"},
+            {"t": 2.00, "type": "move", "key": "attach-file-0"},
+            {"t": 2.40, "type": "tap", "key": "attach-remove-0"}
+        ]}"#,
+    )
+    .expect("write the attach reveal script");
+    let spec = raven_rune::headless_spec();
+    let mut state = (spec.init)();
+    state.demo();
+    state.attachments.push(raven_rune::app::ComposerAttachment {
+        name: "notes.md".into(),
+        path: "/work/raven/notes.md".into(),
+        uploading: false,
+        size: Some(42),
+    });
+    spec.with_state(state)
+        .args([
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.10,0.45,0.80,1.10,1.40,1.80,2.25,2.65".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted attach reveal run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the attach reveal tree is valid JSON")
+    };
+    let hidden = |tree: &serde_json::Value, key: &str| {
+        element_opacity(tree, key).is_some_and(|opacity| opacity < 0.01)
+    };
+    let shown = |tree: &serde_json::Value, key: &str| {
+        element_opacity(tree, key).is_some_and(|opacity| opacity > 0.99)
+    };
+
+    let initial = read(0);
+    assert!(hidden(&initial, "attach-remove-0"));
+    assert!(hidden(&initial, "attach-remove-1"));
+    assert!(shown(&initial, "attach-file-icon-1"));
+    assert!(tree_name(&initial, "attach-remove-0").is_some());
+
+    let hovered_image = read(1);
+    assert!(shown(&hovered_image, "attach-remove-0"));
+    assert!(hidden(&hovered_image, "attach-remove-1"));
+
+    let left_image = read(2);
+    assert!(hidden(&left_image, "attach-remove-0"));
+
+    let focused_file = read(3);
+    assert!(shown(&focused_file, "attach-remove-1"));
+    assert!(hidden(&focused_file, "attach-file-icon-1"));
+    assert!(a11y_focused(&focused_file, "attach-remove-1"));
+    assert!(hidden(&focused_file, "attach-remove-0"));
+
+    let focused_image = read(4);
+    assert!(shown(&focused_image, "attach-remove-0"));
+    assert!(a11y_focused(&focused_image, "attach-remove-0"));
+    assert!(hidden(&focused_image, "attach-remove-1"));
+    assert!(shown(&focused_image, "attach-file-icon-1"));
+
+    let removed_image = read(5);
+    assert!(
+        !tree_keys(&removed_image)
+            .iter()
+            .any(|key| key == "attach-picture-0"),
+        "the keyboard removed the picture"
+    );
+    assert!(
+        tree_keys(&removed_image)
+            .iter()
+            .any(|key| key == "attach-file-0"),
+        "the remaining file moved into the first slot"
+    );
+
+    let hovered_file = read(6);
+    assert!(shown(&hovered_file, "attach-remove-0"));
+    assert!(hidden(&hovered_file, "attach-file-icon-0"));
+
+    let removed_file = read(7);
+    assert!(
+        !tree_keys(&removed_file)
+            .iter()
+            .any(|key| key == "attach-file-0" || key == "attach-remove-0"),
+        "the click removed the file: {:?}",
+        tree_keys(&removed_file)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_task_opens_into_the_board_of_its_steps() {
     let dir = std::env::temp_dir().join(format!("raven-rune-task-fork-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the task fork directory");
@@ -4953,7 +5058,7 @@ fn a_json_file_folds_its_tree_from_the_keyboard() {
     let script = dir.join("json-folds.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.45, "type": "wheel", "key": "workspace-files", "dy": -600}, {"t": 0.75, "type": "tap", "key": "fs-/work/raven/config.json"}, {"t": 1.15, "type": "focus_key", "focus_key": "json-node-root.0"}, {"t": 1.35, "type": "key", "name": "Enter"}, {"t": 1.65, "type": "key", "name": " "}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.45, "type": "wheel", "key": "workspace-files", "dy": -600}, {"t": 0.75, "type": "tap", "key": "fs-/work/raven/config.json"}, {"t": 1.15, "type": "focus_key", "focus_key": "json-node-root.0"}, {"t": 1.35, "type": "key", "name": "Enter"}, {"t": 1.65, "type": "key", "name": " "}, {"t": 1.85, "type": "key-up", "name": " "}]}"#,
     )
     .expect("write the json folds script");
     App::new(raven_rune::headless_spec())
@@ -8081,6 +8186,19 @@ fn control_checked(tree: &serde_json::Value, key: &str) -> bool {
         .is_some_and(|states| states.iter().any(|s| s == expected))
 }
 
+fn a11y_focused(tree: &serde_json::Value, key: &str) -> bool {
+    tree.get("accessibility")
+        .and_then(|accessibility| a11y_node(accessibility, key))
+        .and_then(|node| node.get("states"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|states| {
+            states
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|state| state == "focused")
+        })
+}
+
 #[test]
 fn the_trajectory_waterfall_keeps_the_selected_entry_and_pinned_tab_in_sync() {
     let trees = scene_snapshots(
@@ -8440,6 +8558,47 @@ fn the_trajectory_details_card_closes_and_reopens_on_a_row() {
         tree_keys(&trees[1])
     );
     assert!(control_checked(&trees[1], "trajectory-wf-row-entry-1"));
+}
+
+#[test]
+fn trajectory_escape_closes_details_only_when_it_holds_the_focus() {
+    let trees = scene_snapshots(
+        raven_rune::headless_spec(),
+        "trajectory-waterfall",
+        serde_json::json!([
+            {"t": 0.20, "type": "focus_key", "focus_key": "trajectory-close"},
+            {"t": 0.45, "type": "key", "name": "Escape"},
+            {"t": 0.70, "type": "focus_key", "focus_key": "trajectory-waterfall"},
+            {"t": 0.95, "type": "key", "name": "Escape"},
+            {"t": 1.20, "type": "focus_key", "focus_key": "trajectory-tab-overview"},
+            {"t": 1.45, "type": "key", "name": "Escape"}
+        ]),
+        "0.60,1.10,1.60",
+    );
+    for index in [0, 1] {
+        let keys = tree_keys(&trees[index]);
+        assert!(
+            keys.iter().any(|key| key == "trajectory-details"),
+            "escape outside the details pane closed it at snapshot {index}: {keys:?}"
+        );
+        assert!(
+            keys.iter().any(|key| key == "trajectory-wf"),
+            "escape outside the details pane closed the trajectory view at snapshot {index}: {keys:?}"
+        );
+    }
+    let closed = tree_keys(&trees[2]);
+    assert!(
+        !closed.iter().any(|key| key == "trajectory-details"),
+        "escape inside the details pane left it open: {closed:?}"
+    );
+    assert!(
+        closed.iter().any(|key| key == "trajectory-wf"),
+        "escape inside the details pane closed the trajectory view: {closed:?}"
+    );
+    assert!(
+        a11y_focused(&trees[2], "trajectory-waterfall"),
+        "closing the details pane did not return focus to the waterfall"
+    );
 }
 
 #[test]
@@ -11303,6 +11462,42 @@ fn run_scene_script(
     }
     std::fs::remove_dir_all(&dir).ok();
     result
+}
+
+#[test]
+fn window_enter_and_space_release_drive_the_composer_controls() {
+    let trees = scene_snapshots(
+        raven_rune::headless_spec(),
+        "demo",
+        serde_json::json!([
+            {"t": 0.20, "type": "focus_key", "focus_key": "plus-toggle"},
+            {"t": 0.45, "type": "key", "name": "Enter"},
+            {"t": 0.70, "type": "key", "name": "Escape"},
+            {"t": 0.90, "type": "focus_key", "focus_key": "knowledge-toggle"},
+            {"t": 1.10, "type": "key", "name": " "},
+            {"t": 1.30, "type": "key-up", "name": " "}
+        ]),
+        "0.60,1.25,1.60",
+    );
+    assert!(
+        tree_keys(&trees[0]).iter().any(|key| key == "plus-menu"),
+        "enter on the focused button did not open its menu: {:?}",
+        tree_keys(&trees[0])
+    );
+    assert!(
+        !tree_keys(&trees[1])
+            .iter()
+            .any(|key| key == "knowledge-menu"),
+        "space activated the focused button before release: {:?}",
+        tree_keys(&trees[1])
+    );
+    assert!(
+        tree_keys(&trees[2])
+            .iter()
+            .any(|key| key == "knowledge-menu"),
+        "space release did not activate the focused button: {:?}",
+        tree_keys(&trees[2])
+    );
 }
 
 #[test]

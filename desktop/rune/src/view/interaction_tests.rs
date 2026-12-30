@@ -1,0 +1,378 @@
+//! Keyboard, focus, hover and touch interaction tests for the Rune view.
+
+use crate::app::{ComposerAttachment, SkillsView, State};
+use rune::{
+    Env, Key, KeyEvent, Mods, Runtime, TextEdit, TextStyle, TouchPhase, col, el, text_input,
+};
+
+fn key(key: Key) -> KeyEvent {
+    KeyEvent {
+        key,
+        mods: Mods::default(),
+    }
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn runtime(state: State) -> Runtime<State> {
+    crate::i18n::set_language("en");
+    let mut rt = Runtime::new(
+        state,
+        crate::view::build,
+        (1060.0, 730.0),
+        Env::new(true, 1.0),
+    );
+    rt.on_key = Some(crate::global_key);
+    rt.frame(0.0);
+    rt
+}
+
+fn with_file_attachment() -> State {
+    let mut state = State::default();
+    state.demo();
+    state.attachments.push(ComposerAttachment {
+        name: "notes.md".into(),
+        path: "/work/raven/notes.md".into(),
+        uploading: false,
+        size: Some(42),
+    });
+    state
+}
+
+fn opacity(rt: &Runtime<State>, key: &str) -> f32 {
+    rt.elements()
+        .into_iter()
+        .find(|element| !element.exiting && element.key.as_deref() == Some(key))
+        .map(|element| element.opacity)
+        .unwrap_or_else(|| panic!("the tree has no {key}"))
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|element| !element.exiting && element.key.as_deref() == Some(key))
+        .map(|element| element.rect)
+        .unwrap_or_else(|| panic!("the tree has no {key}"))
+}
+
+fn focused(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|element| element.focused && element.key.as_deref() == Some(key))
+}
+
+#[test]
+fn attachment_remove_buttons_wait_for_hover_or_focus_and_activate() {
+    let mut rt = runtime(with_file_attachment());
+    settle(&mut rt);
+    assert!(opacity(&rt, "attach-remove-0") < 0.01);
+    assert!(opacity(&rt, "attach-remove-1") < 0.01);
+    assert!(opacity(&rt, "attach-file-icon-1") > 0.99);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("attach-remove-0") && element.focusable)
+    );
+
+    let [x, y, w, h] = rect(&rt, "attach-picture-0");
+    rt.pointer_move(x + w * 0.5, y + h * 0.5);
+    settle(&mut rt);
+    assert!(opacity(&rt, "attach-remove-0") > 0.99);
+    assert!(opacity(&rt, "attach-remove-1") < 0.01);
+
+    rt.pointer_move(4.0, 4.0);
+    settle(&mut rt);
+    assert!(opacity(&rt, "attach-remove-0") < 0.01);
+
+    let [x, y, _w, h] = rect(&rt, "attach-file-1");
+    rt.pointer_move(x + 8.0, y + h * 0.5);
+    settle(&mut rt);
+    assert!(opacity(&rt, "attach-remove-1") > 0.99);
+    assert!(opacity(&rt, "attach-file-icon-1") < 0.01);
+
+    rt.pointer_move(4.0, 4.0);
+    settle(&mut rt);
+    assert!(opacity(&rt, "attach-remove-1") < 0.01);
+    assert!(opacity(&rt, "attach-file-icon-1") > 0.99);
+
+    rt.update(|_, tx| tx.focus("attach-remove-1", true));
+    settle(&mut rt);
+    assert!(focused(&rt, "attach-remove-1"));
+    assert!(opacity(&rt, "attach-remove-1") > 0.99);
+    assert!(opacity(&rt, "attach-file-icon-1") < 0.01);
+
+    rt.update(|_, tx| tx.focus("attach-remove-0", true));
+    settle(&mut rt);
+    assert!(focused(&rt, "attach-remove-0"));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("attach-remove-0")
+                && element.focus_visible)
+    );
+    assert!(opacity(&rt, "attach-remove-0") > 0.99);
+    assert!(opacity(&rt, "attach-remove-1") < 0.01);
+    assert!(opacity(&rt, "attach-file-icon-1") > 0.99);
+
+    rt.key(key(Key::Enter));
+    settle(&mut rt);
+    assert_eq!(rt.state.attachments.len(), 1);
+    assert_eq!(rt.state.attachments[0].name, "notes.md");
+    assert!(
+        rt.elements()
+            .iter()
+            .filter(|element| !element.exiting)
+            .all(|element| element.key.as_deref() != Some("attach-picture-0"))
+    );
+}
+
+#[test]
+fn touch_reveals_attachment_remove_buttons() {
+    let mut rt = runtime(with_file_attachment());
+    settle(&mut rt);
+    rt.set_touch_controls(true);
+    rt.frame(0.0);
+    settle(&mut rt);
+    assert!(rt.touch_controls());
+    assert!(opacity(&rt, "attach-remove-0") > 0.99);
+    assert!(opacity(&rt, "attach-remove-1") > 0.99);
+    assert!(opacity(&rt, "attach-file-icon-1") < 0.01);
+
+    let [x, y, w, h] = rect(&rt, "attach-remove-1");
+    let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+    rt.touch(1, TouchPhase::Started, cx, cy, 0.0);
+    rt.touch(1, TouchPhase::Ended, cx, cy, 0.02);
+    rt.frame(0.0);
+    settle(&mut rt);
+    assert_eq!(rt.state.attachments.len(), 1);
+    assert_eq!(rt.state.attachments[0].name, "release-shot.png");
+}
+
+#[test]
+fn window_enter_and_space_release_activate_focused_controls() {
+    let mut state = State::default();
+    state.demo();
+    let mut rt = runtime(state);
+
+    rt.update(|_, tx| tx.focus("plus-toggle", true));
+    settle(&mut rt);
+    assert!(focused(&rt, "plus-toggle"));
+    rt.key(key(Key::Enter));
+    settle(&mut rt);
+    assert!(rt.state.plus_menu_open);
+    rt.key(key(Key::Enter));
+    settle(&mut rt);
+    assert!(!rt.state.plus_menu_open);
+
+    rt.update(|_, tx| tx.focus("knowledge-toggle", true));
+    settle(&mut rt);
+    assert!(!rt.state.knowledge_menu_open);
+    rt.key(key(Key::Text(" ".into())));
+    settle(&mut rt);
+    assert!(!rt.state.knowledge_menu_open);
+    assert!(rt.key_up(key(Key::Text(" ".into()))));
+    settle(&mut rt);
+    assert!(rt.state.knowledge_menu_open);
+}
+
+#[test]
+fn window_enter_opens_a_focused_combobox() {
+    let mut state = State::default();
+    state.demo();
+    state.open_skills();
+    state.set_skills_view(SkillsView::Hub);
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    rt.update(|_, tx| tx.focus("hub-sort", true));
+    settle(&mut rt);
+    assert!(focused(&rt, "hub-sort"));
+    rt.key(key(Key::Enter));
+    settle(&mut rt);
+    assert!(rt.state.hub_sort_open);
+}
+
+#[test]
+fn window_enter_leaves_text_fields_and_ime_to_the_field() {
+    let mut state = State::default();
+    state.demo();
+    state.begin_rename();
+    state.rename = TextEdit::new("Release notes");
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    rt.update(|_, tx| tx.focus("title-rename", true));
+    settle(&mut rt);
+    assert!(focused(&rt, "title-rename"));
+    rt.key(key(Key::Enter));
+    settle(&mut rt);
+    assert!(rt.state.renaming.is_none());
+    assert_eq!(
+        rt.state
+            .selected
+            .as_ref()
+            .map(|session| session.title.as_str()),
+        Some("Release notes")
+    );
+
+    let mut state = State::default();
+    state.demo();
+    state.begin_rename();
+    state.rename = TextEdit::new("ni");
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    rt.update(|_, tx| tx.focus("title-rename", true));
+    settle(&mut rt);
+    rt.ime(rune::Ime::Preedit("ni".into(), None, vec![]));
+    rt.frame(0.0);
+    rt.key(key(Key::Enter));
+    settle(&mut rt);
+    assert!(rt.state.renaming.is_some());
+}
+
+#[derive(Default)]
+struct SharedEnter {
+    field: TextEdit,
+    area: TextEdit,
+    pressed: Vec<&'static str>,
+    submitted: usize,
+    area_submitted: usize,
+}
+
+fn shared_enter_view(state: &SharedEnter, cx: &mut rune::Cx<SharedEnter>) -> rune::El {
+    cx.press_on_return();
+    cx.press_on_space_release();
+    let button_label = "Button";
+    let plain_label = "Plain";
+    let field_label = "Field";
+    let area_label = "Area";
+    let default_label = "OK";
+    col()
+        .key("root")
+        .size(360.0, 280.0)
+        .child(
+            el().key("button")
+                .role("button")
+                .label(button_label)
+                .size(80.0, 30.0)
+                .focusable(true)
+                .on_press(|s: &mut SharedEnter| s.pressed.push("button")),
+        )
+        .child(
+            el().key("plain")
+                .role("button")
+                .label(plain_label)
+                .size(80.0, 30.0)
+                .focusable(true),
+        )
+        .child(
+            text_input(&state.field, TextStyle::new(14.0, 400.0))
+                .key("field")
+                .label(field_label)
+                .single_line()
+                .size(160.0, 30.0)
+                .on_edit(|s: &mut SharedEnter| &mut s.field)
+                .on_submit(|s: &mut SharedEnter, _| s.submitted += 1),
+        )
+        .child(
+            text_input(&state.area, TextStyle::new(14.0, 400.0))
+                .key("area")
+                .label(area_label)
+                .return_inserts_newline(true)
+                .size(160.0, 60.0)
+                .on_edit(|s: &mut SharedEnter| &mut s.area)
+                .on_submit(|s: &mut SharedEnter, _| s.area_submitted += 1),
+        )
+        .child(
+            el().key("default")
+                .role("button")
+                .label(default_label)
+                .size(80.0, 30.0)
+                .focusable(true)
+                .default_button()
+                .on_press(|s: &mut SharedEnter| s.pressed.push("default")),
+        )
+}
+
+#[test]
+fn window_enter_keeps_default_button_space_and_ime_semantics() {
+    let mut rt = Runtime::new(
+        SharedEnter::default(),
+        shared_enter_view,
+        (360.0, 280.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+
+    rt.update(|_, tx| tx.focus("button", true));
+    rt.frame(0.0);
+    rt.key(key(Key::Enter));
+    rt.frame(0.0);
+    assert_eq!(rt.state.pressed, ["button"]);
+
+    rt.key(key(Key::Text(" ".into())));
+    rt.frame(0.0);
+    assert_eq!(rt.state.pressed, ["button"]);
+    assert!(rt.key_up(key(Key::Text(" ".into()))));
+    rt.frame(0.0);
+    assert_eq!(rt.state.pressed, ["button", "button"]);
+
+    rt.update(|_, tx| tx.focus("plain", true));
+    rt.frame(0.0);
+    rt.key(key(Key::Enter));
+    rt.frame(0.0);
+    assert_eq!(rt.state.pressed, ["button", "button", "default"]);
+
+    rt.update(|_, tx| tx.focus("field", true));
+    rt.frame(0.0);
+    rt.key(key(Key::Enter));
+    rt.frame(0.0);
+    assert_eq!(rt.state.submitted, 1);
+    assert_eq!(rt.state.pressed.len(), 3);
+
+    rt.update(|_, tx| tx.focus("area", true));
+    rt.frame(0.0);
+    rt.key(key(Key::Enter));
+    rt.frame(0.0);
+    assert_eq!(rt.state.area.text, "\n");
+    assert_eq!(rt.state.area_submitted, 0);
+    assert_eq!(rt.state.pressed.len(), 3);
+
+    rt.update(|s, _| s.field = TextEdit::new("ni"));
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.focus("field", true));
+    rt.frame(0.0);
+    rt.ime(rune::Ime::Preedit("ni".into(), None, vec![]));
+    rt.frame(0.0);
+    rt.key(key(Key::Enter));
+    rt.frame(0.0);
+    assert_eq!(rt.state.submitted, 1);
+    assert_eq!(rt.state.pressed.len(), 3);
+}
+
+#[test]
+fn pressing_the_trajectory_head_focuses_details_for_escape() {
+    let mut state = State::default();
+    state.demo();
+    state.open_trajectory();
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let [x, y, _w, h] = rect(&rt, "trajectory-details-head");
+    let (px, py) = (x + 24.0, y + h * 0.5);
+    rt.pointer_down(px, py);
+    rt.pointer_up(px, py);
+    settle(&mut rt);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("trajectory-details") && element.focused),
+        "pressing the details head background did not focus the pane"
+    );
+    rt.key(key(Key::Escape));
+    settle(&mut rt);
+    assert!(!rt.state.trajectory_details_open);
+    assert!(rt.state.trajectory_open);
+    assert!(focused(&rt, "trajectory-waterfall"));
+}

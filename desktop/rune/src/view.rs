@@ -8418,7 +8418,7 @@ fn at_toggle_button(state: &State) -> El {
     control.on_press(State::toggle_knowledge_menu)
 }
 
-fn attachment_tray(state: &State) -> Option<El> {
+fn attachment_tray(state: &State, hover_none: bool) -> Option<El> {
     if state.attachments.is_empty() {
         return None;
     }
@@ -8434,23 +8434,6 @@ fn attachment_tray(state: &State) -> Option<El> {
         let remove_index = index;
         let remove_title =
             crate::i18n::shared_fill("gui.att.remove", &[("name", attachment.name.as_str())]);
-        let remove_button = row()
-            .key(format!("attach-remove-{index}"))
-            .role("button")
-            .label(remove_title.clone())
-            .help(remove_title)
-            .focusable(true)
-            .hover_group()
-            .size(18.0, 18.0)
-            .center()
-            .radius(6.0)
-            .hover_fill(color(RAISED))
-            .child(
-                rune::icon(&icons::CLOSE, 10.0)
-                    .color(color(FAINT))
-                    .group_color(color(CHAT_INK)),
-            )
-            .on_press(move |s: &mut State| s.remove_attachment(remove_index));
         if let Some(pixels) = state.pictures.get(&attachment.path) {
             let shown = attachment.name.clone();
             let opened = pixels.clone();
@@ -8470,14 +8453,8 @@ fn attachment_tray(state: &State) -> Option<El> {
             let remove_overlay = row()
                 .key(format!("attach-remove-{index}"))
                 .role("button")
-                .label(crate::i18n::shared_fill(
-                    "gui.att.remove",
-                    &[("name", attachment.name.as_str())],
-                ))
-                .help(crate::i18n::shared_fill(
-                    "gui.att.remove",
-                    &[("name", attachment.name.as_str())],
-                ))
+                .label(remove_title.clone())
+                .help(remove_title)
                 .focusable(true)
                 .hover_group()
                 .pin(None, Some(3.0), Some(3.0), None)
@@ -8485,13 +8462,20 @@ fn attachment_tray(state: &State) -> Option<El> {
                 .center()
                 .radius(6.0)
                 .fill(color(INK).alpha(0.72))
+                .group_opacity(if hover_none { 1.0 } else { 0.0 }, 1.0)
                 .child(
                     rune::icon(&icons::CLOSE, 11.0)
                         .color(color(TEXT))
                         .group_color(color(CHAT_INK)),
                 )
                 .on_press(move |s: &mut State| s.remove_attachment(remove_index));
-            let tile = el().size(64.0, 64.0).child(picture).child(remove_overlay);
+            let tile = el()
+                .key(format!("attach-tile-{index}"))
+                .size(64.0, 64.0)
+                .hover_group_pointer()
+                .hover_motion_within(hover_fade(), hover_fade())
+                .child(picture)
+                .child(remove_overlay);
             tray = tray.child(tile);
         } else {
             let tip = if attachment.uploading {
@@ -8506,6 +8490,36 @@ fn attachment_tray(state: &State) -> Option<El> {
             } else {
                 attachment.name.clone()
             };
+            let badge = el()
+                .size(14.0, 14.0)
+                .center()
+                .child(
+                    rune::icon(&icons::FILE_01, 14.0)
+                        .key(format!("attach-file-icon-{index}"))
+                        .color(color(MUTED))
+                        .group_opacity(if hover_none { 0.0 } else { 1.0 }, 0.0),
+                )
+                .child(
+                    row()
+                        .key(format!("attach-remove-{index}"))
+                        .role("button")
+                        .label(remove_title.clone())
+                        .help(remove_title)
+                        .focusable(true)
+                        .hover_group()
+                        .absolute(0.0, 0.0)
+                        .size(14.0, 14.0)
+                        .center()
+                        .radius(4.0)
+                        .hover_fill(color(RAISED))
+                        .group_opacity(if hover_none { 1.0 } else { 0.0 }, 1.0)
+                        .child(
+                            rune::icon(&icons::CLOSE, 10.0)
+                                .color(color(FAINT))
+                                .group_color(color(CHAT_INK)),
+                        )
+                        .on_press(move |s: &mut State| s.remove_attachment(remove_index)),
+                );
             let mut chip = row()
                 .key(format!("attach-file-{index}"))
                 .center_y()
@@ -8516,7 +8530,9 @@ fn attachment_tray(state: &State) -> Option<El> {
                 .radius(6.0)
                 .fill(color(ATT_BG))
                 .help(tip)
-                .child(rune::icon(&icons::FILE_01, 14.0).color(color(MUTED)))
+                .hover_group()
+                .hover_motion_within(hover_fade(), hover_fade())
+                .child(badge)
                 .child(
                     label(attachment.name.as_str(), 13.0, 450.0, TEXT)
                         .max_w(100.0)
@@ -8532,7 +8548,6 @@ fn attachment_tray(state: &State) -> Option<El> {
                     .color(color(FAINT)),
                 );
             }
-            chip = chip.child(remove_button);
             tray = tray.child(chip);
         }
     }
@@ -8636,7 +8651,7 @@ fn dock_segment(state: &State, dock_width: f32, compact: bool) -> El {
     seg
 }
 
-fn composer(state: &State, limit: f32, layout: Layout) -> El {
+fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
     let narrow = layout.narrow();
     let compact = compact_dock(layout, state);
     let fresh = is_fresh(state);
@@ -8888,6 +8903,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     if state.drop_active {
         panel = panel.child(
             label("Drop files to attach", 12.0, 600.0, GOLD)
+                .key("composer-drop-hint")
                 .px(18.0)
                 .pt(10.0),
         );
@@ -8895,6 +8911,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     let slash_rows = composer_slash_rows(&state.composer.text);
     if !slash_rows.is_empty() {
         let mut list = col()
+            .key("composer-slash-list")
             .w_full()
             .gap(4.0)
             .px(10.0)
@@ -8915,11 +8932,19 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         panel = panel.child(list);
     }
     if state.model_picker_open {
-        panel = panel.child(col().w_full().px(10.0).pt(8.0).child(model_picker(state)));
+        panel = panel.child(
+            col()
+                .key("composer-model-picker")
+                .w_full()
+                .px(10.0)
+                .pt(8.0)
+                .child(model_picker(state)),
+        );
     }
     if state.permission_menu_open {
         panel = panel.child(
             col()
+                .key("composer-permission-menu")
                 .w_full()
                 .px(10.0)
                 .pt(8.0)
@@ -8929,6 +8954,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     if state.templates_open {
         panel = panel.child(
             col()
+                .key("composer-templates")
                 .w_full()
                 .px(10.0)
                 .pt(8.0)
@@ -8938,12 +8964,13 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     if let Some(status) = &state.attach_status {
         panel = panel.child(
             label(status.as_str(), 12.0, 500.0, ERROR)
+                .key("composer-attach-status")
                 .px(18.0)
                 .pt(8.0)
                 .wrap_anywhere(),
         );
     }
-    if let Some(tray) = attachment_tray(state) {
+    if let Some(tray) = attachment_tray(state, hover_none) {
         panel = panel.child(tray);
     }
     if let Some(rows) = queued_rows(state) {
@@ -8952,6 +8979,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     panel = panel
         .child(
             col()
+                .key("composer-editor-area")
                 .w_full()
                 .px(18.0)
                 .pt(if typing { 8.0 } else { 16.0 })
@@ -8966,6 +8994,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         )
         .child({
             row()
+                .key("composer-dock")
                 .w_full()
                 .center_y()
                 .gap(2.0)
@@ -10078,6 +10107,8 @@ fn desk_instance_composer(
 
 pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     cx.labelled_buttons_keep_text();
+    cx.press_on_return();
+    cx.press_on_space_release();
     crate::i18n::set_language(&state.language);
     let (width, height) = cx.window_size();
     let safe_area = cx.safe_area();
@@ -10467,6 +10498,7 @@ fn workspace_pane(state: &State, layout: Layout) -> El {
 }
 
 fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
+    let hover_none = cx.hover_none();
     let narrow = layout.narrow();
     if narrow && workspace_pane_open(state) {
         return workspace_pane(state, layout);
@@ -10655,9 +10687,9 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
             layout.visible_height() - layout.bottom_inset() - layout.topbar() - dock_height;
         main = main.child(welcome(state, layout, available));
     }
-    main = main.child(composer(state, composer_limit, layout));
+    main = main.child(composer(state, composer_limit, layout, hover_none));
     if fresh && layout.keyboard <= 0.5 && layout.visible_height() > 440.0 {
-        main = main.child(el().grow(1.0).min_h(0.0).a11y_hidden());
+        main = main.child(el().key("fresh-spacer").grow(1.0).min_h(0.0).a11y_hidden());
     }
     main = main
         .pl(layout.safe_left)
@@ -12651,6 +12683,7 @@ fn settings_nav_group(state: &State, group: usize, sections: &[SettingsSection])
     }
     Some(
         col()
+            .key(format!("settings-nav-group-{group}"))
             .w_full()
             .gap(2.0)
             .child(group_label(group_title.as_str()).px(10.0).py(4.0))
@@ -12697,6 +12730,7 @@ fn settings_search(state: &State) -> El {
         .placeholder(hint, color(FAINT))
         .on_edit(|s: &mut State| &mut s.settings_query);
     row()
+        .key("settings-nav-search")
         .w_full()
         .h(32.0)
         .px(9.0)
@@ -21499,6 +21533,7 @@ fn preview_header(state: &State, path: &str) -> El {
     // The path takes a line of its own: the actions are wide, and a row that
     // held both left the path too short to read.
     col()
+        .key("workspace-preview-header")
         .w_full()
         .gap(6.0)
         .child(mono_label(path, 12.5, 600.0, TEXT).w_full().truncate())
@@ -21787,20 +21822,19 @@ fn workspace_preview(state: &State) -> El {
                 .min_w(0.0)
                 .gap(6.0)
                 .child(head)
-                .child(label(
-                    "This picture could not be drawn here.",
-                    13.0,
-                    500.0,
-                    MUTED,
-                )),
+                .child(
+                    label("This picture could not be drawn here.", 13.0, 500.0, MUTED)
+                        .key("workspace-picture-missing"),
+                ),
         };
     }
     if let Some(path) = &state.workspace_read_path {
-        let pane = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(8.0)
-            .child(mono_label(path, 12.5, 600.0, TEXT).w_full().truncate());
+        let pane = col().grow(1.0).min_w(0.0).gap(8.0).child(
+            mono_label(path, 12.5, 600.0, TEXT)
+                .key("workspace-read-path")
+                .w_full()
+                .truncate(),
+        );
         if state.workspace_busy {
             return pane.child(label("Reading...", 13.0, 500.0, MUTED).key("workspace-reading"));
         }
@@ -21845,6 +21879,7 @@ fn workspace_preview(state: &State) -> El {
             } else {
                 pane = pane.child(
                     row()
+                        .key("workspace-preview-split")
                         .w_full()
                         .grow(1.0)
                         .min_h(0.0)
@@ -21855,16 +21890,19 @@ fn workspace_preview(state: &State) -> El {
             }
             pane
         }
-        None => col().w_full().grow(1.0).center().child(label(
-            if state.workspace_busy {
-                "Reading..."
-            } else {
-                "Select a file to preview"
-            },
-            13.0,
-            500.0,
-            MUTED,
-        )),
+        None => col().w_full().grow(1.0).center().child(
+            label(
+                if state.workspace_busy {
+                    "Reading..."
+                } else {
+                    "Select a file to preview"
+                },
+                13.0,
+                500.0,
+                MUTED,
+            )
+            .key("workspace-preview-empty"),
+        ),
     }
 }
 
@@ -22175,20 +22213,16 @@ fn change_glyph(kind: &str) -> &'static str {
 /// The diff of the change the reader picked.
 fn workspace_change_view(state: &State) -> El {
     let Some(path) = state.workspace_change.clone() else {
-        return col().w_full().grow(1.0).center().child(label(
-            "Select a change to read its diff.",
-            13.0,
-            500.0,
-            MUTED,
-        ));
+        return col().w_full().grow(1.0).center().child(
+            label("Select a change to read its diff.", 13.0, 500.0, MUTED)
+                .key("workspace-change-prompt"),
+        );
     };
     let Some(change) = state.desk_changes.iter().find(|change| change.path == path) else {
-        return col().w_full().grow(1.0).center().child(label(
-            "This change is not in the record.",
-            13.0,
-            500.0,
-            MUTED,
-        ));
+        return col().w_full().grow(1.0).center().child(
+            label("This change is not in the record.", 13.0, 500.0, MUTED)
+                .key("workspace-change-missing"),
+        );
     };
     col()
         .w_full()
@@ -22219,6 +22253,7 @@ fn change_header(state: &State, path: &str) -> El {
     // The path takes a line of its own: the actions are wide, and a row that
     // held both pushed the last of them off the pane, out of reach.
     col()
+        .key("workspace-change-header")
         .w_full()
         .gap(6.0)
         .child(mono_label(path, 12.5, 600.0, TEXT).w_full().truncate())
@@ -22356,8 +22391,13 @@ fn workspace_page(state: &State, layout: Layout) -> El {
             .min_h(0.0)
             .gap(10.0)
             .child(list)
-            .child(el().w_full().h(1.0).fill(color(RULE)))
-            .child(preview),
+            .child(
+                el().key("workspace-divider")
+                    .w_full()
+                    .h(1.0)
+                    .fill(color(RULE)),
+            )
+            .child(preview.key("workspace-preview-pane")),
     );
     if let Some(status) = &state.workspace_status {
         panel = panel.child(label(status.as_str(), 12.0, 450.0, MUTED).key("workspace-status"));
@@ -27559,6 +27599,9 @@ mod task_board_view_tests {
 
 #[cfg(test)]
 mod phone_tests;
+
+#[cfg(test)]
+mod interaction_tests;
 
 #[cfg(test)]
 mod visual_tests {
