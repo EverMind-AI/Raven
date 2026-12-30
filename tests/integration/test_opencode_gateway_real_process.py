@@ -462,3 +462,45 @@ async def test_abandoned_handshake_releases_private_profile_and_token(lab):
     target = GrantTarget(policy.device, event.dispatch_id, event.grant_id)
     assert gateway.store.resolve(target) is None
     assert not gateway.pool.connections("OpenCode")
+
+
+async def test_configured_local_gateway_reregisters_chat_and_applies_tool_changes(lab, tmp_path, monkeypatch):
+    from raven.agent.subagent.backends import build_third_party_backend
+    from raven.agent.subagent.probe import record_capabilities
+    from raven.agent.subagent.registry import AgentRegistry
+    from raven.node.model_gateway import ConfigApply
+    from tests.test_model_gateway_host import _host
+
+    executable = os.environ.get("RAVEN_TEST_OPENCODE_BIN")
+    if not executable or not Path(executable).is_file():
+        pytest.skip("Set RAVEN_TEST_OPENCODE_BIN to OpenCode 1.18.25")
+    _, _, _, provider, endpoint, *_ = lab
+    host, row, _, plan = _host(tmp_path, monkeypatch)
+    monkeypatch.setenv("SYNTHETIC_LAB", provider.keys["first"])
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: tmp_path / "config.json")
+    host.providers.custom.api_base = endpoint
+    plan = replace(plan, endpoint=endpoint)
+    path = tmp_path / "model-gateway" / "host.json"
+    policy = json.loads(path.read_text())
+    entry = policy["devices"][0]
+    entry.update(catalogue=ConfigApply(plan.device, plan.revision, (plan,)).to_wire(), executable=executable)
+    pool = AcpConnectionPool()
+    try:
+        agent = build_third_party_backend(row, pool=pool)
+        for tools in (None, [], ["read"]):
+            if tools is not None:
+                entry["local_tools"] = tools
+            path.write_text(json.dumps(policy))
+            provider.calls.clear()
+            assert await _turn(agent, provider, "Hello")
+            offered = {tool["function"]["name"] for _, body in provider.calls for tool in body.get("tools", [])}
+            if tools is None:
+                assert {"read", "write"} <= offered
+            else:
+                assert offered == set(tools)
+            assert (await record_capabilities(row)).can_load
+            registry = AgentRegistry()
+            registry.apply([row])
+            assert registry.get(row.name).caps.stateful
+    finally:
+        await pool.close_all()

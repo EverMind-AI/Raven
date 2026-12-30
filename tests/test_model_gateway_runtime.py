@@ -224,3 +224,104 @@ async def test_standalone_gateway_rejects_wrong_device_and_launcher(launch, tmp_
         await gateway.close()
     with pytest.raises(ContractError, match="gateway_unavailable"):
         await backend._model_options(None, {}, tmp_path, str(tmp_path))
+
+
+def test_shutdown_on_other_loop_releases_stopped_listener_before_reuse(tmp_path, monkeypatch):
+    _, row, *_ = _host(tmp_path, monkeypatch)
+    pool = AcpConnectionPool()
+    owner = asyncio.new_event_loop()
+
+    async def open_listener():
+        runtime = (await local_binding(row, pool)).runtime
+        await runtime._gateway.start()
+        return runtime, runtime._gateway._listener
+
+    try:
+        runtime, listener = owner.run_until_complete(open_listener())
+        assert not owner.is_running() and not owner.is_closed()
+        asyncio.run(pool.close_all())
+        assert listener.fileno() == -1 and runtime._closed
+        assert not pool.model_gateways
+        replacement, new_listener = owner.run_until_complete(open_listener())
+        assert replacement is not runtime and new_listener.fileno() >= 0
+        owner.run_until_complete(pool.close_all())
+        assert new_listener.fileno() == -1
+    finally:
+        owner.run_until_complete(owner.shutdown_asyncgens())
+        owner.close()
+
+
+async def test_explicit_local_permissions_change_profile_and_pool_slot(launch, tmp_path):
+    from raven.config.loader import load_config
+
+    _, _, _, check, agent, spawn = launch
+    config = load_config()
+    row = config.subagents.agents[0]
+    path = tmp_path / "model-gateway" / "host.json"
+    policy = json.loads(path.read_text())
+    pool = AcpConnectionPool()
+    identities, choices = set(), set()
+    try:
+        for tools, expected in [(None, None), ([], {"*": "deny"}), (["read"], {"*": "deny", "read": "ask"})]:
+            if tools is not None:
+                policy["devices"][0]["local_tools"] = tools
+                path.write_text(json.dumps(policy))
+            (choice,) = gateway_menu(row, config)["gateway_choices"]
+            choices.add(choice["binding_id"])
+            binding = await local_binding(row, pool)
+            identity = {}
+            prepared = await binding.prepare(identity, str(tmp_path))
+            identities.add(identity["RAVEN_CONNECTOR_MODEL_BINDING"])
+            spawn.side_effect = [check, agent]
+            endpoint = await prepared.spawn()
+            try:
+                profile = json.loads(spawn.await_args.kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
+                assert profile.get("permission") == expected
+            finally:
+                await endpoint.end()
+                endpoint.release()
+        assert len(identities) == len(choices) == 3
+        assert len(pool.model_gateways) == 1
+    finally:
+        await pool.close_all()
+
+
+@pytest.mark.parametrize("load", [True, False])
+async def test_local_chat_uses_verified_handshake_and_forgets_other_bindings(launch, tmp_path, monkeypatch, load):
+    from collections import OrderedDict
+
+    from raven.acp_client.capabilities import SnapshotStore
+    from raven.agent.subagent import probe
+    from raven.agent.subagent.backends import gateway_host
+    from raven.agent.subagent.registry import AgentRegistry
+    from raven.config.loader import load_config
+
+    binding, keys, plan, *_ = launch
+    row = load_config().subagents.agents[0]
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: tmp_path / "config.json")
+    assert not (await probe.record_capabilities(row)).can_load
+    assert probe.capabilities_wanted(row)
+
+    async def answer(cfg):
+        prepared = await binding.prepare({}, str(tmp_path))
+        endpoint = await prepared.spawn()
+        try:
+            endpoint.verify_gateway_build(
+                {"agentCapabilities": {"loadSession": load}, "agentInfo": {"version": plan.build}}
+            )
+        finally:
+            await endpoint.end()
+            endpoint.release()
+        return probe.PingResult(True, "answered")
+
+    monkeypatch.setattr(probe, "ping_agent", answer)
+    assert (await probe.run_test(row, source="config")).ok
+    registry = AgentRegistry()
+    registry.apply([row])
+    assert registry.get(row.name).caps.stateful is load
+    monkeypatch.setattr(gateway_host, "_local_load", OrderedDict())
+    assert (await probe.record_capabilities(row)).can_load is load
+    remote = row.model_copy(update={"machine": "lab"})
+    assert not SnapshotStore().load([remote], allow_stale=True)[row.name].can_load
+    keys.rotate("test-key")
+    assert not (await probe.record_capabilities(row)).can_load

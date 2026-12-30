@@ -739,6 +739,35 @@ def _positionals_in(line: str, arguments: list[str]) -> bool:
     return True
 
 
+def _owner_alive(record: Path, info: dict[str, Any]) -> bool:
+    """A different Node version can still own this directory's running task."""
+    if info.get("owner_lock"):
+        try:
+            with (record / "frames.jsonl").open("rb") as frames:
+                fcntl.flock(frames, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        return False
+
+    # Older daemons recorded their PID beside the socket but not on the task.
+    pid = info.get("pid")
+    if type(pid) is int:
+        candidates = set()
+        for path in (record.parent.parent / RUN_DIR).glob("*.pid"):
+            with contextlib.suppress(OSError, ValueError):
+                candidates.add(int(path.read_text(encoding="ascii")))
+        candidates.discard(os.getpid())
+        if candidates:
+            parents = _process_table()
+            return not parents or parents.get(pid) in candidates
+    return False
+
+
+def _orphaned(record: Path, info: dict[str, Any]) -> bool:
+    # A live sibling can publish its final record and exit while we check its identity.
+    return not _owner_alive(record, info) and _read_record(record) == info
+
+
 def _lose_record(record: Path, info: dict[str, Any]) -> dict[str, Any]:
     """``info``, a record left at ``running`` by a daemon that is gone, brought to ``lost``: written, with why.
 
@@ -949,6 +978,8 @@ class _Task:
         self.streams: dict[int, _Stream] = {}
         self._send_lock = asyncio.Lock()
         self._frames_file = own_file(record / "frames.jsonl")
+        # The lock spans the running record and is released even if the daemon exits unreaped.
+        fcntl.flock(self._frames_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self._stderr_file = own_file(record / "stderr.log")
         self.write_record("running")
         self._forwarders = [
@@ -969,6 +1000,7 @@ class _Task:
             "cwd": self.cwd,
             "pid": self.proc.pid,
             "born": self.born,
+            "owner_lock": True,
             "state": state,
             "rc": self.rc,
             "started": self.started,
@@ -1138,9 +1170,11 @@ class _Task:
         async with self._send_lock:
             self.rc = rc
             self.ended = time.time()
-            self._frames_file.close()
-            self._stderr_file.close()
-            self.write_record("exited")
+            try:
+                self.write_record("exited")
+            finally:
+                self._frames_file.close()
+                self._stderr_file.close()
             self.dispatch = None
             if self._publisher:
                 self._changed.set()
@@ -1414,6 +1448,7 @@ class Daemon:
     async def _managed_launch(self, params: dict, grant: Grant, tools: tuple[str, ...]) -> _Task:
         workspace = Path(params["cwd"])
         home = None
+        created = None
         proc = None
         try:
             if len(self.running()) + len(self._starting) > protocol.MAX_AGENTS:
@@ -1432,6 +1467,7 @@ class Daemon:
             env["OPENCODE_CONFIG_CONTENT"] = settings(grant.plan, dispatch.model, url, local_tools=tools)
             record = self.record_dir(grant.task)
             record.mkdir(mode=0o700, parents=True)
+            created = record
             proc = await asyncio.create_subprocess_exec(
                 executable,
                 "acp",
@@ -1447,6 +1483,9 @@ class Daemon:
             self.gateway.installed(grant.target, grant.task, str(workspace), tools)
             return _Task(grant.task, proc, self, record, command="opencode acp", cwd=str(workspace), dispatch=dispatch)
         except BaseException as exc:
+            if created is not None:
+                with contextlib.suppress(OSError):
+                    created.rmdir()
             if proc is not None and proc.returncode is None:
                 _end_tree(proc.pid)
                 await proc.wait()
@@ -1521,7 +1560,7 @@ class Daemon:
                 if record.exists():
                     if (record / "task.json").exists():
                         info = _read_record(record)
-                        if info is None or _pending_result(info):
+                        if info is None or _pending_result(info) or info.get("state") == "running":
                             raise _RefusedError(_INVALID_PARAMS, "task record unavailable for reuse")
                     shutil.rmtree(record)
                 record.mkdir(mode=0o700, parents=True)
@@ -1573,9 +1612,8 @@ class Daemon:
         if info is None:
             raise _RefusedError(protocol.UNKNOWN_TASK, f"no task {task_id!r} is running or recorded on this machine")
         if info.get("state") == "running":
-            # The daemon that ran it is gone: the agent, if it is still alive
-            # as that daemon's orphan, is ended, and the record says so from
-            # now on, so no host reads a run that ended as one still going.
+            if not _orphaned(record, info):
+                raise _RefusedError(protocol.BUSY, "another Raven node still owns this task")
             info = _lose_record(record, info)
         replayed = await _replay(record, node, channel, after)
         if stderr_after is not None:
@@ -1603,7 +1641,7 @@ class Daemon:
             if record.name in self.tasks or not record.is_dir():
                 continue
             info = _read_record(record)
-            if info is not None and info.get("state") == "running":
+            if info is not None and info.get("state") == "running" and _orphaned(record, info):
                 _lose_record(record, info)
                 found += 1
         if found:

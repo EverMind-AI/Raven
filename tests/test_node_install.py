@@ -1540,3 +1540,44 @@ def test_gateway_installs_separately_and_keeps_the_index_private():
     assert "litellm" not in command
     assert not set(protocol.MODEL_GATEWAY_REQUIREMENTS).intersection(protocol.REQUIREMENTS)
     assert "aiohttp" not in dict(install.steps(p))["packages"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("fetch", ["curl", "wget"])
+def test_existing_node_bootstraps_uv_only_for_a_missing_gateway(shell, fetch):
+    home, tools = shell
+    p = _plan(present=True, uv="", fetch=str(tools / fetch))
+    node = home / ".raven-node" / p.install_name
+    for tool in ("sh", "mkdir", "chmod"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    _script(
+        tools / fetch,
+        """echo fetch >> "$HOME/actions"
+echo 'echo ready > "$UV_UNMANAGED_INSTALL/uv" && chmod +x "$UV_UNMANAGED_INSTALL/uv"'
+""",
+    )
+    _script(node / "bin/python", 'test -x "$4" && echo verify >> "$HOME/actions"\n')
+
+    def run(target, command):
+        return 0, _sh(command, home, str(tools))
+
+    install.install_gateway(p, run=run)
+    (node / "gateway").mkdir()
+    install.install_gateway(p, run=run)
+    assert (home / "actions").read_text().splitlines() == ["fetch", "verify", "verify"]
+
+
+def test_gateway_bootstrap_failure_preserves_base_and_does_not_send_index():
+    p = _plan(present=True, uv="", index="https://user:synthetic@example.test/simple")
+    calls = []
+
+    def fail(target, command):
+        calls.append(command)
+        return 1, "installer unavailable"
+
+    with pytest.raises(InstallError, match="uv step"):
+        install.install_gateway(p, run=fail, push=lambda *_: pytest.fail("unexpected index delivery"))
+    (command,) = calls
+    assert install.UV_PINNED_INSTALLER in command and "synthetic" not in command and "rm -rf" not in command
+    with pytest.raises(InstallError, match="has no uv"):
+        install.install_gateway(_plan(present=True, uv="", fetch=""), run=fail)

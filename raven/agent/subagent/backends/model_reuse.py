@@ -273,7 +273,7 @@ def _model_api_address(base: str) -> None:
 
 def _connection(
     cfg: Any, ref: RavenModelRef, config: Config, *, listed: set[str] | None = None, check_agent: bool = True
-) -> tuple[str, str, str, str, dict[str, str]]:
+) -> tuple[str, str, str, str, dict[str, str], tuple[int, int]]:
     if check_agent and (reason := unsupported_reason(cfg)):
         raise ModelReuseError(reason)
     provider = canonical_provider_name(ref.provider)
@@ -314,7 +314,7 @@ def _connection(
         raise ModelReuseError("The native provider driver is not a verified OpenAI-compatible endpoint.")
     from raven.providers.base import winning_model_override
     from raven.providers.factory import section_route
-    from raven.providers.rates import tool_model_limits
+    from raven.providers.rates import tool_route_limits
 
     if winning_model_override(defaults.model_overrides, stored):
         raise ModelReuseError("The model has request overrides that this agent adapter cannot reproduce.")
@@ -326,7 +326,8 @@ def _connection(
         prefix = gateway_wire_prefix(gateway)
         if prefix and wire.startswith(prefix + "/"):
             wire = wire[len(prefix) + 1 :]
-    if tool_model_limits(wire) is None:
+    limits = tool_route_limits(stored, wire)
+    if limits is None:
         raise ModelReuseError(
             "Raven's runtime catalogue does not declare tool calling and token limits for this model."
         )
@@ -503,7 +504,7 @@ def _connection(
     reserved.update(f"RAVEN_CONNECTOR_HEADER_{index}" for index in range(len(headers)))
     if {env_name(name) for name in reserved}.intersection(env_name(name) for name in (getattr(cfg, "env", {}) or {})):
         raise ModelReuseError("The agent's explicit environment conflicts with Raven model configuration.")
-    return protocol, wire, base, key, headers
+    return protocol, wire, base, key, headers, limits
 
 
 def model_unavailable_reason(cfg: Any, config: Config) -> str:
@@ -626,11 +627,10 @@ def prepare_launch(
 ) -> ModelLaunch:
     """Resolve credentials now and render only non-secret private agent configuration."""
     from raven.home import raven_home
-    from raven.providers.rates import _table_entry, tool_model_limits
+    from raven.providers.rates import _table_entry
 
     _check_model_workspace(cfg, workspace)
-    protocol, wire, base, key, headers = _connection(cfg, ref, config)
-    context, output = tool_model_limits(wire)
+    protocol, wire, base, key, headers, (context, output) = _connection(cfg, ref, config)
     from raven.providers.effort_levels import LEVEL_ORDER, levels_for
     from raven.providers.overlay import declared_for
 

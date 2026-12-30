@@ -2224,3 +2224,34 @@ async def test_a_frame_for_an_end_that_is_gone_closes_the_stream_while_a_strange
     assert bridge.notified(protocol.MCP_CLOSE) == [
         {"stream": stream, "task": "agent@box-1", "reason": "the other end of the stream is gone"}
     ]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_recovery_and_attach_preserve_a_live_sibling_daemons_task(tmp_path, monkeypatch, legacy):
+    daemon = server.Daemon(tmp_path)
+    task = "t-shared"
+    record = daemon.record_dir(task)
+    record.mkdir()
+    info = {"task": task, "state": "running", "pid": 88, "born": "tick:1", "command": "opencode acp"}
+    if legacy:
+        (tmp_path / "run").mkdir()
+        (tmp_path / "run" / "previous.pid").write_text("77")
+    else:
+        info["owner_lock"] = True
+    path = record / "task.json"
+    path.write_text(json.dumps(info))
+    parents = {88: 77}
+    monkeypatch.setattr(server, "_process_table", lambda: parents)
+    monkeypatch.setattr(server, "_still_ours", lambda *args: True)
+    ended = []
+    monkeypatch.setattr(server, "_end_tree", ended.append)
+    with (record / "frames.jsonl").open("wb") as frames:
+        if not legacy:
+            server.fcntl.flock(frames, server.fcntl.LOCK_EX)
+        assert daemon.recover() == 0
+        reply = await _Conn(daemon).ask(protocol.AGENT_ATTACH, {"channel": 1, "task": task})
+        assert reply["error"]["code"] == protocol.BUSY
+        assert not ended and json.loads(path.read_text()) == info
+    parents[88] = 1
+    assert daemon.recover() == 1 and ended == [88]
+    assert json.loads(path.read_text())["state"] == "lost"

@@ -276,6 +276,11 @@ async def test_managed_agent_acceptance_replay_and_release(worker, monkeypatch, 
         assert (await agent.writes.get())["id"] == 4
         assert json.loads((task.record / "task.json").read_text())["accepted"]
         if finish == "success":
+            other = server.Daemon(node.daemon.root)
+            assert other.recover() == 0
+            with pytest.raises(server._RefusedError, match="another Raven node"):
+                await other.attach(node, 2, grant.task, 0)
+            assert json.loads((task.record / "task.json").read_text())["state"] == "running"
             task.unsubscribe()
             agent.output(id=9, method="session/request_permission", params={"sessionId": "session"})
             assert (await agent.writes.get())["result"]["outcome"] == {"outcome": "cancelled"}
@@ -318,3 +323,17 @@ async def test_failed_agent_start_releases_grant_and_private_home(worker, monkey
     assert not Path(spawn.await_args.kwargs["env"]["HOME"]).exists()
     assert not node.daemon._starting and not node.daemon.gateway.has_grants
     assert (await node.daemon.gateway.status(grant.target)).status == "failed"
+    assert not node.daemon.record_dir(grant.task).exists()
+    assert not node.daemon.unconfirmed_results()
+
+
+async def test_failed_launch_preserves_preexisting_record(worker):
+    from raven.node import server
+
+    node, grant, workspace, _ = worker
+    launch = await _install(node, grant, workspace)
+    path = node.daemon.record_dir(grant.task)
+    path.mkdir()
+    with pytest.raises(server._RefusedError, match="dispatch_conflict"):
+        await node.launch(launch)
+    assert path.exists() and node.daemon.unconfirmed_results()

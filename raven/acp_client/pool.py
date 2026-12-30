@@ -904,8 +904,12 @@ class AcpConnectionPool:
                 yield
             finally:
                 with self._registry_lock:
-                    self.model_gateways.pop(key, None)
-                await gateway.close()
+                    current = self.model_gateways.get(key)
+                    owned = current is not None and current[0] is gateway
+                    if owned:
+                        self.model_gateways.pop(key)
+                if owned:
+                    await gateway.close()
 
         gateway = create()
         scope = lifetime(gateway)
@@ -1432,7 +1436,7 @@ class AcpConnectionPool:
         if owner is None or owner is asyncio.get_running_loop():
             await connection.client.close()
             return
-        if owner.is_closed():
+        if not owner.is_running():
             connection.client.abort()
             _forget_session_state(connection)
             return
@@ -1654,13 +1658,24 @@ class AcpConnectionPool:
         self._reap_gone_loops()
         with self._registry_lock:
             gateways = list(self.model_gateways.items())
-        for key, (_, scope) in gateways:
+        for key, (gateway, scope) in gateways:
             owner = key[0]
             if owner is running:
                 await scope.aclose()
-            elif owner.is_running():
-                closing = asyncio.run_coroutine_threadsafe(scope.aclose(), owner)
-                await asyncio.wait_for(asyncio.wrap_future(closing), timeout=_CLOSE_TIMEOUT_S)
+                continue
+            if owner.is_running():
+                try:
+                    closing = asyncio.run_coroutine_threadsafe(scope.aclose(), owner)
+                    await asyncio.wait_for(asyncio.wrap_future(closing), timeout=_CLOSE_TIMEOUT_S)
+                    continue
+                except (TimeoutError, RuntimeError):
+                    logger.warning("Closing a gateway on another loop failed; releasing its listener")
+            # A stopped loop can be resumed, so retire this scope before a new one takes its key.
+            with self._registry_lock:
+                if self.model_gateways.get(key) != (gateway, scope):
+                    continue
+                self.model_gateways.pop(key)
+            gateway.abort()
 
     async def _drop_bounded(self, name: str) -> None:
         """`drop` that gives up rather than raising or waiting out a stuck close."""

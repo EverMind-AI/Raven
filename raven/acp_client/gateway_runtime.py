@@ -97,6 +97,8 @@ class OpenCodeBinding:
     subject: str
     executable: Path
     config_loader: Callable[[], Config] | None = None
+    local_tools: tuple[str, ...] | None = None
+    note_load: Callable[[RoutePlan, ProviderKeyPolicy, bool], None] | None = None
 
     async def prepare(self, binding: dict[str, str], cwd: str) -> PreparedOpenCode:
         runtime = self.runtime
@@ -115,7 +117,15 @@ class OpenCodeBinding:
         if "{" in plan.client_model or "}" in plan.client_model:
             raise ContractError(Refusal.MODEL_UNAVAILABLE)
         key = await asyncio.to_thread(runtime.keys.select, plan, subject=self.subject, device=runtime.device)
-        data = [runtime._generation, str(self.executable), plan.to_wire(), self.subject, key.key_id, key.key_version]
+        data = [
+            runtime._generation,
+            str(self.executable),
+            plan.to_wire(),
+            self.subject,
+            key.key_id,
+            key.key_version,
+            self.local_tools,
+        ]
         identity = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
         binding["RAVEN_CONNECTOR_MODEL_BINDING"] = identity
         alias = f"raven-{identity[:16]}"
@@ -147,7 +157,9 @@ class PreparedOpenCode:
             if runtime._closed:
                 raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
             url = await runtime._gateway.start()
-            env["OPENCODE_CONFIG_CONTENT"] = settings(self.plan, self.launch.models[0], url)
+            env["OPENCODE_CONFIG_CONTENT"] = settings(
+                self.plan, self.launch.models[0], url, local_tools=source.local_tools
+            )
             if runtime._closed:
                 raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
             delivery = await asyncio.to_thread(
@@ -180,7 +192,8 @@ class PreparedOpenCode:
                 stderr=asyncio.subprocess.PIPE,
             )
             leftovers.record(proc.pid, source.row.name)
-            return _GatewayEndpoint(proc, runtime.store, grant, root, token)
+            note_load = partial(source.note_load, self.plan, self.key) if source.note_load else None
+            return _GatewayEndpoint(proc, runtime.store, grant, root, token, note_load)
         except BaseException:
             if grant is not None:
                 runtime.store.release(grant.target, "failed")
@@ -211,13 +224,22 @@ async def _verify_build(executable: Path, env: dict[str, str], root: Path, expec
 class _GatewayEndpoint(_ProcessEndpoint):
     """Release a local grant with the process, including EOF before explicit close."""
 
-    def __init__(self, proc: asyncio.subprocess.Process, store: CredentialStore, grant: Grant, root: Path, token: str):
+    def __init__(
+        self,
+        proc: asyncio.subprocess.Process,
+        store: CredentialStore,
+        grant: Grant,
+        root: Path,
+        token: str,
+        note_load: Callable[[bool], None] | None = None,
+    ):
         super().__init__(proc, proc.pid)
         self._store = store
         self._target = grant.target
         self._build = grant.plan.build
         self._root = root
         self._token = token.encode()
+        self._note_load = note_load
         self.gateway_sessions: dict[tuple[str, str], str] | None = None
 
     def verify_gateway_build(self, initialize: object) -> None:
@@ -225,8 +247,11 @@ class _GatewayEndpoint(_ProcessEndpoint):
 
         try:
             verify_model_agent_build(self._build, initialize)
-            if handshake_of(initialize).can_load:
+            can_load = handshake_of(initialize).can_load
+            if can_load:
                 self.gateway_sessions = {}
+            if self._note_load:
+                self._note_load(can_load)
         except AcpConnectionError:
             self._store.release(self._target, "failed")
             raise

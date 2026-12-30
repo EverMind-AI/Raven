@@ -472,6 +472,8 @@ def install_node(
         raise typer.Exit(1) from None
     if model_gateway:
         console.print("The optional model gateway installs aiohttp and httpx in an isolated environment.")
+        if plan.present and plan.uv_from == "fetched":
+            console.print(f"If needed, uv {node_install.UV_VERSION} will be downloaded under {plan.node_dir}/.uv.")
         if plan.present and not yes and not typer.confirm("Install the optional gateway?", default=False):
             raise typer.Exit(1)
     if plan.present:

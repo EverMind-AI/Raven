@@ -485,12 +485,8 @@ def build_third_party_backend(
             name=cfg.name,
             command=cfg.command,
             cwd=cfg.cwd,
-            # Nothing lent to an agent on another machine: the schema drops such
-            # a key on load, and this keeps the two from disagreeing.
-            env={
-                **({} if getattr(cfg, "machine", None) or getattr(cfg, "raven_model", None) else lent_key_env(cfg)),
-                **cfg.env,
-            },
+            env=dict(cfg.env),
+            lend_keys=tuple(getattr(cfg, "lend_keys", None) or ()),
             ready_timeout_ms=cfg.ready_timeout_ms if ready_timeout_ms is None else ready_timeout_ms,
             timeout=cfg.timeout if timeout is None else timeout,
             max_output_chars=cfg.max_output_chars,

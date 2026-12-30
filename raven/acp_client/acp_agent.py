@@ -85,9 +85,9 @@ from raven.acp_client.protocol import (
 from raven.acp_client.turn_events import ANSWER_UPDATES, THOUGHT_UPDATES, USER_UPDATES, TurnEvents
 from raven.agent.subagent import activity, github_copilot
 from raven.agent.subagent.attachments import attachment_blocks
-from raven.agent.subagent.backends import turn_rows
+from raven.agent.subagent.backends import lent_key_env, turn_rows
 from raven.agent.subagent.backends.base import bounded_delta, clamp_output
-from raven.agent.subagent.backends.env import login_shell_env
+from raven.agent.subagent.backends.env import login_shell_env, merge_env
 from raven.agent.subagent.backends.observability import (
     LiveSteps,
     external_agent_span,
@@ -2016,6 +2016,7 @@ class AcpAgentBackend:
         remote_cwd: str | None = None,
         preset: str | None = None,
         raven_model: Any = None,
+        lend_keys: tuple[str, ...] = (),
         gateway_binding: OpenCodeBinding | None = None,
         gateway_config: Any = None,
     ) -> None:
@@ -2033,7 +2034,12 @@ class AcpAgentBackend:
             raise ValueError("A managed OpenCode binding requires a dedicated local agent.")
         self._gateway_binding = gateway_binding
         self._gateway_config = gateway_config
+        self.lend_keys = () if self.machine or gateway_binding or gateway_config else lend_keys
         self.env = env or {}
+        self._package_env = None
+        if self.lend_keys and not self.raven_model:
+            self._package_env = self.env
+            self.env = merge_env(lent_key_env(self), self.env)
         self.ready_timeout_ms = ready_timeout_ms
         self.timeout = timeout
         self.max_output_chars = max_output_chars
@@ -2698,6 +2704,10 @@ class AcpAgentBackend:
         if gateway is not None and not session_model:
             managed = await gateway.prepare(binding, cwd)
             return managed.launch, {"launcher": managed.spawn}
+        if self.lend_keys and (session_model or self.raven_model is None):
+            # Only native sessions may borrow keys. The package fetch sees the configured environment alone.
+            native = merge_env(await asyncio.to_thread(lent_key_env, self), self.env) if self.raven_model else self.env
+            return None, {"launch_env": native}
         reuse = await self._model_launch(session_model, binding, workspace=workspace)
         return reuse, {"launch_command": reuse.command, "launch_env": reuse.env} if reuse is not None else {}
 
@@ -2838,7 +2848,7 @@ class AcpAgentBackend:
                     command=self.command,
                     cwd=launch_cwd,
                     cwd_pinned=cwd_pinned,
-                    env=dict(self.env),
+                    env=dict(self.env if self._package_env is None else self._package_env),
                     binding=binding or None,
                     **launch_options,
                     ready_timeout_s=budget,

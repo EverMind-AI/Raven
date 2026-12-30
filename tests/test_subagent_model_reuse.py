@@ -515,6 +515,96 @@ async def test_model_credentials_skip_package_resolution_and_fetch(probe, row_en
     assert child["RAVEN_CONNECTOR_HEADER_0"] == "synthetic-header"
 
 
+@pytest.mark.parametrize(
+    "provider,wire",
+    [
+        ("zai", "glm-4.6"),
+        ("dashscope", "qwen-plus"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("cerebras", "gpt-oss-120b"),
+    ],
+)
+def test_provider_qualified_limits_survive_wire_prefix_removal(provider, wire, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, _, _ = configured()
+    host = Config.model_validate({"providers": {provider: {"apiKey": "synthetic", "models": [wire]}}})
+    stored = f"{provider}/{wire}"
+    monkeypatch.setattr(
+        "raven.providers.rates.tool_model_limits", lambda model: (65536, 8192) if model == stored else None
+    )
+    assert any(choice["model"] == stored and choice["provider"] == provider for choice in model_choices(agent, host))
+    ref = RavenModelRef(provider=provider, model=stored)
+    launch = prepare_launch(agent, ref, host)
+    assert launch.wire_model == wire
+    profile = next(iter(json.loads(launch.env["OPENCODE_CONFIG_CONTENT"])["provider"].values()))
+    assert profile["models"][wire]["limit"] == {"context": 65536, "output": 8192}
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_only_an_unlisted_route_may_inherit_the_wire_limits(listed, monkeypatch):
+    from raven.providers import rates
+
+    monkeypatch.setattr(rates, "tool_model_limits", lambda model: (8192, 4096) if model == "demo" else None)
+    entry = {"supports_function_calling": False} if listed else None
+    monkeypatch.setattr(rates, "_table_entry", lambda name: entry if name == "custom/demo" else None)
+    assert rates.tool_route_limits("custom/demo", "demo") == (None if listed else (8192, 4096))
+
+
+@pytest.mark.parametrize("bound,native", [(False, True), (True, True), (True, False)])
+async def test_pi_lends_only_to_the_native_agent_after_package_fetch(bound, native, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client import npx_fetch
+    from raven.acp_client.pool import AcpConnectionPool
+    from raven.acp_client.protocol import AcpConnectionError
+    from raven.agent.subagent.backends import build_third_party_backend, env
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("pi")
+    agent.lend_keys = ["openai"]
+    agent.raven_model = ref if bound else None
+    config = {"providers": {"openai": {"apiKey": "synthetic-lent-key"}}}
+    monkeypatch.setattr("raven.config.self_surface.read_raw", lambda: config)
+    monkeypatch.setattr("raven.config.loader.load_config", lambda: host)
+    monkeypatch.setattr(env, "login_shell_env", lambda: {})
+    fetch = AsyncMock()
+    monkeypatch.setattr(npx_fetch, "ensure_fetched", fetch)
+    mirror = AsyncMock(side_effect=lambda argv, *_: argv)
+    monkeypatch.setattr(npx_fetch.mirrors, "package_launch_async", mirror)
+    pool = AcpConnectionPool()
+    backend = build_third_party_backend(agent, pool=pool)
+    if bound:
+        config["providers"]["openai"]["apiKey"] = "synthetic-rotated-key"
+    child = {}
+
+    def capture(argv, environ, **kwargs):
+        child.update(environ)
+        raise AcpConnectionError("stopped before launch")
+
+    monkeypatch.setattr(env, "resolve_program", capture)
+    try:
+        with pytest.raises(AcpConnectionError, match="stopped before launch"):
+            await backend.run(
+                "task",
+                task_id="task",
+                workspace=tmp_path,
+                executor=None,
+                session_model="openai/gpt-4.1" if native else None,
+            )
+    finally:
+        await pool.close_all()
+    assert fetch.await_count == 2
+    assert all(call.kwargs["env"] == agent.env for call in fetch.await_args_list)
+    assert mirror.await_args.args[1] == env.merge_env(agent.env)
+    if native:
+        assert child["OPENAI_API_KEY"] == config["providers"]["openai"]["apiKey"]
+        assert "RAVEN_CONNECTOR_API_KEY" not in child and "PI_CODING_AGENT_DIR" not in child
+    else:
+        assert "OPENAI_API_KEY" not in child
+        assert child["RAVEN_CONNECTOR_API_KEY"] == "synthetic-private-credential"
+        assert child["PI_CODING_AGENT_DIR"]
+
+
 async def test_direct_probe_uses_the_candidate_launcher_and_live_provider(tmp_path, monkeypatch):
     from raven.agent.subagent.backends import build_third_party_backend
 

@@ -282,6 +282,8 @@ class CapabilitySnapshot:
 
     launcher_fingerprint: str = ""
     """Launch identity without the model binding, for reusing a verified build across model changes."""
+    gateway_binding_id: str = ""
+    """Local route whose verified handshake can establish session loading."""
 
     @property
     def usable(self) -> bool:
@@ -334,6 +336,8 @@ class CapabilitySnapshot:
         row["fingerprint"] = self.fingerprint
         if self.launcher_fingerprint:
             row["launcherFingerprint"] = self.launcher_fingerprint
+        if self.gateway_binding_id:
+            row["gatewayBindingId"] = self.gateway_binding_id
         row["effortMeasured"] = self.effort_measured
         if not self.model_menu_measured:
             del row["modelChoices"]
@@ -393,6 +397,7 @@ class CapabilitySnapshot:
             agent=agent,
             fingerprint=fingerprint,
             launcher_fingerprint=str(row.get("launcherFingerprint") or ""),
+            gateway_binding_id=str(row.get("gatewayBindingId") or ""),
             status=status,
             detail=str(row.get("detail") or ""),
             measured_at_ms=int(row.get("measuredAtMs") or 0),
@@ -742,6 +747,8 @@ class SnapshotStore:
                 if not allow_stale:
                     continue
                 snapshot = replace(snapshot, stale=True)
+                if snapshot.gateway_binding_id or getattr(cfg, "raven_model_transport", None) == "gateway":
+                    snapshot = replace(snapshot, can_load=False, can_resume=False)
             found[name] = snapshot
         return found
 

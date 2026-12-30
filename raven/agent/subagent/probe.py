@@ -1413,6 +1413,8 @@ async def _test_acp(cfg: Any, *, source: Source, elapsed: Any) -> TestResult:
             detail, remedy = read or (snapshot.detail, None)
         return TestResult(cfg.name, source, "acp", False, detail, reply, elapsed(), remedy)
     answered = await ping_agent(cfg)
+    if answered.ok and getattr(cfg, "raven_model_transport", None) == "gateway" and not cfg.machine:
+        snapshot = await record_capabilities(cfg)
     # Verdict first on a failure, the handshake after it: "it connected and then
     # said nothing" is what went wrong, and the half that succeeded is the
     # context that separates it from an agent that is not installed.
@@ -1646,6 +1648,8 @@ def capabilities_wanted(cfg: Any) -> bool:
     record keeps it -- a connect must not spend a handshake re-measuring what is
     already known.
     """
+    if getattr(cfg, "raven_model_transport", None) == "gateway" and not cfg.machine:
+        return True
     snapshot = acp_snapshot_for(cfg)
     if (
         snapshot is None

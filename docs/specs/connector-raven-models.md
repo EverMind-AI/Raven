@@ -29,7 +29,13 @@ Connector reuses provider connection, endpoint, protocol and wire-model
 resolution. Only configured models and the explicitly configured Raven default
 are considered. Display shortlists and display capability tags do not authorize
 a connection. The runtime catalogue must declare function tools and token limits.
-Unknown models remain unavailable until their runtime capabilities are known.
+The lookup uses the provider-qualified model ID first. Only an unlisted
+route can fall back to the model ID sent on the wire. Unknown models remain
+unavailable until their runtime capabilities are known.
+
+An explicit native model selection for a local Pi instance can still use
+the row's configured `lendKeys`. These borrowed credentials stay out of
+package prefetch and private model launches.
 
 The first supported builds are:
 

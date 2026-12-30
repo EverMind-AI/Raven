@@ -80,6 +80,12 @@ For the local computer use machine `local` and set the device entry's
 their own PATH. The device name, installation ID and authority must match
 the remote policy. Revise the catalogue when changing endpoints or models.
 
+On the local computer, omitting `local_tools` preserves OpenCode's default
+tool behavior. Set `local_tools` to `[]` to deny tools or to `["read"]` to
+allow only read permission requests. Changing this policy selects a new
+pool slot for subsequent launches. Remote tools require both Host and Node
+approval and default to an empty list.
+
 Use the OpenCode gateway selector in the Web Agent or Machine view. The
 TUI supports local setup and editing existing remote rows. Use Ctrl+R to
 refresh. For a new remote draft call `subagents.refresh_models` with
@@ -101,8 +107,9 @@ versioned directory. The default install remains unchanged. The optional
 environment shares the node's code and pins aiohttp and httpx to the Host
 versions. It is verified before publication. A failed component installation
 leaves the base node usable. Repeating the command verifies an existing
-environment. If incompatible, drain running tasks before replacing the
-incompatible component.
+environment. When adding the gateway to an existing Node without a usable
+uv, the installer uses the same pinned uv bootstrap as the base install.
+If incompatible, drain running tasks before replacing the component.
 
 After the ordinary v6 handshake, `NodePool.model_gateway_available` requests
 `node/hello` with protocol 7, the Host code digest and
@@ -160,6 +167,10 @@ per model and key version and resets when the Host restarts.
 The decoder withholds tool calls and completion until a valid finish and
 the SSE terminator arrive. An interrupted committed response closes without
 a second response. Revocation cancels pending requests.
+
+Test or connect the local Agent to verify session loading. The Host retains
+this handshake capability across menu refreshes for the same binding.
+Remote managed dispatches remain single-turn.
 
 A managed OpenCode process that advertises session loading keeps its session
 IDs in that process's pool slot. Subsequent turns on the same session key and
@@ -294,14 +305,25 @@ prompt ID and input digest and acknowledges acceptance after writing the
 prompt. An uncertain outcome triggers a status lookup. The prompt never
 enters the reconnect resend queue.
 
+The daemon locks each task's frame log until the exit record is written.
+A sibling daemon leaves locked tasks alone. Process exit releases the lock
+even if the Node crashes. Older versions may lack this check. Keep the
+original version available and drain tasks before a downgrade.
+
 Before publishing a recovery record the running Host claims the task.
 Recovery takes the same claim and rechecks the record after acquisition.
 A temporary failure reading the key registry or reaching the gateway defers
 verification while the Node continues the accepted task. If the original
 Agent or machine is missing, restore that configuration before recovery.
-The unread result remains on the Node. Once the reply is reported, the Host
-marks its run record before queuing the ACK in SQLite. Sync or restart can
-retry the database write without reporting the reply again.
+The unread result remains on the Node. At Host startup each managed task
+recovers independently. A failed connection is retried after 2, 4, 8, 16
+and then 30 seconds, repeating at 30 seconds while the Host is running.
+Retries only retrieve the original turn. A terminal ACP error for that
+prompt is reported once by code and acknowledged like a completed result.
+
+Once the reply is reported, the Host marks its run record before queuing
+the ACK in SQLite. Sync or restart can retry the database write without
+reporting the reply again.
 
 When a Host restarts after recording a prompt ID but before sending it, the
 Node serializes reconciliation with pending prompt writes. Only an unsubmitted

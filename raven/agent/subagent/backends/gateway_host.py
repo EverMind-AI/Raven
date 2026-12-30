@@ -10,8 +10,10 @@ import sqlite3
 import stat
 import sys
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from raven.agent.subagent.backends.model_routes import RouteCapabilities, RoutePolicy, plan_route
@@ -23,6 +25,8 @@ from raven.providers.gateway_routes import RouteBinding
 from raven.utils.model_gateway import ConfigApply, ContractError, Device, Refusal, RoutePlan
 
 _verified: dict[tuple[Path, Device], tuple[ConfigApply, int]] = {}
+_local_load: OrderedDict[tuple[Path, str], bool] = OrderedDict()
+_load_lock = Lock()
 _UNAVAILABLE = "No verified gateway model is available for this execution device."
 
 
@@ -32,7 +36,7 @@ class HostPolicy:
     subject: str
     catalogue: ConfigApply
     executable: Path | None
-    local_tools: tuple[str, ...]
+    local_tools: tuple[str, ...] | None
 
     @property
     def device(self) -> Device:
@@ -69,6 +73,14 @@ class HostPolicy:
         values = (self.subject, plan.to_wire(), key.key_id, key.key_version, str(self.executable), self.local_tools)
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
+    def note_load(self, plan: RoutePlan, key: ProviderKeyPolicy, supported: bool) -> None:
+        scope = (self.directory, self.identity(plan, key))
+        with _load_lock:
+            _local_load[scope] = supported
+            _local_load.move_to_end(scope)
+            if len(_local_load) > 256:
+                _local_load.popitem(last=False)
+
 
 def host_policy(machine: str | None) -> HostPolicy:
     """Load an explicit Host approval. Missing or ambiguous records never select a default account."""
@@ -103,7 +115,8 @@ def host_policy(machine: str | None) -> HostPolicy:
                 or not os.access(executable, os.X_OK)
             ):
                 raise ValueError
-            found.append(HostPolicy(directory, data["subject"], catalogue, executable, tuple(tools)))
+            local_tools = tuple(tools) if machine or "local_tools" in row else None
+            found.append(HostPolicy(directory, data["subject"], catalogue, executable, local_tools))
         (matched,) = found
         return matched
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RecursionError):
@@ -269,21 +282,46 @@ async def local_binding(cfg: ThirdPartyAcpSubagentConfig, pool: Any):
     identity = (asyncio.get_running_loop(), policy.directory, policy.device, endpoints)
     runtime = await pool.model_gateway(identity, lambda: GatewayRuntime(policy.device, keys, local_endpoints=endpoints))
     return OpenCodeBinding(
-        runtime, draft, cfg.raven_model, public, policy.policy(plan), policy.subject, policy.executable, load_config
+        runtime,
+        draft,
+        cfg.raven_model,
+        public,
+        policy.policy(plan),
+        policy.subject,
+        policy.executable,
+        load_config,
+        local_tools=policy.local_tools,
+        note_load=policy.note_load,
     )
 
 
 async def measure_gateway(cfg: ThirdPartyAcpSubagentConfig):
     """Measure only the public route. A real Test or Connect separately runs the selected Agent."""
-    from raven.acp_client.capabilities import CapabilitySnapshot, snapshot_fingerprint
+    from raven.acp_client.capabilities import CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
     from raven.config.loader import load_config
 
     config = await asyncio.to_thread(load_config)
     menu = await refresh_gateway_menu(cfg, config)
     ref = cfg.raven_model
-    ready = ref is not None and any(
-        (item["provider"], item["model"]) == (ref.provider, ref.model) for item in menu["gateway_choices"]
+    selected = next(
+        (
+            item
+            for item in menu["gateway_choices"]
+            if ref and (item["provider"], item["model"]) == (ref.provider, ref.model)
+        ),
+        None,
     )
+    ready = selected is not None
+    binding = selected["binding_id"] if selected and not cfg.machine else ""
+    can_load = False
+    if binding:
+        with _load_lock:
+            measured = _local_load.get((raven_home() / "model-gateway", binding))
+        if measured is None:
+            previous = SnapshotStore().load([cfg]).get(cfg.name)
+            can_load = bool(previous and previous.gateway_binding_id == binding and previous.can_load)
+        else:
+            can_load = measured
     return CapabilitySnapshot(
         agent=cfg.name,
         fingerprint=snapshot_fingerprint(cfg),
@@ -291,6 +329,8 @@ async def measure_gateway(cfg: ThirdPartyAcpSubagentConfig):
         status="ready" if ready else "attention",
         detail="Gateway route verified." if ready else _UNAVAILABLE,
         agent_version="1.18.25" if ready else "",
+        can_load=can_load,
+        gateway_binding_id=binding,
         measured_at_ms=int(time.time() * 1000),
         effort_measured=True,
     )

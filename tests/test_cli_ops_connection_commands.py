@@ -1284,3 +1284,16 @@ def test_install_node_can_decline_gateway_on_an_existing_install(node):
     node.present = True
     result = install_node("box", "--model-gateway", answer="n\n")
     assert result.exit_code == 1 and node.steps() == ["plan"]
+
+
+def test_existing_node_discloses_gateway_uv_download_before_confirmation(node, monkeypatch):
+    from dataclasses import replace
+
+    from raven.node import install
+
+    node.present = True
+    plan = install.plan
+    monkeypatch.setattr(install, "plan", lambda *a, **kw: replace(plan(*a, **kw), fetch="/usr/bin/curl"))
+    result = install_node("box", "--model-gateway", answer="n\n")
+    assert result.exit_code == 1 and node.steps() == ["plan"]
+    assert f"uv {install.UV_VERSION} will be downloaded" in said(result)

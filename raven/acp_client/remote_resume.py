@@ -25,7 +25,7 @@ from raven.acp_client import remote
 from raven.acp_client.acp_agent import AcpAgentBackend, _prompt_deadline, _TurnCollector
 from raven.acp_client.acp_dialects import dialect_for
 from raven.acp_client.pool import get_pool
-from raven.acp_client.protocol import AcpConnectionError, AcpTimeoutError
+from raven.acp_client.protocol import AcpConnectionError, AcpRemoteError, AcpTimeoutError
 from raven.acp_client.remote_pickup import PICKED_UP_NOTE, PickedUp, UnreachableError
 from raven.acp_client.remote_runs import RemoteRun, gateway_keys
 from raven.ops import remote_path
@@ -138,6 +138,12 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
                     session=run.session_id,
                     timeout=_prompt_deadline(backend.timeout),
                     cancel_session=run.session_id,
+                )
+            except AcpRemoteError as exc:
+                if run.grant is None:
+                    raise
+                return PickedUp(
+                    "error", f"the run of {run.agent!r} on machine {target.label} returned ACP error {exc.code}"
                 )
             except AcpConnectionError as exc:
                 unsettled = client.take_unsettled_cancel(run.session_id)

@@ -1575,6 +1575,14 @@ def reset_openrouter_cache() -> None:
     _ENDPOINT_WINDOWS = {}
 
 
+def tool_route_limits(stored: str, wire: str) -> tuple[int, int] | None:
+    """Prefer provider-specific limits. Only an unlisted route may inherit a wire model's limits."""
+    limits = tool_model_limits(stored)
+    if limits is not None or stored == wire or any(_table_entry(name) is not None for name in _candidates(stored)):
+        return limits
+    return tool_model_limits(wire)
+
+
 def tool_model_limits(model: str) -> tuple[int, int] | None:
     """Offline runtime limits for a model explicitly supporting function tools."""
     from raven.providers.litellm_setup import import_litellm
