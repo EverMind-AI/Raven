@@ -63,19 +63,22 @@ def test_the_bundle_gets_the_manifest_worker_and_pwa_icons(bundle: ModuleType, t
 
     manifest = (out / "manifest.webmanifest").read_text(encoding="utf-8")
     assert '"name": "Raven"' in manifest
-    urls = {
+    assert '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">' in page
+    assert '<meta name="theme-color" content="#1a1713" media="(prefers-color-scheme: dark)">' in page
+    manifest_data = json.loads(manifest)
+    assert manifest_data["theme_color"] == manifest_data["background_color"] == "#ffffff"
+    assert [item["url"] for item in manifest_data["shortcuts"]] == [
         "/?view=new",
-        "/?view=connections",
         "/?view=memory",
         "/?view=tasks",
         "/?view=skills",
-    }
-    for url in urls:
-        assert f'"url": "{url}"' in manifest
+    ]
+    for shortcut in manifest_data["shortcuts"]:
+        for icon in shortcut["icons"]:
+            assert (out / icon["src"]).is_file()
     for icon in ("icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"):
         assert (out / "pwa" / icon).is_file()
 
-    manifest_data = json.loads(manifest)
     for item in manifest_data["icons"] + manifest_data["screenshots"]:
         assert (out / item["src"]).read_bytes() == (BUNDLE.parent / "assets" / item["src"]).read_bytes()
 

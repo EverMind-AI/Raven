@@ -721,7 +721,7 @@ fn rail_row(
     if current {
         control = control
             .current(rune::Current::True)
-            .border_sides([3.0, 0.0, 0.0, 0.0], color(GOLD));
+            .border_sides([0.0, 0.0, 0.0, 3.0], color(FOCUS_WARM));
     }
     if let Some(badge) = badge {
         control = control.child(badge);
@@ -860,7 +860,7 @@ fn session_row(state: &State, entry: &Session) -> El {
     if selected {
         item = item
             .current(rune::Current::True)
-            .border_sides([3.0, 0.0, 0.0, 0.0], color(GOLD));
+            .border_sides([0.0, 0.0, 0.0, 3.0], color(FOCUS_WARM));
     }
     if let Some(signal) = signal {
         let word = match signal {
@@ -1122,7 +1122,7 @@ fn rail_group_heading(
             .px(8.0)
             .gap(4.0)
             .center_y()
-            .child(label(title, 12.0, 400.0, MUTED).grow(1.0));
+            .child(label(title, 12.0, 400.0, RAIL_QUIET).grow(1.0));
         if let Some(action) = action {
             heading = heading.child(action);
         }
@@ -1148,7 +1148,7 @@ fn rail_group_heading(
         .center_y()
         .radius(8.0)
         .hover_fill(color(WASH))
-        .child(label(title, 12.0, 400.0, MUTED))
+        .child(label(title, 12.0, 400.0, RAIL_QUIET))
         .child(caret)
         .child(el().grow(1.0));
     if let Some(action) = action {
@@ -2003,7 +2003,7 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
     if more_current {
         more = more
             .current(rune::Current::True)
-            .border_sides([3.0, 0.0, 0.0, 0.0], color(GOLD));
+            .border_sides([0.0, 0.0, 0.0, 3.0], color(FOCUS_WARM));
     }
     nav = nav.child(more);
     if state.rail_more_open {
@@ -4565,7 +4565,17 @@ fn is_fresh(state: &State) -> bool {
     state.selected.is_none() && state.entries.is_empty()
 }
 
-fn welcome(state: &State) -> El {
+fn welcome(state: &State, layout: Layout) -> El {
+    let width = layout.chat_width(state);
+    let compact = width <= 730.0 || layout.visible_height() < 680.0;
+    let greeting_size = if compact {
+        (width * 0.066).clamp(22.0, 30.0)
+    } else {
+        (width * 0.04).clamp(28.0, 44.0)
+    };
+    let content_width = (width * 0.92).min(COLUMN);
+    let flock_width = content_width.min(if compact { 450.0 } else { 820.0 });
+    let cell = flock_width / 5.17;
     let selected = state.welcome_selected.min(WELCOME_TEAM.len() - 1);
     let (name, _, role_key) = WELCOME_TEAM[selected];
     let hello = shared_word("gui.brand.hello", "Hi, I'm ");
@@ -4574,29 +4584,34 @@ fn welcome(state: &State) -> El {
     let greeting_block = col()
         .key("welcome-greeting")
         .w_full()
-        .max_w(355.0)
+        .max_w(content_width)
         .items_center()
         .gap(6.0)
         .child(
-            label(greeting.as_str(), 40.0, 550.0, TEXT)
+            label(greeting.as_str(), greeting_size, 550.0, TEXT)
                 .center()
-                .max_w(355.0),
+                .max_w(content_width),
         )
         .child(
-            label(role.as_str(), 15.0, 400.0, MUTED)
-                .center()
-                .max_w(355.0)
-                .wrap_anywhere(),
+            label(
+                role.as_str(),
+                if compact { 13.0 } else { 15.0 },
+                400.0,
+                MUTED,
+            )
+            .center()
+            .max_w(content_width)
+            .wrap_anywhere(),
         );
     let mut flock = row()
         .key("welcome-flock")
         .w_full()
-        .max_w(355.0)
-        .center_y()
-        .justify_between();
+        .max_w(flock_width)
+        .items_end();
     for (index, (member, file, _)) in WELCOME_TEAM.iter().enumerate() {
         let chosen = index == selected;
-        let art_size = if index == 2 { 80.0 } else { 63.0 };
+        let slot = if index == 2 { cell * 1.17 } else { cell };
+        let art_size = if index == 2 { slot } else { slot * 0.92 }.min(160.0);
         let art = agent_mark_el(
             state,
             None,
@@ -4607,16 +4622,26 @@ fn welcome(state: &State) -> El {
             art_size,
             format!("welcome-mark-{index}"),
         );
-        let mut caption = row().center_y().gap(5.0);
+        let mut caption = row().w_full().center().gap(5.0);
         if chosen {
             caption = caption.child(el().size(5.0, 5.0).radius(3.0).fill(color(GOLD)));
         }
-        caption = caption.child(label(
-            *member,
-            13.5,
-            600.0,
-            if chosen { TEXT } else { MUTED },
-        ));
+        caption = caption.child(
+            label(
+                *member,
+                if compact {
+                    (width * 0.0345).clamp(11.0, 14.0)
+                } else {
+                    14.0
+                },
+                if chosen { 600.0 } else { 500.0 },
+                if chosen { TEXT } else { MUTED },
+            )
+            .shrink()
+            .min_w(0.0)
+            .wrap_anywhere()
+            .center(),
+        );
         let button = col()
             .key(format!("welcome-member-{index}"))
             .role("button")
@@ -4624,7 +4649,7 @@ fn welcome(state: &State) -> El {
             .checked(chosen)
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
-            .w(68.0)
+            .w(slot)
             .items_center()
             .gap(6.0)
             .on_press(move |s: &mut State| {
@@ -4645,7 +4670,7 @@ fn welcome(state: &State) -> El {
         .child(flock)
 }
 
-fn quick_tasks(state: &State) -> El {
+fn quick_tasks(width: f32) -> El {
     let tasks: [(&'static Icon, &str, &str, &str); 4] = [
         (
             &icons::SEARCH,
@@ -4672,30 +4697,30 @@ fn quick_tasks(state: &State) -> El {
             "gui.brand.check_prompt",
         ),
     ];
+    let compact = width <= PHONE;
     let mut row_el = row()
         .key("quick-tasks")
         .w_full()
-        .center_y()
+        .center()
+        .flex_wrap()
         .gap(10.0)
         .pt(20.0);
-    let _ = state;
     for (icon, label_key, fallback, prompt_key) in tasks {
         let caption = shared_word(label_key, fallback);
         let prompt = shared_word(prompt_key, fallback);
-        let shown = caption.clone();
         let help = prompt.clone();
-        let button = row()
+        let mut button = row()
             .key(format!("quick-{label_key}"))
             .role("button")
             .label(caption.clone())
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
             .h(34.0)
-            .px(15.0)
+            .px(if compact { 10.0 } else { 15.0 })
             .gap(8.0)
             .center()
             .radius(17.0)
-            .fill(color(PANEL))
+            .fill(color(PAPER).alpha(0.52))
             .border_sides([1.0; 4], color(RULE))
             .hover_fill(color(WASH))
             .help(help)
@@ -4703,14 +4728,22 @@ fn quick_tasks(state: &State) -> El {
                 s.append_prompt(&prompt, tx);
             })
             .child(glyph(icon, 14.0, MUTED))
-            .child(label(shown.as_str(), 13.0, 500.0, MUTED));
+            .child(
+                label(caption.as_str(), 13.0, 500.0, MUTED)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        if compact {
+            button = button.w(((width - 10.0) * 0.5).clamp(0.0, 180.0));
+        }
         row_el = row_el.child(button);
     }
     row_el
 }
 
 fn live_feather() -> El {
-    let animated = MOTION.load(Ordering::Relaxed);
+    let animated = motion_allowed();
     let mut feather = el().key("live-feather").size(40.0, 46.0).a11y_hidden();
     let ink = Tone::fixed(0xe8edf2);
     let streaks: [(f32, f32, f64, f32); 3] = [
@@ -4719,24 +4752,19 @@ fn live_feather() -> El {
         (29.0, 3.0, 3.2, 0.4),
     ];
     for (index, (from_x, width, period, tilt)) in streaks.into_iter().enumerate() {
+        let start_y = 2.0 + index as f32 * 9.0;
         let mut piece = el()
             .key(format!("live-feather-{index}"))
-            .absolute(
-                from_x,
-                if animated {
-                    -8.0
-                } else {
-                    12.0 + index as f32 * 8.0
-                },
-            )
+            .absolute(from_x, start_y)
             .size(width, 9.0)
             .radius(width / 2.0)
             .fill(color(ink));
         if animated {
+            // Slide offsets are fractions of this particle's size.
             piece = piece.looping(LoopSpec::slide(
                 period,
-                [from_x, -8.0],
-                [from_x + 5.0, 46.0],
+                [0.0, 0.0],
+                [5.0 / width, 16.0 / 9.0],
             ));
         }
         piece = piece.rotate(tilt);
@@ -7962,10 +7990,17 @@ fn send_button(state: &State) -> El {
     } else {
         state.can_send()
     };
-    let ink = if enabled {
-        color(SEND_ON_INK)
+    let (fill, ink) = if is_fresh(state) {
+        let fill = if enabled {
+            color(WARM)
+        } else {
+            color(WARM).mix(color(PAPER), 0.25)
+        };
+        (fill, color(INK_ON_BADGE))
+    } else if enabled {
+        (color(SEND_ON), color(SEND_ON_INK))
     } else {
-        color(SEND_OFF_INK)
+        (color(SEND_OFF), color(SEND_OFF_INK))
     };
     let control = row()
         .key("send")
@@ -7977,11 +8012,7 @@ fn send_button(state: &State) -> El {
         .size(32.0, 32.0)
         .center()
         .radius(16.0)
-        .fill(if enabled {
-            color(SEND_ON)
-        } else {
-            color(SEND_OFF)
-        });
+        .fill(fill);
     let control = control.child(rune::icon(&icons::SEND_UP, 16.0).color(ink));
     if enabled {
         control.on_press(State::send)
@@ -8021,13 +8052,16 @@ fn dock_segment(state: &State, dock_width: f32, compact: bool) -> El {
 fn composer(state: &State, limit: f32, layout: Layout) -> El {
     let narrow = layout.narrow();
     let compact = compact_dock(layout, state);
-    let dock_width = (layout.chat_width(state) - GUTTER * 2.0).clamp(0.0, COLUMN);
+    let fresh = is_fresh(state);
+    let width = layout.chat_width(state);
+    let gutter = if fresh { width * 0.04 } else { GUTTER };
+    let dock_width = (width - gutter * 2.0).clamp(0.0, COLUMN);
     let typing = layout.keyboard > 0.5;
     let mut footer = col()
         .key("composer-area")
         .w_full()
-        .max_w(COLUMN_OUTER)
-        .px(GUTTER)
+        .max_w(COLUMN + gutter * 2.0)
+        .px(gutter)
         .pt(if typing { 6.0 } else { 10.0 })
         .pb(if typing { 6.0 } else { 22.0 })
         .gap(if narrow { 6.0 } else { 9.0 });
@@ -8082,19 +8116,27 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         asks = asks.child(label(message, 12.5, 500.0, ERROR).wrap_anywhere());
         has_asks = true;
     }
+    let approval_request = state.approval_for();
+    let stacked = has_asks && approval_request.is_some();
+    if let Some(pending) = approval_request {
+        asks = asks.child(approval(state, pending));
+        has_asks = true;
+    }
     if has_asks {
         footer = footer.child(
             col()
                 .key("composer-asks")
                 .w_full()
-                .max_h(360.0)
+                .max_h(if stacked {
+                    (layout.visible_height() * 0.28).min(360.0)
+                } else {
+                    360.0
+                })
                 .scroll(ScrollSpec::default())
                 .transition(appear())
-                .child(asks),
+                .child(asks)
+                .scroll_bar_styled(overlay_bar()),
         );
-    }
-    if let Some(pending) = state.approval_for() {
-        footer = footer.child(approval(state, pending));
     }
     if let Some(rule) = &state.saved_rule {
         footer = footer.child(granted_rule(state, rule));
@@ -8178,7 +8220,12 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         .on_focus_change(|s: &mut State, focused, _| s.composer_focused = focused)
         .label(crate::i18n::localize("Message to Raven".into()))
         .w_full()
-        .min_h(state.composer_height.min(limit).max(52.0))
+        .min_h(
+            state
+                .composer_height
+                .min(limit)
+                .max(if fresh { 58.0 } else { 52.0 }),
+        )
         .color(color(COMPOSER_INK))
         .placeholder(placeholder, color(COMPOSER_PH))
         .reveal_caret_on_focus(true);
@@ -8201,26 +8248,32 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     let mut panel = col()
         .key("composer-panel")
         .w_full()
-        .radius(COMPOSER_R)
+        .radius(if fresh { 22.0 } else { COMPOSER_R })
         .backdrop_blur(50.0)
-        .fill(color(if state.drop_active {
-            SET_ACCENT_WASH
+        .fill(if state.drop_active {
+            color(SET_ACCENT_WASH)
+        } else if fresh {
+            color(PAPER).mix(color(PAGE), 0.18)
         } else {
-            COMPOSER_BG
-        }))
+            color(COMPOSER_BG)
+        })
         .shadow(
             0.0,
             if state.composer_focused { 24.0 } else { 20.0 },
             color(COMPOSER_SH),
         )
         .border_sides(
-            if state.drop_active {
+            if state.drop_active || fresh {
                 [1.0; 4]
             } else {
                 [0.5; 4]
             },
             color(if state.drop_active {
                 AMBER
+            } else if fresh && state.composer_focused {
+                WARM
+            } else if fresh {
+                LINE
             } else {
                 COMPOSER_LINE
             }),
@@ -8351,8 +8404,8 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
                 .child(send_button(state))
         });
     let mut dock = footer.child(panel);
-    if is_fresh(state) {
-        dock = dock.child(quick_tasks(state));
+    if fresh && layout.visible_height() > if narrow { 745.0 } else { 620.0 } {
+        dock = dock.child(quick_tasks(dock_width));
     }
     dock
 }
@@ -10940,19 +10993,28 @@ fn workspace_pane_open(state: &State) -> bool {
     state.workspace_open || state.browser_open || state.subagents_open
 }
 
-fn view_switch(chat_active: bool) -> El {
+fn view_switch(chat_active: bool, narrow: bool) -> El {
+    let (width, height) = if narrow { (34.0, 30.0) } else { (28.0, 24.0) };
+    let button = |active: bool| {
+        let control = row()
+            .role("button")
+            .checked(active)
+            .focusable(true)
+            .size(width, height)
+            .center()
+            .radius(CARD_R)
+            .hover_fill(color(HOVER));
+        if active {
+            control.fill(color(PAPER)).shadow(1.0, 2.0, color(RING_2))
+        } else {
+            control
+        }
+    };
     let chat_label = shared_word("gui.trajectory.back", "Session");
     let traj_label = shared_word("gui.trajectory.show", "Trajectory");
-    let chat_btn = row()
+    let chat_btn = button(chat_active)
         .key("chat-view-btn")
-        .role("button")
         .label(chat_label.as_str())
-        .checked(chat_active)
-        .focusable(true)
-        .size(28.0, 28.0)
-        .center()
-        .radius(8.0)
-        .hover_fill(color(WASH))
         .help(chat_label)
         .child(glyph(
             &icons::BUBBLE_CHAT,
@@ -10960,16 +11022,9 @@ fn view_switch(chat_active: bool) -> El {
             if chat_active { TEXT } else { MUTED },
         ))
         .on_press(State::close_trajectory);
-    let traj_btn = row()
+    let traj_btn = button(!chat_active)
         .key("traj-view-btn")
-        .role("button")
         .label(traj_label.as_str())
-        .checked(!chat_active)
-        .focusable(true)
-        .size(28.0, 28.0)
-        .center()
-        .radius(8.0)
-        .hover_fill(color(WASH))
         .help(traj_label)
         .child(glyph(
             &icons::TRAJECTORY,
@@ -10981,6 +11036,9 @@ fn view_switch(chat_active: bool) -> El {
         .key("view-switch")
         .role("group")
         .label(shared_word("gui.nav.tabs", "Views"))
+        .padding(2.0)
+        .fill(color(HOVER))
+        .radius(14.0)
         .gap(2.0)
         .center_y()
         .child(chat_btn)
@@ -11070,7 +11128,8 @@ fn workspace_pane(state: &State, layout: Layout) -> El {
         .h_full()
         .gap(0.0)
         .fill(color(BASE))
-        .border_sides([1.0, 0.0, 0.0, 0.0], color(RULE))
+        .border_sides([0.0, 0.0, 0.0, 1.0], color(RULE))
+        .pl(1.0)
         .child(header)
         .child(body)
 }
@@ -11138,6 +11197,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     }
     if !fresh
         && !narrow
+        && layout.chat_width(state) >= 490.0
         && let Some(tag) = workdir_tag(state)
     {
         heading = heading.child(tag);
@@ -11170,9 +11230,9 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
         )
         .child(heading);
     let mut header_actions = row().gap(if narrow { 6.0 } else { 8.0 }).center_y();
-    let compact_header = narrow || layout.width < 760.0;
-    if !narrow && layout.width >= 820.0 && state.selected.is_some() {
-        header_actions = header_actions.child(view_switch(true));
+    let compact_header = narrow || layout.chat_width(state) < 490.0;
+    if state.selected.is_some() {
+        header_actions = header_actions.child(view_switch(true, narrow));
     }
     header_actions = header_actions.child(desk_button(state, compact_header));
     let ws_open = workspace_pane_open(state);
@@ -11246,8 +11306,12 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
                 .child(turn_nav(state, cx)),
         )
         .child(header);
-    if fresh && layout.keyboard <= 0.5 {
-        main = main.child(welcome(state));
+    if fresh
+        && layout.keyboard <= 0.5
+        && layout.chat_width(state) > 280.0
+        && layout.visible_height() > 440.0
+    {
+        main = main.child(welcome(state, layout));
     }
     main = main.child(composer(state, composer_limit, layout));
     main = main
@@ -13214,7 +13278,7 @@ fn settings_nav_row(state: &State, section: &SettingsSection) -> El {
     if active {
         control = control
             .current(rune::Current::True)
-            .border_sides([3.0, 0.0, 0.0, 0.0], color(GOLD));
+            .border_sides([0.0, 0.0, 0.0, 3.0], color(FOCUS_WARM));
     }
     let tab = section.tab;
     control.on_press(move |s: &mut State| s.show_settings_tab(tab))
@@ -29545,6 +29609,7 @@ fn trajectory_page(state: &State, width: f32) -> El {
     panel = panel.child(
         row()
             .w_full()
+            .flex_wrap()
             .min_h(33.0)
             .center_y()
             .justify_between()
@@ -29556,9 +29621,11 @@ fn trajectory_page(state: &State, width: f32) -> El {
             ))
             .child(
                 row()
+                    .max_w_full()
+                    .flex_wrap()
                     .gap(8.0)
                     .center_y()
-                    .child(view_switch(false))
+                    .child(view_switch(false, width < PHONE))
                     .child(
                         button_tx(
                             "trajectory-list-view",

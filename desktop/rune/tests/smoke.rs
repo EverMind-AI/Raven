@@ -5572,7 +5572,7 @@ fn a_link_in_the_answer_opens_the_file_it_hands_over() {
     // before it presses the link.
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}, {"t": 0.40, "type": "wheel", "dy": -120, "x": 600, "y": 300}, {"t": 0.80, "type": "tap", "key": "/work/raven/release.csv"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}, {"t": 0.40, "type": "wheel", "dy": -60, "x": 600, "y": 300}, {"t": 0.80, "type": "tap", "key": "/work/raven/release.csv"}]}"#,
     )
     .expect("write the answer file script");
     App::new(raven_rune::headless_spec())
@@ -5721,7 +5721,7 @@ fn a_link_in_a_document_points_at_a_heading_of_that_document() {
     let script = dir.join("document-anchor.json");
     std::fs::write(
         &script,
-        r##"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.60, "type": "tap", "key": "#install"}]}"##,
+        r##"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.15, "type": "wheel", "dy": -145, "x": 924, "y": 632}, {"t": 1.60, "type": "tap", "key": "#install"}]}"##,
     )
     .expect("write the document anchor script");
     App::new(raven_rune::headless_spec())
@@ -9396,6 +9396,26 @@ fn the_live_row_sits_above_the_composer_card() {
         "the live row names the turn and its clock: {label:?}"
     );
     let live = element_rect(&tree, "live-meter").expect("the live row is laid out");
+    let feather = element_rect(&tree, "live-feather").expect("the live row has a feather");
+    for index in 0..3 {
+        let piece =
+            element_rect(&tree, &format!("live-feather-{index}")).expect("a feather particle");
+        for axis in 0..2 {
+            assert!(
+                piece[axis] >= feather[axis]
+                    && piece[axis] + piece[axis + 2] <= feather[axis] + feather[axis + 2],
+                "the feather particle {piece:?} escaped its slot {feather:?}"
+            );
+        }
+    }
+    let composer = tree["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["key"] == "composer-panel")
+        .unwrap();
+    assert_eq!(composer["backdropBlur"], 50.0);
+    assert_eq!(composer["radius"], 20.0);
     let card = element_rect(&tree, "composer-panel").expect("the composer card is laid out");
     assert!(
         (live[1] + live[3] - card[1]).abs() <= 15.0,
@@ -10027,9 +10047,9 @@ fn the_wide_chat_shares_a_column_and_repaints_its_messages_in_light_mode() {
         )
         .try_run()
         .unwrap();
-    for (index, button, bubble, composer) in [
-        (0, "#f0b94dff", "#343434ff", "#202020d9"),
-        (1, "#2b2620ff", "#333333ff", "#ffffffcc"),
+    for (index, edge, active, bubble, composer) in [
+        (0, "#f0b94dff", "#ffebc814", "#343434ff", "#202020d9"),
+        (1, "#cf7e00ff", "#fffffdf2", "#333333ff", "#ffffffcc"),
     ] {
         let path = dir.join(format!("tree.{index}.json"));
         let tree: serde_json::Value =
@@ -10052,15 +10072,17 @@ fn the_wide_chat_shares_a_column_and_repaints_its_messages_in_light_mode() {
         assert_eq!(panel[0], messages[0] + 36.0);
         assert!(first[2] <= panel[2] * 0.7 + 0.1);
         assert!((first[0] + first[2] - panel[0] - panel[2]).abs() < 0.1);
-        assert_eq!(element("new-session")["fill"], button);
+        assert_eq!(element("new-session")["fill"], "#00000000");
+        assert_eq!(element("session-demo:checks")["fill"], active);
+        assert_eq!(element("session-demo:checks")["borderColor"], edge);
         assert_eq!(element("bubble-1")["fill"], bubble);
+        assert_eq!(element("bubble-5")["backdropBlur"], 14.0);
         assert_eq!(element("composer-panel")["fill"], composer);
         assert_eq!(element("composer-panel")["radius"], 20.0);
         assert_eq!(element("composer-panel")["backdropBlur"], 50.0);
-        assert!(elements.iter().any(|e| e["text"] == "PINNED"
-            && e["textStyle"]["weight"] == 600.0
-            && e["textStyle"]["size"] == 10.5
-            && e["textStyle"]["tracking"] == 1.47));
+        assert!(elements.iter().any(|e| e["text"] == "Pinned"
+            && e["textStyle"]["weight"] == 400.0
+            && e["textStyle"]["size"] == 12.0));
         assert!(elements.iter().any(|e| {
             e["path"]
                 .as_str()
@@ -10175,6 +10197,17 @@ fn the_shell_keeps_the_react_navigation_and_settings_shape() {
     );
 
     let settings = read(1);
+    let elements = settings["elements"].as_array().unwrap();
+    for title in [
+        "PREFERENCES AND USAGE",
+        "MODELS AND CAPABILITIES",
+        "MAINTENANCE AND INFO",
+    ] {
+        assert!(elements.iter().any(|e| e["text"] == title
+            && e["textStyle"]["weight"] == 600.0
+            && e["textStyle"]["size"] == 10.5
+            && e["textStyle"]["tracking"] == 1.47));
+    }
     let keys = tree_keys(&settings);
     for key in [
         "settings-shell",
@@ -10188,6 +10221,11 @@ fn the_shell_keeps_the_react_navigation_and_settings_shape() {
         "settings-nav-cron",
         "settings-nav-archive",
         "settings-nav-about",
+        "general-avatar",
+        "avatar-material",
+        "avatar-flat",
+        "general-motion",
+        "motion-toggle",
         "language-seg",
         "language-zh",
         "language-en",

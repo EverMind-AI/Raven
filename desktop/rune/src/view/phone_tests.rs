@@ -547,3 +547,38 @@ fn a_phone_memory_profile_fills_the_width_and_empty_or_switching_fit() {
         "the switch wait leaves the phone: {wait:?}"
     );
 }
+
+#[test]
+fn a_phone_can_switch_to_trajectory_and_back() {
+    let mut rt = phone();
+    assert!(inside(rect(&rt, "chat-header"), rect(&rt, "traj-view-btn")));
+    rt.click("traj-view-btn");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "trajectory-page"));
+    rt.click("chat-view-btn");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "conversation"));
+}
+
+#[test]
+fn a_phone_draft_keeps_every_quick_task_above_the_tabs() {
+    let mut state = State::default();
+    state.demo();
+    state.start_draft(None);
+    let mut rt = Runtime::new(
+        state,
+        crate::view::build,
+        (390.0, 844.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let tasks = rect(&rt, "quick-tasks");
+    assert!(tasks[1] + tasks[3] <= rect(&rt, "phone-tabs")[1]);
+    for key in ["compare", "prototype", "design_page", "check"] {
+        let button = rect(&rt, &format!("quick-gui.brand.{key}"));
+        assert!(
+            inside(tasks, button),
+            "{key} at {button:?} escaped {tasks:?}"
+        );
+    }
+}

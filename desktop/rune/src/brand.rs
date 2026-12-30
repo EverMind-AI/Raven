@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use rune::{ImageCache, Pixels};
 
-use crate::app::{AvatarStyle, State};
+use crate::app::{AvatarStyle, Connection, State};
 
 const ICONS: &[(&str, &str)] = &[
     ("ai302", "ai302"),
@@ -335,9 +335,8 @@ fn fallback_cache() -> &'static ImageCache {
     CACHE.get_or_init(|| ImageCache::new(std::sync::Arc::new(|| {})))
 }
 
-/// The decoded pixels of a brand asset, cached on the state. Returns `None`
-/// while an asynchronous decode is still in flight so the view can draw the
-/// still frame first. Without a window cache (tests) the decode is awaited.
+/// Demo scenes wait for their embedded fixtures so the first snapshot is deterministic.
+/// Interactive windows repaint when the cache worker finishes decoding.
 pub fn cached_pixels(
     state: &State,
     key: &str,
@@ -346,31 +345,18 @@ pub fn cached_pixels(
 ) -> Option<Pixels> {
     if let Ok(assets) = state.assets.lock()
         && let Some(image) = assets.get(key)
-        && image.is_ready()
     {
-        return Some(image.pixels().clone());
+        return image.is_ready().then(|| image.pixels().clone());
     }
-    let sync = state.images.is_none();
-    let image = match state.images.as_ref() {
-        Some(cache) => match svg_pt {
-            Some(pt) => cache.svg(bytes, pt, 2.0),
-            None => cache.load(bytes),
-        },
-        None => {
-            let cache = fallback_cache();
-            let image = match svg_pt {
-                Some(pt) => cache.svg(bytes, pt, 2.0),
-                None => cache.load(bytes),
-            };
-            let _ = image.wait();
-            image
-        }
+    let cache = state.images.as_ref().unwrap_or_else(|| fallback_cache());
+    let image = match svg_pt {
+        Some(pt) => cache.svg(bytes, pt, 2.0),
+        None => cache.load(bytes),
     };
-    let pixels = if sync || image.is_ready() {
-        Some(image.pixels().clone())
-    } else {
-        None
-    };
+    if state.images.is_none() || state.connection == Connection::Demo {
+        let _ = image.wait();
+    }
+    let pixels = image.is_ready().then(|| image.pixels().clone());
     if let Ok(mut assets) = state.assets.lock() {
         assets.insert(key.to_owned(), image);
     }
