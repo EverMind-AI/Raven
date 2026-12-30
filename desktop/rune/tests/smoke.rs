@@ -4062,27 +4062,26 @@ fn import_session_from_more_keeps_the_conversation_in_view() {
 #[test]
 fn import_sync_rail_shows_progress_and_only_the_available_actions() {
     for (scene, name, control) in [
-        ("import-running", "Syncing data", "import-row-stop"),
+        (
+            "import-running",
+            "Syncing data 45% \u{b7} 3/6",
+            "import-row-stop",
+        ),
         ("import-paused", "Resume import", "import-row-main"),
         ("import-finished", "Retry what failed", "import-row-dismiss"),
     ] {
         let tree = flow_scene(scene, serde_json::json!([]));
         let keys = tree_keys(&tree);
-        for key in [
-            "import-row",
-            "import-row-count",
-            "import-row-progress",
-            control,
-        ] {
+        for key in ["import-row", "import-row-progress", control] {
             assert!(
                 keys.iter().any(|k| k == key),
                 "{scene}: {key} absent from {keys:?}"
             );
         }
-        assert!(
-            tree_names(&tree).iter().any(|n| n.contains(name)),
-            "{scene}: {:?}",
-            tree_names(&tree)
+        assert_eq!(
+            tree_name(&tree, "import-row-main").as_deref(),
+            Some(name),
+            "{scene}"
         );
         assert_eq!(
             keys.iter().any(|k| k == "import-row-stop"),
