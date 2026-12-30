@@ -837,6 +837,7 @@ fn escape_answers_the_credential_and_approval_cards_without_stopping_the_turn() 
             command: "git status".into(),
             description: "A read of the working tree.".into(),
             kind: "shell.exec".into(),
+            family: String::new(),
             suggested_pattern: String::new(),
             origin: None,
             evidence: Value::Null,
@@ -2070,4 +2071,565 @@ fn an_update_check_says_up_to_date_and_failure() {
     );
     assert_eq!(state.latest_version.as_deref(), Some("2.0"));
     assert_eq!(state.update_check_note, None);
+}
+
+#[test]
+fn a_deleted_session_is_said_in_the_catalogue_s_words() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.sessions.push(Session::new("s1".into(), "Plan"));
+    state.sessions.push(Session::new("s2".into(), "Notes"));
+    state.apply(
+        Update::Deleted {
+            session: "s1".into(),
+            deleted: Some("s1".into()),
+            still_on_disk: false,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("\"Plan\" deleted")
+    );
+    assert!(!state.sessions.iter().any(|session| session.id == "s1"));
+
+    state.apply(
+        Update::Deleted {
+            session: "s2".into(),
+            deleted: None,
+            still_on_disk: false,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("\"Notes\" was already gone; removed from the list")
+    );
+
+    state.sessions.push(Session::new("s3".into(), "Kept"));
+    state.apply(
+        Update::Deleted {
+            session: "s3".into(),
+            deleted: None,
+            still_on_disk: true,
+        },
+        &mut Tx::default(),
+    );
+    assert!(state.sessions.iter().any(|session| session.id == "s3"));
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Could not delete \"Kept\": The session file is still on disk")
+    );
+}
+
+#[test]
+fn session_write_refusals_name_the_session_or_the_reason() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.sessions.push(Session::new("s1".into(), "Plan"));
+    state.selected = Some(Session::new("s1".into(), "Plan"));
+    state.apply(Update::RenameFailed("too long".into()), &mut Tx::default());
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Could not save the name - too long")
+    );
+    state.apply(Update::PinFailed("denied".into()), &mut Tx::default());
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Could not save the pin - denied")
+    );
+    state.apply(Update::ArchiveFailed("busy".into()), &mut Tx::default());
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Could not archive the session - busy")
+    );
+    state.apply(Update::RestoreFailed("gone".into()), &mut Tx::default());
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Could not restore the session - gone")
+    );
+    state.apply(Update::BranchFailed("offline".into()), &mut Tx::default());
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Could not branch - offline")
+    );
+}
+
+#[test]
+fn branching_opens_the_fork_and_says_how_many_messages_it_carried() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.selected = Some(Session::new("s1".into(), "Plan"));
+    state.apply(
+        Update::Branched {
+            child: None,
+            title: None,
+            messages: 0,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("This session has no content yet, so it cannot be branched")
+    );
+    state.apply(
+        Update::Branched {
+            child: Some("s2".into()),
+            title: None,
+            messages: 3,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Branched, carrying 3 messages")
+    );
+    let fork = state
+        .sessions
+        .iter()
+        .find(|session| session.id == "s2")
+        .expect("the fork is on the rail");
+    assert_eq!(fork.title, "Branched session");
+    assert_eq!(fork.preview, "Branched from the current session");
+    assert_eq!(fork.message_count, 3);
+}
+
+#[test]
+fn archiving_says_so_and_offers_the_way_back() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.sessions.push(Session::new("s1".into(), "Plan"));
+    state.apply(
+        Update::Archived {
+            session: "s1".into(),
+        },
+        &mut Tx::default(),
+    );
+    let notice = state.notices.last().expect("the archive is said");
+    assert_eq!(notice.text, "Archived Plan");
+    assert_eq!(
+        notice.action,
+        Some(NoticeAction::RestoreArchived("s1".into()))
+    );
+    assert!(!state.sessions.iter().any(|session| session.id == "s1"));
+}
+
+#[test]
+fn clearing_and_compacting_say_the_catalogue_words() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.sessions.push(Session::new("s1".into(), "Plan"));
+    state.selected = Some(Session::new("s1".into(), "Plan"));
+    state.apply(
+        Update::Compressed {
+            session: "s1".into(),
+            removed: 5,
+            before_tokens: 12345,
+            after_tokens: 4000,
+            noop: false,
+            headline: String::new(),
+            note: None,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.composer_status.as_deref(),
+        Some("Archived 5 messages - 12.3k to 4.0k tokens")
+    );
+    state.apply(
+        Update::Compressed {
+            session: "s1".into(),
+            removed: 0,
+            before_tokens: 100,
+            after_tokens: 100,
+            noop: true,
+            headline: String::new(),
+            note: None,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.composer_status.as_deref(),
+        Some("Nothing to compact yet")
+    );
+    state.apply(
+        Update::CompressFailed {
+            session: "s1".into(),
+            detail: "busy".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.composer_status.as_deref(),
+        Some("Compact failed: busy")
+    );
+    state.apply(
+        Update::ClearFailed {
+            session: "s1".into(),
+            detail: "busy".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.composer_status.as_deref(),
+        Some("Clear session: busy")
+    );
+    state.sessions.push(Session::new("s2".into(), "Other"));
+    state.apply(
+        Update::ClearFailed {
+            session: "s2".into(),
+            detail: "busy".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Could not clear \"Other\" - busy")
+    );
+    state.apply(
+        Update::CompressFailed {
+            session: "s2".into(),
+            detail: "busy".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Could not compact \"Other\" - busy")
+    );
+}
+
+#[test]
+fn a_settings_write_that_failed_is_a_notice() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.apply(Update::OperationFailed("denied".into()), &mut Tx::default());
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Operation failed: denied")
+    );
+    state.apply(
+        Update::ActionError {
+            key: "gui.op.action_failed",
+            detail: "nope".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("That did not work - nope")
+    );
+}
+
+fn cron_job(id: &str, name: &str) -> crate::protocol::CronJob {
+    crate::protocol::CronJob {
+        id: id.into(),
+        name: name.into(),
+        enabled: true,
+        kind: "cron".into(),
+        expr: "0 9 * * *".into(),
+        every_ms: None,
+        at_ms: None,
+        tz: String::new(),
+        message: "say hi".into(),
+        next_run_at_ms: None,
+        last_run_at_ms: None,
+        last_status: None,
+        last_error: None,
+    }
+}
+
+#[test]
+fn cron_actions_say_the_catalogue_words() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.cron = Some(vec![cron_job("j1", "Morning")]);
+    state.apply(
+        Update::CronToggled {
+            id: "j1".into(),
+            enabled: false,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("\"Morning\" paused")
+    );
+    state.apply(
+        Update::CronToggled {
+            id: "j1".into(),
+            enabled: true,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("\"Morning\" resumed")
+    );
+    state.apply(
+        Update::CronTriggered { id: "j1".into() },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("\"Morning\" triggered - you will be told when it finishes")
+    );
+    state.cron_edit = Some(CronEdit {
+        id: Some("j1".into()),
+        freq: crate::cron::Freq::Day,
+        every_ms: 3_600_000,
+        wd: 1,
+        dom: 1,
+    });
+    state.apply(Update::CronDeleted { id: "j1".into() }, &mut Tx::default());
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("\"Morning\" deleted")
+    );
+    assert!(state.cron_edit.is_none());
+    assert!(state.cron_selected.is_none());
+
+    state.apply(
+        Update::CronSaved(crate::protocol::CronSaved {
+            job: cron_job("j2", "Evening"),
+            outcome: "created".into(),
+        }),
+        &mut Tx::default(),
+    );
+    let notice = state.notices.last().expect("the save is said");
+    assert_eq!(notice.text, "\"Evening\" saved");
+    assert_eq!(notice.action, Some(NoticeAction::RunCron("j2".into())));
+
+    state.apply(
+        Update::CronSaved(crate::protocol::CronSaved {
+            job: cron_job("j2", "Evening"),
+            outcome: "updated".into(),
+        }),
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Saved")
+    );
+
+    state.apply(
+        Update::CronSaved(crate::protocol::CronSaved {
+            job: cron_job("j2", "Evening"),
+            outcome: "skipped".into(),
+        }),
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some(
+            "No new job created - an existing one already carries this message; its schedule was kept"
+        )
+    );
+}
+
+#[test]
+fn saving_a_schedule_refuses_the_fields_the_catalogue_names() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.cron_edit = Some(CronEdit {
+        id: None,
+        freq: crate::cron::Freq::Day,
+        every_ms: 3_600_000,
+        wd: 1,
+        dom: 1,
+    });
+    state.cron_name = TextEdit::new("");
+    state.cron_message = TextEdit::new("say hi");
+    state.cron_at = TextEdit::new("09:00");
+    state.cron_dom = TextEdit::new("1");
+    state.save_cron();
+    assert_eq!(state.cron_error.as_deref(), Some("Give it a name first"));
+
+    state.cron_name = TextEdit::new("Morning");
+    state.cron_message = TextEdit::new("");
+    state.save_cron();
+    assert_eq!(
+        state.cron_error.as_deref(),
+        Some("The instruction cannot be empty")
+    );
+
+    state.cron_message = TextEdit::new("say hi");
+    state.cron_at = TextEdit::new("nope");
+    state.save_cron();
+    assert_eq!(
+        state.cron_error.as_deref(),
+        Some("Could not read that time format")
+    );
+
+    state.cron_at = TextEdit::new("09:00");
+    if let Some(edit) = state.cron_edit.as_mut() {
+        edit.freq = crate::cron::Freq::Month;
+    }
+    state.cron_dom = TextEdit::new("0");
+    state.save_cron();
+    assert_eq!(
+        state.cron_error.as_deref(),
+        Some("Pick a day of the month.")
+    );
+    state.cron_dom = TextEdit::new("15");
+    state.save_cron();
+    assert!(state.cron_error.is_none());
+}
+
+#[test]
+fn a_refused_upgrade_names_the_reason_in_the_catalogue() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.upgrade_card = Some(UpgradeCard {
+        text: "Upgrading Raven...".into(),
+        failure: None,
+    });
+    state.apply(
+        Update::UpgradeFailed {
+            reason: Some("editable".into()),
+            detail: "source checkout".into(),
+            command: None,
+        },
+        &mut Tx::default(),
+    );
+    let card = state.upgrade_card.as_ref().expect("the card stands");
+    assert_eq!(card.text, "The upgrade did not finish");
+    let failure = card.failure.as_ref().expect("the failure is on the card");
+    assert_eq!(
+        failure.detail,
+        "This Raven is a source checkout, so released upgrades do not apply to it. Update it with git, then reinstall."
+    );
+    assert!(failure.command.is_none());
+}
+
+#[test]
+fn an_upgrade_waits_on_a_running_turn_with_a_notice() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.apply(Update::UpgradeBusy, &mut Tx::default());
+    assert!(state.upgrade_card.is_none());
+    assert_eq!(
+        state.upgrade_notice.as_deref(),
+        Some(
+            "Raven is still working on a turn, a sub-agent or a question waiting for an answer, possibly in an IM channel. Upgrading restarts Raven and would cut that off, so let it finish first."
+        )
+    );
+    state.latest_version = Some("1.5".into());
+    state.running = true;
+    state.ask_upgrade();
+    assert!(!state.confirm_upgrade);
+    assert_eq!(
+        state.upgrade_notice.as_deref(),
+        Some("A turn is still running. Let it finish before upgrading.")
+    );
+}
+
+#[test]
+fn an_upgrade_with_no_answer_gives_up_after_twenty_minutes() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.upgrade_card = Some(UpgradeCard {
+        text: "Upgrading Raven...".into(),
+        failure: None,
+    });
+    state.upgrade_started_at = Some(100.0);
+    assert!(state.poll_clock(1300.5));
+    let card = state.upgrade_card.as_ref().expect("the card stands");
+    assert_eq!(card.text, "The upgrade did not finish");
+    assert_eq!(
+        card.failure.as_ref().map(|failure| failure.detail.as_str()),
+        Some("It has been 20 minutes with no answer from Raven.")
+    );
+    assert!(!state.upgrade_busy);
+}
+
+#[test]
+fn a_workspace_file_that_failed_says_why() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.workspace_read_id = 4;
+    state.workspace_busy = true;
+    state.apply(
+        Update::WorkspaceFileFailed {
+            request: 4,
+            message: "That file is no longer there.".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert!(!state.workspace_busy);
+    assert_eq!(
+        state.workspace_read_error.as_deref(),
+        Some("That file is no longer there.")
+    );
+    state.show_workspace_text("/work/big.log".into(), "x".into(), true);
+    assert_eq!(
+        state.workspace_status.as_deref(),
+        Some("Too large to render here.")
+    );
+}
+
+#[test]
+fn a_workdir_browser_without_a_gateway_says_so() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.open_workdir_browser();
+    assert_eq!(state.picker_owner, Some(ProjectPickerOwner::Workdir));
+    assert_eq!(
+        state.project_browser_error.as_deref(),
+        Some("Browsing folders needs a running gateway")
+    );
+}
+
+#[test]
+fn the_desk_opens_at_most_four_panes_and_says_why() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.show_desk_panes();
+    for index in 0..4 {
+        assert_ne!(
+            state.desk_push(desk_pane_of(index + 1, DeskPaneKind::File)),
+            0
+        );
+    }
+    assert_eq!(state.desk_push(desk_pane_of(5, DeskPaneKind::File)), 0);
+    assert_eq!(state.desk_panes.len(), 4);
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("You can open up to 4 panes at once.")
+    );
+}
+
+#[test]
+fn a_send_waiting_on_attachments_is_a_quiet_transcript_note() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.selected = Some(Session::new("s1".into(), "Plan"));
+    state.composer = TextEdit::new("hello");
+    state.attachments.push(ComposerAttachment {
+        name: "notes.pdf".into(),
+        path: String::new(),
+        uploading: true,
+        size: Some(1024),
+    });
+    state.connection = Connection::Online;
+    state.send();
+    let note = state.entries.last().expect("the note is in the transcript");
+    assert!(matches!(note.role, Role::Notice));
+    assert_eq!(note.text, "Attachments are still uploading");
+    assert_eq!(
+        note.notice.as_ref().map(|notice| notice.detail.as_str()),
+        Some("Wait for 1 files to finish.")
+    );
+    assert!(state.composer_status.is_none());
+}
+
+#[test]
+fn a_notice_row_unfolds_its_whole_text() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    assert!(!state.notice_open.contains(&9));
+    state.toggle_notice(9);
+    assert!(state.notice_open.contains(&9));
+    state.toggle_notice(9);
+    assert!(!state.notice_open.contains(&9));
 }
