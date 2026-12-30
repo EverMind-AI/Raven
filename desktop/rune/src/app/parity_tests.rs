@@ -1916,3 +1916,75 @@ fn deleting_sessions_archive_rows_and_schedules_uses_the_shared_sheet() {
         Ok(Action::DeleteCron { id }) if id == "digest"
     ));
 }
+
+#[test]
+fn pinning_a_row_says_so_and_reverts_when_the_server_refuses() {
+    crate::i18n::set_language("en");
+    let mut state = online_state();
+    state.turn = None;
+    state.running = false;
+    state.selected = None;
+    state.sessions = vec![Session::new("s1".into(), "Plan")];
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+
+    state.toggle_session_pin("s1");
+    assert!(state.sessions[0].pinned);
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Pinned")
+    );
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::PinSession { session, pinned }) if session == "s1" && pinned
+    ));
+    state.apply(Update::Failed("denied".into()), &mut Tx::default());
+    assert!(!state.sessions[0].pinned);
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Could not save the pin - denied")
+    );
+
+    state.toggle_session_pin("s1");
+    assert!(state.sessions[0].pinned);
+    let _ = actions.try_recv();
+    state.apply(
+        Update::Pinned {
+            session: "s1".into(),
+            pinned: true,
+        },
+        &mut Tx::default(),
+    );
+    assert!(state.sessions[0].pinned);
+    state.toggle_session_pin("s1");
+    assert!(!state.sessions[0].pinned);
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Unpinned")
+    );
+}
+
+#[test]
+fn renaming_another_row_opens_that_conversation_first() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.demo();
+    let mut tx = Tx::default();
+    state.row_menu_rename("demo:docs", &mut tx);
+    assert_eq!(
+        state.selected.as_ref().map(|session| session.id.as_str()),
+        Some("demo:docs")
+    );
+    assert_eq!(state.renaming.as_deref(), Some("demo:docs"));
+    assert_eq!(state.rename.text, "Outline the setup guide");
+    assert!(state.rail_menu.is_none());
+
+    state.cancel_rename();
+    state.row_menu_rename("imported:notes", &mut tx);
+    assert_eq!(state.rail_edit.as_deref(), Some("imported:notes"));
+    assert_eq!(state.rail_edit_text.text, "Release notes pack");
+    assert_eq!(
+        state.selected.as_ref().map(|session| session.id.as_str()),
+        Some("demo:docs")
+    );
+}

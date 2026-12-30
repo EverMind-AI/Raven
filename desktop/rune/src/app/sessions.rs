@@ -11,6 +11,10 @@ impl State {
         tx: &mut Tx,
     ) {
         let from_draft = self.draft.take().is_some();
+        let pending_rename = self.rename_after_open.as_deref() == Some(session.id.as_str());
+        if pending_rename {
+            self.rename_after_open = None;
+        }
         let parked = self.background.parked.remove(&session.id);
         if messages.is_none() && parked.is_none() {
             // The backlog overflowed between the click and the worker's reply.
@@ -123,6 +127,9 @@ impl State {
         }
         self.background.subscription_lost = false;
         self.selected = Some(session);
+        if pending_rename {
+            self.begin_rename();
+        }
         self.update_session_row();
         self.refile_questions();
         self.task_epoch += 1;
@@ -155,7 +162,11 @@ impl State {
             tx.scroll_to_bottom_instant("conversation");
         }
         if changed {
-            tx.focus("composer", false);
+            if pending_rename {
+                tx.focus("title-rename", true);
+            } else {
+                tx.focus("composer", false);
+            }
         }
     }
 }

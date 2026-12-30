@@ -7315,6 +7315,9 @@ pub struct State {
     /// Where the turn under way began: the rows after it are its work.
     pub turn_start: Option<usize>,
     pub rail_menu: Option<String>,
+    /// The conversation whose rename opens once its turn to show arrives.
+    pub rename_after_open: Option<String>,
+    pin_pending: Option<(String, bool)>,
     /// Whether the session rail stands: a reader who wants the whole window
     /// for the conversation folds it away and brings it back when needed.
     pub rail_open: bool,
@@ -8267,6 +8270,8 @@ impl Default for State {
             ctx_menu_point: None,
             turn_start: None,
             rail_menu: None,
+            rename_after_open: None,
+            pin_pending: None,
             rail_edit: None,
             rail_open: true,
             rail_width: RAIL_WIDTH,
@@ -10405,10 +10410,24 @@ impl State {
             return;
         };
         let pinned = !entry.pinned;
-        self.dispatch(Action::PinSession {
+        let demo = self.connection == Connection::Demo;
+        self.set_session_pinned(id, pinned);
+        let key = if pinned {
+            "gui.pinned_ok"
+        } else {
+            "gui.unpinned_ok"
+        };
+        let fallback = if pinned { "Pinned" } else { "Unpinned" };
+        self.notify(&shared_word(key, fallback));
+        let dispatched = self.dispatch(Action::PinSession {
             session: id.to_owned(),
             pinned,
         });
+        if dispatched {
+            self.pin_pending = Some((id.to_owned(), pinned));
+        } else if !demo {
+            self.set_session_pinned(id, !pinned);
+        }
     }
 
     /// Open or close a conversation's own menu in the rail.
@@ -10419,6 +10438,46 @@ impl State {
             self.rail_menu = Some(id.to_owned());
         }
         self.rail_edit = None;
+    }
+
+    pub fn close_rail_menu(&mut self) {
+        self.rail_menu = None;
+    }
+
+    /// Rename a conversation from its row's menu: an imported row edits in
+    /// place, and a live one becomes the open conversation first.
+    pub fn row_menu_rename(&mut self, id: &str, tx: &mut Tx) {
+        let Some(entry) = self.sessions.iter().find(|entry| entry.id == id).cloned() else {
+            return;
+        };
+        self.rail_menu = None;
+        if entry.origin() == SessionOrigin::Imported {
+            self.begin_row_rename(id);
+            tx.focus(format!("session-rename-{id}"), true);
+            return;
+        }
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|current| current.id == id)
+            && self.draft.is_none()
+        {
+            self.begin_rename();
+            tx.focus("title-rename", true);
+            return;
+        }
+        self.rename_after_open = Some(id.to_owned());
+        self.open(Action::Open(entry));
+        if self.connection == Connection::Demo
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|current| current.id == id)
+        {
+            self.rename_after_open = None;
+            self.begin_rename();
+            tx.focus("title-rename", true);
+        }
     }
 
     /// Put a row into its own rename editor.
@@ -18219,6 +18278,14 @@ impl State {
                 self.checking_update = false;
             }
             Update::Failed(message) => {
+                if let Some((session, pinned)) = self.pin_pending.take() {
+                    self.set_session_pinned(&session, !pinned);
+                    self.notify(&shared_fill(
+                        "gui.sess.pin_failed",
+                        "Could not save the pin - {detail}",
+                        &[("detail", &message)],
+                    ));
+                }
                 if self.import_pending.is_some() {
                     self.finish_import(false);
                 }
@@ -18326,6 +18393,13 @@ impl State {
                 self.apply_rename(&session, &title);
             }
             Update::Pinned { session, pinned } => {
+                if self
+                    .pin_pending
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending == &session)
+                {
+                    self.pin_pending = None;
+                }
                 self.set_session_pinned(&session, pinned);
             }
             Update::Archived { session } => {

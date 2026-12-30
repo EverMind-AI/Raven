@@ -692,24 +692,6 @@ fn caption_button_tx(
     }
 }
 
-/// A menu item: a compact button, so a row of them fits inside the rail.
-fn menu_button(key: &str, title: &str, action: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
-    let title = crate::i18n::localize(title.to_owned());
-    let title = title.as_str();
-    row()
-        .key(key)
-        .role("button")
-        .label(title)
-        .focusable(true)
-        .h(20.0)
-        .px(4.5)
-        .center()
-        .radius(5.0)
-        .hover_fill(color(WASH))
-        .child(label(title, 10.5, 600.0, MUTED))
-        .on_press(action)
-}
-
 fn glyph(icon: &'static Icon, size: f32, ink: Tone) -> El {
     rune::icon(icon, size).color(color(ink))
 }
@@ -1070,6 +1052,8 @@ fn session_row(state: &State, entry: &Session) -> El {
             .role("button")
             .label(more.as_str())
             .focusable(true)
+            .has_popup(rune::HasPopup::Menu)
+            .expanded(menu_open)
             .size(24.0, 24.0)
             .center()
             .radius(6.0)
@@ -1079,61 +1063,109 @@ fn session_row(state: &State, entry: &Session) -> El {
             .child(glyph(&icons::MORE, 13.0, MUTED))
             .on_press(move |s: &mut State| s.toggle_row_menu(&menu_id)),
     );
-    let mut block = col()
+    col()
         .key(format!("session-block-{id}"))
         .w_full()
         .gap(4.0)
-        .child(item);
-    if menu_open {
-        block = block.child(session_row_menu(entry));
-    }
-    block
+        .child(item)
 }
 
-/// A row's own menu: what the reader can do to that conversation.
-fn session_row_menu(entry: &Session) -> El {
+fn session_menu_item<F>(key: &str, title: &str, bad: bool, action: F) -> El
+where
+    F: Fn(&mut State, &mut rune::Tx) + 'static,
+{
+    let ink = if bad { CLAY } else { TEXT };
+    row()
+        .key(key)
+        .role("menuitem")
+        .label(title)
+        .focusable(true)
+        .w_full()
+        .h(31.0)
+        .px(11.0)
+        .center_y()
+        .radius(8.0)
+        .hover_fill(color(WASH))
+        .child(label(title.to_owned(), 13.0, 450.0, ink))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| action(s, tx))
+}
+
+/// A row's own menu: what the reader can do to that conversation, hung from
+/// its button as an anchored popover.
+fn session_menu_layer(state: &State, light: bool) -> Vec<El> {
+    let mut layer = Vec::new();
+    let Some(id) = state.rail_menu.as_deref() else {
+        return layer;
+    };
+    let Some(entry) = state.sessions.iter().find(|entry| entry.id == id) else {
+        return layer;
+    };
     let id = entry.id.clone();
     let pinned = entry.pinned;
     let imported = entry.origin() == SessionOrigin::Imported;
-    let rename_id = id.clone();
-    let pin_id = id.clone();
-    let archive_id = id.clone();
-    let delete_id = id.clone();
-    let mut menu = row()
-        .key(format!("session-menu-panel-{id}"))
+    let mut menu = col()
+        .key(format!("session-menu-list-{id}"))
         .w_full()
-        .gap(5.0)
-        .padding(6.0)
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .transition(appear())
-        .child(menu_button(
-            &format!("session-menu-rename-{id}"),
-            "Rename",
-            move |s: &mut State, tx: &mut rune::Tx| {
-                s.begin_row_rename(&rename_id);
-                tx.focus(format!("session-rename-{rename_id}"), true);
-            },
-        ));
+        .gap(0.0);
+    let rename_id = id.clone();
+    menu = menu.child(session_menu_item(
+        &format!("session-menu-rename-{id}"),
+        &shared_word("gui.sess.rename", "Rename"),
+        false,
+        move |s: &mut State, tx: &mut rune::Tx| s.row_menu_rename(&rename_id, tx),
+    ));
     if !imported {
-        menu = menu
-            .child(menu_button(
-                &format!("session-menu-pin-{id}"),
-                if pinned { "Unpin" } else { "Pin" },
-                move |s: &mut State, _tx: &mut rune::Tx| s.toggle_session_pin(&pin_id),
-            ))
-            .child(menu_button(
-                &format!("session-menu-archive-{id}"),
-                "Archive",
-                move |s: &mut State, _tx: &mut rune::Tx| s.archive_session(&archive_id),
-            ));
+        let pin_id = id.clone();
+        let pin_title = if pinned {
+            shared_word("gui.sess.unpin", "Unpin")
+        } else {
+            shared_word("gui.sess.pin", "Pin to top")
+        };
+        menu = menu.child(session_menu_item(
+            &format!("session-menu-pin-{id}"),
+            &pin_title,
+            false,
+            move |s: &mut State, _tx: &mut rune::Tx| s.toggle_session_pin(&pin_id),
+        ));
+        let archive_id = id.clone();
+        menu = menu.child(session_menu_item(
+            &format!("session-menu-archive-{id}"),
+            &shared_word("gui.sess.archive", "Archive"),
+            false,
+            move |s: &mut State, _tx: &mut rune::Tx| s.archive_session(&archive_id),
+        ));
     }
-    menu.child(menu_button(
+    menu = menu.child(
+        row()
+            .w_full()
+            .px(8.0)
+            .py(5.0)
+            .child(el().w_full().h(1.0).fill(color(RULE).alpha(0.7))),
+    );
+    let delete_id = id.clone();
+    menu = menu.child(session_menu_item(
         &format!("session-menu-delete-{id}"),
-        "Delete",
+        &shared_word("gui.sess.delete", "Delete"),
+        true,
         move |s: &mut State, _tx: &mut rune::Tx| s.ask_row_delete(&delete_id),
-    ))
+    ));
+    let mut kit = raven_kit(light);
+    kit.popover_escape = true;
+    rune_kit::Popover::new(format!("session-menu-popover-{id}"))
+        .content_key(format!("session-menu-panel-{id}"))
+        .anchor_key(format!("session-menu-{id}"))
+        .open(true)
+        .placement(rune_kit::Placement::BottomEnd)
+        .gutter(4.0)
+        .min_width(178.0)
+        .max_width(300.0)
+        .padding(5.0)
+        .surface_fill(color(PANEL))
+        .label(shared_word("gui.sess.more", "More"))
+        .on_close(|s: &mut State| s.close_rail_menu())
+        .child(menu)
+        .build_overlay(&kit, &mut layer);
+    layer
 }
 
 /// The rail's groups, in the order the page shows them: what the reader
@@ -10094,6 +10126,8 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         // The answer's own menu hangs over the window it belongs to.
         layer.extend(ctx_menu_layer(state, light));
+        // And a conversation row's menu, anchored to its button.
+        layer.extend(session_menu_layer(state, light));
         // So does the context card, above the chip that opened it.
         layer.extend(context_card_layer(state, light));
         layer.extend(turn_nav_tip_layer(state, light));
