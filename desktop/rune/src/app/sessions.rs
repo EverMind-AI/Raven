@@ -1,6 +1,9 @@
 //! Retain in-flight conversations while another session owns the window.
 
 use super::*;
+use crate::persist::Slot;
+
+const SESSION_VIEW_SLOT: Slot = Slot::new("session", 1, Some(20));
 
 impl State {
     pub(super) fn show_session(
@@ -174,10 +177,6 @@ impl State {
 // Match the served page's backlog limit. A partial stream is not a transcript.
 const BACKLOG_CAP: usize = 4000;
 
-fn session_view_key(id: &str) -> String {
-    format!("{PREFS_SESSION_VIEW_PREFIX}{id}")
-}
-
 fn session_is_imported(session: &Session) -> bool {
     session.origin() == SessionOrigin::Imported || session.id.starts_with("imported:")
 }
@@ -249,8 +248,6 @@ impl State {
         }
         SessionView {
             desk_open: self.desk_open,
-            desk_palette_open: Some(self.desk_palette_open),
-            desk_palette_dismissed: self.desk_palette_dismissed,
             desk_duo_cols: self.desk_duo_cols,
             desk_splits: self.desk_splits,
             desk_tab: self.desk_tab.clone(),
@@ -280,14 +277,10 @@ impl State {
         if self.session_views.get(id) != Some(&view) {
             self.session_views.insert(id.to_owned(), view.clone());
         }
-        if persist
-            && let Some(prefs) = self.prefs.as_mut()
-            && let Ok(text) = serde_json::to_string(&view)
-        {
-            let key = session_view_key(id);
-            if prefs.get::<String>(&key).as_deref() != Some(text.as_str()) {
-                let _ = prefs.set(&key, &text);
-            }
+        self.desk_palette_snapshots
+            .insert(id.to_owned(), self.desk_palette_open);
+        if persist {
+            SESSION_VIEW_SLOT.write(id, &view);
         }
     }
 
@@ -302,9 +295,40 @@ impl State {
         if let Some(view) = self.session_views.get(id) {
             return Some(view.clone());
         }
-        let prefs = self.prefs.as_ref()?;
-        let raw: String = prefs.get(&session_view_key(id))?;
-        serde_json::from_str(&raw).ok()
+        SESSION_VIEW_SLOT.read(id)
+    }
+
+    pub(super) fn apply_desk_palette(&mut self, session: Option<&str>) {
+        let panes = !self.desk_panes.is_empty();
+        match self.desk_palette_stated(session) {
+            Some(open) => {
+                self.desk_palette_open = open;
+                self.desk_open = open || panes;
+            }
+            None => {
+                self.desk_palette_open = self.desk_open && !panes && self.desk_solo.is_none();
+                self.desk_open = self.desk_palette_open || (self.desk_open && panes);
+            }
+        }
+    }
+
+    fn restore_desk_palette(&mut self, session: &str) {
+        let panes = !self.desk_panes.is_empty();
+        if let Some(open) = self.desk_palette_snapshots.get(session).copied() {
+            self.desk_palette_open = open;
+            self.desk_open = open || panes;
+            return;
+        }
+        if panes {
+            self.desk_palette_open = false;
+            self.desk_open = true;
+            return;
+        }
+        let open = self
+            .desk_palette_stated(Some(session))
+            .unwrap_or(self.desk_open && self.desk_solo.is_none());
+        self.desk_palette_open = open;
+        self.desk_open = open;
     }
 
     pub(super) fn restore_session_view(&mut self, transcript_dag: Option<String>) {
@@ -316,7 +340,14 @@ impl State {
         }
         let saved = self.saved_session_view(&session.id);
         if let Some(view) = &saved {
+            self.session_views
+                .entry(session.id.clone())
+                .or_insert_with(|| view.clone());
             self.restore_desk_layout(view);
+        }
+        self.restore_desk_palette(&session.id);
+        if self.desk_open && self.desk_deliverables.is_none() && !self.desk_busy {
+            self.refresh_desk();
         }
         let selected = saved
             .as_ref()
@@ -327,7 +358,6 @@ impl State {
 
     fn restore_desk_layout(&mut self, view: &SessionView) {
         self.desk_open = view.desk_open;
-        self.desk_palette_dismissed = view.desk_palette_dismissed;
         self.desk_duo_cols = view.desk_duo_cols;
         self.desk_pane_drag = None;
         self.desk_splits = view
@@ -359,17 +389,7 @@ impl State {
         self.desk_active = view
             .desk_active
             .and_then(|index| restored_ids.get(index).copied().flatten());
-        self.desk_palette_open = self.desk_open
-            && if self.desk_panes.is_empty() {
-                !self.desk_palette_dismissed
-            } else {
-                view.desk_palette_open.unwrap_or(self.desk_solo.is_none())
-            };
-        self.desk_open = self.desk_palette_open || (self.desk_open && !self.desk_panes.is_empty());
         self.sync_desk_columns();
-        if self.desk_open && self.desk_deliverables.is_none() && !self.desk_busy {
-            self.refresh_desk();
-        }
     }
 
     fn restore_desk_pane(&mut self, saved: &SavedDeskPane) -> Option<u64> {
@@ -716,9 +736,9 @@ impl State {
         self.background.badges.remove(id);
         self.background.confirms.remove(id);
         self.session_views.remove(id);
-        if let Some(prefs) = self.prefs.as_mut() {
-            let _ = prefs.remove(&session_view_key(id));
-        }
+        self.desk_palette_snapshots.remove(id);
+        SESSION_VIEW_SLOT.forget(id);
+        self.forget_trajectory_pin(id);
         self.approvals
             .retain(|_, a| a.conversation_id.as_deref() != Some(id));
         self.clarifications.remove(id);
@@ -1384,6 +1404,7 @@ mod tests {
 
     #[test]
     fn a_reloaded_page_restores_the_saved_layout_and_earlier_run() {
+        crate::persist::reset_session_storage();
         let (dir, prefs) = temp_prefs("reload");
         let (mut s, mut rx) = online();
         s.adopt_prefs(prefs);
@@ -1428,6 +1449,23 @@ mod tests {
                 .count(),
             2
         );
+
+        crate::persist::reset_session_storage();
+        let (mut restarted, mut rx) = online();
+        restarted.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        open_with(&mut restarted, "a", vec![stored_dag("run-new")]);
+        let actions = drain(&mut rx);
+        assert!(restarted.desk_panes.is_empty());
+        assert!(!restarted.desk_open);
+        assert_eq!(restarted.dag_selected.as_deref(), Some("run-new"));
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadDag { run_id } if run_id == "run-new"))
+        );
+        if let Ok(raw) = std::fs::read_to_string(dir.join("prefs.json")) {
+            assert!(!raw.contains("raven.session.view."));
+        }
 
         let (mut fresh, mut rx) = online();
         open_with(

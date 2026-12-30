@@ -7,6 +7,9 @@ use serde_json::Value;
 use super::{
     Action, Connection, State, TrajectoryChangesReply, TrajectoryDetail, Tx, insert_sorted,
 };
+use crate::persist::Slot;
+
+const TRAJECTORY_PIN_SLOT: Slot = Slot::new("trajectory.pin", 1, None);
 
 mod waterfall;
 pub mod words;
@@ -445,9 +448,16 @@ impl State {
         let tab = self.trajectory_tab().to_owned();
         if self.trajectory_pinned_tab() == Some(&tab) {
             self.trajectory_pins.remove(&session);
+            TRAJECTORY_PIN_SLOT.forget(&session);
         } else {
-            self.trajectory_pins.insert(session, tab);
+            self.trajectory_pins.insert(session.clone(), tab.clone());
+            TRAJECTORY_PIN_SLOT.write(&session, &tab);
         }
+    }
+
+    pub(super) fn forget_trajectory_pin(&mut self, session: &str) {
+        self.trajectory_pins.remove(session);
+        TRAJECTORY_PIN_SLOT.forget(session);
     }
 
     pub fn toggle_trajectory_agent(&mut self, key: &str) {
@@ -706,6 +716,12 @@ impl State {
         self.subagents_open = false;
         self.extagents_open = false;
         let session = self.selected.as_ref().map(|session| session.id.clone());
+        if let Some(id) = &session
+            && !self.trajectory_pins.contains_key(id)
+            && let Some(tab) = TRAJECTORY_PIN_SLOT.read::<String>(id)
+        {
+            self.trajectory_pins.insert(id.clone(), tab);
+        }
         if session.is_none() || self.trajectory_session != session {
             self.trajectory_session = session;
             self.trajectory_state = None;
@@ -2519,6 +2535,29 @@ mod tests {
         );
         assert!(state.trajectory_blocks.contains_key("raw"));
         assert!(state.trajectory_scroll_pending.is_none());
+    }
+
+    #[test]
+    fn a_pinned_tab_is_kept_for_the_tab_and_not_a_new_window() {
+        crate::persist::reset_session_storage();
+        let mut state = State::default();
+        state.demo();
+        state.open_trajectory();
+        state.set_trajectory_tab("model", &mut Tx::default());
+        state.toggle_trajectory_pin();
+        assert_eq!(state.trajectory_pinned_tab(), Some("model"));
+
+        let mut reopened = State::default();
+        reopened.demo();
+        reopened.open_trajectory();
+        assert_eq!(reopened.trajectory_pinned_tab(), Some("model"));
+
+        crate::persist::reset_session_storage();
+        let mut fresh = State::default();
+        fresh.demo();
+        fresh.open_trajectory();
+        assert_eq!(fresh.trajectory_pinned_tab(), None);
+        crate::persist::reset_session_storage();
     }
 
     #[test]

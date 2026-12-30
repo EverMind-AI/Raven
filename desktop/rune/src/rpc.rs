@@ -3376,16 +3376,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         .filter(|_| reply.update_available.unwrap_or(false)),
                 });
             }
-            Action::Upgrade => {
+            Action::Upgrade { to } => {
                 match self
                     .rpc
                     .call::<SystemUpgrade>("system.upgrade", json!({}))
                     .await
                 {
-                    Ok(_) => {
+                    Ok(reply) => {
+                        let target = if reply.to_version.trim().is_empty() { to.unwrap_or_default() } else { reply.to_version };
                         let working = crate::i18n::shared("gui.upg.working")
                             .unwrap_or_else(|| "Upgrading Raven...".into());
-                        (self.notify)(Update::UpgradeInfo(working));
+                        (self.notify)(Update::UpgradeInfo { message: working, to: target });
                     }
                     // The refusal is the card's business: it says what went
                     // wrong and how to recover by hand.
@@ -3403,7 +3404,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                             Some("in_progress") => {
                                 let working = crate::i18n::shared("gui.upg.working")
                                     .unwrap_or_else(|| "Upgrading Raven...".into());
-                                (self.notify)(Update::UpgradeInfo(working));
+                                (self.notify)(Update::UpgradeInfo { message: working, to: to.unwrap_or_default() });
                             }
                             Some("busy") => {
                                 (self.notify)(Update::UpgradeBusy);

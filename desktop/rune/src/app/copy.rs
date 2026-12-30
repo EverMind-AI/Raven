@@ -228,7 +228,8 @@ impl State {
                     }
                 }
             }
-            Update::UpgradeInfo(message) => {
+            Update::UpgradeInfo {message, to} => {
+                self.save_upgrade_mark(Some(&to));
                 self.upgrade_status = Some(message.clone());
                 self.upgrade_busy = false;
                 if let Some(card) = self.upgrade_card.as_mut() {
@@ -245,6 +246,7 @@ impl State {
             } => {
                 self.upgrade_busy = false;
                 self.upgrade_started_at = None;
+                self.clear_upgrade_mark();
                 let detail = upgrade_refusal_text(reason.as_deref(), detail);
                 self.upgrade_status = Some(detail.clone());
                 let mut card = self.upgrade_card.take().unwrap_or_default();
@@ -413,6 +415,7 @@ impl State {
             Update::UpgradeBusy => {
                 self.upgrade_busy = false;
                 self.upgrade_started_at = None;
+                self.clear_upgrade_mark();
                 self.upgrade_card = None;
                 self.upgrade_notice = Some(
                     crate::i18n::shared("gui.upg.why.busy").unwrap_or_else(|| {

@@ -15438,6 +15438,8 @@
     "Stop": "停止",
     "Inject": "注入",
     "Queue": "排队",
+    "Queued messages": "排队中的消息",
+    "The upgrade is already running.": "升级已在进行中。",
     "Attach by path": "按路径添加附件",
     "Attachment path": "附件路径",
     "Add": "添加",

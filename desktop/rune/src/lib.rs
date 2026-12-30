@@ -18,6 +18,7 @@ pub mod launch;
 pub mod memory_figure;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
+pub mod persist;
 pub mod picker;
 pub mod protocol;
 pub mod rpc;
@@ -1429,6 +1430,8 @@ pub fn spec() -> AppSpec<State> {
 /// The same app from clean defaults: a headless script never depends on the
 /// choices a reader made in another run.
 pub fn headless_spec() -> AppSpec<State> {
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    crate::persist::clear_session_storage();
     app_spec(State::default)
 }
 

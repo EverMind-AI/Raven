@@ -453,8 +453,6 @@ pub struct SavedDeskPane {
 #[serde(default)]
 pub struct SessionView {
     pub desk_open: bool,
-    pub desk_palette_open: Option<bool>,
-    pub desk_palette_dismissed: bool,
     pub desk_duo_cols: bool,
     pub desk_splits: [f32; 3],
     pub desk_tab: String,
@@ -489,6 +487,24 @@ impl Default for DeskGeometry {
             fill: true,
         }
     }
+}
+
+/// One conversation's answer to whether its desk palette was open.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeskOpenRow {
+    #[serde(default)]
+    pub at: u64,
+    #[serde(default)]
+    pub open: bool,
+}
+
+/// The marker an upgrade writes before it restarts the server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpgradeMark {
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub t0: u64,
 }
 
 pub(crate) fn desk_anchored_x(window_width: f32, width: f32) -> f32 {
@@ -746,6 +762,43 @@ fn parse_open_with(raw: &str) -> BTreeMap<String, String> {
     apps
 }
 
+fn parse_desk_open(raw: &str) -> BTreeMap<String, DeskOpenRow> {
+    let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(raw) else {
+        return BTreeMap::new();
+    };
+    let mut rows = BTreeMap::new();
+    for (id, value) in entries {
+        let Some(entry) = value.as_object() else {
+            continue;
+        };
+        let open = entry.get("open").and_then(Value::as_bool).unwrap_or(false);
+        let at = entry.get("at").and_then(Value::as_u64).unwrap_or(0);
+        rows.insert(id, DeskOpenRow { at, open });
+    }
+    cap_desk_open_rows(&mut rows);
+    rows
+}
+
+fn cap_desk_open_rows(rows: &mut BTreeMap<String, DeskOpenRow>) {
+    if rows.len() <= DESK_OPEN_CAP {
+        return;
+    }
+    let mut ages: Vec<(String, u64)> = rows.iter().map(|(id, row)| (id.clone(), row.at)).collect();
+    ages.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    for (oldest, _) in ages.into_iter().take(rows.len() - DESK_OPEN_CAP) {
+        rows.remove(&oldest);
+    }
+}
+
+fn parse_upgrade_mark(raw: &str) -> Option<UpgradeMark> {
+    let mark: UpgradeMark = serde_json::from_str(raw).ok()?;
+    if mark.t0 == 0 {
+        return None;
+    }
+    let now = crate::clock::now_ms();
+    (now.saturating_sub(mark.t0) <= UPGRADE_MARK_CEILING_MS).then_some(mark)
+}
+
 fn parse_recent_models(raw: &str) -> Vec<RecentModel> {
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
         return Vec::new();
@@ -823,9 +876,6 @@ pub const PREFS_APP_ID: &str = "ai.evermind.raven.rune";
 const PREFS_TASKS_VIEW: &str = "raven.tasks.board.view";
 /// Whether the task board asks its host for completed groups as well.
 const PREFS_TASKS_COMPLETED: &str = "raven.tasks.board.completed";
-/// The saved desk layout and DAG selection of one conversation, kept under
-/// this prefix and the conversation's id.
-const PREFS_SESSION_VIEW_PREFIX: &str = "raven.session.view.";
 /// The appearance the reader picked: theme, code font, motion and avatar, as
 /// the web client stores them.
 const PREFS_LOOK: &str = "raven.gui.look";
@@ -854,6 +904,12 @@ const RECENT_MODELS_MAX: usize = 3;
 pub const EXPORT_LIST_PAGE: usize = 200;
 /// Where the floating desk sits and how big it is: the web client's key.
 const PREFS_DESK_GEOMETRY: &str = "raven.gui.desk.geometry.v8";
+/// Whether the desk palette is open, per conversation: the web client's key.
+const PREFS_DESK_OPEN: &str = "raven.gui.desk.open";
+const DESK_OPEN_CAP: usize = 50;
+/// An upgrade in flight, so a reload keeps showing its card: the web client's key.
+const PREFS_UPGRADE_MARK: &str = "raven.upgrade";
+pub const UPGRADE_MARK_CEILING_MS: u64 = 20 * 60 * 1000;
 /// The width the reader dragged the session rail to.
 const PREFS_RAIL_WIDTH: &str = "raven.gui.railw";
 /// The width the reader dragged the workspace column to.
@@ -3451,7 +3507,9 @@ pub enum Action {
     LoadVersion,
     LoadSettingsInfo,
     CheckUpdate,
-    Upgrade,
+    Upgrade {
+        to: Option<String>,
+    },
     LoadExt,
     ToggleTool {
         name: String,
@@ -4406,7 +4464,10 @@ pub enum Update {
     },
     Roles(EverosRoles),
     RoleSaved(String),
-    UpgradeInfo(String),
+    UpgradeInfo {
+        message: String,
+        to: String,
+    },
     /// The gateway refused the upgrade: what it said, and the command the
     /// reader can run by hand when it named one.
     UpgradeFailed {
@@ -7531,6 +7592,8 @@ pub struct State {
     pub upgrade_started_at: Option<f64>,
     /// The card the upgrade stands over the window with.
     pub upgrade_card: Option<UpgradeCard>,
+    /// The upgrade marker read from prefs, kept while the install runs.
+    pub upgrade_mark: Option<UpgradeMark>,
     /// Whether the card's command was copied, so the button says so.
     pub upgrade_copied: bool,
     /// When the card's command was copied, so the word does not last.
@@ -8049,7 +8112,10 @@ pub struct State {
     pub export_close_confirm: bool,
     pub desk_open: bool,
     pub desk_palette_open: bool,
-    desk_palette_dismissed: bool,
+    desk_open_rows: BTreeMap<String, DeskOpenRow>,
+    desk_open_said: Vec<(String, bool)>,
+    desk_open_draft: Option<bool>,
+    desk_palette_snapshots: BTreeMap<String, bool>,
     pub desk_duo_cols: bool,
     pub desk_splits: [f32; 3],
     pub desk_tab: String,
@@ -8494,6 +8560,7 @@ impl Default for State {
             upgrade_notice: None,
             upgrade_started_at: None,
             upgrade_card: None,
+            upgrade_mark: None,
             upgrade_copied: false,
             upgrade_copied_at: None,
             about_busy: false,
@@ -8883,7 +8950,10 @@ impl Default for State {
             export_close_confirm: false,
             desk_open: false,
             desk_palette_open: false,
-            desk_palette_dismissed: false,
+            desk_open_rows: BTreeMap::new(),
+            desk_open_said: Vec::new(),
+            desk_open_draft: None,
+            desk_palette_snapshots: BTreeMap::new(),
             desk_duo_cols: false,
             desk_splits: [0.5; 3],
             desk_pane_drag: None,
@@ -9500,6 +9570,7 @@ impl State {
         self.desk_seen_changes.clear();
         self.desk_unseen_changes.clear();
         self.reset_desk_layout();
+        self.apply_desk_palette(None);
         self.desk_deliverables = None;
         self.desk_busy = false;
         self.desk_status = None;
@@ -10239,6 +10310,7 @@ impl State {
             });
             self.upgrade_busy = false;
             self.upgrade_started_at = None;
+            self.clear_upgrade_mark();
             active = true;
         }
         if let Some(at) = self.branch_notice_at {
@@ -11913,8 +11985,21 @@ impl State {
         self.checking_update = self.dispatch(Action::CheckUpdate);
     }
 
+    fn resume_upgrade(&mut self, started_ms: u64) {
+        let elapsed = crate::clock::now_ms().saturating_sub(started_ms) as f64 / 1000.0;
+        self.upgrade_started_at = Some(self.clock_s - elapsed);
+        self.upgrade_card = Some(UpgradeCard {
+            text: confirm::shared_word("gui.upg.working", "Upgrading Raven..."),
+            failure: None,
+        });
+    }
+
     pub fn ask_upgrade(&mut self) {
         if self.latest_version.is_none() || self.upgrade_busy {
+            return;
+        }
+        if let Some(mark) = self.upgrade_mark_active() {
+            self.resume_upgrade(mark.t0);
             return;
         }
         let busy =
@@ -11949,6 +12034,7 @@ impl State {
             return;
         }
         self.confirm_upgrade = false;
+        self.clear_upgrade_mark();
         let working =
             crate::i18n::shared("gui.upg.working").unwrap_or_else(|| "Upgrading Raven...".into());
         self.upgrade_status = None;
@@ -11975,7 +12061,9 @@ impl State {
             failure: None,
         });
         self.upgrade_started_at = Some(self.clock_s);
-        self.upgrade_busy = self.dispatch(Action::Upgrade);
+        self.upgrade_busy = self.dispatch(Action::Upgrade {
+            to: self.latest_version.clone(),
+        });
         if !self.upgrade_busy {
             self.upgrade_status = Some(
                 crate::i18n::shared("gui.upg.failed")
@@ -11991,6 +12079,7 @@ impl State {
         self.upgrade_card = None;
         self.upgrade_copied = false;
         self.upgrade_started_at = None;
+        self.clear_upgrade_mark();
     }
 
     /// Open a link the gateway cannot open for us, reporting a failure in
@@ -12472,6 +12561,18 @@ impl State {
             self.desk_palette_detached = geometry.detached;
             self.desk_palette_fill = geometry.fill;
         }
+        self.desk_open_rows = prefs
+            .get::<String>(PREFS_DESK_OPEN)
+            .map(|raw| parse_desk_open(&raw))
+            .unwrap_or_default();
+        self.desk_open_said.clear();
+        self.desk_open_draft = None;
+        self.upgrade_mark = prefs
+            .get::<String>(PREFS_UPGRADE_MARK)
+            .and_then(|raw| parse_upgrade_mark(&raw));
+        if let Some(mark) = &self.upgrade_mark {
+            self.resume_upgrade(mark.t0);
+        }
         self.prefs = Some(prefs);
     }
 
@@ -12614,6 +12715,7 @@ impl State {
             self.attachment_trays.insert(id.to_owned(), tray);
         }
         self.draft_owner = Some(id.to_owned());
+        self.adopt_desk_palette(id);
         self.drop_draft_text("new");
     }
 
@@ -16047,6 +16149,82 @@ impl State {
         });
     }
 
+    pub fn desk_palette_stated(&self, session: Option<&str>) -> Option<bool> {
+        let Some(id) = session.filter(|id| !id.is_empty()) else {
+            return self.desk_open_draft;
+        };
+        if let Some((_, open)) = self.desk_open_said.iter().rev().find(|(key, _)| key == id) {
+            return Some(*open);
+        }
+        self.desk_open_rows.get(id).map(|row| row.open)
+    }
+
+    fn write_desk_palette(&mut self, session: Option<&str>, open: bool) {
+        let Some(id) = session.filter(|id| !id.is_empty()) else {
+            self.desk_open_draft = Some(open);
+            return;
+        };
+        self.desk_open_said.retain(|(key, _)| key != id);
+        self.desk_open_said.push((id.to_owned(), open));
+        if self.desk_open_said.len() > DESK_OPEN_CAP {
+            let overflow = self.desk_open_said.len() - DESK_OPEN_CAP;
+            self.desk_open_said.drain(0..overflow);
+        }
+        let floor = self
+            .desk_open_rows
+            .values()
+            .map(|row| row.at)
+            .max()
+            .unwrap_or(0);
+        let at = crate::clock::now_ms().max(floor.saturating_add(1));
+        self.desk_open_rows
+            .insert(id.to_owned(), DeskOpenRow { at, open });
+        cap_desk_open_rows(&mut self.desk_open_rows);
+        if let Ok(raw) = serde_json::to_string(&self.desk_open_rows) {
+            self.save_pref(PREFS_DESK_OPEN, &raw);
+        }
+    }
+
+    fn adopt_desk_palette(&mut self, session: &str) {
+        let Some(draft) = self.desk_open_draft.take() else {
+            return;
+        };
+        if session.is_empty()
+            || self.desk_open_said.iter().any(|(key, _)| key == session)
+            || self.desk_open_rows.contains_key(session)
+        {
+            return;
+        }
+        self.write_desk_palette(Some(session), draft);
+    }
+
+    fn save_upgrade_mark(&mut self, to: Option<&str>) {
+        let mark = UpgradeMark {
+            to: to
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            t0: crate::clock::now_ms(),
+        };
+        let raw = serde_json::to_string(&mark).unwrap_or_default();
+        self.upgrade_mark = Some(mark);
+        self.save_pref(PREFS_UPGRADE_MARK, &raw);
+    }
+
+    fn clear_upgrade_mark(&mut self) {
+        self.upgrade_mark = None;
+        self.remove_pref(PREFS_UPGRADE_MARK);
+    }
+
+    pub fn upgrade_mark_active(&self) -> Option<UpgradeMark> {
+        let mark = self.upgrade_mark.as_ref()?;
+        if mark.t0 == 0 {
+            return None;
+        }
+        let now = crate::clock::now_ms();
+        (now.saturating_sub(mark.t0) <= UPGRADE_MARK_CEILING_MS).then(|| mark.clone())
+    }
+
     pub fn desk_palette_visible(&self) -> bool {
         self.desk_open && self.desk_palette_open && self.desk_solo.is_none()
     }
@@ -16200,7 +16378,6 @@ impl State {
     fn reset_desk_layout(&mut self) {
         self.desk_open = false;
         self.desk_palette_open = false;
-        self.desk_palette_dismissed = false;
         self.desk_duo_cols = false;
         self.desk_splits = [0.5; 3];
         self.desk_pane_drag = None;
@@ -16214,10 +16391,11 @@ impl State {
     }
 
     pub fn toggle_desk(&mut self) {
+        let session = self.selected.as_ref().map(|entry| entry.id.clone());
         if self.desk_palette_visible() {
-            self.desk_palette_dismissed = true;
             self.desk_palette_open = false;
             self.desk_open = !self.desk_panes.is_empty();
+            self.write_desk_palette(session.as_deref(), false);
             self.remember_session_view(true);
             return;
         }
@@ -16226,15 +16404,17 @@ impl State {
         }
         self.desk_open = true;
         self.desk_palette_open = true;
-        self.desk_palette_dismissed = false;
         self.desk_solo = None;
+        self.write_desk_palette(session.as_deref(), true);
         self.show_desk_tab(&self.desk_tab.clone());
     }
 
     pub fn close_desk(&mut self) {
+        let session = self.selected.as_ref().map(|entry| entry.id.clone());
         self.desk_open = false;
         self.desk_palette_open = false;
         self.desk_solo = None;
+        self.write_desk_palette(session.as_deref(), false);
         self.remember_session_view(true);
     }
 
@@ -16747,8 +16927,10 @@ impl State {
             self.desk_solo = None;
         }
         if self.desk_open && self.desk_panes.is_empty() {
-            self.desk_palette_open = !self.desk_palette_dismissed;
-            self.desk_open = self.desk_palette_open;
+            let session = self.selected.as_ref().map(|entry| entry.id.clone());
+            let open = self.desk_palette_stated(session.as_deref()).unwrap_or(true);
+            self.desk_palette_open = open;
+            self.desk_open = open;
         }
         if self.desk_palette_visible() {
             self.mark_desk_tab_seen(&self.desk_tab.clone());
@@ -17594,6 +17776,7 @@ impl State {
                 // The gateway is back: the upgrade it was installing is done.
                 self.upgrade_card = None;
                 self.upgrade_started_at = None;
+                self.clear_upgrade_mark();
                 // And the failure that stood over the window is gone with it.
                 self.failure_bar = None;
                 if let Some(route) = self.web_route.take() {
