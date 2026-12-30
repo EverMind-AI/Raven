@@ -720,6 +720,7 @@ impl State {
                 name: "note-taking".into(),
                 description: "Keep structured notes in the workspace.".into(),
                 source: "builtin".into(),
+                path: String::new(),
                 always: true,
                 hub: false,
                 hub_id: String::new(),
@@ -729,6 +730,7 @@ impl State {
                 name: "pdf-review".into(),
                 description: "Read a PDF and summarise what it says.".into(),
                 source: "workspace".into(),
+                path: String::new(),
                 always: false,
                 hub: true,
                 hub_id: "pdf-review".into(),
@@ -793,6 +795,43 @@ impl State {
                 problems: Vec::new(),
             },
         }];
+        self.skills_loaded = true;
+        self.ext_packages_loaded = true;
+        self.skills_view = SkillsView::All;
+        self.hub_query = TextEdit::new("");
+        self.hub_query_seen.clear();
+        self.hub_query_due = None;
+        self.hub_cat.clear();
+        self.hub_sort = HubSort::Rank;
+        self.hub_sort_open = false;
+        self.hub_items = Self::demo_hub_items();
+        self.hub_total = self.hub_items.len() as u64;
+        self.hub_page = 1;
+        self.hub_base = "https://skillhub.evermind.ai".into();
+        self.hub_loading = false;
+        self.hub_more = false;
+        self.hub_loaded = true;
+        self.hub_err = None;
+        self.hub_stats = Some(Self::demo_hub_stats());
+        self.hub_detail_id.clear();
+        self.hub_detail = None;
+        self.hub_detail_busy = false;
+        self.hub_install_id.clear();
+        self.hub_install_err = None;
+        self.hub_install_conflict = false;
+        self.hub_scope = HubScope::Global;
+        self.hub_overwrite = false;
+        self.hub_enable = true;
+        self.hub_install_busy = false;
+        self.hub_remove_busy = false;
+        self.hub_remove_ask = None;
+        self.pending_hub_removal = None;
+        self.project_unsupported = false;
+        self.picker_owner = None;
+        self.project_picking = false;
+        self.project_show_drives = false;
+        self.project_use_after_browse = None;
+        self.web_vendor_menu_open = false;
         let now_ms = epoch_ms();
         self.cron = Some(vec![
             CronJob {
@@ -2163,5 +2202,226 @@ impl State {
             self.add_at(Role::Raven, answer, Some(moment));
         }
         self.entry_window = 0..0;
+    }
+}
+
+impl State {
+    pub(super) fn demo_hub_items() -> Vec<HubItem> {
+        vec![
+            HubItem {
+                id: "sh-code-review".into(),
+                skill_id: "sh-code-review".into(),
+                name: "code-review".into(),
+                description:
+                    "Review a change against your own rules and leave a focused checklist.".into(),
+                source: "skillhub".into(),
+                source_url: "https://skillhub.evermind.ai/skills/code-review".into(),
+                category: "DEV".into(),
+                quality_score: 0.9,
+                install_count: 1200,
+                github_star: 300,
+                license: "MIT".into(),
+                tags: vec!["review".into(), "git".into()],
+                installed: false,
+                installed_name: String::new(),
+            },
+            HubItem {
+                id: "sh-sql-style".into(),
+                skill_id: "sh-sql-style".into(),
+                name: "sql-style".into(),
+                description: "Keep query formatting, indexes and migrations consistent.".into(),
+                source: "skillhub".into(),
+                source_url: "https://skillhub.evermind.ai/skills/sql-style".into(),
+                category: "DATA".into(),
+                quality_score: 0.8,
+                install_count: 860,
+                github_star: 210,
+                license: "MIT".into(),
+                tags: vec!["sql".into(), "data".into()],
+                installed: true,
+                installed_name: "sql-style".into(),
+            },
+            HubItem {
+                id: "sh-pdf-review".into(),
+                skill_id: "sh-pdf-review".into(),
+                name: "pdf-review".into(),
+                description:
+                    "Read a PDF, pull out the decisions and flag what needs a second look.".into(),
+                source: "skillhub".into(),
+                source_url: String::new(),
+                category: "DOC-PROC".into(),
+                quality_score: 0.75,
+                install_count: 640,
+                github_star: 120,
+                license: "MIT".into(),
+                tags: vec!["pdf".into(), "review".into()],
+                installed: false,
+                installed_name: String::new(),
+            },
+            HubItem {
+                id: "sh-doc-writer".into(),
+                skill_id: "sh-doc-writer".into(),
+                name: "doc-writer".into(),
+                description: "Turn rough notes into a clear README or release note.".into(),
+                source: "caller".into(),
+                source_url: "javascript:alert(1)".into(),
+                category: "WRITING".into(),
+                quality_score: 0.7,
+                install_count: 420,
+                github_star: 88,
+                license: "Apache-2.0".into(),
+                tags: vec!["docs".into()],
+                installed: false,
+                installed_name: String::new(),
+            },
+        ]
+    }
+
+    pub(super) fn demo_hub_search(
+        query: &str,
+        category: &str,
+        page: u64,
+        limit: u64,
+    ) -> HubSearchResult {
+        let query = query.trim().to_lowercase();
+        let filtered: Vec<HubItem> = Self::demo_hub_items()
+            .into_iter()
+            .filter(|item| {
+                (category.is_empty() || item.category == category)
+                    && (query.is_empty()
+                        || item.name.to_lowercase().contains(&query)
+                        || item.description.to_lowercase().contains(&query))
+            })
+            .collect();
+        let total = filtered.len() as u64;
+        let page = page.max(1);
+        let limit = limit.max(1);
+        let start = ((page - 1) * limit) as usize;
+        let items = filtered
+            .into_iter()
+            .skip(start)
+            .take(limit as usize)
+            .collect();
+        HubSearchResult {
+            items,
+            total,
+            page,
+            limit,
+            base_url: "https://skillhub.evermind.ai".into(),
+        }
+    }
+
+    pub(super) fn demo_hub_stats() -> HubStats {
+        HubStats {
+            searched: 12,
+            used: 3,
+        }
+    }
+
+    pub(super) fn demo_hub_detail(item: &HubItem) -> HubDetail {
+        HubDetail {
+            item: item.clone(),
+            files: vec!["SKILL.md".into(), "notes.md".into()],
+            skill_md: format!("# {}\n\n{}\n", item.name, item.description),
+            body_tokens: 900,
+            subscores: HubSubscores {
+                utility: 8,
+                robustness: 7,
+                safety: 9,
+                flags: Vec::new(),
+            },
+        }
+    }
+
+    pub(super) fn demo_dirs(path: Option<&str>) -> FsDirsReply {
+        let base = path
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .unwrap_or("/home/me")
+            .to_owned();
+        let parent = if base == "/" {
+            None
+        } else {
+            let trimmed = base.trim_end_matches('/');
+            match trimmed.rsplit_once('/') {
+                Some(("", _)) => Some("/".into()),
+                Some((parent, _)) => Some(parent.to_owned()),
+                None => Some("/".into()),
+            }
+        };
+        FsDirsReply {
+            path: base,
+            parent,
+            home: "/home/me".into(),
+            ok: true,
+            roots: Vec::new(),
+            entries: vec![
+                crate::protocol::FsDirEntry {
+                    name: "raven".into(),
+                    path: "/work/raven".into(),
+                    ok: true,
+                },
+                crate::protocol::FsDirEntry {
+                    name: "notes".into(),
+                    path: "/work/notes".into(),
+                    ok: true,
+                },
+            ],
+        }
+    }
+
+    pub(super) fn demo_project_reply(dir: &str) -> ProjectSkillsReply {
+        ProjectSkillsReply {
+            project_dir: dir.into(),
+            project_skills_enabled: true,
+            project_skills: vec![
+                ExtSkill {
+                    name: "proj-lint".into(),
+                    description: "Repository lint skill".into(),
+                    source: "project".into(),
+                    path: format!("{dir}/.agents/skills/proj-lint/SKILL.md"),
+                    always: false,
+                    hub: false,
+                    hub_id: String::new(),
+                    blocked: false,
+                },
+                ExtSkill {
+                    name: "sql-style".into(),
+                    description: "Project copy of the SQL style skill.".into(),
+                    source: "project".into(),
+                    path: format!("{dir}/.agents/skills/sql-style/SKILL.md"),
+                    always: false,
+                    hub: true,
+                    hub_id: "sh-sql-style".into(),
+                    blocked: false,
+                },
+            ],
+        }
+    }
+
+    pub(super) fn demo_mcp_detail() -> McpDetailInfo {
+        McpDetailInfo {
+            known: true,
+            fields: Vec::new(),
+            address: Some("https://example.invalid/mcp".into()),
+            tools: vec!["list_issues".into(), "get_pr".into()],
+        }
+    }
+
+    pub(super) fn demo_skill_detail(name: &str, project_dir: Option<&str>) -> SkillDetail {
+        let path = match project_dir {
+            Some(dir) => format!("{dir}/.agents/skills/{name}/SKILL.md"),
+            None => format!("/skills/{name}/SKILL.md"),
+        };
+        SkillDetail {
+            info: crate::protocol::SkillDetailInfo {
+                name: name.into(),
+                description: "Skill details".into(),
+                path,
+                body: format!("---\nname: {name}\n---\n# {name}\n\nSkill details."),
+                files: vec!["SKILL.md".into(), "notes.md".into()],
+                ..Default::default()
+            },
+        }
     }
 }

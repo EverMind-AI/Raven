@@ -68,6 +68,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active |= state.poll_trajectory(seconds);
     active |= state.poll_trajectory_replay(seconds, tx);
     active |= state.poll_find(seconds, tx);
+    active |= state.poll_skills(seconds, tx);
     active |= state.poll_channel_qr(seconds);
     active |= state.poll_tasks(seconds);
     active |= state.poll_chunk_search(seconds, tx);
@@ -1190,6 +1191,43 @@ fn knowledge_document_scene(state: &mut State) {
     state.chunk_panel.target = Some(0);
 }
 
+fn skills_scene(state: &mut State) {
+    state.demo();
+    state.open_skills();
+}
+
+fn skills_hub_scene(state: &mut State) {
+    state.demo();
+    state.open_skills();
+    state.set_skills_tab(crate::app::SkillsTab::Skills);
+    state.set_skills_view(crate::app::SkillsView::Hub);
+}
+
+fn skills_hub_project_scene(state: &mut State) {
+    state.demo();
+    state.open_skills();
+    state.select_project_dir(Some("/work/raven".into()));
+    state.set_skills_view(crate::app::SkillsView::Hub);
+}
+
+fn skills_tools_scene(state: &mut State) {
+    state.demo();
+    state.open_skills();
+    state.set_skills_tab(crate::app::SkillsTab::Tools);
+}
+
+fn skills_mcp_scene(state: &mut State) {
+    state.demo();
+    state.open_skills();
+    state.set_skills_tab(crate::app::SkillsTab::Mcp);
+}
+
+fn skills_plugins_scene(state: &mut State) {
+    state.demo();
+    state.open_skills();
+    state.set_skills_tab(crate::app::SkillsTab::Plugins);
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         families: (view::theme::SANS, view::theme::MONO),
@@ -1200,6 +1238,12 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("knowledge-document", knowledge_document_scene),
             ("clarify-batch", clarify_batch_scene),
             ("agent-hub", agent_hub_scene),
+            ("skills", skills_scene),
+            ("skills-hub", skills_hub_scene),
+            ("skills-hub-project", skills_hub_project_scene),
+            ("skills-tools", skills_tools_scene),
+            ("skills-mcp", skills_mcp_scene),
+            ("skills-plugins", skills_plugins_scene),
             ("memory-cloud", memory_cloud_scene),
             ("memory-everme", memory_everme_scene),
             ("memory-note", memory_note_scene),

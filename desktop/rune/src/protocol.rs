@@ -2719,6 +2719,116 @@ pub struct SkillhubRemoveReply {
     pub removed: bool,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub scope: String,
+}
+
+/// One Skillhub entry as a search row carries it.
+#[derive(Clone, Deserialize, Default)]
+pub struct HubItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub skill_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub quality_score: f64,
+    #[serde(default)]
+    pub install_count: u64,
+    #[serde(default)]
+    pub github_star: u64,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub installed_name: String,
+}
+
+/// One page of Skillhub search results.
+#[derive(Clone, Deserialize, Default)]
+pub struct HubSearchResult {
+    #[serde(default)]
+    pub items: Vec<HubItem>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub page: u64,
+    #[serde(default)]
+    pub limit: u64,
+    #[serde(default)]
+    pub base_url: String,
+}
+
+/// The three quality sub-scores of one Skillhub entry.
+#[derive(Clone, Deserialize, Default)]
+pub struct HubSubscores {
+    #[serde(default)]
+    pub utility: i64,
+    #[serde(default)]
+    pub robustness: i64,
+    #[serde(default)]
+    pub safety: i64,
+    #[serde(default)]
+    pub flags: Vec<String>,
+}
+
+/// One Skillhub entry with its body and quality breakdown.
+#[derive(Clone, Deserialize, Default)]
+pub struct HubDetail {
+    #[serde(flatten)]
+    pub item: HubItem,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub skill_md: String,
+    #[serde(default)]
+    pub body_tokens: u64,
+    #[serde(default)]
+    pub subscores: HubSubscores,
+}
+
+/// The counts the routing box shows beside the Skillhub switch.
+#[derive(Clone, Deserialize, Default)]
+pub struct HubStats {
+    #[serde(default)]
+    pub searched: u64,
+    #[serde(default)]
+    pub used: u64,
+}
+
+/// What a Skillhub install landed on disk.
+#[derive(Clone, Deserialize, Default)]
+pub struct HubInstallResult {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub skipped: Vec<String>,
+    #[serde(default)]
+    pub replaced: bool,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub install_count: u64,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub skill_name: String,
 }
 
 /// The extension surface: the tools the loop offers and the MCP servers it
@@ -2743,6 +2853,8 @@ pub struct ExtSkill {
     #[serde(default)]
     pub source: String,
     #[serde(default)]
+    pub path: String,
+    #[serde(default)]
     pub always: bool,
     #[serde(default)]
     pub hub: bool,
@@ -2764,7 +2876,7 @@ pub struct ProjectSkillsReply {
     pub project_skills: Vec<ExtSkill>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ExtTool {
     pub name: String,
     #[serde(default)]
@@ -2780,7 +2892,7 @@ pub struct ExtTool {
 }
 
 /// A tool that exists but is withheld for want of a setting.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ToolNeed {
     pub setting: String,
     #[serde(default)]

@@ -1261,3 +1261,355 @@ async fn knowledge_add_files_the_document_before_indexing_and_refreshes_counts()
     );
     assert!(matches!(updates.last(),Some(Update::KnowledgeRebuilt(id)) if id=="d"));
 }
+
+#[tokio::test]
+async fn hub_search_returns_the_page_or_the_gateway_detail() {
+    let updates = run_action(
+        Action::HubSearch {
+            query: "review".into(),
+            category: "DEV".into(),
+            page: 1,
+            limit: 8,
+            epoch: 7,
+            more: false,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "skillhub.search",
+                    json!({"query":"review","category":"DEV","page":1,"limit":8}),
+                )
+                .await;
+            gateway.answer(
+                id,
+                json!({
+                    "items": [{
+                        "id": "sh-a",
+                        "skill_id": "sh-a",
+                        "name": "code-review",
+                        "installed": false,
+                        "tags": ["review"]
+                    }],
+                    "total": 1,
+                    "page": 1,
+                    "limit": 8,
+                    "base_url": "https://skillhub.evermind.ai"
+                }),
+            );
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::HubSearch { epoch: 7, page: 1, more: false, answer: Some(answer), error: None }]
+                if answer.items.len() == 1 && answer.items[0].name == "code-review" && answer.total == 1
+        ),
+        "unexpected updates"
+    );
+    let failed = run_action(
+        Action::HubSearch {
+            query: "".into(),
+            category: "".into(),
+            page: 1,
+            limit: 8,
+            epoch: 2,
+            more: false,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "skillhub.search",
+                    json!({"query":"","category":"","page":1,"limit":8}),
+                )
+                .await;
+            gateway
+                .replies
+                .send(json!({
+                    "id": id,
+                    "error": {"code": -32000, "data": {"detail": "hub down"}}
+                }))
+                .unwrap();
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            failed.as_slice(),
+            [Update::HubSearch { epoch: 2, answer: None, error: Some(error), .. }] if error == "hub down"
+        ),
+        "unexpected updates"
+    );
+}
+
+#[tokio::test]
+async fn hub_install_blocks_by_frontmatter_name_and_reloads() {
+    let updates = run_action(
+        Action::HubInstall {
+            id: "sh-a".into(),
+            skill_id: "sh-a".into(),
+            name: "My Skill!".into(),
+            scope: "global".into(),
+            project_dir: None,
+            overwrite: false,
+            enable: false,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request("skillhub.install", json!({"id":"sh-a","scope":"global"}))
+                .await;
+            gateway.answer(
+                id,
+                json!({
+                    "name": "MySkill",
+                    "path": "~/.raven/workspace/skills/MySkill",
+                    "files": ["SKILL.md"],
+                    "skipped": [],
+                    "replaced": false,
+                    "size_bytes": 2048,
+                    "install_count": 0,
+                    "scope": "global",
+                    "skill_name": "my-skill"
+                }),
+            );
+            let id = gateway
+                .request(
+                    "skills.manage",
+                    json!({"action":"block","query":"my-skill"}),
+                )
+                .await;
+            gateway.answer(id, json!({}));
+            let id = gateway.request("ext.list", json!({})).await;
+            gateway.answer(id, json!({"skills":[],"tools":[],"mcp":[]}));
+            let id = gateway.request("settings.get", json!({})).await;
+            gateway.answer(
+                id,
+                json!({
+                    "config_path": "",
+                    "settings": {},
+                    "skill_hub_on": false,
+                    "project_skills_on": true
+                }),
+            );
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            updates.first(),
+            Some(Update::HubInstalled { item_id, block_name, enable: false, result, .. })
+                if item_id == "sh-a" && block_name == "my-skill" && result.name == "MySkill"
+        ),
+        "unexpected updates"
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|update| matches!(update, Update::Ext { .. })),
+        "unexpected updates"
+    );
+}
+
+#[tokio::test]
+async fn hub_install_resolves_the_block_name_from_refreshed_rows() {
+    let updates = run_action(
+        Action::HubInstall {
+            id: "sh-a".into(),
+            skill_id: "sh-a".into(),
+            name: "My Skill!".into(),
+            scope: "global".into(),
+            project_dir: None,
+            overwrite: true,
+            enable: true,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "skillhub.install",
+                    json!({"id":"sh-a","scope":"global","overwrite":true}),
+                )
+                .await;
+            gateway.answer(
+                id,
+                json!({
+                    "name": "MySkill",
+                    "path": "~/.raven/workspace/skills/MySkill",
+                    "files": ["SKILL.md"],
+                    "skipped": [],
+                    "replaced": true,
+                    "size_bytes": 2048,
+                    "install_count": 0,
+                    "scope": "global"
+                }),
+            );
+            let id = gateway.request("ext.list", json!({})).await;
+            gateway.answer(
+                id,
+                json!({"skills":[{
+                    "name":"my-skill","source":"workspace","hub":true,"hub_id":"sh-a"
+                }],"tools":[],"mcp":[]}),
+            );
+            let id = gateway
+                .request(
+                    "skills.manage",
+                    json!({"action":"unblock","query":"my-skill"}),
+                )
+                .await;
+            gateway.answer(id, json!({}));
+            let id = gateway.request("ext.list", json!({})).await;
+            gateway.answer(
+                id,
+                json!({"skills":[{
+                    "name":"my-skill","source":"workspace","hub":true,"hub_id":"sh-a"
+                }],"tools":[],"mcp":[]}),
+            );
+            let id = gateway.request("settings.get", json!({})).await;
+            gateway.answer(
+                id,
+                json!({
+                    "config_path": "",
+                    "settings": {},
+                    "skill_hub_on": false,
+                    "project_skills_on": true
+                }),
+            );
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            updates.first(),
+            Some(Update::HubInstalled { block_name, enable: true, .. }) if block_name == "my-skill"
+        ),
+        "unexpected updates"
+    );
+}
+
+#[tokio::test]
+async fn hub_install_conflict_is_reported_with_its_flag() {
+    let updates = run_action(
+        Action::HubInstall {
+            id: "sh-a".into(),
+            skill_id: "sh-a".into(),
+            name: "My Skill!".into(),
+            scope: "global".into(),
+            project_dir: None,
+            overwrite: false,
+            enable: true,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request("skillhub.install", json!({"id":"sh-a","scope":"global"}))
+                .await;
+            gateway
+                .replies
+                .send(json!({
+                    "id": id,
+                    "error": {
+                        "code": -32000,
+                        "data": {
+                            "detail": "a local skill named MySkill already exists",
+                            "conflict": true
+                        }
+                    }
+                }))
+                .unwrap();
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::HubInstallFailed { item_id, message, conflict: true }]
+                if item_id == "sh-a" && message == "a local skill named MySkill already exists"
+        ),
+        "unexpected updates"
+    );
+}
+
+#[tokio::test]
+async fn hub_remove_reaches_both_scopes_and_reloads() {
+    let updates = run_action(
+        Action::HubRemove {
+            item_id: "sh-a".into(),
+            item_name: "tool".into(),
+            global_name: "tool".into(),
+            project_name: "MySkill".into(),
+            global: true,
+            project: true,
+            project_dir: Some("/work/raven".into()),
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "skillhub.remove",
+                    json!({"name":"tool","scope":"global"}),
+                )
+                .await;
+            gateway.answer(id, json!({"removed":true,"name":"tool","scope":"global"}));
+            let id = gateway
+                .request(
+                    "skillhub.remove",
+                    json!({"name":"MySkill","scope":"project","project_dir":"/work/raven"}),
+                )
+                .await;
+            gateway.answer(
+                id,
+                json!({"removed":true,"name":"MySkill","scope":"project"}),
+            );
+            let id = gateway.request("ext.list", json!({})).await;
+            gateway.answer(id, json!({"skills":[],"tools":[],"mcp":[]}));
+            let id = gateway.request("settings.get", json!({})).await;
+            gateway.answer(
+                id,
+                json!({
+                    "config_path": "",
+                    "settings": {},
+                    "skill_hub_on": false,
+                    "project_skills_on": true
+                }),
+            );
+            let id = gateway
+                .request(
+                    "skills.manage",
+                    json!({"action":"project_list","project_dir":"/work/raven"}),
+                )
+                .await;
+            gateway.answer(
+                id,
+                json!({"project_dir":"/work/raven","project_skills_enabled":true,"project_skills":[]}),
+            );
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            updates
+                .iter()
+                .find(|update| matches!(update, Update::HubRemoved { .. })),
+            Some(Update::HubRemoved {
+                removed_global: true,
+                removed_project: true,
+                error: None,
+                ..
+            })
+        ),
+        "unexpected updates"
+    );
+}
+
+#[tokio::test]
+async fn pick_project_dir_returns_the_host_choice() {
+    let updates = run_action(Action::PickProjectDir, async |mut gateway| {
+        let id = gateway.request("fs.pick_dir", json!({})).await;
+        gateway.answer(id, json!({"path":"/work/raven","ok":true}));
+    })
+    .await;
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::ProjectDirPicked { path, ok: true }] if path == "/work/raven"
+        ),
+        "unexpected updates"
+    );
+}

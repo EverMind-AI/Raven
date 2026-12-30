@@ -161,9 +161,10 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
             "skills-page",
             "skills-tab-skills",
             "skills-list",
-            "skill-hub-card",
-            "skill-hub-switch",
-            "skill-summary-card",
+            "skills-view-tabs",
+            "skills-view-all",
+            "skills-view-hub",
+            "skill-toolbar",
             "skill-filters",
             "skill-filter-all",
             "skill-filter-builtin",
@@ -891,7 +892,7 @@ fn the_project_folder_browser_opens_from_the_skills_page() {
     let script = dir.join("browse.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.40, "type": "tap", "key": "skill-project-choose"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.35, "type": "wheel", "key": "skills-list", "dy": -500}, {"t": 0.55, "type": "tap", "key": "skill-project-choose"}]}"#,
     )
     .expect("write the browser script");
     App::new(raven_rune::headless_spec())
@@ -901,7 +902,7 @@ fn the_project_folder_browser_opens_from_the_skills_page() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.80".to_owned(),
+            "0.95".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -988,7 +989,7 @@ fn the_tools_tab_groups_tools_and_opens_a_web_tool() {
     let script = dir.join("tools.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.35, "type": "tap", "key": "skills-tab-tools"}, {"t": 0.60, "type": "tap", "key": "tool-open-web_search"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.35, "type": "tap", "key": "skills-tab-tools"}, {"t": 0.60, "type": "tap", "key": "tool-open-web_search"}, {"t": 0.90, "type": "tap", "key": "tool-web-vendor"}]}"#,
     )
     .expect("write the tools script");
     App::new(raven_rune::headless_spec())
@@ -998,7 +999,7 @@ fn the_tools_tab_groups_tools_and_opens_a_web_tool() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.50,0.95".to_owned(),
+            "0.50,1.15".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -10959,5 +10960,396 @@ fn knowledge_restores_the_fields_without_moving_the_model() {
         tree_keys(&trees[1])
             .iter()
             .any(|s| s == "knowledge-model-picker")
+    );
+}
+
+fn run_scene_script(
+    scene: &str,
+    events: &str,
+    tree_at: &str,
+    trees: &[&[&str]],
+    absent: &[&[&str]],
+) -> Vec<serde_json::Value> {
+    let dir = std::env::temp_dir().join(format!("raven-rune-{}-{}", scene, std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the smoke directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("script.json");
+    std::fs::write(&script, format!(r#"{{"events": {events}}}"#)).expect("write the script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            scene.to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            tree_at.to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted run must finish");
+    let mut result = Vec::new();
+    for (index, ((expected, unexpected), time)) in trees
+        .iter()
+        .zip(absent.iter())
+        .zip(tree_at.split(','))
+        .enumerate()
+    {
+        let path = dir.join(format!("tree.{index}.json"));
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read the tree at {time}s: {error}"));
+        let tree: serde_json::Value = serde_json::from_str(&raw).expect("valid tree JSON");
+        let keys = tree_keys(&tree);
+        for key in *expected {
+            assert!(
+                keys.iter().any(|found| found == key),
+                "the tree at {time}s has no {key}: {keys:?}"
+            );
+        }
+        for key in *unexpected {
+            assert!(
+                !keys.iter().any(|found| found == key),
+                "the tree at {time}s still has {key}: {keys:?}"
+            );
+        }
+        result.push(tree);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    result
+}
+
+#[test]
+fn the_hub_shelf_opens_install_detail_and_all_views() {
+    let events = r#"[
+        {"t": 0.10, "type": "tap", "key": "hub-install-sh-pdf-review"},
+        {"t": 0.35, "type": "tap", "key": "hub-install-cancel"},
+        {"t": 0.55, "type": "tap", "key": "hub-open-sh-code-review"},
+        {"t": 0.80, "type": "tap", "key": "hub-detail-install"},
+        {"t": 1.05, "type": "tap", "key": "hub-install-submit"},
+        {"t": 1.35, "type": "tap", "key": "skills-view-all"}
+    ]"#;
+    let expected: [&[&str]; 6] = [
+        &[
+            "hub-install-dialog",
+            "hub-install-choices",
+            "hub-install-scope-global",
+            "hub-install-scope-project",
+            "hub-install-conflict",
+            "hub-overwrite",
+            "hub-install-project-picker",
+            "hub-enable",
+            "hub-install-submit",
+            "hub-install-cancel",
+            "hub-install-close",
+        ],
+        &[
+            "hub-card-sh-pdf-review",
+            "hub-open-sh-pdf-review",
+            "hub-refresh",
+            "hub-categories",
+            "hub-cat-AI-ML",
+            "hub-cat-AUTH",
+            "hub-cat-COMMS",
+            "hub-cat-DATA",
+            "hub-cat-DEV",
+            "hub-cat-DEVOPS-INFRA",
+            "hub-cat-DOC-PROC",
+            "hub-cat-FRONTEND-UI",
+            "hub-cat-META",
+            "hub-cat-MULTIMEDIA",
+            "hub-cat-OTHER",
+            "hub-cat-PRODUCTIVITY",
+            "hub-cat-SECURITY",
+            "hub-cat-TESTING",
+            "hub-cat-WORKFLOW",
+            "hub-cat-WRITING",
+            "hub-sort",
+            "hub-open-site",
+            "hub-stats",
+            "hub-stat-searched",
+            "hub-stat-used",
+            "hub-more",
+            "skills-view-all",
+            "skills-view-hub",
+        ],
+        &[
+            "hub-detail-dialog",
+            "hub-detail-close",
+            "hub-detail-source",
+            "hub-detail-body",
+            "hub-fact-score",
+            "hub-fact-installs",
+            "hub-fact-stars",
+            "hub-fact-tokens",
+            "hub-fact-local",
+            "hub-sub-utility",
+            "hub-sub-robustness",
+            "hub-sub-safety",
+            "hub-detail-md",
+            "hub-detail-install",
+            "hub-detail-close-button",
+        ],
+        &[
+            "hub-install-dialog",
+            "hub-install-choices",
+            "hub-install-scope-global",
+            "hub-install-scope-project",
+            "hub-install-project-picker",
+            "hub-enable",
+            "hub-install-submit",
+            "hub-install-cancel",
+        ],
+        &[
+            "hub-card-sh-code-review",
+            "hub-open-sh-code-review",
+            "hub-remove-sh-code-review",
+            "skills-status",
+        ],
+        &[
+            "skills-all-pane",
+            "skill-toolbar",
+            "skill-section-builtin",
+            "skill-section-global",
+            "skill-filter-all",
+        ],
+    ];
+    let absent: [&[&str]; 6] = [
+        &[],
+        &["hub-install-dialog"],
+        &[],
+        &["hub-install-conflict", "hub-overwrite"],
+        &["hub-install-dialog", "hub-install-sh-code-review"],
+        &["hub-shelf", "hub-install-dialog"],
+    ];
+    let trees = run_scene_script(
+        "skills-hub",
+        events,
+        "0.30,0.48,0.75,1.00,1.28,1.60",
+        &expected,
+        &absent,
+    );
+    assert!(
+        tree_has_name(&trees[0], "~/.raven/workspace/skills/pdf-review"),
+        "the global path previews the sanitised directory: {:?}",
+        tree_names(&trees[0])
+    );
+    assert!(
+        tree_has_name(&trees[0], "Global already has a skill with this name"),
+        "the conflict callout names the scope: {:?}",
+        tree_names(&trees[0])
+    );
+    assert!(
+        tree_has_name(&trees[4], "Installed to Global"),
+        "the install reports where it landed: {:?}",
+        tree_names(&trees[4])
+    );
+}
+
+#[test]
+fn the_hub_shelf_sorts_filters_and_resets() {
+    let expected: [&[&str]; 4] = [
+        &[
+            "hub-sort-menu",
+            "hub-sort-rank",
+            "hub-sort-score",
+            "hub-sort-installs",
+        ],
+        &["hub-state-empty", "hub-reset"],
+        &["hub-card-sh-code-review", "hub-open-sh-code-review"],
+        &[
+            "hub-detail-dialog",
+            "hub-detail-close",
+            "hub-detail-body",
+            "hub-fact-score",
+            "hub-detail-install",
+        ],
+    ];
+    let absent: [&[&str]; 4] = [
+        &[],
+        &["hub-card-sh-code-review"],
+        &["hub-state-empty"],
+        &["hub-detail-source"],
+    ];
+    let trees = run_scene_script(
+        "skills-hub",
+        r#"[
+        {"t": 0.10, "type": "tap", "key": "hub-sort"},
+        {"t": 0.35, "type": "tap", "key": "hub-sort-score"},
+        {"t": 0.50, "type": "tap", "key": "hub-cat-SECURITY"},
+        {"t": 0.85, "type": "tap", "key": "hub-reset"},
+        {"t": 1.20, "type": "wheel", "dy": 600, "x": 600, "y": 420},
+        {"t": 1.40, "type": "tap", "key": "hub-open-sh-doc-writer"},
+        {"t": 1.75, "type": "tap", "key": "hub-detail-close"}
+    ]"#,
+        "0.28,0.72,1.08,1.68",
+        &expected,
+        &absent,
+    );
+    let tree = trees.last().expect("the detail tree is written");
+    assert!(
+        tree_has_name(tree, "caller"),
+        "the unsafe source is shown as plain text: {:?}",
+        tree_names(tree)
+    );
+}
+
+#[test]
+fn a_skill_card_switch_does_not_open_its_detail() {
+    run_scene_script(
+        "demo",
+        r#"[
+            {"t": 0.10, "type": "tap", "key": "skills"},
+            {"t": 0.40, "type": "tap", "key": "skill-switch-note-taking"}
+        ]"#,
+        "0.65",
+        &[&["skill-card-note-taking", "skill-switch-note-taking"]],
+        &[&["skill-detail-page", "skill-detail-veil"]],
+    );
+}
+
+#[test]
+fn skills_tabs_switch_with_the_keyboard() {
+    let trees = run_scene_script(
+        "demo",
+        r#"[
+            {"t": 0.10, "type": "tap", "key": "skills"},
+            {"t": 0.30, "type": "focus_key", "focus_key": "skills-tab-skills"},
+            {"t": 0.45, "type": "key", "name": "Right"},
+            {"t": 0.70, "type": "key", "name": "End"}
+        ]"#,
+        "0.25,0.65,0.95",
+        &[
+            &["skills-tabs", "skills-tab-skills", "skills-list"],
+            &["tool-featured", "tool-matrix", "skills-tab-tools"],
+            &["plugins-list", "plugin-acme-pack", "skills-tab-plugins"],
+        ],
+        &[&[], &["skills-list"], &["tool-featured"]],
+    );
+    assert_eq!(trees.len(), 3);
+}
+
+#[test]
+fn the_install_dialog_closes_its_picker_before_itself_on_escape() {
+    run_scene_script(
+        "skills-hub",
+        r#"[
+            {"t": 0.10, "type": "tap", "key": "hub-install-sh-pdf-review"},
+            {"t": 0.35, "type": "tap", "key": "hub-install-project-picker"},
+            {"t": 0.55, "type": "key", "name": "Escape"},
+            {"t": 0.85, "type": "key", "name": "Escape"}
+        ]"#,
+        "0.50,0.75,1.10",
+        &[
+            &["hub-install-dialog", "skill-project-pop"],
+            &["hub-install-dialog", "hub-install-submit"],
+            &["skills-page", "hub-shelf"],
+        ],
+        &[&[], &["skill-project-pop"], &["hub-install-dialog"]],
+    );
+}
+
+#[test]
+fn the_project_picker_chooses_a_folder_and_shows_its_skills() {
+    run_scene_script(
+        "demo",
+        r#"[
+            {"t": 0.10, "type": "tap", "key": "skills"},
+            {"t": 0.35, "type": "wheel", "key": "skills-list", "dy": -500},
+            {"t": 0.55, "type": "tap", "key": "skill-project-choose"},
+            {"t": 0.80, "type": "wheel", "key": "skills-list", "dy": -400},
+            {"t": 1.05, "type": "tap", "key": "skill-project-use"}
+        ]"#,
+        "1.45",
+        &[&[
+            "skills-page",
+            "skill-project-bar",
+            "skill-project-switch",
+            "skill-project-change",
+            "skill-section-project",
+            "skill-card-project-proj-lint",
+            "skill-open-project-proj-lint",
+            "skill-switch-project-proj-lint",
+        ]],
+        &[&["skill-project-empty"]],
+    );
+}
+
+#[test]
+fn uninstalling_a_hub_card_confirms_the_scopes_it_holds() {
+    let both = run_scene_script(
+        "skills-hub-project",
+        r#"[
+            {"t": 0.10, "type": "tap", "key": "hub-remove-sh-sql-style"},
+            {"t": 0.55, "type": "tap", "key": "hub-remove-cancel"}
+        ]"#,
+        "0.38,0.80",
+        &[
+            &[
+                "hub-remove-confirm",
+                "hub-remove-cancel",
+                "hub-remove-confirm-button",
+            ],
+            &["hub-card-sh-sql-style", "hub-remove-sh-sql-style"],
+        ],
+        &[&[], &["hub-remove-confirm"]],
+    );
+    assert!(
+        tree_has_name(&both[0], "Removes both the Global and the Project copy"),
+        "both copies are named in the confirmation: {:?}",
+        tree_names(&both[0])
+    );
+    let one = run_scene_script(
+        "skills-hub",
+        r#"[
+            {"t": 0.10, "type": "tap", "key": "hub-remove-sh-sql-style"},
+            {"t": 0.55, "type": "tap", "key": "hub-remove-cancel"}
+        ]"#,
+        "0.38,0.80",
+        &[
+            &[
+                "hub-remove-confirm",
+                "hub-remove-cancel",
+                "hub-remove-confirm-button",
+            ],
+            &["hub-card-sh-sql-style", "hub-remove-sh-sql-style"],
+        ],
+        &[&[], &["hub-remove-confirm"]],
+    );
+    assert!(
+        tree_has_name(&one[0], "Removes the Global copy"),
+        "one copy is named in the confirmation: {:?}",
+        tree_names(&one[0])
+    );
+    assert!(
+        !tree_has_name(&one[0], "Removes both"),
+        "a single copy is not called both: {:?}",
+        tree_names(&one[0])
+    );
+}
+
+#[test]
+fn row_switches_do_not_open_their_detail() {
+    run_scene_script(
+        "demo",
+        r#"[
+            {"t": 0.10, "type": "tap", "key": "skills"},
+            {"t": 0.30, "type": "tap", "key": "skills-tab-tools"},
+            {"t": 0.45, "type": "tap", "key": "tool-switch-web_search"},
+            {"t": 0.70, "type": "tap", "key": "skills-tab-mcp"},
+            {"t": 0.85, "type": "tap", "key": "mcp-toggle-docs"},
+            {"t": 1.10, "type": "tap", "key": "skills-tab-plugins"},
+            {"t": 1.25, "type": "tap", "key": "plugin-mcp-acme-pack"}
+        ]"#,
+        "0.62,1.02,1.58",
+        &[
+            &["tool-card-web_search", "tool-switch-web_search"],
+            &["mcp-card-docs", "mcp-toggle-docs"],
+            &["plugin-acme-pack", "plugin-mcp-acme-pack"],
+        ],
+        &[
+            &["tool-detail-page", "tool-detail-veil"],
+            &["mcp-detail-page", "mcp-detail-veil"],
+            &["plugin-detail-page", "plugin-detail-veil"],
+        ],
     );
 }

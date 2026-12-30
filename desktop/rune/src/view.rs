@@ -21,30 +21,33 @@ use crate::app::knowledge::{BaseMark, BaseTab, PAGE_SIZE};
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, AgentGridEntry, AvatarStyle, ChannelEdit, ChannelQrPhase,
     ChannelShown, ChannelTab, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
-    DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind, KnowledgeAddKind, KnowledgeMenuPanel,
-    Lightbox, MoveOn, PERMISSION_TIERS, Role, RoleValue, SavedRule, SearchMatch, SettingsTab,
-    SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, TaskBoardView, TasksView, Theme,
-    UpgradeCard, agent_last_test_title, agent_test_press_label, ask_is_clipped,
-    channel_console_url, channel_edit_groups, channel_foot, channel_line, channel_scan_login,
-    channel_shown, chat_context_pin, chat_effort, chat_iter_cap, is_image_path, looks_binary,
+    DeskPaneKind, Entry, ExtAgentsTab, HUB_CATEGORIES, HubScope, HubSort, ImportRowKind,
+    KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MoveOn, PERMISSION_TIERS, ProjectPickerOwner,
+    Role, RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab, SkillsView,
+    State, SubagentOrb, SubagentsTab,
+    TaskBoardView, TasksView, Theme, UpgradeCard, agent_last_test_title,
+    agent_test_press_label, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
+    channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
+    fmt_count, hub_dir_name, hub_scope_label, hub_sorted, is_http_url, is_image_path, looks_binary,
     remedy_command, remedy_lead, remedy_why, role_clearable, role_everos_missing,
     role_everos_section, role_follows_chat, role_kind, role_locked, role_media_kind, role_name,
     role_offered_models, role_optional, role_provider_name, role_providers, role_use, role_value,
-    role_visible, split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file,
-    web_vendor, web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    role_visible, split_attachments, strip_frontmatter, tool_blocker, tool_role_of,
+    web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices, web_vendor_label,
+    web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::{self, Moment};
 use crate::cron::Freq;
 use crate::icons;
 use crate::protocol::{
-    AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
-    ClarifyQuestion, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
-    DagRunSnapshot, DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill,
-    ExtTool, Grant, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit,
-    MachineRow, McpServer, MemoryItem, MemoryStats, ModelCandidate, PresetChoice, ProviderModels,
-    Remedy, SearchHit, Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard,
-    TaskNode, TaskRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel,
-    UsageTotals,
+    AgentPluginRow, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow, ClarifyQuestion,
+    ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow, DagRunSnapshot,
+    DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
+    FsDirsReply, Grant, HubItem, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
+    KnowledgeHit, MachineRow, McpServer, MemoryItem, MemoryStats, ModelCandidate, PresetChoice,
+    ProviderModels, Remedy, SearchHit, Session, SessionOrigin, SubagentCall, SubagentMessage,
+    TaskBoardCard, TaskNode, TaskRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn,
+    UsageModel, UsageTotals,
 };
 
 use phone::*;
@@ -183,10 +186,6 @@ fn any_page_open(state: &State) -> bool {
         || state.memory_open
         || state.dag_open
         || state.tasks_open
-        || state.skill_detail_open
-        || state.tool_detail_open
-        || state.plugin_detail_open
-        || state.mcp_detail_open
         || state.skills_open
         || state.settings_open
 }
@@ -7158,15 +7157,20 @@ mod turn_nav_tests {
 #[cfg(test)]
 mod skills_tests {
     use super::{
-        ExtSkill, skill_dir_path, skill_files, skill_install_line, skill_list_count, skill_matches,
+        ExtSkill, TileTone, category_tone, hash_tone, mcp_chip, mcp_tone, pkg_chip, plugin_tone,
+        skill_dir_path, skill_files, skill_install_line, skill_list_count, skill_matches,
+        skill_tone, tool_tone,
     };
-    use crate::protocol::{SkillDetailInfo, SkillInstall};
+    use crate::protocol::{
+        AgentPluginMcp, AgentPluginRow, McpServer, SkillDetailInfo, SkillInstall,
+    };
 
     fn skill(name: &str, description: &str, source: &str, blocked: bool) -> ExtSkill {
         ExtSkill {
             name: name.into(),
             description: description.into(),
             source: source.into(),
+            path: String::new(),
             always: false,
             hub: false,
             hub_id: String::new(),
@@ -7232,6 +7236,100 @@ mod skills_tests {
             skill_install_line(&info).as_deref(),
             Some("Installed in a session - Safety 0.9")
         );
+    }
+
+    #[test]
+    fn tile_tones_match_the_web_client_hash_and_tables() {
+        assert_eq!(hash_tone(""), TileTone::Blue);
+        assert_eq!(hash_tone("a"), TileTone::Amber);
+        assert_eq!(hash_tone("ab"), TileTone::Plum);
+        assert_eq!(skill_tone("a"), hash_tone("a"));
+        assert_eq!(mcp_tone("docs"), hash_tone("mcp:docs"));
+        assert_eq!(plugin_tone("pack"), hash_tone("pkg:pack"));
+        assert_eq!(category_tone("DEV"), TileTone::Blue);
+        assert_eq!(category_tone("SECURITY"), TileTone::Clay);
+        assert_eq!(category_tone("FRONTEND-UI"), TileTone::Moss);
+        assert_eq!(category_tone("PRODUCTIVITY"), TileTone::Amber);
+        assert_eq!(category_tone("AI-ML"), TileTone::Plum);
+        assert_eq!(category_tone("DATA"), TileTone::Teal);
+        assert_eq!(category_tone("META"), TileTone::Slate);
+        assert_eq!(category_tone("UNKNOWN"), TileTone::Slate);
+        assert_eq!(tool_tone("web_search"), TileTone::Blue);
+        assert_eq!(tool_tone("understand_media"), TileTone::Moss);
+        assert_eq!(tool_tone("read_file"), TileTone::Slate);
+    }
+
+    fn mcp(name: &str) -> McpServer {
+        McpServer {
+            name: name.into(),
+            transport: "sse".into(),
+            state: "disconnected".into(),
+            connected: false,
+            tool_count: 0,
+            error: None,
+            enabled: true,
+            auth_url: None,
+            auth: Some("none".into()),
+            credentialed: None,
+        }
+    }
+
+    #[test]
+    fn mcp_chips_follow_enable_busy_credential_and_connection_state() {
+        let mut server = mcp("docs");
+        assert_eq!(mcp_chip(&server, false), "none");
+        server.enabled = false;
+        assert_eq!(mcp_chip(&server, true), "none");
+        server.enabled = true;
+        server.state = "connecting".into();
+        assert_eq!(mcp_chip(&server, false), "connecting");
+        server.state = "disconnected".into();
+        assert_eq!(mcp_chip(&server, true), "connecting");
+        server.auth = Some("oauth".into());
+        server.credentialed = Some(false);
+        assert_eq!(mcp_chip(&server, false), "setup");
+        server.credentialed = Some(true);
+        server.state = "connected".into();
+        assert_eq!(mcp_chip(&server, false), "connected");
+        server.state = "auth_required".into();
+        assert_eq!(mcp_chip(&server, false), "failed");
+        server.state = "error".into();
+        assert_eq!(mcp_chip(&server, false), "failed");
+    }
+
+    fn package(name: &str) -> AgentPluginRow {
+        AgentPluginRow {
+            name: name.into(),
+            version: "1.0".into(),
+            description: String::new(),
+            source: "/tmp/pkg".into(),
+            notes: Vec::new(),
+            skills: Vec::new(),
+            skills_imported: false,
+            problems: Vec::new(),
+            mcp: AgentPluginMcp {
+                servers: Vec::new(),
+                allowed: false,
+                live: false,
+                problems: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn package_chips_follow_restart_problem_and_import_state() {
+        let mut pkg = package("acme");
+        assert_eq!(pkg_chip(&pkg), "none");
+        pkg.mcp.allowed = true;
+        assert_eq!(pkg_chip(&pkg), "restart");
+        pkg.mcp.live = true;
+        pkg.problems.push("broken".into());
+        assert_eq!(pkg_chip(&pkg), "problem");
+        pkg.problems.clear();
+        pkg.skills.push("docs".into());
+        assert_eq!(pkg_chip(&pkg), "unimported");
+        pkg.skills_imported = true;
+        assert_eq!(pkg_chip(&pkg), "none");
     }
 }
 
@@ -10797,14 +10895,6 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         dag_page(state, cx)
     } else if state.tasks_open {
         tasks_page(state, cx)
-    } else if state.skill_detail_open {
-        skill_detail_page(state)
-    } else if state.tool_detail_open {
-        tool_detail_page(state)
-    } else if state.plugin_detail_open {
-        plugin_detail_page(state)
-    } else if state.mcp_detail_open {
-        mcp_detail_page(state)
     } else if state.skills_open {
         skills_page(state, layout)
     } else {
@@ -10836,6 +10926,9 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     }
     if state.find_open && state.upgrade_card.is_none() {
         layer.push(search_dialog(state, layout));
+    }
+    if state.skills_open {
+        layer.extend(skills_overlays(state, layout));
     }
     if state.lightbox.is_none()
         && full_page_open(state)
@@ -16465,319 +16558,530 @@ fn skill_list_count(skills: &[&ExtSkill]) -> String {
     }
 }
 
-/// The colour a scope wears: gold for what Raven ships, green for what the
-/// reader added, dusty blue for what a project folder holds.
-fn skill_scope_ink(scope: &str) -> Tone {
-    match scope {
-        "builtin" => GOLD,
-        "project" => CTX_FILES,
-        _ => GREEN,
+const ST_SCOPE_GLOBAL: Tone = Tone::pair(0x3b72c4, 0x8bc0eb);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TileTone {
+    Blue,
+    Amber,
+    Moss,
+    Clay,
+    Plum,
+    Teal,
+    Slate,
+}
+
+struct StTile {
+    bg: Tone,
+    fg: Tone,
+}
+
+fn tile_style(tone: TileTone) -> StTile {
+    match tone {
+        TileTone::Blue => StTile {
+            bg: ST_TILE_BLUE_BG,
+            fg: ST_TILE_BLUE_FG,
+        },
+        TileTone::Amber => StTile {
+            bg: ST_TILE_AMBER_BG,
+            fg: ST_TILE_AMBER_FG,
+        },
+        TileTone::Moss => StTile {
+            bg: ST_TILE_MOSS_BG,
+            fg: ST_TILE_MOSS_FG,
+        },
+        TileTone::Clay => StTile {
+            bg: ST_TILE_CLAY_BG,
+            fg: ST_TILE_CLAY_FG,
+        },
+        TileTone::Plum => StTile {
+            bg: ST_TILE_PLUM_BG,
+            fg: ST_TILE_PLUM_FG,
+        },
+        TileTone::Teal => StTile {
+            bg: ST_TILE_TEAL_BG,
+            fg: ST_TILE_TEAL_FG,
+        },
+        TileTone::Slate => StTile {
+            bg: ST_TILE_SLATE_BG,
+            fg: ST_TILE_SLATE_FG,
+        },
     }
 }
 
-fn skill_scope_dot(scope: &str) -> El {
-    el().size(7.0, 7.0)
-        .radius(2.0)
-        .fill(color(skill_scope_ink(scope)))
+fn category_tone(category: &str) -> TileTone {
+    match category {
+        "AI-ML" | "MULTIMEDIA" | "WRITING" => TileTone::Plum,
+        "AUTH" | "DOC-PROC" | "SECURITY" => TileTone::Clay,
+        "COMMS" | "DEV" => TileTone::Blue,
+        "DATA" => TileTone::Teal,
+        "DEVOPS-INFRA" | "META" | "OTHER" => TileTone::Slate,
+        "FRONTEND-UI" | "TESTING" => TileTone::Moss,
+        "PRODUCTIVITY" | "WORKFLOW" => TileTone::Amber,
+        _ => TileTone::Slate,
+    }
 }
 
-fn skill_tag(text_val: &str, ink: Tone) -> El {
+fn hash_tone(seed: &str) -> TileTone {
+    const PALETTE: [TileTone; 6] = [
+        TileTone::Blue,
+        TileTone::Amber,
+        TileTone::Moss,
+        TileTone::Plum,
+        TileTone::Teal,
+        TileTone::Clay,
+    ];
+    let mut h: u32 = 0;
+    for unit in seed.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(u32::from(unit));
+    }
+    PALETTE[(h % 6) as usize]
+}
+
+fn skill_tone(name: &str) -> TileTone {
+    hash_tone(name)
+}
+
+fn mcp_tone(name: &str) -> TileTone {
+    hash_tone(&format!("mcp:{name}"))
+}
+
+fn plugin_tone(name: &str) -> TileTone {
+    hash_tone(&format!("pkg:{name}"))
+}
+
+fn tool_tone(id: &str) -> TileTone {
+    match id {
+        "web_search" => TileTone::Blue,
+        "web_fetch" => TileTone::Teal,
+        "image_generate" => TileTone::Plum,
+        "text_to_speech" => TileTone::Amber,
+        "video_generate" => TileTone::Clay,
+        "understand_media" => TileTone::Moss,
+        _ => TileTone::Slate,
+    }
+}
+
+fn plain(value: impl Into<String>, size: f32, weight: f32, ink: Tone) -> El {
+    let value = value.into();
+    text(value.clone())
+        .font(TextStyle::new(size, weight).lh(size + 6.0))
+        .color(color(ink))
+        .help_when_truncated(value)
+}
+
+fn plain_mono(value: impl Into<String>, size: f32, weight: f32, ink: Tone) -> El {
+    let value = value.into();
+    text(value.clone())
+        .font(TextStyle::new(size, weight).mono().lh(size + 5.0))
+        .color(color(ink))
+        .help_when_truncated(value)
+}
+
+fn st_tile(tone: TileTone, size: f32, icon: &'static Icon, icon_size: f32) -> El {
+    let style = tile_style(tone);
+    let (dim, radius) = if size <= 31.0 {
+        (30.0, 8.0)
+    } else if size >= 40.0 {
+        (42.0, 12.0)
+    } else {
+        (36.0, 10.0)
+    };
+    col()
+        .size(dim, dim)
+        .center()
+        .radius(radius)
+        .fill(color(style.bg))
+        .border_sides([1.0; 4], color(RING))
+        .child(glyph(icon, icon_size, style.fg))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PillTone {
+    Neutral,
+    Hub,
+    Ok,
+    Bad,
+    Warn,
+    Teal,
+    Blue,
+    Mono,
+}
+
+fn st_pill(value: impl Into<String>, tone: PillTone) -> El {
+    let value = value.into();
+    let weight = match tone {
+        PillTone::Neutral => 500.0,
+        _ => 600.0,
+    };
+    let (bg, fg) = match tone {
+        PillTone::Neutral => (color(RAISED), MUTED),
+        PillTone::Hub | PillTone::Warn => (color(WARM).alpha(0.18), GOLD),
+        PillTone::Ok => (color(MOSS).alpha(0.13), MOSS),
+        PillTone::Bad => (color(CLAY).alpha(0.13), CLAY),
+        PillTone::Teal => (color(ST_TILE_TEAL_FG).alpha(0.14), ST_TILE_TEAL_FG),
+        PillTone::Blue => (color(ST_TILE_BLUE_FG).alpha(0.14), ST_TILE_BLUE_FG),
+        PillTone::Mono => (color(RAISED), MUTED),
+    };
+    let label_el = if tone == PillTone::Mono {
+        plain_mono(value, 11.0, weight, fg)
+    } else {
+        plain(value, 11.0, weight, fg)
+    };
     row()
-        .px(6.0)
+        .px(7.0)
         .py(1.0)
-        .radius(5.0)
-        .fill(color(ink).alpha(0.14))
-        .child(label(text_val.to_owned(), 10.5, 550.0, ink))
+        .gap(4.0)
+        .center_y()
+        .radius(99.0)
+        .fill(bg)
+        .child(label_el)
 }
 
-fn skill_filter_pill(
+fn status_dot(ink: Tone) -> El {
+    el().size(6.0, 6.0).radius(3.0).fill(color(ink))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StButtonStyle {
+    Normal,
+    Primary,
+    Ghost,
+    Danger,
+}
+
+fn st_button(
     key: &str,
-    label_text: &str,
-    count: &str,
-    selected: bool,
-    action: impl Fn(&mut State) + 'static,
+    title: &str,
+    style: StButtonStyle,
+    small: bool,
+    enabled: bool,
+    icon: Option<&'static Icon>,
 ) -> El {
-    let name = crate::i18n::localize(label_text.to_owned());
-    row()
+    let (height, px, size, radius) = if small {
+        (27.0, 10.0, 12.5, 7.0)
+    } else {
+        (32.0, 13.0, 13.0, 8.0)
+    };
+    let (bg, hover, border, ink, weight) = match style {
+        StButtonStyle::Normal => (PAPER, WASH, RULE, TEXT, 500.0),
+        StButtonStyle::Primary => (GO, GO_HOVER, GO, GO_INK, 600.0),
+        StButtonStyle::Ghost => (PAPER, RAISED, RULE, MUTED, 500.0),
+        StButtonStyle::Danger => (PAPER, ST_BAD_BG, ST_BAD_LINE, CLAY, 500.0),
+    };
+    let mut control = row()
         .key(key)
         .role("button")
-        .label(format!("{name} {count}"))
-        .focusable(true)
-        .h(30.0)
-        .px(10.0)
+        .label(title.to_owned())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(height)
+        .px(px)
         .gap(6.0)
         .center()
-        .radius(15.0)
-        .fill(color(if selected { SELECTED } else { PANEL }))
-        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color(WASH))
-        .child(label(
-            name.as_str(),
-            12.0,
-            600.0,
-            if selected { TEXT } else { MUTED },
-        ))
-        .child(label(
-            count,
-            11.5,
-            600.0,
-            if selected { GOLD } else { MUTED },
-        ))
-        .on_press(action)
+        .radius(radius)
+        .fill(if style == StButtonStyle::Ghost {
+            Color::TRANSPARENT
+        } else {
+            color(bg)
+        })
+        .hover_fill(color(hover))
+        .press_scale(0.97)
+        .border_sides(
+            [1.0; 4],
+            if style == StButtonStyle::Ghost {
+                Color::TRANSPARENT
+            } else {
+                color(border)
+            },
+        );
+    if let Some(icon) = icon {
+        control = control.child(glyph(icon, if small { 13.0 } else { 14.0 }, ink));
+    }
+    control = control.child(plain(title, size, weight, ink));
+    if !enabled {
+        control = control.opacity(0.55);
+    }
+    control
 }
 
-/// One skill's card: its name and tags, the description under them, and
-/// the switch that turns it off or on. A project skill hangs under the
-/// folder it came from and carries its own open target.
-fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El {
-    let name = skill.name.clone();
-    let blocked = skill.blocked;
-    let project_owned = project_dir.map(str::to_owned);
-    let open_name = name.clone();
-    let open_project = project_owned.clone();
-    let in_project = project_dir.is_some();
-    let scope = if in_project {
-        "project"
-    } else if skill.source == "builtin" {
-        "builtin"
-    } else {
-        "global"
-    };
-    let card_key = if in_project {
-        format!("skill-card-project-{name}")
-    } else {
-        format!("skill-card-{name}")
-    };
-    let open_key = if in_project {
-        format!("skill-open-project-{name}")
-    } else {
-        format!("skill-open-{name}")
-    };
-    let switch_key = if in_project {
-        format!("skill-switch-project-{name}")
-    } else {
-        format!("skill-switch-{name}")
-    };
-    let block_name = name.clone();
-    let block_project = project_owned;
-    let mut toggle = switch_control(
-        &switch_key,
-        !blocked,
-        &name,
-        !state.ext_busy,
-        move |s: &mut State| {
-            s.set_skill_blocked(&block_name, !blocked, block_project.as_deref());
-        },
-    );
-    if in_project {
-        toggle = toggle.help(crate::i18n::tr(
-            "Blocks this name in every scope, other projects included",
-        ));
-    }
-    let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                label(name.as_str(), 13.5, 600.0, GOLD)
-                    .key(&open_key)
-                    .on_press(move |s: &mut State| {
-                        s.open_skill_detail(&open_name, open_project.as_deref());
-                    }),
-            )
-            .child(label(
-                if blocked { "Off" } else { "Active" },
-                11.0,
-                500.0,
-                if blocked { MUTED } else { GREEN },
-            )),
-    );
-    let mut tags = row().gap(6.0).center_y();
-    if skill.hub {
-        tags = tags.child(skill_tag("Skill Hub", GOLD));
-    }
-    if skill.always {
-        tags = tags.child(skill_tag(&crate::i18n::tr("Injected every turn"), MUTED));
-    }
-    if in_project {
-        tags = tags.child(skill_tag(".agents/skills", CTX_FILES));
-    }
-    if skill.hub || skill.always || in_project {
-        body = body.child(tags);
-    }
-    body = body.child(label(skill.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
-    row()
-        .key(card_key)
-        .w_full()
-        .center_y()
-        .gap(10.0)
-        .px(12.0)
-        .py(9.0)
+fn st_icon_button(key: &str, icon: &'static Icon, title: &str, enabled: bool) -> El {
+    let mut control = row()
+        .key(key)
+        .role("button")
+        .label(title.to_owned())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .size(28.0, 28.0)
+        .center()
         .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .gap(9.0)
-                .center_y()
-                .child(
-                    col()
-                        .size(26.0, 26.0)
-                        .center()
-                        .radius(CTL_R)
-                        .fill(color(skill_scope_ink(scope)).alpha(0.14))
-                        .child(glyph(&icons::AI_CONTENT, 14.0, skill_scope_ink(scope))),
-                )
-                .child(body),
-        )
-        .child(toggle)
-}
-
-fn skill_section(
-    key: &str,
-    scope: &str,
-    title_text: &'static str,
-    sub_text: &'static str,
-    count: &str,
-    children: Vec<El>,
-) -> El {
-    let mut section = col().key(key).w_full().gap(8.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(skill_scope_dot(scope))
-            .child(label(crate::i18n::tr(title_text), 13.0, 600.0, TEXT))
-            .child(mono_label(count, 11.5, 500.0, MUTED))
-            .child(label(crate::i18n::tr(sub_text), 11.0, 450.0, MUTED)),
-    );
-    for child in children {
-        section = section.child(child);
+        .hover_fill(color(RAISED))
+        .press_scale(0.97)
+        .help(title.to_owned())
+        .child(glyph(icon, 15.0, FAINT));
+    if !enabled {
+        control = control.opacity(0.55);
     }
-    section
+    control
 }
 
-fn skill_hub_card(state: &State) -> El {
-    let turn_on = !state.skill_hub_on;
-    row()
-        .key("skill-hub-card")
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(10.0)
-        .padding(14.0)
-        .radius(10.0)
-        .fill(color(PANEL))
+fn st_switch(
+    key: &str,
+    on: bool,
+    label_text: &str,
+    hint: Option<&str>,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let spoken = match hint {
+        Some(hint) if !hint.is_empty() => format!("{label_text}: {hint}"),
+        _ => label_text.to_owned(),
+    };
+    let mut track = row()
+        .key(key)
+        .role("switch")
+        .label(spoken)
+        .checked(on)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .w(34.0)
+        .h(19.0)
+        .px(1.5)
+        .center_y()
+        .radius(9.5)
+        .fill(color(if on { SET_ACCENT_2 } else { RAISED }))
+        .border_sides([1.0; 4], color(if on { SET_ACCENT_2 } else { RULE }));
+    track = if on {
+        track.justify_end()
+    } else {
+        track.justify_start()
+    };
+    track = track.child(el().size(15.0, 15.0).radius(7.5).fill(color(PAPER)).shadow(
+        0.0,
+        1.0,
+        color(SH_SOFT),
+    ));
+    if let Some(hint) = hint {
+        track = track.help(hint.to_owned());
+    }
+    if !enabled {
+        track = track.opacity(0.5);
+    } else {
+        track = track.on_press(action);
+    }
+    track
+}
+
+fn st_fixed_switch(key: &str, on: bool, label_text: &str) -> El {
+    let mut track = row()
+        .key(key)
+        .role("switch")
+        .label(label_text.to_owned())
+        .checked(on)
+        .focusable(true)
+        .w(34.0)
+        .h(19.0)
+        .px(1.5)
+        .center_y()
+        .radius(9.5)
+        .fill(color(if on { RULE } else { RAISED }))
         .border_sides([1.0; 4], color(RULE))
+        .opacity(0.45)
+        .help(shared_word(
+            "gui.skillsTools.tools.builtin_locked",
+            "This tool is built in and cannot be switched here.",
+        ));
+    track = if on {
+        track.justify_end()
+    } else {
+        track.justify_start()
+    };
+    track.child(el().size(15.0, 15.0).radius(7.5).fill(color(PAPER)).shadow(
+        0.0,
+        1.0,
+        color(SH_SOFT),
+    ))
+}
+
+fn st_search_box(
+    field: &TextEdit,
+    key: &str,
+    placeholder: &str,
+    width: f32,
+    height: f32,
+    compact: bool,
+    edit: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    let radius = if compact { 7.0 } else { 9.0 };
+    let size = if compact { 12.5 } else { 13.0 };
+    row()
+        .w(width)
+        .h(height)
+        .center_y()
+        .gap(8.0)
+        .px(11.0)
+        .radius(radius)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .child(glyph(&icons::SEARCH, 14.0, FAINT))
         .child(
-            col()
-                .size(30.0, 30.0)
-                .center()
-                .radius(8.0)
-                .fill(color(GOLD).alpha(0.14))
-                .child(glyph(&icons::SPARKLES, 16.0, GOLD)),
-        )
-        .child(
-            col()
+            text_input(field, TextStyle::new(size, 450.0).lh(size + 5.0))
+                .key(key)
+                .label(placeholder.to_owned())
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(label("Skill Hub", 12.0, 600.0, GOLD))
-                        .child(skill_tag(&crate::i18n::tr("110k+ community skills"), GOLD)),
-                )
-                .child(
-                    label(
-                        crate::i18n::tr("Use 110k+ skills from EverMind Skill Hub"),
-                        14.0,
-                        600.0,
-                        TEXT,
-                    )
-                    .wrap_anywhere(),
-                )
-                .child(
-                    label(
-                        crate::i18n::tr(
-                            "While on, Raven automatically searches skills in EverMind Skill Hub.",
-                        ),
-                        11.5,
-                        450.0,
-                        MUTED,
-                    )
-                    .wrap_anywhere(),
-                ),
-        )
-        .child(switch_control(
-            "skill-hub-switch",
-            state.skill_hub_on,
-            "Skill Hub",
-            !state.ext_busy,
-            move |s: &mut State| s.set_skill_hub(turn_on),
-        ))
-}
-
-fn skill_stat_cell(scope: &str, value: &str, title_text: &'static str) -> El {
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(label(value, 20.0, 650.0, TEXT))
-        .child(
-            row()
-                .gap(5.0)
-                .center_y()
-                .child(skill_scope_dot(scope))
-                .child(label(crate::i18n::tr(title_text), 11.0, 500.0, MUTED)),
+                .h(height)
+                .px(0.0)
+                .color(color(TEXT))
+                .fill(Color::TRANSPARENT)
+                .placeholder(placeholder.to_owned(), color(FAINT))
+                .on_edit(edit),
         )
 }
 
-fn skill_summary_card(
-    builtin: usize,
-    global: usize,
-    project: Option<usize>,
-    enabled: usize,
-    total: usize,
-) -> El {
-    let project_value = project
-        .map(|count| count.to_string())
-        .unwrap_or_else(|| "\u{2014}".into());
-    col()
-        .key("skill-summary-card")
-        .w(300.0)
-        .padding(14.0)
+fn st_callout(key: &str, message: &str, bad: bool) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .items_start()
         .gap(9.0)
+        .padding(10.0)
+        .px(13.0)
         .radius(10.0)
-        .fill(color(PANEL))
+        .fill(color(if bad { ST_BAD_BG } else { ST_WARN_BG }))
+        .border_sides(
+            [1.0; 4],
+            color(if bad { ST_BAD_LINE } else { ST_WARN_LINE }),
+        )
+        .child(glyph(&icons::ALERT, 15.0, if bad { CLAY } else { GOLD }))
+        .child(
+            plain(message, 12.5, 450.0, if bad { CLAY } else { TEXT })
+                .wrap_anywhere()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
+fn st_inline_err(key: &str, text: &str) -> El {
+    plain(text, 12.5, 500.0, CLAY)
+        .key(key)
+        .role("alert")
+        .wrap_anywhere()
+}
+
+fn st_eyebrow(label_text: &str, count: Option<&str>, trailing: bool) -> El {
+    let mut row_el = row().center_y().gap(8.0).child(
+        text(label_text.to_uppercase())
+            .font(TextStyle::new(11.0, 600.0).mono().lh(16.0).tracking(1.1))
+            .color(color(MUTED)),
+    );
+    if let Some(count) = count {
+        row_el = row_el.child(mono_label(count, 11.0, 500.0, FAINT));
+    }
+    if trailing {
+        row_el = row_el.child(el().grow(1.0).h(1.0).fill(color(LINE_SOFT)));
+    }
+    row_el
+}
+
+fn st_empty_box(
+    key: &str,
+    icon: &'static Icon,
+    title: Option<&str>,
+    sub: Option<&str>,
+    action: Option<El>,
+) -> El {
+    let mut box_el = col()
+        .key(key)
+        .w_full()
+        .padding(24.0)
+        .py(40.0)
+        .gap(8.0)
+        .items_center()
+        .radius(15.0)
+        .fill(color(PAPER))
         .border_sides([1.0; 4], color(RULE))
         .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(el().size(7.0, 7.0).radius(4.0).fill(color(GREEN)))
-                        .child(label("Active", 12.0, 600.0, TEXT)),
-                )
-                .child(label(format!("{enabled} / {total}"), 12.0, 600.0, MUTED)),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(skill_stat_cell("builtin", &builtin.to_string(), "Built-in"))
-                .child(skill_stat_cell("global", &global.to_string(), "Global"))
-                .child(skill_stat_cell("project", &project_value, "Project")),
-        )
+            col()
+                .size(44.0, 44.0)
+                .center()
+                .radius(12.0)
+                .fill(color(ST_TRAY))
+                .mb(4.0)
+                .child(glyph(icon, 22.0, FAINT)),
+        );
+    if let Some(title) = title {
+        box_el = box_el.child(plain(title, 14.5, 600.0, TEXT));
+    }
+    if let Some(sub) = sub {
+        box_el = box_el.child(plain(sub, 13.0, 450.0, MUTED).wrap_anywhere().max_w(420.0));
+    }
+    if let Some(action) = action {
+        box_el = box_el.child(action.mt(8.0));
+    }
+    box_el
 }
 
-/// The detail of one skill: its metadata and the body of its SKILL.md.
-/// The directory a skill's manifest lives in: the inspector's path with the
-/// SKILL.md cut off, as the uninstall text names it.
+fn st_wait_bar(width: f32, height: f32) -> El {
+    el().w(width)
+        .h(height)
+        .radius(6.0)
+        .fill(color(TEXT).alpha(0.08))
+}
+
+fn grid_columns(avail: f32, min_w: f32, gap: f32) -> (usize, f32) {
+    if avail <= 0.0 {
+        return (1, min_w.max(120.0));
+    }
+    let cols = (((avail + gap) / (min_w + gap)).floor() as usize).max(1);
+    let cell = ((avail - gap * cols.saturating_sub(1) as f32) / cols as f32).max(120.0);
+    (cols, cell)
+}
+
+fn card_grid(mut items: Vec<El>, cols: usize, cell_w: f32, gap: f32) -> El {
+    let cols = cols.max(1);
+    let mut grid = col().w_full().gap(gap);
+    while !items.is_empty() {
+        let take = cols.min(items.len());
+        let mut line = row().w_full().gap(gap).items_start();
+        for card in items.drain(..take) {
+            line = line.child(card.w(cell_w));
+        }
+        grid = grid.child(line);
+    }
+    grid
+}
+
+fn tool_call_icon(name: &str, ok: bool) -> &'static Icon {
+    if !ok {
+        return &icons::ALERT_CIRCLE;
+    }
+    match name {
+        "web_search" | "grep" | "find" | "tool_search" | "tool_call" => &icons::AI_SEARCH,
+        "read_file" | "read_skill" => &icons::KNOWLEDGE,
+        "use_skill" => &icons::TOOLS,
+        "exec" => &icons::DOCUMENT_CODE,
+        "write_file" | "edit_file" => &icons::PENCIL_EDIT,
+        "web_fetch" => &icons::INTERNET,
+        "image_generate" => &icons::IMAGE,
+        "text_to_speech" => &icons::VOLUME_HIGH,
+        "video_generate" => &icons::VIDEO,
+        "understand_media" => &icons::MEMORY,
+        _ => &icons::TOOLS,
+    }
+}
+
+fn tool_icon(tool: &str) -> &'static Icon {
+    match tool {
+        "web_search" | "web_fetch" => &icons::BROWSER,
+        "image_generate" => &icons::IMAGE,
+        "text_to_speech" => &icons::VOLUME_HIGH,
+        "video_generate" => &icons::VIDEO,
+        "understand_media" => &icons::MEMORY,
+        _ => &icons::TOOLS,
+    }
+}
+
 fn skill_dir_path(path: &str) -> String {
     let trimmed = path.trim().trim_end_matches(['/', '\\']);
     trimmed
@@ -16786,8 +17090,6 @@ fn skill_dir_path(path: &str) -> String {
         .unwrap_or_else(|| trimmed.to_owned())
 }
 
-/// The files a skill carries, with the manifest every skill has when the
-/// inspector names none.
 fn skill_files(files: &[String]) -> Vec<String> {
     if files.is_empty() {
         vec!["SKILL.md".to_owned()]
@@ -16796,7 +17098,6 @@ fn skill_files(files: &[String]) -> Vec<String> {
     }
 }
 
-/// When and how the hub installed a skill, and the safety score it bore.
 fn skill_install_line(info: &crate::protocol::SkillDetailInfo) -> Option<String> {
     let install = info.install.as_ref()?;
     let now = crate::clock::now();
@@ -16827,927 +17128,742 @@ fn skill_install_line(info: &crate::protocol::SkillDetailInfo) -> Option<String>
     }
 }
 
-/// The snapshot row behind the skill whose detail is showing, from the
-/// project list when it hangs under a folder and from the extension list
-/// otherwise.
-fn skill_detail_row(state: &State, name: &str) -> Option<ExtSkill> {
-    if state.skill_detail_project.is_some() {
-        return state
-            .project_reply
-            .as_ref()?
-            .project_skills
-            .iter()
-            .find(|skill| skill.name == name)
-            .cloned();
-    }
+fn active_session_workdir(state: &State) -> Option<String> {
     state
-        .ext_skills
-        .iter()
-        .find(|skill| skill.name == name)
-        .cloned()
-}
-
-fn skill_detail_page(state: &State) -> El {
-    let mut panel = col()
-        .key("skill-detail-page")
-        .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(12.0)
-        .fill(color(PAGE));
-    let info = state.skill_detail.as_ref().map(|detail| &detail.info);
-    let name = info
-        .map(|info| info.name.as_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(state.skill_detail_name.as_str());
-    let display_name = if name.is_empty() { "Skill" } else { name };
-    let project_dir = state.skill_detail_project.clone();
-    let facts = skill_detail_row(state, name);
-    let blocked = facts.as_ref().is_some_and(|skill| skill.blocked);
-    let hub = facts.as_ref().is_some_and(|skill| skill.hub) || info.is_some_and(|info| info.hub);
-    let scope = if project_dir.is_some() {
-        "project"
-    } else if facts
+        .selected
         .as_ref()
-        .is_some_and(|skill| skill.source == "builtin")
-    {
-        "builtin"
-    } else {
-        "global"
+        .and_then(|session| session.workdir.as_deref())
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(str::to_owned)
+}
+
+fn recent_project_folders(state: &State) -> Vec<(String, String, bool)> {
+    let current = active_session_workdir(state);
+    let mut seen: Vec<String> = Vec::new();
+    let mut out: Vec<(String, String, bool)> = Vec::new();
+    let mut add = |path: &str, out: &mut Vec<(String, String, bool)>| {
+        let clean = path.trim().to_owned();
+        if clean.is_empty() || seen.iter().any(|value| value == &clean) {
+            return;
+        }
+        seen.push(clean.clone());
+        let is_current = current.as_deref() == Some(clean.as_str());
+        out.push((clean.clone(), workdir_base(&clean).to_owned(), is_current));
     };
-    let scope_label = match scope {
-        "project" => crate::i18n::tr("Project"),
-        "builtin" => crate::i18n::tr("Built-in"),
-        _ => crate::i18n::tr("Global"),
-    };
-    let mut tags = row().key("skill-detail-tags").gap(6.0).center_y();
-    tags = tags.child(skill_tag(&scope_label, skill_scope_ink(scope)));
-    if let Some(dir) = project_dir.as_deref() {
-        tags = tags.child(skill_tag(workdir_base(dir), CTX_FILES));
+    if let Some(dir) = current.as_deref() {
+        add(dir, &mut out);
     }
-    if let Some(version) = info
-        .and_then(|info| info.install.as_ref())
-        .map(|install| install.version.as_str())
-        .filter(|version| !version.is_empty())
-    {
-        tags = tags.child(skill_tag(version, MUTED));
-    }
-    if info.is_some_and(|info| info.always) {
-        tags = tags.child(skill_tag(&crate::i18n::tr("Injected every turn"), GOLD));
-    }
-    if hub {
-        tags = tags.child(skill_tag("Skill Hub", GOLD));
-    }
-    let title_col = col()
-        .gap(5.0)
-        .min_w(0.0)
-        .child(
-            label(display_name.to_owned(), FS_PAGE, 600.0, TEXT)
-                .key("skill-detail-name")
-                .truncate(),
-        )
-        .child(tags);
-    let mut controls = row().gap(8.0).center_y();
-    if facts.is_some() {
-        let block_name = name.to_owned();
-        let block_project = project_dir.clone();
-        controls = controls.child(switch_control(
-            "skill-detail-switch",
-            !blocked,
-            name,
-            !state.ext_busy,
-            move |s: &mut State| {
-                s.set_skill_blocked(&block_name, !blocked, block_project.as_deref());
-            },
-        ));
-    }
-    controls = controls.child(icon_button(
-        "skill-detail-close",
-        &icons::CLOSE,
-        "Close",
-        false,
-        true,
-        State::close_skill_detail,
-    ));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .gap(12.0)
-            .child(title_col)
-            .child(controls),
-    );
-    let mut body = col()
-        .key("skill-detail-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(10.0);
-    if state.skill_detail_busy {
-        body = body.child(label("Loading skill...", 13.0, 500.0, MUTED));
-    } else if let Some(error) = &state.error {
-        body = body.child(label(error.as_str(), 13.0, 500.0, ERROR).wrap_anywhere());
-    } else if let Some(info) = info {
-        if !info.description.is_empty() {
-            body = body.child(label(info.description.as_str(), 13.5, 500.0, TEXT).wrap_anywhere());
+    for session in &state.sessions {
+        if out.len() >= 6 {
+            break;
         }
-        let mut files = row().key("skill-detail-files").gap(6.0);
-        for file in skill_files(&info.files) {
-            let open_file = file.clone();
-            files = files.child(
-                row()
-                    .key(format!("skill-file-{file}"))
-                    .gap(6.0)
-                    .center_y()
-                    .px(7.0)
-                    .py(3.0)
-                    .radius(6.0)
-                    .fill(color(PANEL))
-                    .border_sides([1.0; 4], color(RULE))
-                    .child(
-                        text(file.clone())
-                            .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
-                            .color(color(TEXT)),
-                    )
-                    .child(
-                        row()
-                            .key(format!("skill-open-file-{file}"))
-                            .role("button")
-                            .label(crate::i18n::fill("Open {file}", &[("file", &file)]))
-                            .focusable(true)
-                            .px(5.0)
-                            .py(1.0)
-                            .radius(4.0)
-                            .hover_fill(color(WASH))
-                            .gap(4.0)
-                            .child(glyph(&icons::LINK_SQUARE, 11.0, GOLD))
-                            .child(label("Open", 10.5, 600.0, GOLD))
-                            .on_press(move |s: &mut State| s.open_skill_file(&open_file)),
-                    ),
-            );
-        }
-        body = body.child(files);
-        if project_dir.is_some() && !info.path.is_empty() {
-            body = body.child(label(info.path.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
-        }
-        if let Some(line) = skill_install_line(info) {
-            body = body.child(label(line.as_str(), 11.5, 450.0, MUTED));
-        }
-        let kit = raven_kit(light_mode());
-        let code_surface = "skill-detail".to_owned();
-        let code_copied = state.code_copied_block(&code_surface);
-        body = body.child(
-            Markdown::new(&info.body)
-                .key("skill-detail-markdown")
-                .selectable(true)
-                .wrap_code(true)
-                .code_frame(code_copy_frame(code_surface.clone(), code_copied))
-                .code_frame_key((light_mode(), code_surface, code_copied))
-                .render(&prose(&kit)),
-        );
-    } else {
-        body = body.child(label(
-            "This skill is not known to the host.",
-            13.0,
-            500.0,
-            MUTED,
-        ));
-    }
-    if let Some(status) = &state.ext_status {
-        body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
-    }
-    panel = panel.child(
-        body.scroll(ScrollSpec::default())
-            .scroll_bar_styled(overlay_bar()),
-    );
-    let mut footer = row().w_full().center_y().gap(8.0).pt(4.0);
-    if project_dir.is_some() {
-        footer = footer.child(label(
-            crate::i18n::tr("Project-scoped file - edit or remove in your repository"),
-            11.5,
-            450.0,
-            MUTED,
-        ));
-    } else if hub && info.is_some() {
-        if state.skill_uninstall_confirm {
-            let dir = info
-                .map(|info| skill_dir_path(&info.path))
-                .filter(|path| !path.is_empty())
-                .unwrap_or_else(|| name.to_owned());
-            let title = crate::i18n::fill("Uninstall {name}?", &[("name", name)]);
-            let detail =
-                crate::i18n::fill("Removes the whole directory {path}.", &[("path", &dir)]);
-            footer = footer.child(
-                row()
-                    .key("skill-uninstall-confirm")
-                    .gap(8.0)
-                    .center_y()
-                    .child(label(title.as_str(), 12.0, 600.0, TEXT))
-                    .child(label(detail.as_str(), 11.5, 450.0, MUTED))
-                    .child(button(
-                        "skill-uninstall-cancel",
-                        "Cancel",
-                        false,
-                        !state.skill_uninstall_busy,
-                        State::cancel_uninstall_skill,
-                    ))
-                    .child(button(
-                        "skill-uninstall-confirm-button",
-                        "Uninstall",
-                        true,
-                        !state.skill_uninstall_busy,
-                        State::confirm_uninstall_skill,
-                    )),
-            );
-        } else {
-            footer = footer.child(button(
-                "skill-detail-uninstall",
-                "Uninstall",
-                false,
-                !state.skill_uninstall_busy,
-                State::ask_uninstall_skill,
-            ));
+        if let Some(dir) = session.workdir.as_deref() {
+            add(dir, &mut out);
         }
     }
-    footer = footer.child(el().grow(1.0)).child(button(
-        "skill-detail-done",
-        "Done",
-        false,
-        true,
-        State::close_skill_detail,
-    ));
-    panel.child(footer)
+    out.truncate(6);
+    out
 }
 
-fn skills_page(state: &State, layout: Layout) -> El {
-    let mut panel = col()
-        .key("skills-page")
-        .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(14.0)
-        .fill(color(PAGE));
-    panel = panel.child(page_bar(
-        shared_word("gui.skillsTools.title", "Skills & Tools").as_str(),
-        if layout.width > COMPACT {
-            vec![skills_tab_row(state)]
-        } else {
-            Vec::new()
-        },
-        "skills-close",
-        State::close_skills,
-    ));
-    if layout.width <= COMPACT {
-        panel = panel.child(skills_tab_row(state));
+fn project_picker_focus_key(state: &State) -> String {
+    if state.project_browser_open && state.project_browser.is_some() {
+        return "skill-project-home".to_owned();
     }
-    if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    if !recent_project_folders(state).is_empty() {
+        return "skill-project-recent-0".to_owned();
     }
-    match state.skills_tab {
-        SkillsTab::Skills => panel = panel.child(skills_list(state)),
-        SkillsTab::Tools => panel = panel.child(tools_list(state)),
-        SkillsTab::Mcp => panel = panel.child(mcp_list(state)),
-        SkillsTab::Plugins => panel = panel.child(plugins_list(state)),
-    }
-    if let Some(status) = &state.ext_status {
-        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
-    }
-    panel
-}
-
-fn skills_tab_row(state: &State) -> El {
-    let skills_label = shared_word("gui.skillsTools.tabs.skills", "Skills");
-    let tools_label = shared_word("gui.skillsTools.tabs.tools", "Tools");
-    let mcp_label = shared_word("gui.skillsTools.tabs.mcp", "MCP");
-    let plugins_label = shared_word("gui.skillsTools.tabs.plugins", "Plugins");
-    let aria = shared_word("gui.skillsTools.tabs.aria", "Skills & Tools sections");
-    let bar = segmented_control(
-        "skills-tabs",
-        vec![
-            segmented_tab(
-                "skills-tab-skills",
-                skills_label.as_str(),
-                state.skills_tab == SkillsTab::Skills,
-                Some(&icons::AI_CONTENT),
-                |s: &mut State| s.set_skills_tab(SkillsTab::Skills),
-            ),
-            segmented_tab(
-                "skills-tab-tools",
-                tools_label.as_str(),
-                state.skills_tab == SkillsTab::Tools,
-                Some(&icons::TOOLS),
-                |s: &mut State| s.set_skills_tab(SkillsTab::Tools),
-            ),
-            segmented_tab(
-                "skills-tab-mcp",
-                mcp_label.as_str(),
-                state.skills_tab == SkillsTab::Mcp,
-                Some(&icons::PLUG),
-                |s: &mut State| s.set_skills_tab(SkillsTab::Mcp),
-            ),
-            segmented_tab(
-                "skills-tab-plugins",
-                plugins_label.as_str(),
-                state.skills_tab == SkillsTab::Plugins,
-                Some(&icons::PLUGINS),
-                |s: &mut State| s.set_skills_tab(SkillsTab::Plugins),
-            ),
-        ],
-    );
-    bar.role("tablist").label(aria)
-}
-
-fn project_folder_menu(state: &State) -> El {
-    let mut list = col()
-        .key("skill-project-menu")
-        .w_full()
-        .gap(4.0)
-        .padding(8.0)
-        .radius(8.0)
-        .fill(color(BASE))
-        .border_sides([1.0; 4], color(RULE))
-        .transition(appear());
-    let mut dirs: Vec<String> = Vec::new();
-    if let Some(session) = state.selected.as_ref()
-        && let Some(dir) = session
-            .workdir
-            .as_deref()
-            .map(str::trim)
-            .filter(|dir| !dir.is_empty())
-    {
-        dirs.push(dir.to_owned());
-    }
-    for dir in state.recent_workdirs() {
-        if !dirs.iter().any(|seen| seen == &dir) {
-            dirs.push(dir);
-        }
-    }
-    if !dirs.is_empty() {
-        let current = state.effective_project_dir();
-        for (index, dir) in dirs.iter().enumerate() {
-            let choose = dir.clone();
-            let chosen = current.as_deref() == Some(dir.as_str());
-            list = list.child(
-                row()
-                    .key(format!("skill-project-pick-{index}"))
-                    .role("button")
-                    .label(dir.clone())
-                    .focusable(!state.project_busy)
-                    .disabled(state.project_busy)
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .px(8.0)
-                    .py(5.0)
-                    .radius(6.0)
-                    .hover_fill(color(WASH))
-                    .child(glyph(
-                        &icons::FOLDER,
-                        12.0,
-                        if chosen { GOLD } else { MUTED },
-                    ))
-                    .child(
-                        label(
-                            workdir_base(dir),
-                            12.0,
-                            550.0,
-                            if chosen { TEXT } else { MUTED },
-                        )
-                        .truncate(),
-                    )
-                    .on_press(move |s: &mut State| s.select_project_dir(Some(choose.clone()))),
-            );
-        }
-        list = list.child(el().w_full().h(1.0).fill(color(RULE)));
-    }
-    list.child(
-        row()
-            .key("skill-project-browse")
-            .role("button")
-            .label(crate::i18n::tr("Browse folders..."))
-            .focusable(!state.project_busy)
-            .disabled(state.project_busy)
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .px(8.0)
-            .py(5.0)
-            .radius(6.0)
-            .hover_fill(color(WASH))
-            .child(glyph(&icons::FOLDER, 12.0, CTX_FILES))
-            .child(label(
-                crate::i18n::tr("Browse folders..."),
-                12.0,
-                550.0,
-                TEXT,
-            ))
-            .on_press(State::open_project_browser),
-    )
-}
-
-fn project_browser_panel(state: &State) -> El {
-    let mut panel = col()
-        .key("skill-project-browser")
-        .w_full()
-        .gap(8.0)
-        .padding(8.0)
-        .radius(8.0)
-        .fill(color(BASE))
-        .border_sides([1.0; 4], color(RULE))
-        .transition(appear());
-    let parent = state
+    if state
         .project_browser
         .as_ref()
-        .and_then(|listing| listing.parent.clone());
+        .is_some_and(|listing| !listing.roots.is_empty())
+        && state.project_show_drives
+    {
+        return "skill-project-drive-0".to_owned();
+    }
+    "skill-project-choose".to_owned()
+}
+
+fn toggle_picker_focus(s: &mut State, tx: &mut rune::Tx, owner: ProjectPickerOwner) {
+    let opening = !(s.project_menu_open && s.picker_owner == Some(owner));
+    s.toggle_picker(owner);
+    if opening {
+        tx.focus(project_picker_focus_key(s), true);
+    }
+}
+
+fn project_picker(state: &State, owner: ProjectPickerOwner, current_dir: Option<&str>) -> El {
+    if !(state.project_menu_open && state.picker_owner == Some(owner)) {
+        return col();
+    }
+    let mut pop = col()
+        .key("skill-project-pop")
+        .role("dialog")
+        .label(shared_word(
+            "gui.skillsTools.skills.project_choose",
+            "Choose project folder",
+        ))
+        .w(320.0)
+        .max_w(320.0)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(13.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .box_shadow(popover_shadow(light_mode()))
+        .on_escape(|s: &mut State, _| s.close_project_picker());
+    let listing = state.project_browser.as_ref();
+    if state.project_browser_open && listing.is_some() && state.project_show_drives {
+        let listing = listing.expect("checked");
+        pop = pop.child(drives_list(state, listing, owner));
+        return pop;
+    }
+    if state.project_browser_open && listing.is_some() {
+        let listing = listing.expect("checked");
+        pop = pop.child(folder_browser(state, listing, owner));
+        return pop;
+    }
+    let recents = recent_project_folders(state);
+    if !recents.is_empty() {
+        pop = pop.child(
+            plain(
+                shared_word(
+                    "gui.skillsTools.skills.project_recent_title",
+                    "Recent project folders",
+                ),
+                11.0,
+                600.0,
+                FAINT,
+            )
+            .px(9.0)
+            .pt(6.0)
+            .pb(4.0),
+        );
+        for (index, (path, name, is_current)) in recents.into_iter().enumerate() {
+            let active = current_dir == Some(path.as_str());
+            let choose = path.clone();
+            let mut row_el = row()
+                .key(format!("skill-project-recent-{index}"))
+                .role("button")
+                .label(name.clone())
+                .focusable(true)
+                .w_full()
+                .center_y()
+                .gap(9.0)
+                .px(9.0)
+                .py(7.0)
+                .radius(8.0)
+                .fill(if active {
+                    color(ST_TRAY)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(color(SURFACE))
+                .child(glyph(&icons::FOLDER, 14.0, FAINT))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .child(plain(name, 13.0, 550.0, TEXT).truncate())
+                                .child(if is_current {
+                                    st_pill(
+                                        shared_word(
+                                            "gui.skillsTools.skills.project_current",
+                                            "Current session",
+                                        ),
+                                        PillTone::Teal,
+                                    )
+                                } else {
+                                    row()
+                                }),
+                        )
+                        .child(plain_mono(path, 11.0, 450.0, FAINT).truncate()),
+                );
+            if active {
+                row_el = row_el.child(glyph(&icons::TICK, 14.0, TEXT));
+            }
+            pop = pop.child(row_el.on_press(move |s: &mut State| {
+                s.select_project_dir(Some(choose.clone()));
+            }));
+        }
+        pop = pop.child(el().h(1.0).fill(color(LINE_SOFT)).mx(6.0).my(4.0));
+    }
+    let choose_label = if state.folder_dialog {
+        shared_word(
+            "gui.skillsTools.skills.project_browse",
+            "Choose another folder...",
+        )
+    } else {
+        shared_word(
+            "gui.skillsTools.skills.dir_open_remote",
+            "Browse folders...",
+        )
+    };
+    let choose_row = row()
+        .key("skill-project-choose")
+        .role("button")
+        .label(choose_label.clone())
+        .focusable(!state.project_picking)
+        .disabled(state.project_picking)
+        .w_full()
+        .center_y()
+        .gap(9.0)
+        .px(9.0)
+        .py(7.0)
+        .radius(8.0)
+        .hover_fill(color(SURFACE))
+        .child(glyph(&icons::FOLDER, 14.0, GOLD))
+        .child(plain(choose_label, 13.0, 600.0, GOLD));
+    if !state.project_picking {
+        pop = pop.child(choose_row.on_press(move |s: &mut State| {
+            s.choose_project_folder(owner);
+        }));
+    } else {
+        pop = pop.child(choose_row);
+    }
+    if let Some(error) = &state.project_browser_error {
+        pop = pop.child(
+            plain(error.as_str(), 12.0, 450.0, CLAY)
+                .px(8.0)
+                .py(6.0)
+                .wrap_anywhere(),
+        );
+    }
+    pop
+}
+
+fn folder_browser(state: &State, listing: &FsDirsReply, owner: ProjectPickerOwner) -> El {
+    let mut browser = col().w_full().gap(8.0).padding(2.0);
+    let home_label = shared_word("gui.skillsTools.skills.dir_home", "Home directory");
+    let up_label = shared_word("gui.skillsTools.skills.dir_up", "Parent folder");
+    let drives_label = shared_word("gui.skillsTools.skills.dir_drives", "Drives");
+    let parent = listing.parent.clone();
+    let home = listing.home.clone();
     let mut nav = row()
         .key("skill-project-browser-nav")
         .w_full()
         .center_y()
-        .gap(6.0)
-        .child(button_with_icon(
-            "skill-project-home",
-            &icons::HOME,
-            "Home",
-            false,
-            !state.project_browser_busy,
-            |s: &mut State| s.browse_project_dir(None),
-        ))
-        .child(button_with_icon(
-            "skill-project-up",
+        .gap(5.0);
+    let mut home_btn = row()
+        .key("skill-project-home")
+        .role("button")
+        .label(home_label.clone())
+        .focusable(!state.project_browser_busy)
+        .disabled(state.project_browser_busy)
+        .size(28.0, 28.0)
+        .center()
+        .radius(7.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color(WASH))
+        .help(home_label)
+        .child(glyph(&icons::HOME, 14.0, MUTED));
+    if !state.project_browser_busy {
+        home_btn = home_btn.on_press(move |s: &mut State| {
+            s.browse_project_dir_for_owner(Some(home.clone()), owner);
+        });
+    }
+    nav = nav.child(home_btn);
+    let enabled_up = parent.is_some() && !state.project_browser_busy;
+    let mut up_btn = row()
+        .key("skill-project-up")
+        .role("button")
+        .label(up_label.clone())
+        .focusable(enabled_up)
+        .disabled(!enabled_up)
+        .size(28.0, 28.0)
+        .center()
+        .radius(7.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color(WASH))
+        .help(up_label)
+        .child(glyph(
             &icons::ARROW_UP_01,
-            "Up",
-            false,
-            parent.is_some() && !state.project_browser_busy,
-            move |s: &mut State| {
-                if let Some(parent) = parent.clone() {
-                    s.browse_project_dir(Some(parent));
-                }
-            },
+            14.0,
+            if enabled_up { MUTED } else { FAINT },
         ));
+    if enabled_up {
+        let parent = parent.clone().unwrap_or_default();
+        up_btn = up_btn.on_press(move |s: &mut State| {
+            s.browse_project_dir_for_owner(Some(parent.clone()), owner);
+        });
+    }
+    if !enabled_up {
+        up_btn = up_btn.opacity(0.4);
+    }
+    nav = nav.child(up_btn);
+    if !listing.roots.is_empty() {
+        nav = nav.child(
+            row()
+                .key("skill-project-drives")
+                .role("button")
+                .label(drives_label.clone())
+                .focusable(true)
+                .size(28.0, 28.0)
+                .center()
+                .radius(7.0)
+                .fill(color(PAPER))
+                .border_sides([1.0; 4], color(RULE))
+                .hover_fill(color(WASH))
+                .help(drives_label)
+                .child(glyph(&icons::HARD_DRIVE, 14.0, MUTED))
+                .on_press(|s: &mut State| s.picker_drives()),
+        );
+    }
+    let typed_label = shared_word("gui.skillsTools.skills.dir_typed", "Folder path");
     nav = nav.child(
         text_input(
             &state.project_path_input,
-            TextStyle::new(12.0, 450.0).lh(18.0),
+            TextStyle::new(11.5, 450.0).mono().lh(17.0),
         )
         .key("skill-project-path")
-        .label(crate::i18n::localize("Folder path".into()))
+        .label(typed_label.clone())
         .grow(1.0)
         .min_w(0.0)
-        .h(30.0)
+        .h(28.0)
         .px(8.0)
+        .radius(7.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
         .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Folder path".into()), color(MUTED))
+        .placeholder(typed_label, color(FAINT))
         .on_edit(|s: &mut State| &mut s.project_path_input)
         .on_submit(|s: &mut State, _| s.go_project_path()),
     );
-    panel = panel.child(nav);
-    if let Some(error) = &state.project_browser_error {
-        panel = panel.child(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
-    }
-    if let Some(listing) = &state.project_browser {
-        if !listing.roots.is_empty() {
-            let mut roots = row()
-                .key("skill-project-roots")
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(label(crate::i18n::tr("Drives"), 11.5, 600.0, MUTED));
-            for (index, root) in listing.roots.iter().enumerate() {
-                let path = root.path.clone();
-                roots = roots.child(
-                    row()
-                        .key(format!("skill-project-root-{index}"))
-                        .role("button")
-                        .label(root.name.clone())
-                        .focusable(!state.project_browser_busy)
-                        .disabled(state.project_browser_busy)
-                        .px(7.0)
-                        .py(2.0)
-                        .radius(5.0)
-                        .fill(color(PANEL))
-                        .border_sides([1.0; 4], color(RULE))
-                        .hover_fill(color(WASH))
-                        .child(glyph(
-                            &icons::HARD_DRIVE,
-                            12.0,
-                            if root.ok { MUTED } else { ERROR },
-                        ))
-                        .child(label(
-                            root.name.as_str(),
-                            11.5,
-                            550.0,
-                            if root.ok { TEXT } else { MUTED },
-                        ))
-                        .on_press(move |s: &mut State| s.browse_project_dir(Some(path.clone()))),
-                );
-            }
-            panel = panel.child(roots);
-        }
-        let mut entries = col().key("skill-project-entries").w_full().gap(2.0);
-        if listing.entries.is_empty() {
-            entries = entries.child(label(crate::i18n::tr("No subfolders"), 12.0, 450.0, MUTED));
-        }
-        for (index, entry) in listing.entries.iter().enumerate() {
-            let target = entry.path.clone();
-            entries = entries.child(
-                row()
-                    .key(format!("skill-project-entry-{index}"))
-                    .role("button")
-                    .label(entry.path.clone())
-                    .focusable(!state.project_browser_busy)
-                    .disabled(state.project_browser_busy)
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(6.0)
-                    .hover_fill(color(WASH))
-                    .child(glyph(
-                        &icons::FOLDER,
-                        12.0,
-                        if entry.ok { CTX_FILES } else { MUTED },
-                    ))
-                    .child(
-                        label(
-                            entry.name.as_str(),
-                            12.0,
-                            500.0,
-                            if entry.ok { TEXT } else { MUTED },
-                        )
-                        .truncate(),
-                    )
-                    .on_press(move |s: &mut State| s.browse_project_dir(Some(target.clone()))),
-            );
-        }
-        panel = panel.child(entries);
-    } else if state.project_browser_busy {
-        panel = panel.child(label(
-            crate::i18n::tr("Loading folders..."),
-            12.0,
-            450.0,
-            MUTED,
-        ));
-    }
-    let current_ok = state
-        .project_browser
-        .as_ref()
-        .is_some_and(|listing| listing.ok);
-    let no_path = state
-        .project_browser
-        .as_ref()
-        .map(|listing| listing.path.is_empty())
-        .unwrap_or(true);
-    let mut use_button = button(
-        "skill-project-use",
-        "Use this folder",
-        true,
-        current_ok && !state.project_browser_busy,
-        State::use_project_folder,
-    );
-    if !current_ok && !no_path {
-        use_button = use_button.help(crate::i18n::tr("This folder cannot be selected"));
-    }
-    panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(button(
-                "skill-project-back",
-                "Back",
-                false,
-                true,
-                State::back_project_menu,
-            ))
-            .child(el().grow(1.0))
-            .child(use_button),
-    )
-}
-
-fn project_section(state: &State, dir: Option<&str>, rows: &[&ExtSkill], query: &str) -> El {
-    let count = if dir.is_some() {
-        skill_list_count(rows)
-    } else {
-        "\u{2014}".into()
-    };
-    let mut children: Vec<El> = Vec::new();
-    if let Some(dir) = dir {
-        let turn_on = !state.project_skills_on;
-        let bar = row()
-            .key("skill-project-bar")
-            .w_full()
-            .center_y()
-            .gap(9.0)
-            .padding(10.0)
-            .radius(8.0)
-            .fill(color(PANEL))
-            .border_sides([1.0; 4], color(RULE))
-            .child(glyph(&icons::FOLDER, 14.0, CTX_FILES))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(label(workdir_base(dir), 13.0, 600.0, TEXT).truncate())
-                    .child(label(dir.to_owned(), 11.0, 450.0, MUTED).truncate()),
-            )
-            .child(
-                switch_control(
-                    "skill-project-switch",
-                    state.project_skills_on,
-                    "Project skills",
-                    !state.ext_busy,
-                    move |s: &mut State| s.set_project_skills(turn_on),
-                )
-                .help(crate::i18n::tr("Applies to every project")),
-            )
-            .child(button(
-                "skill-project-change",
-                "Change folder",
-                false,
-                !state.project_busy,
-                State::toggle_project_menu,
-            ));
-        children.push(bar);
-        if state.project_menu_open {
-            children.push(if state.project_browser_open {
-                project_browser_panel(state)
-            } else {
-                project_folder_menu(state)
-            });
-        }
-        if let Some(error) = &state.project_error {
-            children.push(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
-        } else if state.project_busy {
-            children.push(label(crate::i18n::tr("Loading..."), 12.0, 450.0, MUTED));
-        } else if state.project_reply.is_some() {
-            if rows.is_empty() {
-                let message = if query.trim().is_empty() {
-                    crate::i18n::tr("No project skills found under .agents/skills for this folder")
-                } else {
-                    crate::i18n::tr("No matching skill")
-                };
-                children.push(label(message, 12.0, 450.0, MUTED).wrap_anywhere());
-            } else {
-                for skill in rows {
-                    children.push(skill_card(state, skill, Some(dir)));
-                }
-            }
-        } else {
-            children.push(label(
-                crate::i18n::tr("No project skills loaded."),
+    browser = browser.child(nav);
+    let mut list = col()
+        .key("skill-project-browser")
+        .w_full()
+        .max_h(210.0)
+        .gap(2.0)
+        .scroll(ScrollSpec::default());
+    if listing.entries.is_empty() && !state.project_browser_busy {
+        list = list.child(
+            plain(
+                shared_word("gui.skillsTools.skills.dir_empty", "No subfolders"),
                 12.0,
                 450.0,
-                MUTED,
-            ));
-        }
-    } else {
-        let empty = col()
-            .key("skill-project-empty")
-            .w_full()
-            .gap(6.0)
-            .padding(16.0)
-            .radius(8.0)
-            .fill(color(PANEL))
-            .border_sides([1.0; 4], color(RULE))
-            .child(glyph(&icons::FOLDER, 20.0, MUTED))
-            .child(label("Select a project directory", 13.5, 600.0, TEXT))
-            .child(
-                label(
-                    crate::i18n::tr(
-                        "Pick a local project folder to inspect and toggle skills under its .agents/skills directory.",
-                    ),
-                    12.0,
-                    450.0,
-                    MUTED,
-                )
-                .wrap_anywhere(),
+                FAINT,
             )
-            .child(button(
-                "skill-project-choose",
-                "Choose project folder",
-                true,
-                !state.project_busy,
-                State::open_project_browser,
-            ));
-        children.push(empty);
-        if state.project_menu_open {
-            children.push(if state.project_browser_open {
-                project_browser_panel(state)
-            } else {
-                project_folder_menu(state)
-            });
-        }
+            .w_full()
+            .py(10.0)
+            .center(),
+        );
     }
-    skill_section(
-        "skill-section-project",
-        "project",
-        "Project",
-        "From the selected project's .agents/skills",
-        &count,
-        children,
-    )
-}
-
-fn skills_list(state: &State) -> El {
-    let mut page = col()
-        .key("skills-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(12.0);
-    let dir = state.effective_project_dir();
-    let builtin_all: Vec<&ExtSkill> = state
-        .ext_skills
-        .iter()
-        .filter(|skill| skill.source == "builtin")
-        .collect();
-    let global_all: Vec<&ExtSkill> = state
-        .ext_skills
-        .iter()
-        .filter(|skill| skill.source != "builtin")
-        .collect();
-    let project_all: Vec<&ExtSkill> = state
-        .project_reply
-        .as_ref()
-        .map(|reply| reply.project_skills.iter().collect())
-        .unwrap_or_default();
-    let total_all = builtin_all.len() + global_all.len() + project_all.len();
-    let enabled_all = builtin_all.iter().filter(|skill| !skill.blocked).count()
-        + global_all.iter().filter(|skill| !skill.blocked).count()
-        + if state.project_skills_on {
-            project_all.iter().filter(|skill| !skill.blocked).count()
+    for (index, entry) in listing.entries.iter().enumerate() {
+        let target = entry.path.clone();
+        let title = if entry.ok {
+            entry.path.clone()
         } else {
-            0
+            shared_word(
+                "gui.skillsTools.skills.dir_blocked",
+                "This folder cannot be selected",
+            )
         };
-    page = page.child(row().w_full().gap(12.0).child(skill_hub_card(state)).child(
-        skill_summary_card(
-            builtin_all.len(),
-            global_all.len(),
-            dir.as_ref().map(|_| project_all.len()),
-            enabled_all,
-            total_all,
-        ),
-    ));
-    let project_count_text = if dir.is_some() {
-        skill_list_count(&project_all)
+        list = list.child(
+            row()
+                .key(format!("skill-project-entry-{index}"))
+                .role("button")
+                .label(entry.path.clone())
+                .focusable(!state.project_browser_busy)
+                .disabled(state.project_browser_busy)
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(7.0)
+                .hover_fill(color(SURFACE))
+                .help(title)
+                .opacity(if entry.ok { 1.0 } else { 0.5 })
+                .child(glyph(&icons::FOLDER, 14.0, FAINT))
+                .child(plain(entry.name.as_str(), 12.5, 450.0, TEXT).truncate())
+                .on_press(move |s: &mut State| {
+                    s.browse_project_dir_for_owner(Some(target.clone()), owner);
+                }),
+        );
+    }
+    if state.project_browser_busy {
+        list = list.child(
+            plain(
+                shared_word("gui.skillsTools.skills.dir_loading", "Loading folders..."),
+                12.0,
+                450.0,
+                FAINT,
+            )
+            .w_full()
+            .py(10.0)
+            .center(),
+        );
+    }
+    if let Some(error) = &state.project_browser_error {
+        list = list.child(
+            plain(error.as_str(), 12.0, 450.0, CLAY)
+                .key("skill-project-error")
+                .role("alert")
+                .px(8.0)
+                .py(6.0)
+                .wrap_anywhere(),
+        );
+    }
+    browser = browser.child(list);
+    let back_label = shared_word("gui.skillsTools.skills.dir_back", "Back");
+    let use_label = shared_word("gui.skillsTools.skills.dir_use", "Use this folder");
+    let use_enabled = listing.ok && !state.project_browser_busy;
+    let use_title = if listing.ok {
+        listing.path.clone()
     } else {
-        "\u{2014}".into()
+        shared_word(
+            "gui.skillsTools.skills.dir_blocked",
+            "This folder cannot be selected",
+        )
     };
-    let filters = row()
-        .key("skill-filters")
-        .role("group")
-        .label(crate::i18n::tr("Filter skills by scope"))
-        .gap(6.0)
-        .child(skill_filter_pill(
-            "skill-filter-all",
-            "All",
-            &total_all.to_string(),
-            state.skill_filter == SkillFilter::All,
-            |s: &mut State| s.set_skill_filter(SkillFilter::All),
-        ))
-        .child(skill_filter_pill(
-            "skill-filter-builtin",
-            "Built-in",
-            &builtin_all.len().to_string(),
-            state.skill_filter == SkillFilter::Builtin,
-            |s: &mut State| s.set_skill_filter(SkillFilter::Builtin),
-        ))
-        .child(skill_filter_pill(
-            "skill-filter-global",
-            "Global",
-            &global_all.len().to_string(),
-            state.skill_filter == SkillFilter::Global,
-            |s: &mut State| s.set_skill_filter(SkillFilter::Global),
-        ))
-        .child(skill_filter_pill(
-            "skill-filter-project",
-            "Project",
-            &project_count_text,
-            state.skill_filter == SkillFilter::Project,
-            |s: &mut State| s.set_skill_filter(SkillFilter::Project),
-        ));
-    let search = text_input(&state.skill_search, TextStyle::new(13.0, 450.0).lh(19.0))
-        .key("skill-search")
-        .label(crate::i18n::localize("Search skills".into()))
-        .w(240.0)
-        .h(32.0)
-        .px(9.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Search skills".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.skill_search);
-    let prompt = crate::i18n::tr(
-        "Help me find a skill on Skill Hub and install it. My requirements are as follows:",
-    );
-    let add = row()
-        .key("skill-add")
-        .role("button")
-        .label(crate::i18n::tr("Add skill"))
-        .focusable(true)
-        .h(32.0)
-        .px(11.0)
-        .gap(6.0)
-        .center()
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .hover_fill(color(WASH))
-        .child(glyph(&icons::PLUS, 12.0, TEXT))
-        .child(label(crate::i18n::tr("Add skill"), 12.5, 600.0, TEXT))
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            s.add_skill_prompt(&prompt);
-            tx.focus("composer", true);
-        });
-    page = page.child(
+    let mut use_btn = st_button(
+        "skill-project-use",
+        use_label.as_str(),
+        StButtonStyle::Primary,
+        false,
+        use_enabled,
+        None,
+    )
+    .help(use_title);
+    if use_enabled {
+        use_btn = use_btn.on_press(State::use_project_folder);
+    }
+    browser.child(
         row()
             .w_full()
             .center_y()
-            .gap(10.0)
-            .child(filters)
+            .gap(6.0)
+            .pt(6.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
             .child(el().grow(1.0))
-            .child(search)
-            .child(add),
-    );
-    let query = state.skill_search.text.trim().to_lowercase();
-    let builtin: Vec<&ExtSkill> = builtin_all
-        .iter()
-        .copied()
-        .filter(|skill| skill_matches(&query, skill))
-        .collect();
-    let global: Vec<&ExtSkill> = global_all
-        .iter()
-        .copied()
-        .filter(|skill| skill_matches(&query, skill))
-        .collect();
-    let project_rows: Vec<&ExtSkill> = project_all
-        .iter()
-        .copied()
-        .filter(|skill| skill_matches(&query, skill))
-        .collect();
-    let show_builtin = matches!(state.skill_filter, SkillFilter::All | SkillFilter::Builtin);
-    let show_global = matches!(state.skill_filter, SkillFilter::All | SkillFilter::Global);
-    let show_project = matches!(state.skill_filter, SkillFilter::All | SkillFilter::Project);
-    if show_builtin && !builtin.is_empty() {
-        let cards = builtin
-            .iter()
-            .map(|skill| skill_card(state, skill, None))
-            .collect();
-        page = page.child(skill_section(
-            "skill-section-builtin",
-            "builtin",
-            "Built-in",
-            "Included with Raven",
-            &skill_list_count(&builtin),
-            cards,
-        ));
-    }
-    if show_global && !global.is_empty() {
-        let cards = global
-            .iter()
-            .map(|skill| skill_card(state, skill, None))
-            .collect();
-        page = page.child(skill_section(
-            "skill-section-global",
-            "global",
-            "Global",
-            "Available across all conversations",
-            &skill_list_count(&global),
-            cards,
-        ));
-    }
-    if show_project
-        && (query.is_empty()
-            || !project_rows.is_empty()
-            || state.skill_filter == SkillFilter::Project)
-    {
-        page = page.child(project_section(
-            state,
-            dir.as_deref(),
-            &project_rows,
-            &query,
-        ));
-    }
-    let no_hit = !query.is_empty()
-        && (!show_builtin || builtin.is_empty())
-        && (!show_global || global.is_empty())
-        && (!show_project || project_rows.is_empty());
-    if no_hit {
-        page = page.child(
-            col()
-                .key("skill-no-match")
+            .child(
+                st_button(
+                    "skill-project-back",
+                    back_label.as_str(),
+                    StButtonStyle::Ghost,
+                    false,
+                    true,
+                    None,
+                )
+                .on_press(State::picker_back),
+            )
+            .child(use_btn),
+    )
+}
+
+fn drives_list(state: &State, listing: &FsDirsReply, _owner: ProjectPickerOwner) -> El {
+    let mut browser = col().w_full().gap(8.0).padding(2.0);
+    let mut list = col()
+        .key("skill-project-drives-list")
+        .w_full()
+        .max_h(210.0)
+        .gap(2.0)
+        .scroll(ScrollSpec::default());
+    for (index, root) in listing.roots.iter().enumerate() {
+        let target = root.path.clone();
+        let title = if root.ok {
+            root.path.clone()
+        } else {
+            shared_word(
+                "gui.skillsTools.skills.dir_blocked",
+                "This folder cannot be selected",
+            )
+        };
+        list = list.child(
+            row()
+                .key(format!("skill-project-drive-{index}"))
+                .role("button")
+                .label(root.path.clone())
+                .focusable(!state.project_browser_busy)
+                .disabled(state.project_browser_busy)
                 .w_full()
-                .padding(16.0)
-                .radius(8.0)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(label("No matching skill", 13.0, 500.0, MUTED)),
+                .center_y()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(7.0)
+                .hover_fill(color(SURFACE))
+                .help(title)
+                .opacity(if root.ok { 1.0 } else { 0.5 })
+                .child(glyph(&icons::HARD_DRIVE, 14.0, FAINT))
+                .child(plain(root.name.as_str(), 12.5, 450.0, TEXT).truncate())
+                .on_press(move |s: &mut State| {
+                    let owner = s.picker_owner.unwrap_or(ProjectPickerOwner::All);
+                    s.browse_project_dir_for_owner(Some(target.clone()), owner);
+                }),
         );
     }
-    page_scroll(page, "skills-list")
+    if let Some(error) = &state.project_browser_error {
+        list = list.child(
+            plain(error.as_str(), 12.0, 450.0, CLAY)
+                .role("alert")
+                .px(8.0)
+                .py(6.0)
+                .wrap_anywhere(),
+        );
+    }
+    browser = browser.child(list);
+    let back_label = shared_word("gui.skillsTools.skills.dir_back", "Back");
+    browser.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .pt(6.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
+            .child(el().grow(1.0))
+            .child(
+                st_button(
+                    "skill-project-back",
+                    back_label.as_str(),
+                    StButtonStyle::Ghost,
+                    false,
+                    true,
+                    None,
+                )
+                .on_press(State::picker_back),
+            ),
+    )
 }
+
+fn project_context_bar(state: &State, dir: &str) -> El {
+    let current = active_session_workdir(state);
+    let is_current = current.as_deref() == Some(dir);
+    let enabled = state
+        .project_reply
+        .as_ref()
+        .map(|reply| reply.project_skills_enabled)
+        .unwrap_or(state.project_skills_on);
+    let name = workdir_base(dir).to_owned();
+    let switch_label = shared_word("gui.skillsTools.skills.project_switch", "Project skills");
+    let switch_hint = shared_word(
+        "gui.skillsTools.skills.project_switch_scope",
+        "Applies to every project",
+    );
+    let change_label = shared_word("gui.skillsTools.skills.project_change", "Change folder");
+    let bar = row()
+        .key("skill-project-bar")
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(14.0)
+        .flex_wrap()
+        .padding(12.0)
+        .px(15.0)
+        .radius(14.0)
+        .fill(color(ST_PROJ_TINT))
+        .border_sides([1.0; 4], color(ST_PROJ_BORDER))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .center_y()
+                .gap(12.0)
+                .child(st_tile(TileTone::Teal, 30.0, &icons::FOLDER, 15.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            row()
+                                .gap(7.0)
+                                .center_y()
+                                .flex_wrap()
+                                .child(plain(name, 13.5, 650.0, TEXT).truncate())
+                                .child(st_pill(".agents/skills", PillTone::Mono))
+                                .child(if is_current {
+                                    st_pill(
+                                        shared_word(
+                                            "gui.skillsTools.skills.project_current",
+                                            "Current session",
+                                        ),
+                                        PillTone::Teal,
+                                    )
+                                } else {
+                                    row()
+                                }),
+                        )
+                        .child(
+                            plain_mono(dir.to_owned(), 11.5, 450.0, MUTED)
+                                .truncate()
+                                .help(dir.to_owned()),
+                        ),
+                ),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .flex_wrap()
+                .child(
+                    row()
+                        .center_y()
+                        .gap(8.0)
+                        .padding(4.0)
+                        .px(10.0)
+                        .radius(9.0)
+                        .fill(color(PAPER).alpha(0.75))
+                        .border_sides([1.0; 4], color(LINE_SOFT))
+                        .child(
+                            col()
+                                .gap(0.0)
+                                .child(plain(switch_label.clone(), 12.0, 450.0, MUTED))
+                                .child(plain(switch_hint.clone(), 10.0, 450.0, FAINT)),
+                        )
+                        .child(st_switch(
+                            "skill-project-switch",
+                            enabled,
+                            &switch_label,
+                            Some(&switch_hint),
+                            !state.ext_busy,
+                            move |s: &mut State| {
+                                let next = !s
+                                    .project_reply
+                                    .as_ref()
+                                    .map(|reply| reply.project_skills_enabled)
+                                    .unwrap_or(s.project_skills_on);
+                                s.set_project_skills(next);
+                            },
+                        )),
+                )
+                .child(
+                    st_button(
+                        "skill-project-change",
+                        change_label.as_str(),
+                        StButtonStyle::Normal,
+                        false,
+                        !state.project_busy,
+                        Some(&icons::FOLDER),
+                    )
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        toggle_picker_focus(s, tx, ProjectPickerOwner::All);
+                    }),
+                ),
+        );
+    let mut stack = col().w_full().gap(8.0).child(bar);
+    if state.project_menu_open && state.picker_owner == Some(ProjectPickerOwner::All) {
+        stack = stack.child(project_picker(state, ProjectPickerOwner::All, Some(dir)));
+    }
+    stack
+}
+
+fn project_empty_card(state: &State) -> El {
+    let recents = recent_project_folders(state);
+    let title = shared_word(
+        "gui.skillsTools.skills.project_empty_title",
+        "Select a project directory",
+    );
+    let desc = shared_word(
+        "gui.skillsTools.skills.project_empty_desc",
+        "Pick a local project folder to inspect and toggle skills under its .agents/skills directory.",
+    );
+    let choose_label = shared_word(
+        "gui.skillsTools.skills.project_choose",
+        "Choose project folder",
+    );
+    let mut card = col()
+        .key("skill-project-empty")
+        .w_full()
+        .items_center()
+        .gap(9.0)
+        .padding(24.0)
+        .py(28.0)
+        .radius(15.0)
+        .fill(color(ST_PROJ_TINT))
+        .border_sides([1.5; 4], color(ST_PROJ_BORDER))
+        .child(st_tile(TileTone::Teal, 42.0, &icons::FOLDER, 20.0))
+        .child(plain(title, 14.5, 650.0, TEXT))
+        .child(plain(desc, 12.5, 450.0, MUTED).wrap_anywhere().max_w(420.0));
+    let mut choose = st_button(
+        "skill-project-choose",
+        choose_label.as_str(),
+        StButtonStyle::Primary,
+        false,
+        !state.project_picking,
+        Some(&icons::FOLDER),
+    );
+    if !state.project_picking {
+        choose = choose.on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            let was_browser = s.project_browser_open;
+            s.choose_project_folder(ProjectPickerOwner::All);
+            if s.project_browser_open && !was_browser {
+                tx.focus("skill-project-home", true);
+            }
+        });
+    }
+    card = card.child(
+        col()
+            .items_center()
+            .gap(8.0)
+            .mt(4.0)
+            .child(choose)
+            .child(project_picker(state, ProjectPickerOwner::All, None)),
+    );
+    if !recents.is_empty() {
+        let mut chips = row().gap(6.0).center_y().flex_wrap().justify_center();
+        for (index, (path, name, _)) in recents.iter().take(3).enumerate() {
+            let choose = path.clone();
+            chips = chips.child(
+                row()
+                    .key(format!("skill-project-chip-{index}"))
+                    .role("button")
+                    .label(name.clone())
+                    .focusable(true)
+                    .h(27.0)
+                    .px(10.0)
+                    .gap(5.0)
+                    .center()
+                    .radius(99.0)
+                    .fill(color(PAPER))
+                    .border_sides([1.0; 4], color(RULE))
+                    .hover_fill(color(WASH))
+                    .help(path.clone())
+                    .child(glyph(&icons::FOLDER, 13.0, MUTED))
+                    .child(plain(name.as_str(), 12.0, 500.0, TEXT))
+                    .on_press(move |s: &mut State| {
+                        s.select_project_dir(Some(choose.clone()));
+                    }),
+            );
+        }
+        card = card.child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .justify_center()
+                .flex_wrap()
+                .mt(6.0)
+                .pt(12.0)
+                .w_full()
+                .max_w(540.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
+                .child(plain(
+                    shared_word("gui.skillsTools.skills.project_recent", "Recent projects:"),
+                    11.5,
+                    450.0,
+                    FAINT,
+                ))
+                .child(chips),
+        );
+    }
+    card
+}
+const CONFIGURABLE_TOOLS: [&str; 6] = [
+    "web_search",
+    "web_fetch",
+    "image_generate",
+    "text_to_speech",
+    "video_generate",
+    "understand_media",
+];
 
 const TOOL_GROUPS: [(&str, &[&str]); 9] = [
     (
@@ -17813,108 +17929,2948 @@ const TOOL_GROUPS: [(&str, &[&str]); 9] = [
     ("memory", &["understand_media"]),
     ("search", &["tool_search", "tool_call"]),
 ];
-const CONFIGURABLE_TOOLS: [&str; 6] = [
-    "web_search",
-    "web_fetch",
-    "image_generate",
-    "text_to_speech",
-    "video_generate",
-    "understand_media",
-];
 
 fn tool_group_title(group: &str) -> &'static str {
     match group {
-        "file" => "Files",
-        "knowledge" => "Knowledge bases",
-        "run" => "Execution",
-        "net" => "Web",
-        "generate" => "Generation",
-        "collab" => "Collaboration",
-        "skills" => "Skills and playbooks",
-        "memory" => "Memory",
-        "search" => "Meta tools",
-        _ => "Tools",
+        "file" => "gui.skillsTools.tools.grp_file",
+        "knowledge" => "gui.skillsTools.tools.grp_knowledge",
+        "run" => "gui.skillsTools.tools.grp_run",
+        "net" => "gui.skillsTools.tools.grp_net",
+        "generate" => "gui.skillsTools.tools.grp_generate",
+        "collab" => "gui.skillsTools.tools.grp_collab",
+        "skills" => "gui.skillsTools.tools.grp_skills",
+        "memory" => "gui.skillsTools.tools.grp_memory",
+        "search" => "gui.skillsTools.tools.grp_search",
+        _ => "gui.skillsTools.tools.grp_file",
     }
 }
 
-fn tool_icon(tool: &str) -> &'static Icon {
-    match tool {
-        "web_search" | "web_fetch" => &icons::BROWSER,
-        "image_generate" => &icons::IMAGE,
-        "text_to_speech" => &icons::VOLUME_HIGH,
-        "video_generate" => &icons::VIDEO,
-        "understand_media" => &icons::MEMORY,
-        _ => &icons::TOOLS,
+fn tools_attention(state: &State) -> bool {
+    CONFIGURABLE_TOOLS.iter().any(|id| {
+        state
+            .ext_tools
+            .iter()
+            .find(|tool| tool.name == *id)
+            .is_some_and(|tool| {
+                !tool.builtin.unwrap_or(false)
+                    && state.tool_enabled(tool)
+                    && !tool_blocker(state, id).is_empty()
+            })
+    })
+}
+
+fn mcp_chip(server: &McpServer, busy: bool) -> &'static str {
+    if !server.enabled {
+        return "none";
+    }
+    if busy || server.state == "connecting" {
+        return "connecting";
+    }
+    if server.auth.as_deref().is_some_and(|auth| auth != "none")
+        && !server.credentialed.unwrap_or(false)
+    {
+        return "setup";
+    }
+    if server.state == "connected" {
+        return "connected";
+    }
+    if server.state == "error" || server.state == "auth_required" {
+        return "failed";
+    }
+    "none"
+}
+
+fn mcp_attention(state: &State) -> bool {
+    state
+        .ext_mcp
+        .iter()
+        .any(|server| matches!(mcp_chip(server, false), "setup" | "failed"))
+}
+
+fn pkg_chip(package: &AgentPluginRow) -> &'static str {
+    if package.mcp.allowed != package.mcp.live {
+        return "restart";
+    }
+    if !package.problems.is_empty() || !package.mcp.problems.is_empty() {
+        return "problem";
+    }
+    if !package.skills.is_empty() && !package.skills_imported {
+        return "unimported";
+    }
+    "none"
+}
+
+fn plugins_attention(state: &State) -> bool {
+    state
+        .ext_packages
+        .iter()
+        .any(|package| matches!(pkg_chip(package), "restart" | "problem"))
+}
+
+fn skills_tab_slug(tab: SkillsTab) -> &'static str {
+    match tab {
+        SkillsTab::Skills => "skills",
+        SkillsTab::Tools => "tools",
+        SkillsTab::Mcp => "mcp",
+        SkillsTab::Plugins => "plugins",
     }
 }
 
-/// The glyph a tool call's transcript row wears: the web client's call
-/// catalogue, with a failed call wearing the error mark instead.
-fn tool_call_icon(name: &str, ok: bool) -> &'static Icon {
-    if !ok {
-        return &icons::ALERT_CIRCLE;
+fn skills_tab_key(
+    state: &mut State,
+    current: SkillsTab,
+    event: &rune::KeyEvent,
+    tx: &mut rune::Tx,
+) -> bool {
+    let order = [
+        SkillsTab::Skills,
+        SkillsTab::Tools,
+        SkillsTab::Mcp,
+        SkillsTab::Plugins,
+    ];
+    let index = order.iter().position(|tab| *tab == current).unwrap_or(0);
+    let next = match event.key {
+        rune::Key::Right => order[(index + 1) % order.len()],
+        rune::Key::Left => order[(index + order.len() - 1) % order.len()],
+        rune::Key::Home => order[0],
+        rune::Key::End => order[order.len() - 1],
+        _ => return false,
+    };
+    state.set_skills_tab(next);
+    tx.focus(format!("skills-tab-{}", skills_tab_slug(next)), true);
+    true
+}
+
+fn skills_tab_row(state: &State) -> El {
+    let label = shared_word("gui.skillsTools.tabs.aria", "Skills & Tools sections");
+    let attention_label = shared_word("gui.skillsTools.tabs.attention", "Needs attention");
+    let attention = (
+        tools_attention(state),
+        mcp_attention(state),
+        plugins_attention(state),
+    );
+    let tabs = [
+        (
+            SkillsTab::Skills,
+            shared_word("gui.skillsTools.tabs.skills", "Skills"),
+            &icons::AI_CONTENT,
+            false,
+        ),
+        (
+            SkillsTab::Tools,
+            shared_word("gui.skillsTools.tabs.tools", "Tools"),
+            &icons::TOOLS,
+            attention.0,
+        ),
+        (
+            SkillsTab::Mcp,
+            shared_word("gui.skillsTools.tabs.mcp", "MCP"),
+            &icons::PLUG,
+            attention.1,
+        ),
+        (
+            SkillsTab::Plugins,
+            shared_word("gui.skillsTools.tabs.plugins", "Plugins"),
+            &icons::PLUGINS,
+            attention.2,
+        ),
+    ];
+    let mut bar = row()
+        .key("skills-tabs")
+        .role("tablist")
+        .label(label)
+        .h(38.0)
+        .padding(4.0)
+        .gap(3.0)
+        .center_y()
+        .radius(12.0)
+        .fill(color(ST_SEG_BG))
+        .border_sides([1.0; 4], color(RULE));
+    for (tab, title, icon, dot) in tabs {
+        let selected = state.skills_tab == tab;
+        let ink = if selected { TEXT } else { MUTED };
+        let spoken = if dot {
+            format!("{title}, {attention_label}")
+        } else {
+            title.clone()
+        };
+        let mut control = row()
+            .key(format!("skills-tab-{}", skills_tab_slug(tab)))
+            .role("tab")
+            .label(spoken)
+            .checked(selected)
+            .focusable(true)
+            .h(30.0)
+            .px(12.0)
+            .gap(6.0)
+            .center()
+            .radius(8.0)
+            .fill(if selected {
+                color(SEG_ON)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(color(if selected { SEG_ON } else { WASH }))
+            .press_scale(0.98);
+        if selected {
+            control = control.shadow(1.0, 3.0, color(RING_2));
+        }
+        if dot {
+            control = control.help(attention_label.clone());
+        }
+        control = control
+            .child(glyph(icon, 14.0, if selected { GOLD } else { MUTED }))
+            .child(plain(title, 13.0, 500.0, ink));
+        if tab != SkillsTab::Skills {
+            control = control.child(
+                el().size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(color(CLAY))
+                    .a11y_hidden()
+                    .opacity(if dot { 1.0 } else { 0.0 }),
+            );
+        }
+        control = control.on_press(move |s: &mut State| s.set_skills_tab(tab));
+        control = control.on_key(move |s: &mut State, event, tx| skills_tab_key(s, tab, event, tx));
+        bar = bar.child(control);
     }
-    match name {
-        "web_search" | "grep" | "find" | "tool_search" | "tool_call" => &icons::AI_SEARCH,
-        "read_file" | "read_skill" => &icons::KNOWLEDGE,
-        "use_skill" => &icons::TOOLS,
-        "exec" => &icons::DOCUMENT_CODE,
-        "write_file" | "edit_file" => &icons::PENCIL_EDIT,
-        "web_fetch" => &icons::INTERNET,
-        "image_generate" => &icons::IMAGE,
-        "text_to_speech" => &icons::VOLUME_HIGH,
-        "video_generate" => &icons::VIDEO,
-        "understand_media" => &icons::MEMORY,
-        _ => &icons::TOOLS,
+    bar
+}
+
+fn skills_loaded_total(state: &State) -> usize {
+    state.ext_skills.len()
+        + if state.effective_project_dir().is_some() {
+            state
+                .project_reply
+                .as_ref()
+                .map(|reply| reply.project_skills.len())
+                .unwrap_or(0)
+        } else {
+            0
+        }
+}
+
+fn skills_view_key(
+    state: &mut State,
+    current: SkillsView,
+    event: &rune::KeyEvent,
+    tx: &mut rune::Tx,
+) -> bool {
+    let order = [SkillsView::All, SkillsView::Hub];
+    let index = order.iter().position(|view| *view == current).unwrap_or(0);
+    let next = match event.key {
+        rune::Key::Right => order[(index + 1) % order.len()],
+        rune::Key::Left => order[(index + order.len() - 1) % order.len()],
+        rune::Key::Home => order[0],
+        rune::Key::End => order[order.len() - 1],
+        _ => return false,
+    };
+    state.set_skills_view(next);
+    let key = match next {
+        SkillsView::All => "skills-view-all",
+        SkillsView::Hub => "skills-view-hub",
+    };
+    tx.focus(key, true);
+    true
+}
+
+fn skills_view_tabs(state: &State) -> El {
+    let aria = shared_word("gui.skillsTools.view.aria", "Skills view");
+    let all_count = skills_loaded_total(state).to_string();
+    let hub_count = if state.hub_loaded {
+        state.hub_total.to_string()
+    } else {
+        "\u{2014}".into()
+    };
+    let views = [
+        (
+            SkillsView::All,
+            shared_word("gui.skillsTools.view.all", "All"),
+            shared_word("gui.skillsTools.view.all_sub", "Everything installed"),
+            all_count,
+        ),
+        (
+            SkillsView::Hub,
+            shared_word("gui.skillsTools.view.hub", "Skillhub"),
+            shared_word("gui.skillsTools.view.hub_sub", "Market"),
+            hub_count,
+        ),
+    ];
+    let mut bar = row()
+        .key("skills-view-tabs")
+        .role("tablist")
+        .label(aria)
+        .self_start()
+        .h(38.0)
+        .padding(3.0)
+        .gap(3.0)
+        .center_y()
+        .radius(10.0)
+        .fill(color(ST_SEG_BG))
+        .border_sides([1.0; 4], color(RULE));
+    for (view, label_text, sub, count) in views {
+        let selected = state.skills_view == view;
+        let key = match view {
+            SkillsView::All => "skills-view-all",
+            SkillsView::Hub => "skills-view-hub",
+        };
+        let mut control = row()
+            .key(key)
+            .role("tab")
+            .label(format!("{label_text} {sub} {count}"))
+            .checked(selected)
+            .focusable(true)
+            .h(30.0)
+            .px(12.0)
+            .gap(6.0)
+            .center()
+            .radius(7.0)
+            .fill(if selected {
+                color(SEG_ON)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(color(if selected { SEG_ON } else { WASH }))
+            .press_scale(0.98)
+            .child(plain(
+                label_text,
+                13.0,
+                if selected { 600.0 } else { 500.0 },
+                if selected { TEXT } else { MUTED },
+            ))
+            .child(plain(sub, 12.0, 400.0, FAINT))
+            .child(mono_label(count, 11.0, 500.0, FAINT));
+        if selected {
+            control = control.shadow(1.0, 2.0, color(RING_2));
+        }
+        control = control
+            .on_press(move |s: &mut State| s.set_skills_view(view))
+            .on_key(move |s: &mut State, event, tx| skills_view_key(s, view, event, tx));
+        bar = bar.child(control);
+    }
+    bar
+}
+
+fn skill_filter_pill(
+    key: &str,
+    label_text: &str,
+    count: &str,
+    selected: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let mut control = row()
+        .key(key)
+        .role("button")
+        .label(format!("{label_text} {count}"))
+        .checked(selected)
+        .focusable(true)
+        .h(26.0)
+        .px(10.0)
+        .gap(5.0)
+        .center()
+        .radius(6.0)
+        .fill(if selected {
+            color(SEG_ON)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(if selected { SEG_ON } else { WASH }))
+        .press_scale(0.98)
+        .child(plain(
+            label_text,
+            12.5,
+            if selected { 600.0 } else { 450.0 },
+            if selected { TEXT } else { MUTED },
+        ))
+        .child(mono_label(count, 11.0, 500.0, FAINT));
+    if selected {
+        control = control.shadow(1.0, 2.0, color(RING_2));
+    }
+    control.on_press(action)
+}
+
+fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El {
+    let name = skill.name.clone();
+    let blocked = skill.blocked;
+    let project_owned = project_dir.map(str::to_owned);
+    let in_project = project_dir.is_some();
+    let card_key = if in_project {
+        format!("skill-card-project-{name}")
+    } else {
+        format!("skill-card-{name}")
+    };
+    let open_key = if in_project {
+        format!("skill-open-project-{name}")
+    } else {
+        format!("skill-open-{name}")
+    };
+    let switch_key = if in_project {
+        format!("skill-switch-project-{name}")
+    } else {
+        format!("skill-switch-{name}")
+    };
+    let block_name = name.clone();
+    let block_project = project_owned.clone();
+    let switch_hint = if in_project {
+        Some(shared_word(
+            "gui.skillsTools.skills.block_scope_hint",
+            "Blocks this name in every scope, other projects included",
+        ))
+    } else {
+        None
+    };
+    let toggle = st_switch(
+        &switch_key,
+        !blocked,
+        &name,
+        switch_hint.as_deref(),
+        !state.ext_busy,
+        move |s: &mut State| {
+            s.set_skill_blocked(&block_name, !blocked, block_project.as_deref());
+        },
+    );
+    let mut tags = row().gap(5.0).center_y().flex_wrap();
+    if skill.hub {
+        tags = tags.child(st_pill(
+            shared_word("gui.skillsTools.skills.hub_tag", "Skill Hub"),
+            PillTone::Hub,
+        ));
+    }
+    if skill.always {
+        tags = tags.child(st_pill(
+            shared_word("gui.skillsTools.skills.always", "Injected every turn"),
+            PillTone::Neutral,
+        ));
+    }
+    if in_project {
+        tags = tags.child(st_pill(".agents/skills", PillTone::Teal));
+    }
+    let button_name = name.clone();
+    let button_project = project_owned.clone();
+    let root_name = name.clone();
+    let root_project = project_owned.clone();
+    let body = col()
+        .w_full()
+        .padding(15.0)
+        .px(16.0)
+        .pb(13.0)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(11.0)
+                .child(st_tile(
+                    if in_project {
+                        TileTone::Teal
+                    } else {
+                        skill_tone(&name)
+                    },
+                    30.0,
+                    &icons::AI_CONTENT,
+                    15.0,
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(
+                            row()
+                                .key(&open_key)
+                                .role("button")
+                                .label(name.clone())
+                                .focusable(true)
+                                .on_press(move |s: &mut State| {
+                                    s.open_skill_detail(&button_name, button_project.as_deref());
+                                })
+                                .child(plain_mono(name.as_str(), 13.5, 600.0, TEXT).truncate()),
+                        )
+                        .child(tags),
+                )
+                .child(toggle),
+        )
+        .child(
+            plain(skill.description.as_str(), 12.5, 450.0, MUTED)
+                .w_full()
+                .max_lines(2),
+        );
+    let status_text = shared_word(
+        if blocked {
+            "gui.skillsTools.skills.disabled"
+        } else {
+            "gui.skillsTools.skills.active"
+        },
+        if blocked { "Off" } else { "Active" },
+    );
+    let foot = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .padding(9.0)
+        .px(16.0)
+        .fill(color(ST_TRAY))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(ST_TRAY_LINE))
+        .child(
+            row()
+                .center_y()
+                .gap(7.0)
+                .child(status_dot(if blocked { FAINT } else { MOSS }))
+                .child(plain(status_text, 12.0, 450.0, FAINT)),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(3.0)
+                .child(plain(
+                    shared_word("gui.skillsTools.details", "Details"),
+                    12.0,
+                    500.0,
+                    MUTED,
+                ))
+                .child(glyph(&icons::ARROW_RIGHT, 13.0, MUTED)),
+        );
+    col()
+        .key(card_key)
+        .w_full()
+        .role("group")
+        .label(name)
+        .radius(15.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .shadow(1.0, 2.0, color(RING_2))
+        .opacity(if blocked { 0.66 } else { 1.0 })
+        .child(body)
+        .child(foot)
+        .on_press(move |s: &mut State| {
+            s.open_skill_detail(&root_name, root_project.as_deref());
+        })
+}
+
+fn skill_section_head(scope: &str, label_text: &str, count: &str, sub: &str) -> El {
+    let dot = match scope {
+        "builtin" => GOLD,
+        "global" => ST_SCOPE_GLOBAL,
+        _ => ST_TILE_TEAL_FG,
+    };
+    row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .flex_wrap()
+        .px(2.0)
+        .pt(2.0)
+        .child(el().size(6.0, 6.0).radius(3.0).fill(color(dot)))
+        .child(plain(label_text, 13.0, 650.0, TEXT))
+        .child(
+            row()
+                .px(7.0)
+                .py(1.0)
+                .radius(99.0)
+                .fill(color(RAISED))
+                .child(mono_label(count, 11.0, 600.0, MUTED)),
+        )
+        .child(plain(sub, 12.0, 450.0, FAINT))
+}
+
+fn skill_section(
+    key: &str,
+    scope: &str,
+    label_text: &str,
+    sub: &str,
+    count: &str,
+    children: Vec<El>,
+) -> El {
+    let mut section = col()
+        .key(key)
+        .w_full()
+        .gap(11.0)
+        .child(skill_section_head(scope, label_text, count, sub));
+    for child in children {
+        section = section.child(child);
+    }
+    section
+}
+
+fn skills_all_body(state: &State, width: f32) -> El {
+    let dir = state.effective_project_dir();
+    let has_project = dir.is_some();
+    let builtin_all: Vec<&ExtSkill> = state
+        .ext_skills
+        .iter()
+        .filter(|skill| skill.source == "builtin")
+        .collect();
+    let global_all: Vec<&ExtSkill> = state
+        .ext_skills
+        .iter()
+        .filter(|skill| skill.source != "builtin")
+        .collect();
+    let project_all: Vec<&ExtSkill> = if has_project {
+        state
+            .project_reply
+            .as_ref()
+            .map(|reply| reply.project_skills.iter().collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let total_all = builtin_all.len() + global_all.len() + project_all.len();
+    let project_count_text = if has_project {
+        skill_list_count(&project_all)
+    } else {
+        "\u{2014}".into()
+    };
+    let q = state.skill_search.text.trim().to_lowercase();
+    let builtin: Vec<&ExtSkill> = builtin_all
+        .iter()
+        .copied()
+        .filter(|skill| skill_matches(&q, skill))
+        .collect();
+    let global: Vec<&ExtSkill> = global_all
+        .iter()
+        .copied()
+        .filter(|skill| skill_matches(&q, skill))
+        .collect();
+    let project_rows: Vec<&ExtSkill> = project_all
+        .iter()
+        .copied()
+        .filter(|skill| skill_matches(&q, skill))
+        .collect();
+    let filters = row()
+        .key("skill-filters")
+        .role("group")
+        .label(shared_word(
+            "gui.skillsTools.skills.filter_aria",
+            "Filter skills by scope",
+        ))
+        .h(32.0)
+        .padding(3.0)
+        .gap(3.0)
+        .center_y()
+        .radius(9.0)
+        .fill(color(ST_SEG_BG))
+        .border_sides([1.0; 4], color(RULE))
+        .child(skill_filter_pill(
+            "skill-filter-all",
+            &shared_word("gui.skillsTools.skills.filter_all", "All"),
+            &total_all.to_string(),
+            state.skill_filter == SkillFilter::All,
+            |s: &mut State| s.set_skill_filter(SkillFilter::All),
+        ))
+        .child(skill_filter_pill(
+            "skill-filter-builtin",
+            &shared_word("gui.skillsTools.skills.builtin", "Built-in"),
+            &builtin_all.len().to_string(),
+            state.skill_filter == SkillFilter::Builtin,
+            |s: &mut State| s.set_skill_filter(SkillFilter::Builtin),
+        ))
+        .child(skill_filter_pill(
+            "skill-filter-global",
+            &shared_word("gui.skillsTools.skills.global", "Global"),
+            &global_all.len().to_string(),
+            state.skill_filter == SkillFilter::Global,
+            |s: &mut State| s.set_skill_filter(SkillFilter::Global),
+        ));
+    let filters = if state.project_unsupported {
+        filters
+    } else {
+        filters.child(skill_filter_pill(
+            "skill-filter-project",
+            &shared_word("gui.skillsTools.skills.project", "Project"),
+            &project_count_text,
+            state.skill_filter == SkillFilter::Project,
+            |s: &mut State| s.set_skill_filter(SkillFilter::Project),
+        ))
+    };
+    let add_label = shared_word("gui.skillsTools.skills.add", "Add skill");
+    let add = st_button(
+        "skill-add",
+        add_label.as_str(),
+        StButtonStyle::Primary,
+        false,
+        true,
+        Some(&icons::PLUS),
+    )
+    .on_press(|s: &mut State, tx: &mut rune::Tx| {
+        let prompt = shared_word(
+            "gui.skillsTools.skills.add_prompt",
+            "Help me find a skill on Skill Hub and install it. My requirements are as follows:",
+        );
+        s.add_skill_prompt(&prompt);
+        tx.focus("composer", true);
+    });
+    let toolbar = row()
+        .key("skill-toolbar")
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .flex_wrap()
+        .child(filters)
+        .child(st_search_box(
+            &state.skill_search,
+            "skill-search",
+            &shared_word("gui.skillsTools.skills.search", "Search skills"),
+            248.0,
+            32.0,
+            false,
+            |s: &mut State| &mut s.skill_search,
+        ))
+        .child(el().grow(1.0))
+        .child(add);
+    let mut page = col()
+        .key("skills-all-pane")
+        .w_full()
+        .gap(18.0)
+        .child(toolbar);
+    let show_builtin = matches!(state.skill_filter, SkillFilter::All | SkillFilter::Builtin);
+    let show_global = matches!(state.skill_filter, SkillFilter::All | SkillFilter::Global);
+    let show_project = !state.project_unsupported
+        && matches!(state.skill_filter, SkillFilter::All | SkillFilter::Project);
+    let (cols, cell_w) = grid_columns(width, 280.0, 14.0);
+    if show_builtin && !builtin.is_empty() {
+        let cards = builtin
+            .iter()
+            .map(|skill| skill_card(state, skill, None))
+            .collect();
+        page = page.child(skill_section(
+            "skill-section-builtin",
+            "builtin",
+            &shared_word("gui.skillsTools.skills.builtin", "Built-in"),
+            &shared_word("gui.skillsTools.skills.builtin_sub", "Included with Raven"),
+            &skill_list_count(&builtin),
+            vec![card_grid(cards, cols, cell_w, 14.0)],
+        ));
+    }
+    if show_global && !global.is_empty() {
+        let cards = global
+            .iter()
+            .map(|skill| skill_card(state, skill, None))
+            .collect();
+        page = page.child(skill_section(
+            "skill-section-global",
+            "global",
+            &shared_word("gui.skillsTools.skills.global", "Global"),
+            &shared_word(
+                "gui.skillsTools.skills.global_sub",
+                "Available across all conversations",
+            ),
+            &skill_list_count(&global),
+            vec![card_grid(cards, cols, cell_w, 14.0)],
+        ));
+    }
+    if show_project
+        && (q.is_empty() || !project_rows.is_empty() || state.skill_filter == SkillFilter::Project)
+    {
+        let mut children: Vec<El> = Vec::new();
+        if let Some(dir) = dir.as_deref() {
+            children.push(project_context_bar(state, dir));
+            if let Some(error) = &state.project_error {
+                children.push(
+                    plain(error.as_str(), 12.0, 500.0, CLAY)
+                        .key("skill-project-error")
+                        .role("alert")
+                        .wrap_anywhere(),
+                );
+            } else if state.project_busy {
+                children.push(plain(
+                    shared_word("gui.skillsTools.loading", "Loading..."),
+                    12.0,
+                    450.0,
+                    MUTED,
+                ));
+            } else if !project_rows.is_empty() {
+                let cards = project_rows
+                    .iter()
+                    .map(|skill| skill_card(state, skill, Some(dir)))
+                    .collect();
+                children.push(card_grid(cards, cols, cell_w, 14.0));
+            } else {
+                let message = if !q.is_empty() {
+                    shared_word("gui.skillsTools.skills.none", "No matching skill")
+                } else {
+                    shared_word(
+                        "gui.skillsTools.skills.project_none",
+                        "No project skills found under .agents/skills for this folder",
+                    )
+                };
+                children.push(st_empty_box(
+                    "skill-project-empty-state",
+                    &icons::FOLDER,
+                    Some(&message),
+                    None,
+                    None,
+                ));
+            }
+        } else {
+            children.push(project_empty_card(state));
+        }
+        page = page.child(skill_section(
+            "skill-section-project",
+            "project",
+            &shared_word("gui.skillsTools.skills.project", "Project"),
+            &shared_word(
+                "gui.skillsTools.skills.project_sub",
+                "From the selected project's .agents/skills",
+            ),
+            &if has_project {
+                skill_list_count(&project_rows)
+            } else {
+                "\u{2014}".into()
+            },
+            children,
+        ));
+    }
+    let no_hit = !q.is_empty()
+        && (!show_builtin || builtin.is_empty())
+        && (!show_global || global.is_empty())
+        && (!show_project || project_rows.is_empty());
+    if no_hit {
+        page = page.child(st_empty_box(
+            "skill-no-match",
+            &icons::SEARCH,
+            None,
+            Some(&shared_word(
+                "gui.skillsTools.skills.none",
+                "No matching skill",
+            )),
+            None,
+        ));
+    }
+    page
+}
+
+fn skills_wait_view(state: &State) -> El {
+    let mut wait = col()
+        .key("skills-wait")
+        .w_full()
+        .gap(16.0)
+        .role("status")
+        .label(shared_word("gui.skillsTools.loading", "Loading..."));
+    if state.skills_tab == SkillsTab::Tools {
+        let mut grid = row().w_full().gap(12.0).flex_wrap();
+        for _ in 0..6 {
+            grid = grid.child(
+                col()
+                    .grow(1.0)
+                    .min_w(260.0)
+                    .gap(9.0)
+                    .padding(13.0)
+                    .radius(14.0)
+                    .fill(color(PAPER))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(11.0)
+                            .child(st_wait_bar(32.0, 32.0))
+                            .child(st_wait_bar(120.0, 13.0)),
+                    )
+                    .child(st_wait_bar(180.0, 11.0))
+                    .child(st_wait_bar(130.0, 11.0)),
+            );
+        }
+        wait = wait.child(grid).child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .padding(12.0)
+                .radius(15.0)
+                .fill(color(PAPER))
+                .border_sides([1.0; 4], color(RULE))
+                .child(st_wait_bar(220.0, 14.0))
+                .child(st_wait_bar(300.0, 12.0))
+                .child(st_wait_bar(280.0, 12.0)),
+        );
+        return wait;
+    }
+    if state.skills_tab == SkillsTab::Plugins {
+        let mut grid = row().w_full().gap(16.0).flex_wrap();
+        for _ in 0..2 {
+            grid = grid.child(
+                col()
+                    .grow(1.0)
+                    .min_w(340.0)
+                    .gap(10.0)
+                    .padding(15.0)
+                    .radius(15.0)
+                    .fill(color(PAPER))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(11.0)
+                            .child(st_wait_bar(36.0, 36.0))
+                            .child(st_wait_bar(140.0, 14.0)),
+                    )
+                    .child(st_wait_bar(200.0, 11.0))
+                    .child(st_wait_bar(160.0, 11.0)),
+            );
+        }
+        return wait.child(grid);
+    }
+    if state.skills_tab == SkillsTab::Skills {
+        wait = wait.child(
+            row()
+                .gap(3.0)
+                .child(st_wait_bar(148.0, 24.0))
+                .child(st_wait_bar(168.0, 24.0)),
+        );
+    }
+    let mut grid = row().w_full().gap(14.0).flex_wrap();
+    for _ in 0..6 {
+        grid = grid.child(
+            col()
+                .grow(1.0)
+                .min_w(260.0)
+                .gap(10.0)
+                .padding(15.0)
+                .radius(15.0)
+                .fill(color(PAPER))
+                .border_sides([1.0; 4], color(RULE))
+                .child(
+                    row()
+                        .center_y()
+                        .gap(11.0)
+                        .child(st_wait_bar(34.0, 34.0))
+                        .child(st_wait_bar(130.0, 13.0)),
+                )
+                .child(st_wait_bar(210.0, 11.0))
+                .child(st_wait_bar(160.0, 11.0)),
+        );
+    }
+    wait.child(grid)
+}
+
+fn dialog_body_max(layout: Layout) -> f32 {
+    ((layout.height - 48.0).max(240.0) - 190.0).max(140.0)
+}
+
+fn skills_dialog_card(
+    key: &str,
+    title: &str,
+    layout: Layout,
+    max_width: f32,
+    close: impl Fn(&mut State) + 'static,
+) -> El {
+    let width = (layout.width - 32.0).clamp(260.0, max_width);
+    let max_h = (layout.height - 48.0).max(220.0);
+    col()
+        .key(key)
+        .role("dialog")
+        .label(title.to_owned())
+        .w(width)
+        .max_w(width)
+        .max_h(max_h)
+        .radius(16.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .box_shadows_slice(&modal_shadow(light_mode()))
+        .modal(true, close)
+}
+
+fn skills_veil(key: &str, card: El) -> El {
+    el().key(key)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(color(SCRIM_DETAIL))
+        .backdrop_blur(2.0)
+        .center()
+        .child(card)
+}
+
+fn skill_detail_modal(state: &State, layout: Layout) -> El {
+    let info = state.skill_detail.as_ref().map(|detail| &detail.info);
+    let name = info
+        .map(|info| info.name.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(state.skill_detail_name.as_str())
+        .to_owned();
+    let project_dir = state.skill_detail_project.clone();
+    let row_skill: Option<&ExtSkill> = if project_dir.is_some() {
+        state
+            .project_reply
+            .as_ref()
+            .and_then(|reply| reply.project_skills.iter().find(|skill| skill.name == name))
+    } else {
+        state.ext_skills.iter().find(|skill| skill.name == name)
+    };
+    let blocked = row_skill.is_some_and(|skill| skill.blocked);
+    let hub = row_skill.is_some_and(|skill| skill.hub) || info.is_some_and(|info| info.hub);
+    let scope = if project_dir.is_some() {
+        "project"
+    } else if row_skill.is_some_and(|skill| skill.source == "builtin") {
+        "builtin"
+    } else {
+        "global"
+    };
+    let scope_label = match scope {
+        "project" => shared_word("gui.skillsTools.skills.project", "Project"),
+        "builtin" => shared_word("gui.skillsTools.skills.builtin", "Built-in"),
+        _ => shared_word("gui.skillsTools.skills.global", "Global"),
+    };
+    let scope_tone = match scope {
+        "project" => PillTone::Teal,
+        "builtin" => PillTone::Neutral,
+        _ => PillTone::Blue,
+    };
+    let mut tags = row()
+        .key("skill-detail-tags")
+        .gap(5.0)
+        .center_y()
+        .flex_wrap();
+    if row_skill.is_some() || project_dir.is_some() {
+        tags = tags.child(st_pill(scope_label, scope_tone));
+    }
+    if let Some(dir) = project_dir.as_deref() {
+        tags = tags.child(st_pill(workdir_base(dir).to_owned(), PillTone::Mono));
+    }
+    if let Some(version) = info
+        .and_then(|info| info.install.as_ref())
+        .map(|install| install.version.as_str())
+        .filter(|version| !version.is_empty())
+    {
+        tags = tags.child(st_pill(version, PillTone::Mono));
+    }
+    if info.is_some_and(|info| info.always) {
+        tags = tags.child(st_pill(
+            shared_word("gui.skillsTools.skills.always", "Injected every turn"),
+            PillTone::Hub,
+        ));
+    }
+    let mut controls = row().gap(8.0).center_y();
+    if row_skill.is_some() {
+        let block_name = name.clone();
+        let block_project = project_dir.clone();
+        controls = controls.child(st_switch(
+            "skill-detail-switch",
+            !blocked,
+            &name,
+            None,
+            !state.ext_busy,
+            move |s: &mut State| {
+                s.set_skill_blocked(&block_name, !blocked, block_project.as_deref());
+            },
+        ));
+    }
+    controls = controls.child(
+        st_icon_button(
+            "skill-detail-close",
+            &icons::CLOSE,
+            &shared_word("gui.close", "Close"),
+            true,
+        )
+        .on_press(State::close_skill_detail),
+    );
+    let head = row()
+        .w_full()
+        .center_y()
+        .gap(13.0)
+        .padding(18.0)
+        .px(22.0)
+        .pb(16.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .child(st_tile(
+            if project_dir.is_some() {
+                TileTone::Teal
+            } else {
+                skill_tone(&name)
+            },
+            42.0,
+            &icons::AI_CONTENT,
+            20.0,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    plain_mono(name.as_str(), 16.0, 600.0, TEXT)
+                        .key("skill-detail-name")
+                        .truncate(),
+                )
+                .child(tags),
+        )
+        .child(controls);
+    let mut content = col().w_full().gap(15.0).padding(18.0).px(22.0).pb(22.0);
+
+    if let Some(info) = info {
+        if !info.description.is_empty() {
+            content =
+                content.child(plain(info.description.as_str(), 13.0, 450.0, MUTED).wrap_anywhere());
+        }
+        let mut files = row().key("skill-detail-files").gap(6.0).flex_wrap();
+        for file in skill_files(&info.files) {
+            let open_file = file.clone();
+            let is_main = file == "SKILL.md";
+            files = files.child(
+                row()
+                    .key(format!("skill-file-{file}"))
+                    .gap(6.0)
+                    .center_y()
+                    .px(9.0)
+                    .py(3.0)
+                    .pr(6.0)
+                    .radius(7.0)
+                    .fill(color(ST_TRAY))
+                    .border_sides([1.0; 4], color(if is_main { ST_HUB_BORDER } else { RULE }))
+                    .child(plain_mono(
+                        file.clone(),
+                        12.0,
+                        if is_main { 500.0 } else { 450.0 },
+                        if is_main { TEXT } else { MUTED },
+                    ))
+                    .child(
+                        row()
+                            .key(format!("skill-open-file-{file}"))
+                            .role("button")
+                            .label(shared_fill(
+                                "gui.skillsTools.skills.open_file",
+                                "Open {file}",
+                                &[("file", &file)],
+                            ))
+                            .focusable(true)
+                            .size(22.0, 22.0)
+                            .center()
+                            .radius(5.0)
+                            .hover_fill(color(RAISED))
+                            .child(glyph(&icons::LINK_SQUARE, 12.0, FAINT))
+                            .on_press(move |s: &mut State| s.open_skill_file(&open_file)),
+                    ),
+            );
+        }
+        content = content.child(files);
+        if project_dir.is_some() && !info.path.is_empty() {
+            content =
+                content.child(plain_mono(info.path.clone(), 12.0, 450.0, FAINT).wrap_anywhere());
+        }
+        if let Some(line) = skill_install_line(info) {
+            content = content.child(plain(line, 12.0, 450.0, FAINT));
+        }
+        let kit = raven_kit(light_mode());
+        let code_surface = "skill-detail".to_owned();
+        let code_copied = state.code_copied_block(&code_surface);
+        content = content.child(
+            Markdown::new(strip_frontmatter(&info.body))
+                .key("skill-detail-markdown")
+                .selectable(true)
+                .wrap_code(true)
+                .code_frame(code_copy_frame(code_surface.clone(), code_copied))
+                .code_frame_key((light_mode(), code_surface, code_copied))
+                .render(&prose(&kit)),
+        );
+    } else {
+        let mut wait = col()
+            .key("skill-detail-wait")
+            .gap(10.0)
+            .py(8.0)
+            .role("status")
+            .label(shared_word("gui.skillsTools.loading", "Loading..."));
+        for width in [0.78, 0.56, 0.88, 0.64] {
+            wait = wait.child(st_wait_bar(260.0 * width, 12.0));
+        }
+        content = content.child(wait);
+    }
+    let body = col()
+        .key("skill-detail-body")
+        .w_full()
+        .max_h(dialog_body_max(layout))
+        .scroll(ScrollSpec::default())
+        .scroll_bar_styled(overlay_bar())
+        .child(content);
+    let mut footer = row()
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .padding(12.0)
+        .px(22.0)
+        .fill(color(ST_TRAY))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT));
+    if project_dir.is_some() {
+        footer = footer.child(plain(
+            shared_word(
+                "gui.skillsTools.skills.project_foot_note",
+                "Project-scoped file - edit or remove in your repository",
+            ),
+            11.5,
+            450.0,
+            FAINT,
+        ));
+    } else if hub && info.is_some() {
+        footer = footer.child(
+            st_button(
+                "skill-detail-uninstall",
+                &shared_word("gui.skillsTools.skills.uninstall", "Uninstall"),
+                StButtonStyle::Danger,
+                false,
+                !state.skill_uninstall_busy,
+                Some(&icons::TRASH),
+            )
+            .on_press(State::ask_uninstall_skill),
+        );
+    }
+    footer = footer.child(el().grow(1.0)).child(
+        st_button(
+            "skill-detail-done",
+            &shared_word("gui.skillsTools.done", "Done"),
+            StButtonStyle::Normal,
+            false,
+            true,
+            None,
+        )
+        .on_press(State::close_skill_detail),
+    );
+    let card = skills_dialog_card(
+        "skill-detail-page",
+        if name.is_empty() {
+            "Skill"
+        } else {
+            name.as_str()
+        },
+        layout,
+        560.0,
+        |s: &mut State| {
+            if s.skill_uninstall_confirm {
+                s.cancel_uninstall_skill();
+            } else {
+                s.close_skill_detail();
+            }
+        },
+    )
+    .child(head)
+    .child(body)
+    .child(footer);
+    skills_veil("skill-detail-veil", card)
+}
+
+fn skill_uninstall_confirm_modal(state: &State, layout: Layout) -> El {
+    let name = state
+        .skill_detail
+        .as_ref()
+        .map(|detail| detail.info.name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| state.skill_detail_name.clone());
+    let path = state
+        .skill_detail
+        .as_ref()
+        .map(|detail| detail.info.path.clone())
+        .filter(|path| !path.is_empty())
+        .map(|path| skill_dir_path(&path))
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| name.clone());
+    let title = shared_fill(
+        "gui.skillsTools.skills.uninstall_title",
+        "Uninstall {name}?",
+        &[("name", &name)],
+    );
+    let body = shared_fill(
+        "gui.skillsTools.skills.uninstall_body",
+        "Removes the whole directory {path}.",
+        &[("path", &path)],
+    );
+    let card = skills_dialog_card(
+        "skill-uninstall-confirm",
+        &title,
+        layout,
+        460.0,
+        |s: &mut State| s.cancel_uninstall_skill(),
+    )
+    .padding(18.0)
+    .gap(12.0)
+    .child(plain(title.as_str(), 15.0, 600.0, TEXT))
+    .child(plain(body.as_str(), 12.5, 450.0, MUTED).wrap_anywhere())
+    .child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(9.0)
+            .child(el().grow(1.0))
+            .child(
+                st_button(
+                    "skill-uninstall-cancel",
+                    &shared_word("gui.skillsTools.hub.cancel", "Cancel"),
+                    StButtonStyle::Normal,
+                    false,
+                    !state.skill_uninstall_busy,
+                    None,
+                )
+                .on_press(State::cancel_uninstall_skill),
+            )
+            .child(
+                st_button(
+                    "skill-uninstall-confirm-button",
+                    &shared_word("gui.skillsTools.hub.remove", "Uninstall"),
+                    StButtonStyle::Primary,
+                    false,
+                    !state.skill_uninstall_busy,
+                    None,
+                )
+                .on_press(State::confirm_uninstall_skill),
+            ),
+    );
+    skills_veil("skill-uninstall-veil", card)
+}
+
+fn routing_box(state: &State) -> El {
+    let hub_label = shared_word(
+        "gui.skillsTools.skills.hub_title",
+        "Use 110k+ skills from EverMind Skill Hub",
+    );
+    let searched = state
+        .hub_stats
+        .as_ref()
+        .map(|stats| stats.searched.to_string())
+        .unwrap_or_else(|| "\u{2014}".into());
+    let used = state
+        .hub_stats
+        .as_ref()
+        .map(|stats| stats.used.to_string())
+        .unwrap_or_else(|| "\u{2014}".into());
+    let unit = shared_word("gui.skillsTools.hub.stat_unit", "skills");
+    let stat = |key: &str, label: &str, value: &str| {
+        col()
+            .key(key)
+            .px(16.0)
+            .pl(16.0)
+            .gap(2.0)
+            .border_sides([0.0, 0.0, 0.0, 1.0], color(ST_HUB_BORDER))
+            .child(plain(label, 11.5, 450.0, FAINT))
+            .child(
+                row()
+                    .gap(4.0)
+                    .items_baseline()
+                    .child(mono_label(value, 19.0, 700.0, TEXT))
+                    .child(plain(unit.clone(), 11.5, 450.0, MUTED)),
+            )
+    };
+    let turn_on = !state.skill_hub_on;
+    row()
+        .key("hub-routing")
+        .w_full()
+        .center_y()
+        .gap(15.0)
+        .flex_wrap()
+        .padding(16.0)
+        .px(18.0)
+        .radius(16.0)
+        .fill(color(ST_HUB_BG))
+        .border_sides([1.0; 4], color(ST_HUB_BORDER))
+        .box_shadows_slice(&elevation(light_mode()))
+        .child(st_tile(TileTone::Amber, 42.0, &icons::SPARKLES, 20.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(200.0)
+                .gap(2.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            text(
+                                shared_word("gui.skillsTools.skills.hub_card", "Skill Hub")
+                                    .to_uppercase(),
+                            )
+                            .font(TextStyle::new(11.0, 600.0).mono().lh(16.0).tracking(0.9))
+                            .color(color(AMBER)),
+                        )
+                        .child(st_pill(
+                            shared_word(
+                                if state.skill_hub_on {
+                                    "gui.skillsTools.hub.on"
+                                } else {
+                                    "gui.skillsTools.hub.off"
+                                },
+                                if state.skill_hub_on { "On" } else { "Off" },
+                            ),
+                            PillTone::Hub,
+                        )),
+                )
+                .child(plain(hub_label.clone(), 14.5, 600.0, TEXT))
+                .child(
+                    plain(
+                        shared_word(
+                            "gui.skillsTools.skills.hub_sub",
+                            "While on, Raven automatically searches skills in EverMind Skill Hub.",
+                        ),
+                        12.5,
+                        450.0,
+                        MUTED,
+                    )
+                    .wrap_anywhere(),
+                ),
+        )
+        .child(
+            row()
+                .key("hub-stats")
+                .role("group")
+                .label(shared_word(
+                    "gui.skillsTools.hub.stats_aria",
+                    "Skillhub totals",
+                ))
+                .gap(0.0)
+                .child(stat(
+                    "hub-stat-searched",
+                    &shared_word("gui.skillsTools.hub.stat_searched", "Searched so far"),
+                    &searched,
+                ))
+                .child(stat(
+                    "hub-stat-used",
+                    &shared_word("gui.skillsTools.hub.stat_used", "Used so far"),
+                    &used,
+                )),
+        )
+        .child(st_switch(
+            "skill-hub-switch",
+            state.skill_hub_on,
+            &hub_label,
+            None,
+            !state.ext_busy,
+            move |s: &mut State| s.set_skill_hub(turn_on),
+        ))
+}
+
+fn hub_sort_label(sort: HubSort) -> String {
+    match sort {
+        HubSort::Rank => shared_word("gui.skillsTools.hub.sort_rank", "Best match"),
+        HubSort::Score => shared_word("gui.skillsTools.hub.sort_score", "Quality score"),
+        HubSort::Installs => shared_word("gui.skillsTools.hub.sort_installs", "Installs"),
     }
 }
 
-fn tool_group_chip(key: &str, label_text: &str, count: &str, selected: bool, group: &str) -> El {
-    let group = group.to_owned();
-    let name = crate::i18n::localize(label_text.to_owned());
+fn hub_sort_menu(state: &State) -> El {
+    let sort = state.hub_sort;
+    let sort_name = shared_word("gui.skillsTools.hub.sort", "Sort");
+    let mut wrap = col().gap(4.0);
+    let current_label = hub_sort_label(sort);
+    let button = row()
+        .key("hub-sort")
+        .role("combobox")
+        .label(sort_name.clone())
+        .has_popup(HasPopup::Listbox)
+        .expanded(state.hub_sort_open)
+        .focusable(true)
+        .h(32.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color(WASH))
+        .child(plain(current_label, 13.0, 450.0, TEXT))
+        .child(glyph(&icons::CHEVRON_DOWN, 12.0, MUTED))
+        .on_press(State::toggle_hub_sort_menu);
+    wrap = wrap.child(button);
+    if state.hub_sort_open {
+        let mut menu = col()
+            .key("hub-sort-menu")
+            .role("listbox")
+            .label(sort_name)
+            .w_fit()
+            .min_w(150.0)
+            .padding(5.0)
+            .gap(2.0)
+            .radius(10.0)
+            .fill(color(PAPER))
+            .border_sides([1.0; 4], color(RULE))
+            .box_shadow(popover_shadow(light_mode()));
+        for option in [HubSort::Rank, HubSort::Score, HubSort::Installs] {
+            let label_text = hub_sort_label(option);
+            let selected = state.hub_sort == option;
+            menu = menu.child(
+                row()
+                    .key(match option {
+                        HubSort::Rank => "hub-sort-rank",
+                        HubSort::Score => "hub-sort-score",
+                        HubSort::Installs => "hub-sort-installs",
+                    })
+                    .role("option")
+                    .label(label_text.clone())
+                    .checked(selected)
+                    .focusable(true)
+                    .w_full()
+                    .center_y()
+                    .gap(7.0)
+                    .px(9.0)
+                    .py(6.0)
+                    .radius(7.0)
+                    .fill(if selected {
+                        color(ST_TRAY)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover_fill(color(SURFACE))
+                    .child(plain(
+                        label_text,
+                        12.5,
+                        if selected { 600.0 } else { 450.0 },
+                        if selected { TEXT } else { MUTED },
+                    ))
+                    .on_press(move |s: &mut State| s.hub_sort_by(option)),
+            );
+        }
+        wrap = wrap.child(menu);
+    }
+    wrap
+}
+
+fn hub_skeleton() -> El {
+    let one = |index: usize| {
+        col()
+            .key(format!("hub-skel-{index}"))
+            .grow(1.0)
+            .min_w(280.0)
+            .gap(11.0)
+            .padding(15.0)
+            .px(16.0)
+            .radius(15.0)
+            .fill(color(PAPER))
+            .border_sides([1.0; 4], color(RULE))
+            .child(st_wait_bar(130.0, 14.0))
+            .child(st_wait_bar(220.0, 11.0))
+            .child(st_wait_bar(160.0, 11.0))
+            .child(st_wait_bar(260.0, 22.0))
+    };
+    row()
+        .key("hub-loading")
+        .w_full()
+        .gap(14.0)
+        .items_start()
+        .role("status")
+        .label(shared_word("gui.skillsTools.hub.loading", "Loading"))
+        .child(one(0))
+        .child(one(1))
+        .child(one(2))
+}
+
+fn hub_state_box(state: &State) -> El {
+    let error = state.hub_err.is_some();
+    let title = shared_word(
+        if error {
+            "gui.skillsTools.hub.error_title"
+        } else {
+            "gui.skillsTools.hub.empty_title"
+        },
+        if error {
+            "Cannot reach EverMind Skillhub"
+        } else {
+            "No matching skill in Skillhub"
+        },
+    );
+    let sub = shared_word(
+        if error {
+            "gui.skillsTools.hub.error_sub"
+        } else {
+            "gui.skillsTools.hub.empty_sub"
+        },
+        if error {
+            "Skills already installed locally are unaffected. Check the network and retry."
+        } else {
+            "Try another wording, or clear the category filter to see everything."
+        },
+    );
+    let action_label = if error {
+        shared_word("gui.skillsTools.hub.retry", "Retry")
+    } else {
+        shared_word("gui.skillsTools.hub.reset", "Clear filters")
+    };
+    let mut action = st_button(
+        if error { "hub-retry" } else { "hub-reset" },
+        action_label.as_str(),
+        if error {
+            StButtonStyle::Primary
+        } else {
+            StButtonStyle::Normal
+        },
+        false,
+        true,
+        if error { Some(&icons::RELOAD) } else { None },
+    );
+    action = if error {
+        action.on_press(|s: &mut State| s.hub_load(false))
+    } else {
+        action.on_press(State::hub_reset)
+    };
+    let mut box_el = col()
+        .key(if error {
+            "hub-state-error"
+        } else {
+            "hub-state-empty"
+        })
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .padding(20.0)
+        .py(34.0)
+        .radius(14.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            col()
+                .size(44.0, 44.0)
+                .center()
+                .radius(12.0)
+                .fill(color(ST_TRAY))
+                .mb(4.0)
+                .child(glyph(
+                    if error { &icons::ALERT } else { &icons::SEARCH },
+                    22.0,
+                    FAINT,
+                )),
+        )
+        .child(plain(title, 14.5, 600.0, TEXT))
+        .child(plain(sub, 13.0, 450.0, MUTED).wrap_anywhere().max_w(420.0));
+    if error && let Some(detail) = &state.hub_err {
+        box_el = box_el.child(st_inline_err("hub-error-detail", detail.as_str()));
+    }
+    box_el.child(action)
+}
+
+fn hub_card(state: &State, item: &HubItem, cell_w: f32) -> El {
+    let copies = state.hub_copies_for(item);
+    let installed = copies.global || copies.project;
+    let other = if copies.global == copies.project {
+        None
+    } else if copies.global {
+        Some(HubScope::Project)
+    } else {
+        Some(HubScope::Global)
+    };
+    let mut scopes: Vec<String> = Vec::new();
+    if copies.global {
+        scopes.push(hub_scope_label(HubScope::Global));
+    }
+    if copies.project {
+        scopes.push(hub_scope_label(HubScope::Project));
+    }
+    let scopes_label = scopes.join(" + ");
+    let installing = state.hub_install_busy && state.hub_install_id == item.id;
+    let removing = state.hub_remove_busy;
+    let open_id = item.id.clone();
+    let name_el = row()
+        .key(format!("hub-open-{}", item.id))
+        .role("button")
+        .label(item.name.clone())
+        .focusable(true)
+        .on_press(move |s: &mut State| s.open_hub_detail(&open_id))
+        .child(plain_mono(item.name.as_str(), 13.5, 600.0, TEXT).truncate());
+    let mut tags = row().gap(5.0).center_y().flex_wrap();
+    if !item.category.is_empty() {
+        tags = tags.child(st_pill(item.category.as_str(), PillTone::Hub));
+    }
+    if !item.source.is_empty() {
+        tags = tags.child(st_pill(item.source.as_str(), PillTone::Neutral));
+    }
+    if !item.license.is_empty() {
+        tags = tags.child(st_pill(item.license.as_str(), PillTone::Neutral));
+    }
+    if installed {
+        tags = tags.child(st_pill(
+            shared_fill(
+                "gui.skillsTools.hub.installed",
+                "Installed \u{b7} {scopes}",
+                &[("scopes", &scopes_label)],
+            ),
+            PillTone::Ok,
+        ));
+    }
+    let mut tag_list = row()
+        .key(format!("hub-tags-{}", item.id))
+        .w_full()
+        .min_h(18.0)
+        .gap(5.0)
+        .flex_wrap();
+    for tag in &item.tags {
+        tag_list = tag_list.child(
+            row()
+                .px(6.0)
+                .py(1.0)
+                .radius(6.0)
+                .fill(color(RAISED))
+                .child(plain_mono(format!("#{tag}"), 11.0, 450.0, FAINT)),
+        );
+    }
+    let score = item.quality_score.clamp(0.0, 1.0) as f32;
+    let score_text = format!("{:.2}", item.quality_score);
+    let meter = row()
+        .gap(5.0)
+        .center_y()
+        .help(shared_fill(
+            "gui.skillsTools.hub.fact_score",
+            "Quality score {score}",
+            &[("score", &score_text)],
+        ))
+        .child(
+            row().w(44.0).h(5.0).radius(2.5).fill(color(RAISED)).child(
+                el().w((44.0 * score).max(0.0))
+                    .h_full()
+                    .radius(2.5)
+                    .fill(color(AMBER)),
+            ),
+        )
+        .child(mono_label(score_text, 11.5, 500.0, FAINT));
+    let metrics = row()
+        .gap(10.0)
+        .center_y()
+        .flex_wrap()
+        .min_w(0.0)
+        .child(meter)
+        .child(
+            row()
+                .gap(3.0)
+                .center_y()
+                .child(glyph(&icons::DOWNLOAD, 12.0, FAINT))
+                .child(plain(fmt_count(item.install_count), 11.5, 450.0, FAINT)),
+        )
+        .child(
+            row()
+                .gap(3.0)
+                .center_y()
+                .child(glyph(&icons::STAR, 12.0, FAINT))
+                .child(plain(fmt_count(item.github_star), 11.5, 450.0, FAINT)),
+        );
+    let mut actions = row().gap(6.0).center_y().flex_wrap().justify_end();
+    if installed {
+        let item_ask = item.clone();
+        let copies_ask = copies.clone();
+        actions = actions.child(
+            st_button(
+                &format!("hub-remove-{}", item.id),
+                &shared_word("gui.skillsTools.hub.remove", "Uninstall"),
+                StButtonStyle::Ghost,
+                true,
+                !removing,
+                None,
+            )
+            .on_press(move |s: &mut State| {
+                s.ask_remove_hub_skill(&item_ask, &copies_ask);
+            }),
+        );
+    }
+    if let Some(other_scope) = other {
+        let install_id = item.id.clone();
+        let label = shared_fill(
+            "gui.skillsTools.hub.install_other",
+            "Also install to {scope}",
+            &[("scope", &hub_scope_label(other_scope))],
+        );
+        actions = actions.child(
+            st_button(
+                &format!("hub-install-other-{}", item.id),
+                &label,
+                StButtonStyle::Normal,
+                true,
+                true,
+                None,
+            )
+            .on_press(move |s: &mut State| {
+                s.open_hub_install(&install_id, Some(other_scope));
+            }),
+        );
+    }
+    if !installed {
+        let install_id = item.id.clone();
+        actions = actions.child(
+            st_button(
+                &format!("hub-install-{}", item.id),
+                &shared_word("gui.skillsTools.hub.install", "Install"),
+                StButtonStyle::Primary,
+                true,
+                !installing,
+                Some(&icons::DOWNLOAD),
+            )
+            .on_press(move |s: &mut State| {
+                s.open_hub_install(&install_id, None);
+            }),
+        );
+    }
+    let foot = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .flex_wrap()
+        .pt(10.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(ST_TRAY_LINE))
+        .child(metrics)
+        .child(actions);
+    col()
+        .key(format!("hub-card-{}", item.id))
+        .w(cell_w)
+        .max_w(cell_w)
+        .gap(10.0)
+        .padding(15.0)
+        .px(16.0)
+        .pb(12.0)
+        .radius(15.0)
+        .fill(color(PAPER))
+        .border_sides(
+            [1.0; 4],
+            color(if installed { ST_HUB_BORDER } else { RULE }),
+        )
+        .shadow(1.0, 2.0, color(RING_2))
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .gap(11.0)
+                .child(st_tile(
+                    category_tone(item.category.as_str()),
+                    30.0,
+                    &icons::SPARKLES,
+                    15.0,
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(name_el)
+                        .child(tags),
+                ),
+        )
+        .child(
+            plain(item.description.as_str(), 12.5, 450.0, MUTED)
+                .w_full()
+                .max_lines(2),
+        )
+        .child(tag_list)
+        .child(foot)
+}
+
+fn hub_shelf(state: &State, width: f32) -> El {
+    let rows = hub_sorted(&state.hub_items, state.hub_sort);
+    let open_site = is_http_url(&state.hub_base);
+    let total_text = if state.hub_loaded {
+        state.hub_total.to_string()
+    } else {
+        "\u{2014}".into()
+    };
+    let mut head = row()
+        .key("hub-shelf-head")
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .flex_wrap()
+        .px(2.0)
+        .pt(2.0)
+        .child(el().size(6.0, 6.0).radius(3.0).fill(color(WARM)).shadow(
+            0.0,
+            0.0,
+            color(WARM).alpha(0.2),
+        ))
+        .child(plain(
+            shared_word("gui.skillsTools.hub.title", "Skillhub"),
+            13.0,
+            650.0,
+            TEXT,
+        ))
+        .child(
+            row()
+                .px(7.0)
+                .py(1.0)
+                .radius(99.0)
+                .fill(color(RAISED))
+                .child(mono_label(total_text, 11.0, 600.0, MUTED)),
+        )
+        .child(plain(
+            shared_word("gui.skillsTools.hub.sub", "Browse and install locally"),
+            12.0,
+            450.0,
+            FAINT,
+        ))
+        .child(el().grow(1.0));
+    let refresh_label = shared_word("gui.skillsTools.hub.refresh", "Refresh");
+    let mut refresh = st_button(
+        "hub-refresh",
+        refresh_label.as_str(),
+        StButtonStyle::Ghost,
+        true,
+        true,
+        Some(&icons::RELOAD),
+    );
+    refresh = refresh.on_press(|s: &mut State| s.hub_load(false));
+    head = head.child(refresh);
+    if open_site {
+        let base = state.hub_base.clone();
+        head = head.child(
+            row()
+                .key("hub-open-site")
+                .role("button")
+                .label(shared_word(
+                    "gui.skillsTools.hub.open_site",
+                    "Open in Skillhub",
+                ))
+                .focusable(true)
+                .gap(4.0)
+                .center_y()
+                .px(3.0)
+                .py(2.0)
+                .radius(5.0)
+                .hover_fill(color(WASH))
+                .child(plain(
+                    shared_word("gui.skillsTools.hub.open_site", "Open in Skillhub"),
+                    12.0,
+                    500.0,
+                    AMBER,
+                ))
+                .child(glyph(&icons::ARROW_UP_RIGHT, 12.0, AMBER))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.open_link(&base, tx);
+                }),
+        );
+    }
+    let mut chips = row()
+        .key("hub-categories")
+        .role("group")
+        .label(shared_word("gui.skillsTools.hub.categories", "Categories"))
+        .gap(4.0)
+        .flex_wrap()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(hub_chip(
+            "hub-cat-all",
+            &shared_word("gui.skillsTools.hub.categories_all", "All"),
+            state.hub_cat.is_empty(),
+            "",
+        ));
+    for category in HUB_CATEGORIES {
+        chips = chips.child(hub_chip(
+            &format!("hub-cat-{category}"),
+            category,
+            state.hub_cat == category,
+            category,
+        ));
+    }
+    let bar = row()
+        .key("hub-bar")
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .flex_wrap()
+        .child(st_search_box(
+            &state.hub_query,
+            "hub-search",
+            &shared_word(
+                "gui.skillsTools.hub.search",
+                "Search Skillhub in one sentence...",
+            ),
+            280.0,
+            32.0,
+            false,
+            |s: &mut State| &mut s.hub_query,
+        ))
+        .child(chips)
+        .child(hub_sort_menu(state));
+    let mut shelf = col()
+        .key("hub-shelf")
+        .w_full()
+        .gap(11.0)
+        .child(head)
+        .child(bar);
+    let (cols, cell_w) = grid_columns(width, 300.0, 14.0);
+    if state.hub_loading && rows.is_empty() {
+        shelf = shelf.child(hub_skeleton());
+    } else if !state.hub_loading && state.hub_err.is_some() && rows.is_empty() {
+        shelf = shelf.child(hub_state_box(state));
+    } else if !state.hub_loading && state.hub_err.is_none() && state.hub_loaded && rows.is_empty() {
+        shelf = shelf.child(hub_state_box(state));
+    }
+    if !rows.is_empty() {
+        let cards: Vec<El> = rows
+            .iter()
+            .map(|item| hub_card(state, item, cell_w))
+            .collect();
+        shelf = shelf.child(card_grid(cards, cols, cell_w, 14.0));
+        let more_text = shared_fill(
+            "gui.skillsTools.hub.more",
+            "Showing 1-{shown} of {total}",
+            &[
+                ("shown", &rows.len().to_string()),
+                ("total", &state.hub_total.to_string()),
+            ],
+        );
+        let mut more = row()
+            .key("hub-more")
+            .w_full()
+            .center_y()
+            .justify_center()
+            .gap(12.0)
+            .pt(2.0)
+            .child(plain(more_text, 12.0, 450.0, FAINT));
+        if state.hub_more {
+            let button = st_button(
+                "hub-load-more",
+                &shared_word("gui.skillsTools.hub.load_more", "Load more"),
+                StButtonStyle::Normal,
+                true,
+                !state.hub_loading,
+                None,
+            );
+            more = more.child(if state.hub_loading {
+                button
+            } else {
+                button.on_press(|s: &mut State| s.hub_load(true))
+            });
+        }
+        shelf = shelf.child(more);
+    }
+    if let Some(error) = &state.hub_err
+        && !rows.is_empty()
+    {
+        shelf = shelf.child(st_inline_err("hub-error-inline", error.as_str()));
+    }
+    shelf
+}
+
+fn hub_chip(key: &str, label_text: &str, selected: bool, category: &str) -> El {
+    let category = category.to_owned();
     row()
         .key(key)
         .role("button")
-        .label(format!("{name} {count}"))
+        .label(label_text.to_owned())
+        .checked(selected)
         .focusable(true)
-        .h(28.0)
+        .h(27.0)
         .px(9.0)
-        .gap(5.0)
         .center()
-        .radius(14.0)
-        .fill(color(if selected { SELECTED } else { PANEL }))
-        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color(WASH))
-        .child(label(
-            name.as_str(),
-            11.5,
-            600.0,
+        .radius(7.0)
+        .fill(if selected {
+            color(SEG_ON)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(if selected { SEG_ON } else { WASH }))
+        .border_sides(
+            [1.0; 4],
+            if selected {
+                color(FOCUS_WARM)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .child(plain(
+            label_text,
+            12.5,
+            if selected { 600.0 } else { 450.0 },
             if selected { TEXT } else { MUTED },
         ))
-        .child(label(
-            count,
-            11.0,
-            600.0,
-            if selected { GOLD } else { MUTED },
-        ))
-        .on_press(move |s: &mut State| s.set_tool_group(&group))
+        .on_press(move |s: &mut State| s.hub_category(&category))
 }
 
-/// A configurable tool's one-line state: what it runs on and whether that is
-/// ready, or the missing key or model that holds it back.
-fn tool_summary(state: &State, tool: &ExtTool) -> (String, Tone, bool) {
+fn hub_install_modal(state: &State, layout: Layout) -> Option<El> {
+    if state.hub_install_id.is_empty() {
+        return None;
+    }
+    let item = state.hub_install_item()?;
+    let copies = state.hub_copies_for(&item);
+    let scope = state.hub_scope;
+    let conflict = state.hub_conflict_for(&item, scope, &copies) || state.hub_install_conflict;
+    let own = match scope {
+        HubScope::Global => copies.global,
+        HubScope::Project => copies.project,
+    };
+    let other_scope = match scope {
+        HubScope::Global => copies.project.then_some(HubScope::Project),
+        HubScope::Project => copies.global.then_some(HubScope::Global),
+    };
+    let blocked = conflict && !state.hub_overwrite;
+    let installing = state.hub_install_busy && state.hub_install_id == item.id;
+    let dir_name = hub_dir_name(&item.name);
+    let dir = state.effective_project_dir();
+    let title = shared_fill(
+        "gui.skillsTools.hub.install_title",
+        "Install {name}",
+        &[("name", &item.name)],
+    );
+    let scope_name = hub_scope_label(scope);
+    let head = row()
+        .w_full()
+        .center_y()
+        .gap(13.0)
+        .padding(16.0)
+        .px(18.0)
+        .pb(14.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .child(st_tile(TileTone::Amber, 42.0, &icons::DOWNLOAD, 20.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(plain(title.as_str(), 15.5, 600.0, TEXT).truncate())
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .flex_wrap()
+                        .child(if !item.category.is_empty() {
+                            st_pill(item.category.as_str(), PillTone::Hub)
+                        } else {
+                            row()
+                        })
+                        .child(if !item.source.is_empty() {
+                            plain(item.source.as_str(), 12.0, 450.0, MUTED)
+                        } else {
+                            row()
+                        })
+                        .child(if !item.license.is_empty() {
+                            plain("\u{b7}", 12.0, 450.0, MUTED)
+                        } else {
+                            row()
+                        })
+                        .child(if !item.license.is_empty() {
+                            plain(item.license.as_str(), 12.0, 450.0, MUTED)
+                        } else {
+                            row()
+                        })
+                        .child(plain("\u{b7}", 12.0, 450.0, MUTED))
+                        .child(plain(
+                            shared_fill(
+                                "gui.skillsTools.hub.fact_score",
+                                "Quality score {score}",
+                                &[("score", &format!("{:.2}", item.quality_score))],
+                            ),
+                            12.0,
+                            450.0,
+                            MUTED,
+                        )),
+                ),
+        )
+        .child(
+            st_icon_button(
+                "hub-install-close",
+                &icons::CLOSE,
+                &shared_word("gui.skillsTools.hub.close", "Close"),
+                true,
+            )
+            .on_press(State::close_hub_install),
+        );
+    let choice_row =
+        |key: &str, is_selected: bool, enabled: bool, scope_value: HubScope, content: El| -> El {
+            let mut row_el = row()
+                .key(key)
+                .role("radio")
+                .checked(is_selected)
+                .focusable(enabled)
+                .aria_disabled(!enabled)
+                .aria_disabled_pressable(!enabled)
+                .w_full()
+                .items_start()
+                .gap(10.0)
+                .padding(12.0)
+                .px(13.0)
+                .radius(12.0)
+                .fill(color(if is_selected { ST_HUB_BG } else { PAPER }))
+                .border_sides([1.0; 4], color(if is_selected { AMBER } else { RULE }));
+            if !enabled {
+                row_el = row_el.opacity(0.6);
+            }
+            row_el = row_el.child(
+                col()
+                    .mt(2.0)
+                    .size(14.0, 14.0)
+                    .center()
+                    .radius(7.0)
+                    .fill(color(if is_selected { AMBER } else { PAPER }))
+                    .border_sides([1.0; 4], color(if is_selected { AMBER } else { MUTED }))
+                    .child(
+                        el().size(6.0, 6.0)
+                            .radius(3.0)
+                            .fill(color(PAPER))
+                            .opacity(if is_selected { 1.0 } else { 0.0 }),
+                    ),
+            );
+            row_el = row_el.child(content);
+            if enabled {
+                row_el.on_press(move |s: &mut State| s.choose_hub_scope(scope_value))
+            } else {
+                row_el
+            }
+        };
+    let global_content = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .flex_wrap()
+                .child(plain(
+                    shared_word("gui.skillsTools.hub.scope_global", "Global"),
+                    13.0,
+                    600.0,
+                    TEXT,
+                ))
+                .child(st_pill(
+                    shared_word(
+                        "gui.skillsTools.hub.scope_global_tag",
+                        "Available to every project",
+                    ),
+                    PillTone::Blue,
+                )),
+        )
+        .child(plain_mono(
+            format!("~/.raven/workspace/skills/{dir_name}"),
+            11.5,
+            450.0,
+            MUTED,
+        ))
+        .child(
+            plain(
+                shared_word(
+                    "gui.skillsTools.hub.global_hint",
+                    "Follows your account: every session and every project loads it.",
+                ),
+                12.0,
+                450.0,
+                FAINT,
+            )
+            .wrap_anywhere(),
+        );
+    let mut project_content = col().grow(1.0).min_w(0.0).gap(3.0).child(
+        row()
+            .gap(7.0)
+            .center_y()
+            .flex_wrap()
+            .child(plain(
+                shared_word("gui.skillsTools.hub.scope_project", "Project"),
+                13.0,
+                600.0,
+                TEXT,
+            ))
+            .child(st_pill(".agents/skills", PillTone::Teal)),
+    );
+    let project_path_text = match dir.as_deref() {
+        Some(dir) => shared_fill(
+            "gui.skillsTools.hub.project_path",
+            "{dir}/.agents/skills/{name}",
+            &[("dir", dir), ("name", &dir_name)],
+        ),
+        None => shared_word(
+            "gui.skillsTools.hub.project_none",
+            "No project directory chosen",
+        ),
+    };
+    project_content = project_content.child(plain_mono(project_path_text, 11.5, 450.0, MUTED));
+    project_content = project_content.child(
+        plain(
+            shared_word(
+                if dir.is_some() {
+                    "gui.skillsTools.hub.project_hint"
+                } else {
+                    "gui.skillsTools.hub.project_hint_none"
+                },
+                if dir.is_some() {
+                    "Only active inside the chosen project, and it can be committed with the repository."
+                } else {
+                    "Choose a project directory first, then install into its .agents/skills."
+                },
+            ),
+            12.0,
+            450.0,
+            FAINT,
+        )
+        .wrap_anywhere(),
+    );
+    project_content = project_content.child(
+        row()
+            .gap(8.0)
+            .center_y()
+            .flex_wrap()
+            .mt(8.0)
+            .child(
+                col()
+                    .gap(4.0)
+                    .child(
+                        st_button(
+                            "hub-install-project-picker",
+                            &shared_word(
+                                if dir.is_some() {
+                                    "gui.skillsTools.hub.project_change"
+                                } else {
+                                    "gui.skillsTools.hub.project_choose"
+                                },
+                                if dir.is_some() {
+                                    "Change directory"
+                                } else {
+                                    "Choose directory"
+                                },
+                            ),
+                            StButtonStyle::Normal,
+                            true,
+                            true,
+                            Some(&icons::FOLDER),
+                        )
+                        .aria_disabled_pressable(true)
+                        .on_press(
+                            move |s: &mut State, tx: &mut rune::Tx| {
+                                toggle_picker_focus(s, tx, ProjectPickerOwner::Install);
+                            },
+                        ),
+                    )
+                    .child(project_picker(
+                        state,
+                        ProjectPickerOwner::Install,
+                        dir.as_deref(),
+                    )),
+            )
+            .child(if let Some(dir) = dir.as_deref() {
+                plain(
+                    shared_fill(
+                        "gui.skillsTools.hub.project_current",
+                        "Current: {dir}",
+                        &[("dir", dir)],
+                    ),
+                    11.5,
+                    450.0,
+                    FAINT,
+                )
+                .wrap_anywhere()
+            } else {
+                row()
+            }),
+    );
+    let choices = col()
+        .key("hub-install-choices")
+        .w_full()
+        .gap(9.0)
+        .child(plain(
+            shared_word("gui.skillsTools.hub.install_location", "Install to"),
+            12.5,
+            600.0,
+            TEXT,
+        ))
+        .child(choice_row(
+            "hub-install-scope-global",
+            scope == HubScope::Global,
+            true,
+            HubScope::Global,
+            global_content,
+        ))
+        .child(choice_row(
+            "hub-install-scope-project",
+            scope == HubScope::Project,
+            dir.is_some(),
+            HubScope::Project,
+            project_content,
+        ));
+    let mut content = col().w_full().gap(14.0).padding(16.0).px(18.0);
+
+    content = content.child(choices);
+    if conflict {
+        content = content.child(
+            st_callout(
+                "hub-install-conflict",
+                &shared_fill(
+                    "gui.skillsTools.hub.conflict",
+                    "{scope} already has a skill with this name. Without overwrite this install is skipped.",
+                    &[("scope", &scope_name)],
+                ),
+                true,
+            )
+            .role("alert"),
+        );
+    } else if own {
+        content = content.child(st_callout(
+            "hub-install-upgrade",
+            &shared_fill(
+                "gui.skillsTools.hub.upgrade",
+                "{scope} already holds this skill; installing again upgrades it.",
+                &[("scope", &scope_name)],
+            ),
+            false,
+        ));
+    } else if let Some(other) = other_scope {
+        content = content.child(st_callout(
+            "hub-install-other-note",
+            &shared_fill(
+                "gui.skillsTools.hub.already_other",
+                "Already installed in {other}; installing here adds a second copy to {scope}.",
+                &[("other", &hub_scope_label(other)), ("scope", &scope_name)],
+            ),
+            false,
+        ));
+    }
+    if conflict {
+        let overwrite_label = shared_word(
+            "gui.skillsTools.hub.overwrite",
+            "Replace the same-named skill at the target",
+        );
+        let checked = state.hub_overwrite;
+        content = content.child(
+            row()
+                .key("hub-overwrite")
+                .role("checkbox")
+                .label(overwrite_label.clone())
+                .checked(checked)
+                .focusable(true)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    col()
+                        .size(16.0, 16.0)
+                        .center()
+                        .radius(4.0)
+                        .fill(color(if checked { AMBER } else { PAPER }))
+                        .border_sides([1.0; 4], color(if checked { AMBER } else { MUTED }))
+                        .child(glyph(&icons::TICK, 11.0, INK_ON_AMBER).opacity(if checked {
+                            1.0
+                        } else {
+                            0.0
+                        })),
+                )
+                .child(plain(overwrite_label, 12.5, 450.0, TEXT))
+                .on_press(move |s: &mut State| s.set_hub_overwrite(!checked)),
+        );
+    }
+    let enable_label = shared_word(
+        "gui.skillsTools.hub.enable_label",
+        "Enable right after installing",
+    );
+    content = content.child(
+        row()
+            .key("hub-enable-row")
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(14.0)
+            .padding(12.0)
+            .px(14.0)
+            .radius(11.0)
+            .fill(color(ST_TRAY))
+            .border_sides([1.0; 4], color(ST_TRAY_LINE))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(plain(enable_label.clone(), 13.0, 600.0, TEXT))
+                    .child(plain(
+                        shared_word(
+                            "gui.skillsTools.hub.enable_sub",
+                            "Off leaves it installed but on the blocklist",
+                        ),
+                        12.0,
+                        450.0,
+                        FAINT,
+                    )),
+            )
+            .child(st_switch(
+                "hub-enable",
+                state.hub_enable,
+                &enable_label,
+                None,
+                true,
+                |s: &mut State| {
+                    let next = !s.hub_enable;
+                    s.set_hub_enable(next);
+                },
+            )),
+    );
+    if let Some(error) = &state.hub_install_err {
+        content = content.child(st_inline_err("hub-install-error", error.as_str()));
+    }
+    let body = col()
+        .key("hub-install-body")
+        .w_full()
+        .max_h(dialog_body_max(layout))
+        .scroll(ScrollSpec::default())
+        .scroll_bar_styled(overlay_bar())
+        .child(content);
+    let footer = row()
+        .w_full()
+        .center_y()
+        .gap(9.0)
+        .padding(12.0)
+        .px(18.0)
+        .fill(color(ST_TRAY))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
+        .child(
+            plain(
+                shared_word(
+                    "gui.skillsTools.hub.foot_note",
+                    "Files the suffix and size policy refuses are listed in the install result.",
+                ),
+                11.5,
+                450.0,
+                FAINT,
+            )
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap_anywhere(),
+        )
+        .child(
+            st_button(
+                "hub-install-cancel",
+                &shared_word("gui.skillsTools.hub.cancel", "Cancel"),
+                StButtonStyle::Normal,
+                false,
+                true,
+                None,
+            )
+            .on_press(State::close_hub_install),
+        )
+        .child({
+            let install_label = shared_fill(
+                "gui.skillsTools.hub.install_to",
+                "Install to {scope}",
+                &[("scope", &scope_name)],
+            );
+            let enabled = !blocked && !installing;
+            let button = st_button(
+                "hub-install-submit",
+                &install_label,
+                StButtonStyle::Primary,
+                false,
+                enabled,
+                None,
+            );
+            if enabled {
+                button.on_press(move |s: &mut State| {
+                    let enable = s.hub_enable;
+                    s.install_hub_skill(enable);
+                })
+            } else {
+                button
+            }
+        });
+    let card = skills_dialog_card(
+        "hub-install-dialog",
+        &title,
+        layout,
+        560.0,
+        |s: &mut State| {
+            if s.project_menu_open {
+                s.close_project_picker();
+            } else {
+                s.close_hub_install();
+            }
+        },
+    )
+    .child(head)
+    .child(body)
+    .child(footer);
+    Some(skills_veil("hub-install-veil", card))
+}
+
+fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
+    if state.hub_detail_id.is_empty() {
+        return None;
+    }
+    let detail = state.hub_detail.as_ref();
+    let title = detail
+        .map(|detail| detail.item.name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| shared_word("gui.skillsTools.hub.detail_title", "Skill details"));
+    let close = |s: &mut State| s.close_hub_detail();
+    let card = skills_dialog_card("hub-detail-dialog", &title, layout, 560.0, close);
+    let Some(detail) = detail else {
+        let body = col()
+            .key("hub-detail-loading")
+            .w_full()
+            .gap(10.0)
+            .padding(18.0)
+            .role("status")
+            .label(shared_word("gui.skillsTools.hub.loading", "Loading"))
+            .child(st_wait_bar(230.0, 16.0))
+            .child(st_wait_bar(420.0, 11.0))
+            .child(st_wait_bar(340.0, 11.0));
+        return Some(skills_veil("hub-detail-veil", card.child(body)));
+    };
+    let item = &detail.item;
+    let copies = state.hub_copies_for(item);
+    let mut where_parts: Vec<String> = Vec::new();
+    if copies.global {
+        where_parts.push(hub_scope_label(HubScope::Global));
+    }
+    if copies.project {
+        where_parts.push(hub_scope_label(HubScope::Project));
+    }
+    let where_label = where_parts.join(" + ");
+    let mut sub = row().gap(6.0).center_y().flex_wrap();
+    if !item.category.is_empty() {
+        sub = sub.child(st_pill(item.category.as_str(), PillTone::Hub));
+    }
+    if is_http_url(&item.source_url) {
+        let url = item.source_url.clone();
+        let source_text = if item.source.is_empty() {
+            item.source_url.clone()
+        } else {
+            item.source.clone()
+        };
+        sub = sub.child(
+            row()
+                .key("hub-detail-source")
+                .role("button")
+                .label(source_text.clone())
+                .focusable(true)
+                .gap(4.0)
+                .center_y()
+                .px(2.0)
+                .py(1.0)
+                .radius(4.0)
+                .hover_fill(color(WASH))
+                .child(plain(source_text, 12.0, 500.0, AMBER))
+                .child(glyph(&icons::ARROW_UP_RIGHT, 12.0, AMBER))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.open_link(&url, tx);
+                }),
+        );
+    } else if !item.source.is_empty() {
+        sub = sub.child(plain(item.source.as_str(), 12.0, 450.0, MUTED));
+    } else if !item.source_url.is_empty() {
+        sub = sub.child(plain(item.source_url.as_str(), 12.0, 450.0, MUTED));
+    }
+    if !item.license.is_empty() {
+        sub = sub.child(plain("\u{b7}", 12.0, 450.0, MUTED)).child(plain(
+            item.license.as_str(),
+            12.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    let head = row()
+        .w_full()
+        .center_y()
+        .gap(13.0)
+        .padding(16.0)
+        .px(18.0)
+        .pb(14.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .child(st_tile(
+            category_tone(item.category.as_str()),
+            42.0,
+            &icons::SPARKLES,
+            20.0,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(plain(item.name.as_str(), 15.5, 600.0, TEXT).truncate())
+                .child(sub),
+        )
+        .child(
+            st_icon_button(
+                "hub-detail-close",
+                &icons::CLOSE,
+                &shared_word("gui.skillsTools.hub.close", "Close"),
+                true,
+            )
+            .on_press(State::close_hub_detail),
+        );
+    let fact = |key: &str, label_text: &str, value: El| -> El {
+        row()
+            .key(key)
+            .w_full()
+            .items_start()
+            .gap(14.0)
+            .child(plain(label_text, 12.5, 450.0, FAINT).w(116.0))
+            .child(value.grow(1.0).min_w(0.0))
+    };
+    let local_text = if where_label.is_empty() {
+        shared_word("gui.skillsTools.hub.not_installed", "Not installed")
+    } else {
+        shared_fill(
+            "gui.skillsTools.hub.installed",
+            "Installed \u{b7} {scopes}",
+            &[("scopes", &where_label)],
+        )
+    };
+    let facts = col()
+        .key("hub-detail-facts")
+        .w_full()
+        .gap(8.0)
+        .pt(10.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
+        .child(fact(
+            "hub-fact-score",
+            &shared_word("gui.skillsTools.hub.fact_score_label", "Quality score"),
+            plain_mono(format!("{:.2}", item.quality_score), 12.5, 450.0, TEXT),
+        ))
+        .child(fact(
+            "hub-fact-installs",
+            &shared_word("gui.skillsTools.hub.fact_installs", "Installs"),
+            plain_mono(item.install_count.to_string(), 12.5, 450.0, TEXT),
+        ))
+        .child(fact(
+            "hub-fact-stars",
+            &shared_word("gui.skillsTools.hub.fact_stars", "GitHub stars"),
+            plain_mono(item.github_star.to_string(), 12.5, 450.0, TEXT),
+        ))
+        .child(fact(
+            "hub-fact-tokens",
+            &shared_word("gui.skillsTools.hub.fact_tokens", "Body tokens"),
+            plain_mono(
+                shared_fill(
+                    "gui.skillsTools.hub.unit_tokens",
+                    "{tokens} tokens",
+                    &[("tokens", &detail.body_tokens.to_string())],
+                ),
+                12.5,
+                450.0,
+                TEXT,
+            ),
+        ))
+        .child(fact(
+            "hub-fact-local",
+            &shared_word("gui.skillsTools.hub.fact_local", "On this machine"),
+            plain(local_text, 12.5, 450.0, TEXT).wrap_anywhere(),
+        ));
+    let subscore = |key: &str, label_text: &str, value: i64| -> El {
+        let fraction = (value.max(0) as f32 / 10.0).clamp(0.0, 1.0);
+        row()
+            .key(key)
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(plain(label_text, 12.0, 450.0, MUTED).w(74.0))
+            .child(
+                row()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h(7.0)
+                    .radius(3.5)
+                    .fill(color(RAISED))
+                    .child(el().w_frac(fraction).h_full().radius(3.5).fill(color(MOSS))),
+            )
+            .child(plain_mono(format!("{value}/10"), 12.0, 450.0, MUTED).w(34.0))
+    };
+    let subscores = col()
+        .w_full()
+        .gap(7.0)
+        .child(plain(
+            shared_word("gui.skillsTools.hub.subscores", "Quality breakdown"),
+            12.5,
+            600.0,
+            TEXT,
+        ))
+        .child(subscore(
+            "hub-sub-utility",
+            &shared_word("gui.skillsTools.hub.sub_utility", "Utility"),
+            detail.subscores.utility,
+        ))
+        .child(subscore(
+            "hub-sub-robustness",
+            &shared_word("gui.skillsTools.hub.sub_robustness", "Robustness"),
+            detail.subscores.robustness,
+        ))
+        .child(subscore(
+            "hub-sub-safety",
+            &shared_word("gui.skillsTools.hub.sub_safety", "Safety"),
+            detail.subscores.safety,
+        ));
+    let mut content = col().w_full().gap(14.0).padding(16.0).px(18.0);
+
+    if !item.description.is_empty() {
+        content =
+            content.child(plain(item.description.as_str(), 13.0, 450.0, MUTED).wrap_anywhere());
+    }
+    content = content.child(facts).child(subscores);
+    if !detail.files.is_empty() {
+        let mut files = row().w_full().gap(6.0).flex_wrap().child(
+            plain(
+                shared_word("gui.skillsTools.hub.files", "Files"),
+                12.5,
+                600.0,
+                TEXT,
+            )
+            .w_full(),
+        );
+        for file in &detail.files {
+            files = files.child(
+                row()
+                    .px(9.0)
+                    .py(3.0)
+                    .radius(7.0)
+                    .fill(color(ST_TRAY))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(plain_mono(file.clone(), 12.0, 450.0, MUTED)),
+            );
+        }
+        content = content.child(files);
+    }
+    content = content.child(
+        col()
+            .key("hub-detail-md")
+            .w_full()
+            .padding(10.0)
+            .px(12.0)
+            .radius(10.0)
+            .fill(color(ST_CMD_BG))
+            .border_sides([1.0; 4], color(ST_CMD_LINE))
+            .child(
+                text(strip_frontmatter(&detail.skill_md).to_owned())
+                    .font(TextStyle::new(12.0, 450.0).mono().lh(18.6))
+                    .color(color(ST_CMD_FG))
+                    .wrap_anywhere(),
+            ),
+    );
+    let body = col()
+        .key("hub-detail-body")
+        .w_full()
+        .max_h(dialog_body_max(layout))
+        .scroll(ScrollSpec::default())
+        .scroll_bar_styled(overlay_bar())
+        .child(content);
+    let foot_note = if where_label.is_empty() {
+        shared_word(
+            "gui.skillsTools.hub.detail_foot_new",
+            "Not installed on this machine yet",
+        )
+    } else {
+        shared_fill(
+            "gui.skillsTools.hub.detail_foot_installed",
+            "Installed in {scopes}",
+            &[("scopes", &where_label)],
+        )
+    };
+    let install_id = item.id.clone();
+    let footer = row()
+        .w_full()
+        .center_y()
+        .gap(9.0)
+        .padding(12.0)
+        .px(18.0)
+        .fill(color(ST_TRAY))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
+        .child(
+            plain(foot_note, 11.5, 450.0, FAINT)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap_anywhere(),
+        )
+        .child(
+            st_button(
+                "hub-detail-close-button",
+                &shared_word("gui.skillsTools.hub.close", "Close"),
+                StButtonStyle::Normal,
+                false,
+                true,
+                None,
+            )
+            .on_press(State::close_hub_detail),
+        )
+        .child(
+            st_button(
+                "hub-detail-install",
+                &shared_word("gui.skillsTools.hub.install_ellipsis", "Install..."),
+                StButtonStyle::Primary,
+                false,
+                true,
+                Some(&icons::DOWNLOAD),
+            )
+            .on_press(move |s: &mut State| s.open_hub_install(&install_id, None)),
+        );
+    Some(skills_veil(
+        "hub-detail-veil",
+        card.child(head).child(body).child(footer),
+    ))
+}
+
+fn hub_remove_confirm_modal(state: &State, layout: Layout) -> Option<El> {
+    let ask = state.hub_remove_ask.as_ref()?;
+    let title = shared_fill(
+        "gui.skillsTools.skills.uninstall_title",
+        "Uninstall {name}?",
+        &[("name", &ask.item.name)],
+    );
+    let body = if ask.copies.global && ask.copies.project {
+        shared_word(
+            "gui.skillsTools.hub.remove_body_both",
+            "Removes both the Global and the Project copy from this machine.",
+        )
+    } else {
+        let scope = if ask.copies.global {
+            HubScope::Global
+        } else {
+            HubScope::Project
+        };
+        shared_fill(
+            "gui.skillsTools.hub.remove_body_one",
+            "Removes the {scope} copy from this machine.",
+            &[("scope", &hub_scope_label(scope))],
+        )
+    };
+    let card = skills_dialog_card(
+        "hub-remove-confirm",
+        &title,
+        layout,
+        460.0,
+        |s: &mut State| s.cancel_remove_hub_skill(),
+    )
+    .padding(18.0)
+    .gap(12.0)
+    .child(plain(title.as_str(), 15.0, 600.0, TEXT))
+    .child(plain(body.as_str(), 12.5, 450.0, MUTED).wrap_anywhere())
+    .child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(9.0)
+            .child(el().grow(1.0))
+            .child(
+                st_button(
+                    "hub-remove-cancel",
+                    &shared_word("gui.skillsTools.hub.cancel", "Cancel"),
+                    StButtonStyle::Normal,
+                    false,
+                    !state.hub_remove_busy,
+                    None,
+                )
+                .on_press(State::cancel_remove_hub_skill),
+            )
+            .child(
+                st_button(
+                    "hub-remove-confirm-button",
+                    &shared_word("gui.skillsTools.hub.remove", "Uninstall"),
+                    StButtonStyle::Danger,
+                    false,
+                    !state.hub_remove_busy,
+                    None,
+                )
+                .on_press(State::confirm_remove_hub_skill),
+            ),
+    );
+    Some(skills_veil("hub-remove-confirm-veil", card))
+}
+
+fn hub_body(state: &State, width: f32) -> El {
+    col()
+        .key("hub-pane")
+        .w_full()
+        .gap(18.0)
+        .child(routing_box(state))
+        .child(hub_shelf(state, width))
+}
+fn tool_summary(state: &State, tool: &ExtTool) -> (String, Tone, bool, String) {
     let on = state.tool_enabled(tool);
     if !on {
-        return (crate::i18n::tr("Off"), MUTED, false);
+        return (
+            shared_word("gui.skillsTools.tools.off", "Off"),
+            FAINT,
+            false,
+            shared_word("gui.skillsTools.configure", "Configure"),
+        );
     }
     if tool.name == "web_search" || tool.name == "web_fetch" {
         let vendor = web_vendor(state, &tool.name);
         let label = web_vendor_label(&vendor).to_owned();
         if tool_blocker(state, &tool.name) == "key" {
             return (
-                format!("{label} \u{b7} {}", crate::i18n::tr("Needs API key")),
-                ERROR,
+                format!(
+                    "{label} \u{b7} {}",
+                    shared_word("gui.skillsTools.tools.needs_key", "Needs API key")
+                ),
+                CLAY,
                 true,
+                shared_word("gui.skillsTools.configure", "Configure"),
             );
         }
         let keyless = if tool.name == "web_search" {
@@ -17922,135 +20878,169 @@ fn tool_summary(state: &State, tool: &ExtTool) -> (String, Tone, bool) {
         } else {
             vendor == "jina" || vendor == "keenable"
         };
-        let tail = crate::i18n::tr(if keyless {
-            "No API key required"
-        } else {
-            "Ready"
-        });
-        return (format!("{label} \u{b7} {tail}"), GREEN, false);
+        let tail = shared_word(
+            if keyless {
+                "gui.skillsTools.tools.keyless"
+            } else {
+                "gui.skillsTools.tools.ready"
+            },
+            if keyless {
+                "No API key required"
+            } else {
+                "Ready"
+            },
+        );
+        return (
+            format!("{label} \u{b7} {tail}"),
+            MOSS,
+            false,
+            shared_word("gui.skillsTools.change", "Change"),
+        );
     }
     if let Some(role) = tool_role_of(&tool.name) {
         if tool_blocker(state, &tool.name) == "model" {
-            return (crate::i18n::tr("Needs model"), ERROR, true);
+            return (
+                shared_word("gui.skillsTools.tools.needs_model", "Needs model"),
+                CLAY,
+                true,
+                shared_word("gui.skillsTools.configure", "Configure"),
+            );
         }
         if let Some(value) = role_value(state, role) {
-            return (value.model, GREEN, false);
+            return (
+                value.model,
+                MOSS,
+                false,
+                shared_word("gui.skillsTools.change", "Change"),
+            );
         }
     }
-    (crate::i18n::tr("Ready"), GREEN, false)
+    (
+        shared_word("gui.skillsTools.tools.ready", "Ready"),
+        MOSS,
+        false,
+        shared_word("gui.skillsTools.configure", "Configure"),
+    )
 }
 
 fn configurable_tool_card(state: &State, tool: &ExtTool) -> El {
     let name = tool.name.clone();
     let on = state.tool_enabled(tool);
-    let (summary, ink, needs) = tool_summary(state, tool);
-    let configurable = name == "web_search" || name == "web_fetch" || tool_role_of(&name).is_some();
-    let cue = if on && !needs && configurable {
-        "Change"
-    } else {
-        "Configure"
-    };
+    let (summary, dot, needs, cue) = tool_summary(state, tool);
     let open_name = name.clone();
     let toggle_name = name.clone();
-    let blocker = tool_blocker(state, &name);
-    let control = switch_control(
+    let card_name = name.clone();
+    let blocker = tool_blocker(state, &name).to_owned();
+    let switch_on = on;
+    let switch = st_switch(
         &format!("tool-switch-{name}"),
         on,
         &name,
+        None,
         !state.ext_busy,
         move |s: &mut State| {
-            if !on && !blocker.is_empty() {
+            if !switch_on && !blocker.is_empty() {
                 s.open_tool_detail(&open_name);
             }
-            s.toggle_tool(&toggle_name, !on);
+            s.toggle_tool(&toggle_name, !switch_on);
         },
     );
-    row()
-        .key(format!("tool-card-{name}"))
-        .grow(1.0)
-        .min_w(0.0)
-        .center_y()
+    let button_name = name.clone();
+    let open_button = row()
+        .key(format!("tool-open-{name}"))
+        .role("button")
+        .label(name.clone())
+        .focusable(true)
+        .on_press(move |s: &mut State| s.open_tool_detail(&button_name))
+        .child(plain_mono(&tool.name, 13.5, 600.0, TEXT).truncate());
+    let foot_ink = if needs { CLAY } else { MUTED };
+    let foot =
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(8.0)
+            .pt(8.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], color(ST_TRAY_LINE))
+            .child(row().center_y().gap(7.0).child(status_dot(dot)).child(
+                plain(summary, 12.0, if needs { 500.0 } else { 450.0 }, foot_ink).truncate(),
+            ))
+            .child(
+                row()
+                    .center_y()
+                    .gap(3.0)
+                    .child(plain(cue, 12.0, 500.0, MUTED))
+                    .child(glyph(&icons::ARROW_RIGHT, 13.0, MUTED)),
+            );
+    col()
+        .key(format!("tool-card-{}", tool.name))
+        .w_full()
+        .role("group")
+        .label(tool.name.clone())
         .gap(9.0)
-        .padding(12.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(if needs { ERROR } else { RULE }))
+        .padding(13.0)
+        .px(14.0)
+        .pb(12.0)
+        .radius(14.0)
+        .fill(color(PAPER))
+        .border_sides(
+            [1.0; 4],
+            if needs {
+                color(CLAY).alpha(0.36)
+            } else {
+                color(RULE)
+            },
+        )
+        .opacity(if on { 1.0 } else { 0.66 })
+        .on_press(move |s: &mut State| s.open_tool_detail(&card_name))
         .child(
-            col()
-                .size(26.0, 26.0)
-                .center()
-                .radius(CTL_R)
-                .fill(color(GOLD).alpha(0.14))
-                .child(glyph(tool_icon(&name), 14.0, GOLD)),
+            row()
+                .w_full()
+                .center_y()
+                .gap(11.0)
+                .child(st_tile(
+                    tool_tone(&tool.name),
+                    30.0,
+                    tool_icon(&tool.name),
+                    16.0,
+                ))
+                .child(col().grow(1.0).min_w(0.0).child(open_button))
+                .child(switch),
         )
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            label(name.as_str(), 13.0, 600.0, TEXT)
-                                .key(format!("tool-open-{name}"))
-                                .on_press(move |s: &mut State| s.open_tool_detail(&name)),
-                        )
-                        .child(label(summary.as_str(), 11.0, 500.0, ink)),
-                )
-                .child(label(tool.description.as_str(), 11.5, 450.0, MUTED).wrap_anywhere())
-                .child(label(crate::i18n::tr(cue), 10.5, 550.0, GOLD)),
+            plain(tool.description.as_str(), 12.0, 450.0, MUTED)
+                .w_full()
+                .truncate(),
         )
-        .child(control)
+        .child(foot)
 }
 
-fn standard_tool_row(state: &State, tool: &ExtTool) -> El {
+fn standard_tool_cell(state: &State, tool: &ExtTool) -> El {
     let name = tool.name.clone();
     let on = state.tool_enabled(tool);
     let builtin = tool.builtin.unwrap_or(false);
-    let mut facts = row().gap(8.0).center_y().child(label(
-        name.as_str(),
-        13.0,
-        600.0,
-        if !builtin && on { TEXT } else { MUTED },
-    ));
-    if builtin {
-        facts = facts.child(skill_tag(&crate::i18n::tr("Built-in"), MUTED));
-    }
-    let mut body = col()
+    let dim = builtin || !on;
+    let info = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(2.0)
-        .child(facts)
-        .child(label(tool.description.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
-    if let Some(need) = &tool.needs {
-        body = body.child(label(
-            crate::i18n::fill("Needs {value}", &[("value", &need.setting)]),
-            11.0,
-            500.0,
-            GOLD,
-        ));
-    }
+        .opacity(if dim { 0.48 } else { 1.0 })
+        .child(plain_mono(name.as_str(), 12.5, 600.0, TEXT))
+        .child(if tool.description.trim().is_empty() {
+            row()
+        } else {
+            plain(tool.description.as_str(), 12.0, 450.0, MUTED).truncate()
+        });
     let control = if builtin {
-        switch_control(
-            &format!("tool-toggle-{name}"),
-            on,
-            &name,
-            false,
-            |_s: &mut State| {},
-        )
-        .help(crate::i18n::tr(
-            "This tool is built in and cannot be switched here.",
-        ))
+        st_fixed_switch(&format!("tool-toggle-{name}"), on, &name)
     } else {
         let open_name = name.clone();
         let toggle_name = name.clone();
-        let blocker = tool_blocker(state, &name);
-        switch_control(
+        let blocker = tool_blocker(state, &name).to_owned();
+        st_switch(
             &format!("tool-toggle-{name}"),
             on,
             &name,
+            None,
             !state.ext_busy,
             move |s: &mut State| {
                 if !on && !blocker.is_empty() {
@@ -18062,123 +21052,106 @@ fn standard_tool_row(state: &State, tool: &ExtTool) -> El {
     };
     row()
         .key(format!("tool-row-{name}"))
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .center_y()
-        .gap(10.0)
-        .px(12.0)
-        .py(8.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(body)
+        .justify_between()
+        .gap(14.0)
+        .padding(11.0)
+        .px(16.0)
+        .fill(color(PAPER))
+        .child(info)
         .child(control)
 }
 
-fn tools_list(state: &State) -> El {
-    let mut page = col()
-        .key("tools-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(12.0);
+fn tool_group_chip(key: &str, label_text: &str, count: &str, selected: bool, group: &str) -> El {
+    let group = group.to_owned();
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("{label_text} {count}"))
+        .checked(selected)
+        .focusable(true)
+        .h(27.0)
+        .px(9.0)
+        .gap(5.0)
+        .center()
+        .radius(7.0)
+        .fill(if selected {
+            color(SEG_ON)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(if selected { SEG_ON } else { WASH }))
+        .border_sides(
+            [1.0; 4],
+            if selected {
+                color(FOCUS_WARM)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .child(plain(
+            label_text,
+            12.5,
+            if selected { 600.0 } else { 450.0 },
+            if selected { TEXT } else { MUTED },
+        ))
+        .child(mono_label(count, 11.0, 500.0, FAINT))
+        .on_press(move |s: &mut State| s.set_tool_group(&group))
+}
+
+fn tools_list(state: &State, width: f32, viewport_width: f32) -> El {
     let visible: Vec<&ExtTool> = state
         .ext_tools
         .iter()
         .filter(|tool| tool.mcp_server.is_none())
         .collect();
-    if visible.is_empty() {
-        return page.child(label(
-            if state.ext_busy {
-                "Loading tools..."
-            } else {
-                "No tools reported."
-            },
-            13.0,
-            500.0,
-            MUTED,
-        ));
-    }
     let find = |name: &str| visible.iter().find(|tool| tool.name == name).copied();
+    let known = |name: &str| find(name);
     let featured: Vec<&ExtTool> = CONFIGURABLE_TOOLS
         .iter()
-        .filter_map(|id| find(id))
+        .filter_map(|id| known(id))
         .filter(|tool| !tool.builtin.unwrap_or(false))
         .collect();
     let mut on_count = 0usize;
     let mut total_count = 0usize;
-    let mut group_rows: Vec<(&str, Vec<&ExtTool>)> = Vec::new();
-    for (group, ids) in TOOL_GROUPS {
-        let rows: Vec<&ExtTool> = ids
-            .iter()
-            .filter(|id| !CONFIGURABLE_TOOLS.contains(id))
-            .filter_map(|id| find(id))
-            .collect();
-        if rows.is_empty() {
-            continue;
-        }
-        for tool in &rows {
+    for (_, ids) in TOOL_GROUPS {
+        for id in ids {
+            let Some(tool) = known(id) else { continue };
             if tool.builtin.unwrap_or(false) {
                 continue;
             }
             total_count += 1;
-            if state.tool_enabled(tool) && tool_blocker(state, &tool.name).is_empty() {
+            if state.tool_enabled(tool) && tool_blocker(state, id).is_empty() {
                 on_count += 1;
             }
         }
-        group_rows.push((group, rows));
     }
-    let standard_total: usize = group_rows.iter().map(|(_, rows)| rows.len()).sum();
-    let counter = crate::i18n::fill(
+    let counter_text = shared_fill(
+        "gui.skillsTools.tools.counter",
         "On {on} / {total}",
         &[
             ("on", &on_count.to_string()),
             ("total", &total_count.to_string()),
         ],
     );
-    if !featured.is_empty() {
-        let mut section = col()
-            .key("tool-featured")
-            .w_full()
-            .gap(8.0)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(label(
-                                format!(
-                                    "{}  {}",
-                                    crate::i18n::tr("Configurable tools"),
-                                    featured.len()
-                                ),
-                                13.0,
-                                600.0,
-                                TEXT,
-                            ))
-                            .child(label(
-                                crate::i18n::tr(
-                                    "Click a card to configure API keys, search vendors, or assigned media models.",
-                                ),
-                                11.5,
-                                450.0,
-                                MUTED,
-                            )),
-                    )
-                    .child(mono_label(counter.as_str(), 11.5, 500.0, MUTED)),
-            );
-        for chunk in featured.chunks(3) {
-            let mut cards = row().w_full().gap(10.0);
-            for tool in chunk {
-                cards = cards.child(configurable_tool_card(state, tool));
-            }
-            section = section.child(cards);
-        }
-        page = page.child(section);
-    }
+    let group_rows: Vec<(&str, Vec<&ExtTool>)> = TOOL_GROUPS
+        .iter()
+        .map(|(group, ids)| {
+            let rows: Vec<&ExtTool> = ids
+                .iter()
+                .filter(|id| !CONFIGURABLE_TOOLS.contains(id))
+                .filter_map(|id| known(id))
+                .collect();
+            (*group, rows)
+        })
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect();
+    let all_standard: Vec<&ExtTool> = group_rows
+        .iter()
+        .flat_map(|(_, rows)| rows.iter().copied())
+        .collect();
     let active_group = if state.tool_group == "all"
         || group_rows
             .iter()
@@ -18189,100 +21162,173 @@ fn tools_list(state: &State) -> El {
         "all"
     };
     let query = state.tool_search.text.trim().to_lowercase();
-    let chosen_rows: Vec<&ExtTool> = if active_group == "all" {
-        group_rows
-            .iter()
-            .flat_map(|(_, rows)| rows.iter().copied())
-            .collect()
+    let visible_standard: Vec<&ExtTool> = if active_group == "all" {
+        all_standard.clone()
     } else {
         group_rows
             .iter()
             .find(|(group, _)| *group == active_group)
             .map(|(_, rows)| rows.clone())
             .unwrap_or_default()
-    };
-    let visible_rows: Vec<&ExtTool> = chosen_rows
-        .into_iter()
-        .filter(|tool| {
-            query.is_empty()
-                || tool.name.to_lowercase().contains(&query)
-                || tool.description.to_lowercase().contains(&query)
-        })
-        .collect();
+    }
+    .into_iter()
+    .filter(|tool| {
+        query.is_empty()
+            || tool.name.to_lowercase().contains(&query)
+            || tool.description.to_lowercase().contains(&query)
+    })
+    .collect();
+    let mut page = col()
+        .key("tools-pane")
+        .w_full()
+        .gap(18.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .flex_wrap()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(200.0)
+                        .gap(4.0)
+                        .child(st_eyebrow(
+                            &shared_word(
+                                "gui.skillsTools.tools.featured_title",
+                                "Configurable tools",
+                            ),
+                            Some(&featured.len().to_string()),
+                            false,
+                        ))
+                        .child(plain(
+                            shared_word(
+                                "gui.skillsTools.tools.featured_sub",
+                                "Click a card to configure API keys, search vendors, or assigned media models.",
+                            ),
+                            12.5,
+                            450.0,
+                            MUTED,
+                        )),
+                )
+                .child(mono_label(counter_text.as_str(), 12.5, 600.0, MUTED)),
+        );
+    if !featured.is_empty() {
+        let cols = if viewport_width > 1020.0 {
+            3
+        } else if viewport_width > 640.0 {
+            2
+        } else {
+            1
+        };
+        let gap = 12.0;
+        let cell_w = ((width - gap * (cols - 1) as f32) / cols as f32).max(180.0);
+        let cards: Vec<El> = featured
+            .iter()
+            .map(|tool| configurable_tool_card(state, tool))
+            .collect();
+        page = page.child(
+            col()
+                .key("tool-featured")
+                .w_full()
+                .gap(12.0)
+                .child(card_grid(cards, cols, cell_w, gap)),
+        );
+    }
     let mut chips = row()
         .key("tool-groups")
         .role("group")
-        .label(crate::i18n::tr("Tools"))
-        .gap(6.0)
+        .label(shared_word(
+            "gui.skillsTools.tools.matrix_title",
+            "All tools",
+        ))
+        .gap(4.0)
+        .flex_wrap()
         .child(tool_group_chip(
             "tool-group-all",
-            "All",
-            &standard_total.to_string(),
+            &shared_word("gui.skillsTools.tools.filter_all", "All"),
+            &all_standard.len().to_string(),
             active_group == "all",
             "all",
         ));
     for (group, rows) in &group_rows {
         chips = chips.child(tool_group_chip(
             &format!("tool-group-{group}"),
-            tool_group_title(group),
+            &shared_word(tool_group_title(group), group),
             &rows.len().to_string(),
             active_group == *group,
             group,
         ));
     }
-    let search = text_input(&state.tool_search, TextStyle::new(12.5, 450.0).lh(18.0))
-        .key("tool-search")
-        .label(crate::i18n::localize("Search tools".into()))
-        .w(220.0)
-        .h(30.0)
-        .px(8.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Search tools".into()), color(MUTED))
-        .on_edit(|s: &mut State| &mut s.tool_search);
+    let head = row()
+        .key("tool-matrix-head")
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(12.0)
+        .flex_wrap()
+        .padding(11.0)
+        .px(15.0)
+        .fill(color(ST_TRAY))
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(ST_TRAY_LINE))
+        .child(chips)
+        .child(st_search_box(
+            &state.tool_search,
+            "tool-search",
+            &shared_word("gui.skillsTools.tools.search", "Search tools"),
+            200.0,
+            28.0,
+            true,
+            |s: &mut State| &mut s.tool_search,
+        ));
     let mut matrix = col()
         .key("tool-matrix")
         .w_full()
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(label(crate::i18n::tr("All tools"), 13.0, 600.0, TEXT))
-                        .child(label(
-                            standard_total.to_string().as_str(),
-                            11.5,
-                            500.0,
-                            MUTED,
-                        )),
-                )
-                .child(if featured.is_empty() {
-                    mono_label(counter.as_str(), 11.5, 500.0, MUTED)
-                } else {
-                    el()
-                }),
-        )
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(chips)
-                .child(el().grow(1.0))
-                .child(search),
+        .radius(15.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .shadow(1.0, 2.0, color(RING_2))
+        .child(head);
+    if visible_standard.is_empty() {
+        matrix = matrix.child(
+            plain(
+                shared_word("gui.skillsTools.tools.none", "No matching tool"),
+                13.0,
+                450.0,
+                FAINT,
+            )
+            .w_full()
+            .py(24.0)
+            .px(16.0)
+            .center(),
         );
-    if visible_rows.is_empty() {
-        matrix = matrix.child(label("No matching tool", 12.5, 450.0, MUTED));
     } else {
-        for tool in visible_rows {
-            matrix = matrix.child(standard_tool_row(state, tool));
+        let cols = if viewport_width > 780.0 { 2 } else { 1 };
+        let mut grid = col().w_full().gap(1.0).fill(color(ST_TRAY_LINE));
+        for chunk in visible_standard.chunks(cols) {
+            let mut line = row().w_full().gap(1.0).fill(color(ST_TRAY_LINE));
+            for tool in chunk {
+                line = line.child(standard_tool_cell(state, tool));
+            }
+            if chunk.len() < cols {
+                for _ in chunk.len()..cols {
+                    line = line.child(el().grow(1.0).min_w(0.0).fill(color(ST_TRAY_LINE)));
+                }
+            }
+            grid = grid.child(line);
         }
+        matrix = matrix.child(grid);
     }
-    page_scroll(page.child(matrix), "tools-list")
+    let mut matrix_head = row().w_full().center_y().gap(8.0);
+    matrix_head = matrix_head.child(st_eyebrow(
+        &shared_word("gui.skillsTools.tools.matrix_title", "All tools"),
+        Some(&all_standard.len().to_string()),
+        true,
+    ));
+    if featured.is_empty() {
+        matrix_head = matrix_head.child(mono_label(counter_text.as_str(), 12.0, 600.0, MUTED));
+    }
+    page.child(matrix_head).child(matrix)
 }
 
 fn tool_picture_callout(state: &State, vendor: &str) -> Option<El> {
@@ -18290,168 +21336,266 @@ fn tool_picture_callout(state: &State, vendor: &str) -> Option<El> {
     if picture.ready && !picture.fallback {
         return None;
     }
-    let (message, ink) = if picture.ready {
+    let (message, bad) = if picture.ready {
         let name = web_vendor_label(&picture.vendor).to_owned();
         (
-            crate::i18n::fill(
+            shared_fill(
+                "gui.skillsTools.tools.ppt_image_fallback",
                 "Deck generation cannot use this search API's pictures. It will use {name} instead.",
                 &[("name", &name)],
             ),
-            GOLD,
+            false,
         )
     } else if !web_vendor_serves_pictures(vendor) {
         (
-            crate::i18n::tr(
+            shared_word(
+                "gui.skillsTools.tools.ppt_image_missing",
                 "Deck generation cannot use this search API's pictures and no Serper key is configured, so it cannot run.",
             ),
-            ERROR,
+            true,
         )
     } else {
         let name = web_vendor_label(vendor).to_owned();
-        let template = if vendor == "serper" {
-            "Deck generation has no picture search key it can use. Set the {name} key here to enable it."
+        let (key, fallback) = if vendor == "serper" {
+            (
+                "gui.skillsTools.tools.ppt_image_no_key",
+                "Deck generation has no picture search key it can use. Set the {name} key here to enable it.",
+            )
         } else {
-            "Deck generation has no picture search key it can use. Set the {name} key here, or a Serper key, to enable it."
+            (
+                "gui.skillsTools.tools.ppt_image_no_key_or_serper",
+                "Deck generation has no picture search key it can use. Set the {name} key here, or a Serper key, to enable it.",
+            )
         };
-        (crate::i18n::fill(template, &[("name", &name)]), ERROR)
+        (shared_fill(key, fallback, &[("name", &name)]), true)
     };
-    Some(
-        row()
-            .key("tool-picture-callout")
-            .w_full()
-            .gap(8.0)
-            .padding(10.0)
-            .radius(8.0)
-            .fill(color(ink).alpha(0.12))
-            .border_sides([1.0; 4], color(ink).alpha(0.5))
-            .child(glyph(&icons::ALERT, 13.0, ink))
-            .child(
-                label(message.as_str(), 12.0, 500.0, ink)
-                    .wrap_anywhere()
-                    .grow(1.0)
-                    .min_w(0.0),
-            ),
-    )
+    Some(st_callout("tool-picture-callout", message.as_str(), bad))
 }
 
 fn tool_web_fields(state: &State, tool_name: &str) -> El {
     let vendor = web_vendor(state, tool_name);
-    let mut fields = col().key("tool-web-fields").w_full().gap(10.0);
-    fields = fields.child(label(
-        crate::i18n::tr(if tool_name == "web_search" {
+    let vendor_label = web_vendor_label(&vendor).to_owned();
+    let field_label = shared_word(
+        if tool_name == "web_search" {
+            "gui.skillsTools.tools.search_vendor"
+        } else {
+            "gui.skillsTools.tools.fetch_vendor"
+        },
+        if tool_name == "web_search" {
             "Search service"
         } else {
             "Fetch service"
-        }),
-        12.0,
-        600.0,
-        MUTED,
-    ));
-    let mut vendors = col().key("tool-vendor-list").w_full().gap(3.0);
-    for choice in web_vendor_choices(tool_name) {
-        let chosen = *choice == vendor;
-        let pick = (*choice).to_owned();
-        let tool_owned = tool_name.to_owned();
-        let label_text = web_vendor_label(choice).to_owned();
-        vendors = vendors.child(
-            row()
-                .key(format!("tool-vendor-{choice}"))
-                .role("button")
-                .label(label_text.clone())
-                .focusable(!state.ext_busy)
-                .disabled(state.ext_busy)
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .px(8.0)
-                .py(5.0)
-                .radius(6.0)
-                .hover_fill(color(WASH))
-                .child(el().size(6.0, 6.0).radius(3.0).fill(color(if chosen {
-                    GOLD
-                } else {
-                    RULE
-                })))
-                .child(label(
-                    label_text.as_str(),
-                    12.5,
-                    if chosen { 600.0 } else { 450.0 },
-                    if chosen { TEXT } else { MUTED },
-                ))
-                .on_press(move |s: &mut State| s.submit_web_vendor(&tool_owned, &pick)),
-        );
+        },
+    );
+    let current_label = web_vendor_label(&vendor).to_owned();
+    let mut fields = col().key("tool-web-fields").w_full().gap(15.0);
+    let mut vendor_control = col()
+        .gap(7.0)
+        .child(plain(field_label.clone(), 12.5, 600.0, TEXT));
+    let select = row()
+        .key("tool-web-vendor")
+        .role("combobox")
+        .label(format!("{field_label}, {current_label}"))
+        .has_popup(HasPopup::Listbox)
+        .expanded(state.web_vendor_menu_open)
+        .focusable(!state.ext_busy)
+        .disabled(state.ext_busy)
+        .w_full()
+        .h(36.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color(SURFACE))
+        .child(plain(current_label, 13.0, 450.0, TEXT).grow(1.0).min_w(0.0))
+        .child(glyph(&icons::CHEVRON_DOWN, 12.0, FAINT))
+        .on_press(|s: &mut State| {
+            s.web_vendor_menu_open = !s.web_vendor_menu_open;
+        });
+    vendor_control = vendor_control.child(select);
+    if state.web_vendor_menu_open {
+        let mut list = col()
+            .key("tool-vendor-list")
+            .role("listbox")
+            .label(field_label)
+            .w_full()
+            .padding(5.0)
+            .gap(2.0)
+            .radius(8.0)
+            .fill(color(PAPER))
+            .border_sides([1.0; 4], color(RULE))
+            .box_shadow(popover_shadow(light_mode()));
+        for choice in web_vendor_choices(tool_name) {
+            let chosen = *choice == vendor;
+            let pick = (*choice).to_owned();
+            let tool_owned = tool_name.to_owned();
+            let label_text = web_vendor_label(choice).to_owned();
+            list = list.child(
+                row()
+                    .key(format!("tool-vendor-{choice}"))
+                    .role("option")
+                    .label(label_text.clone())
+                    .checked(chosen)
+                    .focusable(!state.ext_busy)
+                    .disabled(state.ext_busy)
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .px(8.0)
+                    .py(5.0)
+                    .radius(6.0)
+                    .fill(if chosen {
+                        color(ST_TRAY)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover_fill(color(SURFACE))
+                    .child(el().size(6.0, 6.0).radius(3.0).fill(color(if chosen {
+                        GOLD
+                    } else {
+                        RULE
+                    })))
+                    .child(plain(
+                        label_text,
+                        12.5,
+                        if chosen { 600.0 } else { 450.0 },
+                        if chosen { TEXT } else { MUTED },
+                    ))
+                    .on_press(move |s: &mut State| {
+                        s.submit_web_vendor(&tool_owned, &pick);
+                        s.web_vendor_menu_open = false;
+                    }),
+            );
+        }
+        vendor_control = vendor_control.child(list);
     }
-    fields = fields.child(vendors);
+    fields = fields.child(vendor_control);
     if tool_name == "web_search"
         && let Some(callout) = tool_picture_callout(state, &vendor)
     {
         fields = fields.child(callout);
     }
-    let vendor_label = web_vendor_label(&vendor).to_owned();
-    let key_label = crate::i18n::fill("{name} API key", &[("name", &vendor_label)]);
+    let key_label = shared_fill(
+        "gui.skillsTools.tools.vendor_key",
+        "{name} API key",
+        &[("name", &vendor_label)],
+    );
     let has_key = web_key_on_file(state, tool_name);
-    let mut key_head =
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(mono_label(key_label.as_str(), 12.0, 600.0, TEXT));
-    if let Some(url) = web_vendor_url(&vendor).map(str::to_owned) {
+    let vendor_url = web_vendor_url(&vendor).map(str::to_owned);
+    let get_key = shared_word("gui.skillsTools.get_key", "Get API key");
+    let mut key_head = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .child(plain(key_label.clone(), 12.5, 600.0, TEXT));
+    if let Some(url) = vendor_url {
         key_head = key_head.child(
             row()
                 .key("tool-web-key-help")
                 .role("button")
-                .label(crate::i18n::tr("Open link"))
+                .label(get_key.clone())
                 .focusable(true)
-                .px(5.0)
+                .gap(4.0)
+                .center_y()
+                .px(4.0)
                 .py(1.0)
                 .radius(4.0)
                 .hover_fill(color(WASH))
-                .child(label(crate::i18n::tr("Open link"), 10.5, 600.0, GOLD))
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(&url, tx)),
+                .child(plain(get_key, 12.0, 500.0, AMBER))
+                .child(glyph(&icons::LINK_SQUARE, 12.0, AMBER))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.open_link(&url, tx);
+                }),
         );
     }
-    fields = fields.child(key_head);
-    let placeholder = if has_key {
-        "Saved - paste to replace"
-    } else {
-        "Paste API key"
-    };
+    let placeholder = shared_word(
+        if has_key {
+            "gui.skillsTools.key_set_ph"
+        } else {
+            "gui.skillsTools.key_ph"
+        },
+        if has_key {
+            "Saved - paste to replace"
+        } else {
+            "Paste API key"
+        },
+    );
     let submit_tool = tool_name.to_owned();
     let save_tool = tool_name.to_owned();
     let clear_tool = tool_name.to_owned();
-    let mut key_row = row().w_full().gap(8.0).center_y().child(
-        text_input(&state.web_key_input, TextStyle::new(12.5, 450.0).lh(18.0))
-            .key("tool-web-key-input")
-            .label(key_label.clone())
-            .grow(1.0)
-            .min_w(0.0)
-            .h(32.0)
-            .px(9.0)
-            .color(color(TEXT))
-            .placeholder(crate::i18n::localize(placeholder.to_owned()), color(MUTED))
-            .on_edit(|s: &mut State| &mut s.web_key_input)
-            .on_submit(move |s: &mut State, _| s.submit_web_key(&submit_tool, false)),
+    let mut input_row = row().w_full().center_y().gap(8.0).child(
+        text_input(
+            &state.web_key_input,
+            TextStyle::new(13.0, 450.0).mono().lh(18.0),
+        )
+        .key("tool-web-key-input")
+        .label(key_label)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
+        .px(10.0)
+        .radius(8.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .color(color(TEXT))
+        .placeholder(placeholder, color(FAINT))
+        .on_edit(|s: &mut State| &mut s.web_key_input)
+        .on_submit(move |s: &mut State, _| s.submit_web_key(&submit_tool, false)),
     );
-    key_row = key_row.child(button(
-        "tool-web-key-save",
-        if has_key { "Update" } else { "Save" },
-        true,
-        !state.ext_busy,
-        move |s: &mut State| s.submit_web_key(&save_tool, false),
-    ));
-    if has_key {
-        key_row = key_row.child(button(
-            "tool-web-key-clear",
-            "Clear",
+    if state.ext_busy {
+        input_row = input_row.child(st_button(
+            "tool-web-key-save",
+            &shared_word("gui.set.checking", "Checking..."),
+            StButtonStyle::Primary,
             false,
-            !state.ext_busy,
-            move |s: &mut State| s.submit_web_key(&clear_tool, true),
+            false,
+            None,
         ));
+    } else {
+        input_row = input_row.child(
+            st_button(
+                "tool-web-key-save",
+                &if has_key {
+                    shared_word("gui.skillsTools.update", "Update")
+                } else {
+                    shared_word("gui.save", "Save")
+                },
+                StButtonStyle::Primary,
+                false,
+                true,
+                None,
+            )
+            .on_press(move |s: &mut State| s.submit_web_key(&save_tool, false)),
+        );
+        if has_key {
+            input_row = input_row.child(
+                st_button(
+                    "tool-web-key-clear",
+                    &shared_word("gui.skillsTools.clear", "Clear"),
+                    StButtonStyle::Ghost,
+                    false,
+                    true,
+                    None,
+                )
+                .on_press(move |s: &mut State| s.submit_web_key(&clear_tool, true)),
+            );
+        }
     }
-    fields = fields.child(key_row);
+    fields = fields.child(col().w_full().gap(7.0).child(key_head).child(input_row));
     if !has_key && !web_borrowed_key(&state.settings_raw, &vendor).is_empty() {
-        let note = crate::i18n::fill("{name} API key is already set.", &[("name", &vendor_label)]);
-        fields = fields.child(label(note.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+        fields = fields.child(plain(
+            shared_fill(
+                "gui.skillsTools.tools.borrowed_key",
+                "{name} API key is already set.",
+                &[("name", &vendor_label)],
+            ),
+            12.5,
+            450.0,
+            MUTED,
+        ));
     }
     fields
 }
@@ -18461,8 +21605,13 @@ fn tool_role_field(state: &State, role: &str) -> El {
     let mut field = col()
         .key("tool-role-field")
         .w_full()
-        .gap(8.0)
-        .child(label("Model", 12.0, 600.0, MUTED))
+        .gap(7.0)
+        .child(plain(
+            shared_word("gui.skillsTools.tools.model", "Model"),
+            12.5,
+            600.0,
+            TEXT,
+        ))
         .child(role_control(state, role, value.as_ref()));
     if state.role_picker.as_deref() == Some(role) {
         field = field.child(role_picker(state, role));
@@ -18470,401 +21619,413 @@ fn tool_role_field(state: &State, role: &str) -> El {
     field
 }
 
-fn tool_detail_page(state: &State) -> El {
+fn tool_detail_modal(state: &State, layout: Layout) -> Option<El> {
+    if !state.tool_detail_open {
+        return None;
+    }
     let name = state.tool_detail_name.clone();
-    let mut panel = col()
-        .key("tool-detail-page")
-        .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(12.0)
-        .fill(color(PAGE));
     let tool = state.ext_tools.iter().find(|tool| tool.name == name);
     let on = tool.is_some_and(|tool| state.tool_enabled(tool));
     let blocker = if on { tool_blocker(state, &name) } else { "" };
-    let status_word = if !on {
-        crate::i18n::tr("Off")
+    let (status_word, status_ink) = if !on {
+        (shared_word("gui.skillsTools.tools.off", "Off"), FAINT)
     } else if blocker == "key" {
-        crate::i18n::tr("Needs API key")
-    } else if blocker == "model" {
-        crate::i18n::tr("Needs model")
-    } else {
-        crate::i18n::tr("Ready")
-    };
-    let status_ink = if !on {
-        MUTED
-    } else if blocker.is_empty() {
-        GREEN
-    } else {
-        ERROR
-    };
-    let mut tags = row().key("tool-detail-tags").gap(6.0).center_y().child(
-        row()
-            .key("tool-detail-status")
-            .gap(5.0)
-            .center_y()
-            .child(el().size(7.0, 7.0).radius(4.0).fill(color(status_ink)))
-            .child(label(status_word.as_str(), 11.5, 500.0, status_ink)),
-    );
-    if tool.is_some_and(|tool| tool.builtin.unwrap_or(false)) {
-        tags = tags.child(skill_tag(&crate::i18n::tr("Built-in"), MUTED));
-    }
-    let title_col = col()
-        .gap(5.0)
-        .min_w(0.0)
-        .child(
-            label(name.as_str(), FS_PAGE, 600.0, TEXT)
-                .key("tool-detail-name")
-                .truncate(),
+        (
+            shared_word("gui.skillsTools.tools.needs_key", "Needs API key"),
+            CLAY,
         )
-        .child(tags);
+    } else if blocker == "model" {
+        (
+            shared_word("gui.skillsTools.tools.needs_model", "Needs model"),
+            CLAY,
+        )
+    } else {
+        (shared_word("gui.skillsTools.tools.ready", "Ready"), MOSS)
+    };
+    let builtin = tool.is_some_and(|tool| tool.builtin.unwrap_or(false));
     let mut controls = row().gap(8.0).center_y();
-    if let Some(tool) = tool {
-        if tool.builtin.unwrap_or(false) {
-            controls = controls.child(
-                switch_control("tool-detail-switch", on, &name, false, |_s: &mut State| {}).help(
-                    crate::i18n::tr("This tool is built in and cannot be switched here."),
-                ),
-            );
+    if tool.is_some() {
+        if builtin {
+            controls = controls.child(st_fixed_switch("tool-detail-switch", on, &name));
         } else {
             let toggle_name = name.clone();
-            controls = controls.child(switch_control(
+            controls = controls.child(st_switch(
                 "tool-detail-switch",
                 on,
                 &name,
+                None,
                 !state.ext_busy,
-                move |s: &mut State| s.toggle_tool(&toggle_name, !on),
+                move |s: &mut State| {
+                    let current = s
+                        .ext_tools
+                        .iter()
+                        .find(|tool| tool.name == toggle_name)
+                        .is_some_and(|tool| s.tool_enabled(tool));
+                    s.toggle_tool(&toggle_name, !current);
+                },
             ));
         }
     }
-    controls = controls.child(icon_button(
-        "tool-detail-close",
-        &icons::CLOSE,
-        "Close",
-        false,
-        true,
-        State::close_tool_detail,
-    ));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .gap(12.0)
-            .child(title_col)
-            .child(controls),
+    controls = controls.child(
+        st_icon_button(
+            "tool-detail-close",
+            &icons::CLOSE,
+            &shared_word("gui.close", "Close"),
+            true,
+        )
+        .on_press(State::close_tool_detail),
     );
-    let mut body = col()
-        .key("tool-detail-body")
+    let head = row()
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(12.0);
+        .center_y()
+        .gap(13.0)
+        .padding(18.0)
+        .px(22.0)
+        .pb(16.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .child(st_tile(tool_tone(&name), 42.0, tool_icon(&name), 20.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    plain_mono(name.as_str(), 16.0, 600.0, TEXT)
+                        .key("tool-detail-name")
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key("tool-detail-tags")
+                        .gap(6.0)
+                        .center_y()
+                        .flex_wrap()
+                        .child(
+                            row()
+                                .key("tool-detail-status")
+                                .gap(7.0)
+                                .center_y()
+                                .child(status_dot(status_ink))
+                                .child(plain(status_word, 12.5, 500.0, status_ink)),
+                        ),
+                ),
+        )
+        .child(controls);
+    let mut content = col().w_full().gap(15.0).padding(18.0).px(22.0).pb(22.0);
+
     if let Some(tool) = tool {
         if !tool.description.is_empty() {
-            body = body.child(label(tool.description.as_str(), 13.0, 500.0, TEXT).wrap_anywhere());
-        }
-        if let Some(need) = &tool.needs {
-            body = body.child(label(
-                crate::i18n::fill("Needs {value}", &[("value", &need.setting)]),
-                11.5,
-                500.0,
-                GOLD,
-            ));
+            content =
+                content.child(plain(tool.description.as_str(), 13.0, 450.0, MUTED).wrap_anywhere());
         }
         if name == "web_search" || name == "web_fetch" {
-            body = body.child(tool_web_fields(state, &name));
+            content = content.child(tool_web_fields(state, &name));
         } else if let Some(role) = tool_role_of(&name) {
-            body = body.child(tool_role_field(state, role));
+            content = content.child(tool_role_field(state, role));
         }
         if let Some(status) = &state.ext_status {
-            body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
+            content = content.child(plain(status.as_str(), 11.5, 450.0, MUTED));
         }
     } else {
-        body = body.child(label("This tool is not configured.", 13.0, 500.0, MUTED));
+        content = content.child(plain("This tool is not configured.", 13.0, 500.0, MUTED));
     }
-    panel = panel.child(
-        body.scroll(ScrollSpec::default())
-            .scroll_bar_styled(overlay_bar()),
-    );
-    panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(el().grow(1.0))
-            .child(button(
+    if let Some(error) = &state.error {
+        content = content.child(st_inline_err("tool-detail-error", error.as_str()));
+    }
+    let body = col()
+        .key("tool-detail-body")
+        .w_full()
+        .max_h(dialog_body_max(layout))
+        .scroll(ScrollSpec::default())
+        .scroll_bar_styled(overlay_bar())
+        .child(content);
+    let footer = row()
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .padding(12.0)
+        .px(22.0)
+        .fill(color(ST_TRAY))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
+        .child(el().grow(1.0))
+        .child(
+            st_button(
                 "tool-detail-done",
-                "Done",
+                &shared_word("gui.skillsTools.done", "Done"),
+                StButtonStyle::Normal,
                 false,
                 true,
-                State::close_tool_detail,
-            )),
-    )
+                None,
+            )
+            .on_press(State::close_tool_detail),
+        );
+    let card = skills_dialog_card("tool-detail-page", &name, layout, 560.0, |s: &mut State| {
+        s.close_tool_detail()
+    })
+    .child(head)
+    .child(body)
+    .child(footer);
+    Some(skills_veil("tool-detail-veil", card))
+}
+fn mcp_status_view(server: &McpServer, busy: bool) -> (String, Tone, &'static str, bool, String) {
+    let kind = mcp_chip(server, busy);
+    match kind {
+        "connected" => (
+            shared_word("gui.skillsTools.mcp.connected", "Connected"),
+            MOSS,
+            "neutral",
+            false,
+            shared_word("gui.skillsTools.configure", "Configure"),
+        ),
+        "connecting" => (
+            shared_word("gui.skillsTools.mcp.connecting", "Connecting"),
+            GOLD,
+            "warn",
+            true,
+            shared_word("gui.skillsTools.details", "Details"),
+        ),
+        "setup" => (
+            shared_word("gui.skillsTools.mcp.setup", "Needs setup"),
+            GOLD,
+            "warn",
+            false,
+            shared_word("gui.skillsTools.configure", "Configure"),
+        ),
+        "failed" => (
+            shared_word("gui.skillsTools.mcp.failed", "Connection failed"),
+            CLAY,
+            "bad",
+            false,
+            shared_word("gui.skillsTools.configure", "Configure"),
+        ),
+        _ => (
+            shared_word("gui.skillsTools.mcp.off", "Off"),
+            FAINT,
+            "neutral",
+            false,
+            shared_word("gui.skillsTools.configure", "Configure"),
+        ),
+    }
 }
 
-fn config_path_label(state: &State) -> String {
-    state
-        .about_config_path
-        .clone()
-        .filter(|path| !path.trim().is_empty())
-        .unwrap_or_else(|| "~/.raven/config.json".into())
-}
-
-fn prompt_button(key: &str, title: &'static str, prompt: &'static str) -> El {
-    let title_local = crate::i18n::localize(title.to_owned());
-    row()
-        .key(key)
+fn mcp_card(state: &State, server: &McpServer) -> El {
+    let name = server.name.clone();
+    let card_name = name.clone();
+    let enabled = server.enabled;
+    let busy = state.ext_busy;
+    let kind = mcp_chip(server, busy);
+    let (label_text, dot, tray_tone, spinning, cue) = mcp_status_view(server, busy);
+    let open_name = name.clone();
+    let open_title = row()
+        .key(format!("mcp-open-{name}"))
         .role("button")
-        .label(title_local.as_str())
+        .label(name.clone())
         .focusable(true)
-        .h(32.0)
-        .px(11.0)
-        .gap(6.0)
-        .center()
-        .radius(CTL_R)
-        .fill(color(GO))
-        .hover_fill(color(GO_HOVER))
-        .press_fill(color(GO_PRESS))
-        .press_scale(0.97)
-        .child(glyph(&icons::PLUS, 12.0, GO_INK))
-        .child(label(title_local.as_str(), 12.5, 600.0, GO_INK))
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            let text = crate::i18n::tr(prompt);
-            s.add_chat_prompt(&text);
-            tx.focus("composer", true);
-        })
+        .on_press(move |s: &mut State| s.open_mcp_detail(&open_name))
+        .child(plain_mono(name.as_str(), 13.5, 600.0, TEXT).truncate());
+    let mut tags = row().gap(5.0).center_y().flex_wrap();
+    if !server.transport.is_empty() {
+        tags = tags.child(st_pill(server.transport.to_uppercase(), PillTone::Mono));
+    }
+    tags = tags.child(st_pill(
+        shared_fill(
+            "gui.skillsTools.mcp.tools_n",
+            "{n} tools",
+            &[("n", &server.tool_count.to_string())],
+        ),
+        PillTone::Neutral,
+    ));
+    let needs_cred = mcp_needs_credential(server);
+    let toggle_name = name.clone();
+    let toggle = st_switch(
+        &format!("mcp-toggle-{name}"),
+        enabled,
+        &name,
+        None,
+        !state.ext_busy,
+        move |s: &mut State| {
+            if !enabled && needs_cred {
+                s.open_mcp_detail(&toggle_name);
+            }
+            let target = toggle_name.clone();
+            s.toggle_mcp(&target, !enabled);
+        },
+    );
+    let mut body = col()
+        .w_full()
+        .padding(15.0)
+        .px(16.0)
+        .pb(13.0)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(11.0)
+                .child(st_tile(mcp_tone(&name), 30.0, &icons::PLUG, 15.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(open_title)
+                        .child(tags),
+                )
+                .child(toggle),
+        );
+    if enabled
+        && kind == "failed"
+        && let Some(error) = server.error.as_deref().filter(|error| !error.is_empty())
+    {
+        body = body.child(
+            plain_mono(error.to_owned(), 11.5, 450.0, CLAY)
+                .w_full()
+                .truncate()
+                .help(error.to_owned()),
+        );
+    }
+    let (tray_bg, tray_line, foot_ink) = match tray_tone {
+        "bad" => (ST_BAD_BG, ST_BAD_LINE, CLAY),
+        "warn" => (ST_WARN_BG, ST_WARN_LINE, GOLD),
+        _ => (ST_TRAY, ST_TRAY_LINE, FAINT),
+    };
+    let foot = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .padding(9.0)
+        .px(16.0)
+        .fill(color(tray_bg))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(tray_line))
+        .child(
+            row()
+                .center_y()
+                .gap(7.0)
+                .child(if spinning {
+                    spinner(11.0, GOLD)
+                } else {
+                    status_dot(dot)
+                })
+                .child(plain(
+                    label_text,
+                    12.0,
+                    if tray_tone == "neutral" { 450.0 } else { 500.0 },
+                    foot_ink,
+                )),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(3.0)
+                .child(plain(cue, 12.0, 500.0, MUTED))
+                .child(glyph(&icons::ARROW_RIGHT, 13.0, MUTED)),
+        );
+    col()
+        .key(format!("mcp-card-{name}"))
+        .w_full()
+        .role("group")
+        .label(name)
+        .radius(15.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .shadow(1.0, 2.0, color(RING_2))
+        .opacity(if enabled { 1.0 } else { 0.66 })
+        .child(body)
+        .child(foot)
+        .on_press(move |s: &mut State| s.open_mcp_detail(&card_name))
 }
 
-fn mcp_list(state: &State) -> El {
-    let mut list = col()
-        .key("mcp-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(10.0);
-    let connected = state
-        .ext_mcp
+fn mcp_list(state: &State, width: f32) -> El {
+    let rows = &state.ext_mcp;
+    let connected = rows
         .iter()
-        .filter(|server| mcp_status(server).0 == "Connected")
+        .filter(|server| mcp_chip(server, state.ext_busy) == "connected")
         .count();
     let path = config_path_label(state);
-    let prompt = "Help me connect an MCP server. My requirements are as follows:";
-    let mut meta = col().grow(1.0).min_w(0.0).gap(2.0);
-    if !state.ext_mcp.is_empty() {
-        meta = meta.child(label(
-            crate::i18n::fill(
+    let prompt = shared_word(
+        "gui.skillsTools.mcp.add_prompt",
+        "Help me connect an MCP server. My requirements are as follows:",
+    );
+    let add_button = |key: &str| {
+        let prompt = prompt.clone();
+        st_button(
+            key,
+            &shared_word("gui.skillsTools.mcp.add", "Add MCP server"),
+            StButtonStyle::Primary,
+            false,
+            true,
+            Some(&icons::PLUS),
+        )
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.add_chat_prompt(&prompt);
+            tx.focus("composer", true);
+        })
+    };
+    let mut meta = row().gap(10.0).center_y().flex_wrap().grow(1.0).min_w(0.0);
+    if !rows.is_empty() {
+        meta = meta.child(mono_label(
+            shared_fill(
+                "gui.skillsTools.mcp.counter",
                 "Connected {on} / {total}",
                 &[
                     ("on", &connected.to_string()),
-                    ("total", &state.ext_mcp.len().to_string()),
+                    ("total", &rows.len().to_string()),
                 ],
             ),
             12.5,
             600.0,
-            TEXT,
+            MUTED,
         ));
     }
     meta = meta.child(
-        label(
-            crate::i18n::fill(
+        plain(
+            shared_fill(
+                "gui.skillsTools.mcp.add_hint",
                 "A server the catalogue does not list goes into tools.mcpServers in {path} by hand.",
                 &[("path", &path)],
             ),
-            11.0,
+            12.5,
             450.0,
-            MUTED,
+            FAINT,
         )
         .wrap_anywhere(),
     );
-    list = list.child(
+    let mut page = col().key("mcp-pane").w_full().gap(14.0).child(
         row()
             .key("mcp-toolbar")
             .w_full()
             .center_y()
             .gap(10.0)
+            .flex_wrap()
             .child(meta)
-            .child(prompt_button("mcp-add", "Add MCP server", prompt)),
+            .child(add_button("mcp-add")),
     );
-    if state.ext_mcp.is_empty() {
-        return list.child(
-            col()
-                .key("mcp-empty")
-                .w_full()
-                .gap(6.0)
-                .padding(18.0)
-                .radius(8.0)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(glyph(&icons::PLUG, 22.0, MUTED))
-                .child(label(
-                    if state.ext_busy {
-                        "Loading servers..."
-                    } else {
-                        "No MCP server configured"
-                    },
-                    13.5,
-                    600.0,
-                    TEXT,
-                ))
-                .child(
-                    label(
-                        "An MCP server hands Raven tools and data from outside.",
-                        12.0,
-                        450.0,
-                        MUTED,
-                    )
-                    .wrap_anywhere(),
-                )
-                .child(prompt_button("mcp-add-empty", "Add MCP server", prompt)),
-        );
-    }
-    for server in &state.ext_mcp {
-        list = list.child(mcp_row(state, server));
-    }
-    page_scroll(list, "mcp-list")
-}
-
-fn mcp_status(server: &McpServer) -> (&'static str, Tone) {
-    if !server.enabled {
-        ("Off", MUTED)
-    } else if server.state == "connecting" {
-        ("Connecting", GOLD)
-    } else if server.auth.as_deref().is_some_and(|auth| auth != "none")
-        && !server.credentialed.unwrap_or(false)
-    {
-        ("Needs setup", GOLD)
-    } else if server.state == "connected" {
-        ("Connected", GREEN)
-    } else if server.state == "error" || server.state == "auth_required" {
-        ("Connection failed", ERROR)
+    if rows.is_empty() {
+        page = page.child(st_empty_box(
+            "mcp-empty",
+            &icons::PLUG,
+            Some(&shared_word(
+                "gui.skillsTools.mcp.none",
+                "No MCP server configured",
+            )),
+            Some(&shared_word(
+                "gui.skillsTools.mcp.none_sub",
+                "An MCP server hands Raven tools and data from outside.",
+            )),
+            Some(add_button("mcp-add-empty")),
+        ));
     } else {
-        ("Off", MUTED)
+        let (cols, cell_w) = grid_columns(width, 280.0, 14.0);
+        let cards: Vec<El> = rows.iter().map(|server| mcp_card(state, server)).collect();
+        page = page.child(card_grid(cards, cols, cell_w, 14.0));
     }
+    page
 }
 
 fn mcp_needs_credential(server: &McpServer) -> bool {
     server.auth.as_deref().is_some_and(|auth| auth != "none")
         && !server.credentialed.unwrap_or(false)
-}
-
-fn mcp_sign_in_button(state: &State, server: &McpServer, key: &str) -> El {
-    let name = server.name.clone();
-    let credentialed = server.credentialed.unwrap_or(false);
-    let known_link = server.auth_url.is_some() || state.ext_auth_urls.contains_key(&name);
-    let title = if known_link {
-        "Open sign-in page"
-    } else if credentialed {
-        "Re-authorize"
-    } else {
-        "Authorize in browser"
-    };
-    let localized = crate::i18n::localize(title.to_owned());
-    let auth_name = name;
-    row()
-        .key(key)
-        .role("button")
-        .label(localized.as_str())
-        .focusable(true)
-        .h(32.0)
-        .px(11.0)
-        .center()
-        .radius(CTL_R)
-        .fill(color(WASH))
-        .hover_fill(color(SELECTED))
-        .child(label(localized.as_str(), 12.0, 600.0, GOLD))
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            s.open_mcp_auth(&auth_name, tx);
-        })
-}
-
-fn mcp_row(state: &State, server: &McpServer) -> El {
-    let name = server.name.clone();
-    let enabled = server.enabled;
-    let needs_credential = mcp_needs_credential(server);
-    let (word, ink) = mcp_status(server);
-    let word_label = crate::i18n::tr(word);
-    let open_name = name.clone();
-    let mut facts = row()
-        .gap(8.0)
-        .center_y()
-        .child(
-            label(server.name.as_str(), 13.5, 600.0, TEXT)
-                .key(format!("mcp-open-{name}"))
-                .on_press(move |s: &mut State| s.open_mcp_detail(&open_name)),
-        )
-        .child(
-            row()
-                .key(format!("mcp-status-{name}"))
-                .gap(5.0)
-                .center_y()
-                .child(el().size(7.0, 7.0).radius(4.0).fill(color(ink)))
-                .child(label(word_label.as_str(), 11.0, 500.0, ink)),
-        );
-    if !server.transport.is_empty() {
-        facts = facts.child(skill_tag(&server.transport.to_uppercase(), MUTED));
-    }
-    facts = facts.child(skill_tag(
-        &crate::i18n::fill("{n} tools", &[("n", &server.tool_count.to_string())]),
-        MUTED,
-    ));
-    let details_name = name.clone();
-    let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(facts).child(
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(label(
-                if enabled { "Enabled" } else { "Disabled" },
-                11.5,
-                450.0,
-                MUTED,
-            ))
-            .child(
-                label(crate::i18n::tr("Details"), 11.5, 550.0, GOLD)
-                    .key(format!("mcp-details-{name}"))
-                    .on_press(move |s: &mut State| s.open_mcp_detail(&details_name)),
-            ),
-    );
-    if enabled && word == "Connection failed" {
-        if let Some(error) = &server.error {
-            body = body.child(label(error.as_str(), 11.5, 450.0, ERROR).wrap_anywhere());
-        }
-    }
-    let toggle_name = name.clone();
-    let modal_name = name.clone();
-    let control = switch_control(
-        &format!("mcp-toggle-{name}"),
-        enabled,
-        &name,
-        !state.ext_busy,
-        move |s: &mut State| {
-            if !enabled && needs_credential {
-                s.open_mcp_detail(&modal_name);
-            }
-            s.toggle_mcp(&toggle_name, !enabled);
-        },
-    );
-    row()
-        .key(format!("mcp-{name}"))
-        .w_full()
-        .center_y()
-        .gap(10.0)
-        .px(12.0)
-        .py(9.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            col()
-                .size(26.0, 26.0)
-                .center()
-                .radius(CTL_R)
-                .fill(color(GOLD).alpha(0.14))
-                .child(glyph(&icons::PLUG, 14.0, GOLD)),
-        )
-        .child(body)
-        .child(control)
 }
 
 fn mcp_field_card(
@@ -18875,45 +22036,66 @@ fn mcp_field_card(
     credentialed: bool,
 ) -> El {
     let key = field.key.clone();
-    let placeholder = if credentialed {
-        "Saved - paste to replace"
+    let field_label = if field.label.is_empty() {
+        shared_word("gui.skillsTools.mcp.api_key", "API key")
     } else {
-        "Paste API key"
+        field.label.clone()
     };
-    let mut heading =
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(label(field.label.as_str(), 12.0, 600.0, TEXT));
+    let placeholder = shared_word(
+        if credentialed {
+            "gui.skillsTools.key_set_ph"
+        } else {
+            "gui.skillsTools.key_ph"
+        },
+        if credentialed {
+            "Saved - paste to replace"
+        } else {
+            "Paste API key"
+        },
+    );
+    let get_key = shared_word("gui.skillsTools.get_key", "Get API key");
+    let mut heading = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .child(plain(field_label.clone(), 12.5, 600.0, TEXT));
     if let Some(url) = field.help_url.clone() {
-        let help_key = key.clone();
         heading = heading.child(
             row()
-                .key(format!("mcp-field-help-{help_key}"))
+                .key(format!("mcp-field-help-{key}"))
                 .role("button")
-                .label(crate::i18n::tr("Open link"))
+                .label(get_key.clone())
                 .focusable(true)
-                .px(5.0)
+                .gap(4.0)
+                .center_y()
+                .px(4.0)
                 .py(1.0)
                 .radius(4.0)
                 .hover_fill(color(WASH))
-                .child(label(crate::i18n::tr("Open link"), 10.5, 600.0, GOLD))
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(&url, tx)),
+                .child(plain(get_key, 12.0, 500.0, AMBER))
+                .child(glyph(&icons::LINK_SQUARE, 12.0, AMBER))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.open_link(&url, tx);
+                }),
         );
     }
     let mut input_row = row().w_full().gap(8.0).center_y();
     if let Some(edit) = state.mcp_field_inputs.get(index) {
         let input_key = key.clone();
         input_row = input_row.child(
-            text_input(edit, TextStyle::new(12.5, 450.0).lh(18.0))
+            text_input(edit, TextStyle::new(13.0, 450.0).mono().lh(18.0))
                 .key(format!("mcp-field-input-{input_key}"))
-                .label(field.label.clone())
+                .label(field_label)
                 .grow(1.0)
                 .min_w(0.0)
                 .h(32.0)
-                .px(9.0)
+                .px(10.0)
+                .radius(8.0)
+                .fill(color(PAPER))
+                .border_sides([1.0; 4], color(RULE))
                 .color(color(TEXT))
-                .placeholder(crate::i18n::localize(placeholder.to_owned()), color(MUTED))
+                .placeholder(placeholder, color(FAINT))
                 .on_edit(move |s: &mut State| &mut s.mcp_field_inputs[index]),
         );
     }
@@ -18921,294 +22103,432 @@ fn mcp_field_card(
     let clear_name = name.to_owned();
     let save_key = key.clone();
     let clear_key = key.clone();
-    input_row = input_row.child(button(
-        &format!("mcp-field-save-{save_key}"),
-        if credentialed { "Update" } else { "Save" },
-        true,
-        !state.ext_busy,
-        move |s: &mut State| s.submit_mcp_field(&save_name, index, false),
-    ));
-    if credentialed {
-        input_row = input_row.child(button(
-            &format!("mcp-field-clear-{clear_key}"),
-            "Clear",
+    if state.ext_busy {
+        input_row = input_row.child(st_button(
+            &format!("mcp-field-save-{save_key}"),
+            &shared_word("gui.set.checking", "Checking..."),
+            StButtonStyle::Primary,
             false,
-            !state.ext_busy,
-            move |s: &mut State| s.submit_mcp_field(&clear_name, index, true),
+            false,
+            None,
         ));
+    } else {
+        input_row = input_row.child(
+            st_button(
+                &format!("mcp-field-save-{save_key}"),
+                &if credentialed {
+                    shared_word("gui.skillsTools.update", "Update")
+                } else {
+                    shared_word("gui.save", "Save")
+                },
+                StButtonStyle::Primary,
+                false,
+                true,
+                None,
+            )
+            .on_press(move |s: &mut State| s.submit_mcp_field(&save_name, index, false)),
+        );
+        if credentialed {
+            input_row = input_row.child(
+                st_button(
+                    &format!("mcp-field-clear-{clear_key}"),
+                    &shared_word("gui.skillsTools.clear", "Clear"),
+                    StButtonStyle::Ghost,
+                    false,
+                    true,
+                    None,
+                )
+                .on_press(move |s: &mut State| s.submit_mcp_field(&clear_name, index, true)),
+            );
+        }
     }
     col()
         .key(format!("mcp-field-{key}"))
         .w_full()
-        .gap(5.0)
+        .gap(7.0)
         .child(heading)
         .child(input_row)
 }
 
-fn mcp_detail_page(state: &State) -> El {
+fn mcp_detail_modal(state: &State, layout: Layout) -> Option<El> {
+    if !state.mcp_detail_open {
+        return None;
+    }
     let name = state.mcp_detail_name.clone();
-    let server = state
-        .ext_mcp
-        .iter()
-        .find(|server| server.name == name)
-        .cloned();
-    let mut panel = col()
-        .key("mcp-detail-page")
-        .w_full()
-        .h_full()
-        .padding(28.0)
+    let server = state.ext_mcp.iter().find(|server| server.name == name);
+    let Some(server) = server else {
+        let card = skills_dialog_card("mcp-detail-page", &name, layout, 560.0, |s: &mut State| {
+            s.close_mcp_detail()
+        })
+        .padding(18.0)
         .gap(12.0)
-        .fill(color(PAGE));
-    let (word, ink) = server.as_ref().map(mcp_status).unwrap_or(("Off", MUTED));
-    let status_word = crate::i18n::tr(word);
-    let mut tags = row().key("mcp-detail-tags").gap(6.0).center_y().child(
-        row()
-            .key("mcp-detail-status")
-            .gap(5.0)
-            .center_y()
-            .child(el().size(7.0, 7.0).radius(4.0).fill(color(ink)))
-            .child(label(status_word.as_str(), 11.5, 500.0, ink)),
+        .child(plain("This server is not configured.", 13.0, 500.0, MUTED));
+        return Some(skills_veil("mcp-detail-veil", card));
+    };
+    let busy = state.ext_busy;
+    let kind = mcp_chip(server, busy);
+    let (status_label, _status_ink, _tray, _spin, _cue) = mcp_status_view(server, busy);
+    let sub_tone = match kind {
+        "connected" => MOSS,
+        "failed" => CLAY,
+        "setup" | "connecting" => GOLD,
+        _ => FAINT,
+    };
+    let enabled = server.enabled;
+    let toggle = st_switch(
+        "mcp-detail-switch",
+        enabled,
+        &name,
+        None,
+        !state.ext_busy,
+        {
+            let target = name.clone();
+            move |s: &mut State| {
+                let current = s
+                    .ext_mcp
+                    .iter()
+                    .find(|server| server.name == target)
+                    .is_some_and(|server| server.enabled);
+                s.toggle_mcp(&target, !current);
+            }
+        },
     );
-    if let Some(server) = server.as_ref() {
-        if !server.transport.is_empty() {
-            tags = tags.child(skill_tag(&server.transport.to_uppercase(), MUTED));
-        }
-        tags = tags.child(skill_tag(
-            &crate::i18n::fill("{n} tools", &[("n", &server.tool_count.to_string())]),
-            MUTED,
-        ));
+    let mut tags = row().key("mcp-detail-tags").gap(6.0).center_y().flex_wrap();
+    if !server.transport.is_empty() {
+        tags = tags.child(st_pill(server.transport.to_uppercase(), PillTone::Mono));
     }
-    let title_col = col()
-        .gap(5.0)
-        .min_w(0.0)
-        .child(
-            label(name.as_str(), FS_PAGE, 600.0, TEXT)
-                .key("mcp-detail-name")
-                .truncate(),
-        )
-        .child(tags);
-    let mut controls = row().gap(8.0).center_y();
-    if let Some(server) = server.as_ref() {
-        let toggle_name = name.clone();
-        let enabled = server.enabled;
-        controls = controls.child(switch_control(
-            "mcp-detail-switch",
-            enabled,
-            &name,
-            !state.ext_busy,
-            move |s: &mut State| s.toggle_mcp(&toggle_name, !enabled),
-        ));
-    }
-    controls = controls.child(icon_button(
-        "mcp-detail-close",
-        &icons::CLOSE,
-        "Close",
-        false,
-        true,
-        State::close_mcp_detail,
-    ));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .gap(12.0)
-            .child(title_col)
-            .child(controls),
-    );
-    let mut body = col()
-        .key("mcp-detail-body")
+    let head = row()
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(10.0);
-    if let Some(server) = server.as_ref() {
-        let failed = server.enabled && word == "Connection failed";
-        if failed || (state.ext_busy && server.error.is_some()) {
+        .center_y()
+        .gap(13.0)
+        .padding(18.0)
+        .px(22.0)
+        .pb(16.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .child(st_tile(mcp_tone(&server.name), 42.0, &icons::PLUG, 20.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    plain_mono(server.name.as_str(), 16.0, 600.0, TEXT)
+                        .key("mcp-detail-name")
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key("mcp-detail-status")
+                        .gap(7.0)
+                        .center_y()
+                        .flex_wrap()
+                        .child(if kind == "connecting" {
+                            spinner(11.0, GOLD)
+                        } else {
+                            status_dot(sub_tone)
+                        })
+                        .child(plain(status_label, 12.5, 500.0, sub_tone))
+                        .child(tags),
+                ),
+        )
+        .child(
+            row().gap(8.0).center_y().child(toggle).child(
+                st_icon_button(
+                    "mcp-detail-close",
+                    &icons::CLOSE,
+                    &shared_word("gui.close", "Close"),
+                    true,
+                )
+                .on_press(State::close_mcp_detail),
+            ),
+        );
+    let mut content = col().w_full().gap(14.0).padding(18.0).px(22.0).pb(22.0);
+
+    let detail = state.mcp_detail.as_ref();
+    if detail.is_none() {
+        let wait = col()
+            .key("mcp-detail-wait")
+            .gap(10.0)
+            .role("status")
+            .label(shared_word("gui.skillsTools.loading", "Loading..."))
+            .child(st_wait_bar(200.0, 12.0))
+            .child(st_wait_bar(360.0, 36.0));
+        content = content.child(wait);
+    } else if let Some(detail) = detail {
+        let failed = kind == "failed" || server.state == "error" || server.state == "auth_required";
+        if failed || (busy && server.error.is_some()) {
+            let retry_label = shared_word(
+                if busy {
+                    "gui.skillsTools.mcp.connecting"
+                } else {
+                    "gui.skillsTools.mcp.retry"
+                },
+                if busy { "Connecting" } else { "Reconnect" },
+            );
             let retry_name = name.clone();
-            body = body.child(
+            let err_text = server
+                .error
+                .clone()
+                .filter(|error| !error.is_empty())
+                .unwrap_or_else(|| shared_word("gui.skillsTools.mcp.failed", "Connection failed"));
+            let retry = st_button(
+                "mcp-detail-retry",
+                &retry_label,
+                StButtonStyle::Normal,
+                false,
+                !busy,
+                None,
+            );
+            let retry = if busy {
+                retry
+            } else {
+                retry.on_press(move |s: &mut State| s.retry_mcp(&retry_name))
+            };
+            content = content.child(
                 row()
                     .key("mcp-detail-error")
                     .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .padding(10.0)
-                    .radius(8.0)
-                    .fill(color(ERROR).alpha(0.12))
-                    .border_sides([1.0; 4], color(ERROR).alpha(0.5))
+                    .items_start()
+                    .gap(12.0)
+                    .padding(11.0)
+                    .px(13.0)
+                    .radius(10.0)
+                    .fill(color(ST_BAD_BG))
+                    .border_sides([1.0; 4], color(ST_BAD_LINE))
                     .child(
-                        label(
-                            server.error.as_deref().unwrap_or(status_word.as_str()),
-                            12.0,
-                            500.0,
-                            ERROR,
-                        )
-                        .wrap_anywhere()
-                        .grow(1.0)
-                        .min_w(0.0),
+                        plain_mono(err_text, 12.0, 450.0, CLAY)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap_anywhere(),
                     )
-                    .child(button(
-                        "mcp-detail-retry",
-                        "Reconnect",
-                        false,
-                        !state.ext_busy,
-                        move |s: &mut State| s.retry_mcp(&retry_name),
-                    )),
+                    .child(retry),
             );
         }
         let auth = server.auth.as_deref().unwrap_or("none");
         if auth == "oauth" {
+            let credentialed = server.credentialed.unwrap_or(false);
             let mut auth_row = row()
                 .key("mcp-detail-auth-row")
                 .w_full()
                 .center_y()
-                .gap(8.0);
-            if server.credentialed.unwrap_or(false) {
-                let revoke_name = name.clone();
+                .gap(8.0)
+                .flex_wrap();
+            if credentialed {
+                let name_reauth = name.clone();
+                let name_revoke = name.clone();
                 auth_row = auth_row
-                    .child(skill_tag(&crate::i18n::tr("Authorized"), GREEN))
-                    .child(mcp_sign_in_button(state, server, "mcp-detail-reauth"))
-                    .child(button(
-                        "mcp-detail-revoke",
-                        "Revoke",
+                    .child(st_pill(
+                        shared_word("gui.skillsTools.mcp.authorized", "Authorized"),
+                        PillTone::Ok,
+                    ))
+                    .child(
+                        st_button(
+                            "mcp-detail-reauth",
+                            &shared_word("gui.skillsTools.mcp.reauth", "Re-authorize"),
+                            StButtonStyle::Ghost,
+                            false,
+                            true,
+                            None,
+                        )
+                        .on_press(move |s: &mut State| s.sign_in_mcp(&name_reauth)),
+                    )
+                    .child(
+                        st_button(
+                            "mcp-detail-revoke",
+                            &shared_word("gui.skillsTools.mcp.revoke", "Revoke"),
+                            StButtonStyle::Ghost,
+                            false,
+                            true,
+                            None,
+                        )
+                        .on_press(move |s: &mut State| s.revoke_mcp_auth(&name_revoke)),
+                    );
+            } else {
+                let auth_name = name.clone();
+                auth_row = auth_row.child(
+                    st_button(
+                        "mcp-detail-auth",
+                        &shared_word("gui.skillsTools.mcp.auth_browser", "Authorize in browser"),
+                        StButtonStyle::Primary,
                         false,
-                        !state.ext_busy,
-                        move |s: &mut State| s.revoke_mcp_auth(&revoke_name),
-                    ));
-            } else {
-                auth_row = auth_row.child(mcp_sign_in_button(state, server, "mcp-detail-auth"));
+                        true,
+                        None,
+                    )
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.open_mcp_auth(&auth_name, tx);
+                    }),
+                );
             }
-            body = body.child(auth_row);
+            content = content.child(auth_row);
         } else if auth == "none" || auth.is_empty() {
-            body = body.child(label("This server takes no credential", 12.0, 450.0, MUTED));
-        } else if let Some(detail) = state.mcp_detail.as_ref() {
-            if detail.fields.is_empty() {
-                let note = if detail.known {
-                    crate::i18n::tr("This server takes no credential")
-                } else {
-                    crate::i18n::tr("The catalogue names no credential field for this server")
-                };
-                body = body.child(label(note, 12.0, 450.0, MUTED).wrap_anywhere());
-            } else {
-                for (index, field) in detail.fields.iter().enumerate() {
-                    body = body.child(mcp_field_card(
-                        state,
-                        &name,
-                        index,
-                        field,
-                        server.credentialed.unwrap_or(false),
-                    ));
-                }
-            }
-        } else if state.mcp_detail_busy {
-            body = body.child(label(
-                crate::i18n::tr("Loading MCP server..."),
-                12.0,
+            content = content.child(plain(
+                shared_word(
+                    "gui.skillsTools.mcp.no_credential",
+                    "This server takes no credential",
+                ),
+                12.5,
                 450.0,
                 MUTED,
             ));
-        }
-        if let Some(detail) = state.mcp_detail.as_ref() {
-            let mut facts = col().key("mcp-detail-facts").w_full().gap(6.0).mt(4.0);
-            if let Some(address) = detail
-                .address
-                .as_deref()
-                .filter(|address| !address.is_empty())
-            {
-                facts = facts.child(
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .center_y()
-                        .child(label("Address", 11.5, 600.0, MUTED).w(80.0))
-                        .child(
-                            label(address.to_owned(), 12.0, 450.0, TEXT)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .wrap_anywhere(),
-                        ),
-                );
+        } else if detail.fields.is_empty() {
+            let note = if detail.known {
+                shared_word(
+                    "gui.skillsTools.mcp.no_credential",
+                    "This server takes no credential",
+                )
+            } else {
+                shared_word(
+                    "gui.skillsTools.mcp.no_fields",
+                    "The catalogue names no credential field for this server",
+                )
+            };
+            content = content.child(plain(note, 12.5, 450.0, MUTED).wrap_anywhere());
+        } else {
+            for (index, field) in detail.fields.iter().enumerate() {
+                content = content.child(mcp_field_card(
+                    state,
+                    &name,
+                    index,
+                    field,
+                    server.credentialed.unwrap_or(false),
+                ));
             }
+        }
+        let mut facts = col()
+            .key("mcp-detail-facts")
+            .w_full()
+            .gap(8.0)
+            .pt(10.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT));
+        if let Some(address) = detail
+            .address
+            .as_deref()
+            .filter(|address| !address.is_empty())
+        {
             facts = facts.child(
                 row()
                     .w_full()
-                    .gap(10.0)
-                    .center_y()
-                    .child(label("Tools", 11.5, 600.0, MUTED).w(80.0))
-                    .child(label(
-                        crate::i18n::fill("{n} tools", &[("n", &server.tool_count.to_string())])
-                            .as_str(),
-                        12.0,
-                        500.0,
-                        TEXT,
-                    )),
+                    .items_start()
+                    .gap(14.0)
+                    .child(
+                        plain(
+                            shared_word("gui.skillsTools.mcp.address", "Address"),
+                            12.5,
+                            450.0,
+                            FAINT,
+                        )
+                        .w(96.0),
+                    )
+                    .child(
+                        plain_mono(address.to_owned(), 12.5, 450.0, TEXT)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap_anywhere()
+                            .help(address.to_owned()),
+                    ),
             );
-            if !detail.tools.is_empty() {
-                facts = facts.child(
-                    label(detail.tools.join(", ").as_str(), 11.5, 450.0, MUTED).wrap_anywhere(),
-                );
-            }
-            body = body.child(facts);
-        } else if state.mcp_detail_busy && (auth == "oauth" || auth == "none" || auth.is_empty()) {
-            body = body.child(label(
-                crate::i18n::tr("Loading MCP server..."),
-                12.0,
-                450.0,
-                MUTED,
-            ));
         }
-    } else {
-        body = body.child(label("This server is not configured.", 13.0, 500.0, MUTED));
+        let mut tools_col = col().grow(1.0).min_w(0.0).gap(6.0).child(plain(
+            shared_fill(
+                "gui.skillsTools.mcp.tools_n",
+                "{n} tools",
+                &[("n", &server.tool_count.to_string())],
+            ),
+            12.5,
+            450.0,
+            TEXT,
+        ));
+        if !detail.tools.is_empty() {
+            let mut chips = row().gap(5.0).flex_wrap();
+            for tool_name in &detail.tools {
+                chips = chips.child(st_pill(tool_name.clone(), PillTone::Mono));
+            }
+            tools_col = tools_col.child(chips);
+        }
+        facts = facts.child(
+            row()
+                .w_full()
+                .items_start()
+                .gap(14.0)
+                .child(
+                    plain(
+                        shared_word("gui.skillsTools.mcp.tools", "Tools"),
+                        12.5,
+                        450.0,
+                        FAINT,
+                    )
+                    .w(96.0),
+                )
+                .child(tools_col),
+        );
+        content = content.child(facts);
+        if let Some(error) = &state.error {
+            content = content.child(st_inline_err("mcp-detail-inline-error", error.as_str()));
+        }
     }
-    if let Some(status) = &state.ext_status {
-        body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
-    }
-    panel = panel.child(
-        body.scroll(ScrollSpec::default())
-            .scroll_bar_styled(overlay_bar()),
-    );
-    panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(el().grow(1.0))
-            .child(button(
+    let body = col()
+        .key("mcp-detail-body")
+        .w_full()
+        .max_h(dialog_body_max(layout))
+        .scroll(ScrollSpec::default())
+        .scroll_bar_styled(overlay_bar())
+        .child(content);
+    let footer = row()
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .padding(12.0)
+        .px(22.0)
+        .fill(color(ST_TRAY))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
+        .child(el().grow(1.0))
+        .child(
+            st_button(
                 "mcp-detail-done",
-                "Done",
+                &shared_word("gui.skillsTools.done", "Done"),
+                StButtonStyle::Normal,
                 false,
                 true,
-                State::close_mcp_detail,
-            )),
-    )
+                None,
+            )
+            .on_press(State::close_mcp_detail),
+        );
+    let card = skills_dialog_card("mcp-detail-page", &name, layout, 560.0, |s: &mut State| {
+        s.close_mcp_detail()
+    })
+    .child(head)
+    .child(body)
+    .child(footer);
+    Some(skills_veil("mcp-detail-veil", card))
 }
 
-/// What a package's own state says about it: the word its row carries.
-fn package_chip(package: &AgentPluginRow) -> (&'static str, Tone) {
-    if package.mcp.allowed != package.mcp.live {
-        return ("needs restart", GOLD);
-    }
-    if !package.problems.is_empty() || !package.mcp.problems.is_empty() {
-        return ("Has problems", ERROR);
-    }
-    if !package.skills.is_empty() && !package.skills_imported {
-        return ("Skills not imported", GOLD);
-    }
-    ("Ready", GREEN)
+fn config_path_label(state: &State) -> String {
+    state
+        .about_config_path
+        .clone()
+        .filter(|path| !path.trim().is_empty())
+        .unwrap_or_else(|| "~/.raven/config.json".into())
 }
 
-/// What one of a package's servers is doing.
-fn package_server_state(server: &AgentPluginServer) -> (&'static str, Tone) {
-    match server.state.as_str() {
-        "connected" => ("connected", GREEN),
-        "connecting" => ("connecting", GOLD),
-        "error" | "auth_required" => ("failed", ERROR),
-        "off" => ("not started", MUTED),
-        _ => ("not connected yet", MUTED),
+fn package_server_word(state_word: &str) -> String {
+    match state_word {
+        "connected" => shared_word("gui.skillsTools.mcp.connected", "Connected"),
+        "connecting" => shared_word("gui.skillsTools.mcp.connecting", "Connecting"),
+        "error" | "auth_required" => shared_word("gui.skillsTools.mcp.failed", "Connection failed"),
+        "off" => shared_word("gui.skillsTools.plugins.server_off", "not started"),
+        _ => shared_word("gui.skillsTools.plugins.server_idle", "not connected yet"),
     }
 }
 
-/// The command that imports a package's skills on the host.
+fn package_server_ink(server_state: &str) -> Tone {
+    match server_state {
+        "connected" => MOSS,
+        "error" | "auth_required" => CLAY,
+        "connecting" => GOLD,
+        _ => FAINT,
+    }
+}
+
 fn package_import_command(source: &str) -> String {
     if source.contains(char::is_whitespace) {
         format!("raven agent-plugins import \"{source}\"")
@@ -19217,105 +22537,360 @@ fn package_import_command(source: &str) -> String {
     }
 }
 
-fn plugins_list(state: &State) -> El {
-    let mut list = col()
-        .key("plugins-list")
+fn plugin_chip_meta(package: &AgentPluginRow) -> Option<(String, PillTone)> {
+    match pkg_chip(package) {
+        "restart" => Some((
+            shared_word("gui.plug.needs_restart", "Needs restart"),
+            PillTone::Warn,
+        )),
+        "problem" => Some((
+            shared_word("gui.skillsTools.plugins.problem", "Has problems"),
+            PillTone::Bad,
+        )),
+        "unimported" => Some((
+            shared_word("gui.skillsTools.plugins.unimported", "Skills not imported"),
+            PillTone::Neutral,
+        )),
+        _ => None,
+    }
+}
+
+fn plugin_skills_line(package: &AgentPluginRow) -> String {
+    let key = if package.skills_imported {
+        "gui.skillsTools.plugins.skills_in"
+    } else {
+        "gui.skillsTools.plugins.skills_out"
+    };
+    let fallback = if package.skills_imported {
+        "{n}, imported"
+    } else {
+        "{n}, not imported"
+    };
+    shared_fill(key, fallback, &[("n", &package.skills.len().to_string())])
+}
+
+fn plugin_copy_command(key: &str, command: String, small: bool) -> El {
+    let copy_label = shared_word("gui.skillsTools.copy_cmd", "Copy command");
+    let text_value = command.clone();
+    let btn = row()
+        .key(key)
+        .role("button")
+        .label(copy_label)
+        .focusable(true)
+        .size(if small { 24.0 } else { 24.0 }, 24.0)
+        .center()
+        .radius(6.0)
+        .fill(Color::WHITE.alpha(0.10))
+        .hover_fill(Color::WHITE.alpha(0.18))
+        .child(glyph(&icons::COPY, 13.0, ST_CMD_FG))
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+            let text = text_value.clone();
+            tx.copy_then(text, move |s: &mut State, result, _tx: &mut rune::Tx| {
+                if result.is_ok() {
+                    s.ext_status = Some(shared_word("gui.skillsTools.copied", "Copied"));
+                }
+            });
+        });
+    row()
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(10.0);
+        .center_y()
+        .gap(8.0)
+        .padding(7.0)
+        .px(10.0)
+        .radius(9.0)
+        .fill(color(ST_CMD_BG))
+        .border_sides([1.0; 4], color(ST_CMD_LINE))
+        .child(
+            plain_mono(command, 11.5, 450.0, ST_CMD_FG)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(btn)
+}
+
+fn plugin_card(state: &State, package: &AgentPluginRow) -> El {
+    let name = package.name.clone();
+    let open_name = name.clone();
+    let card_name = name.clone();
+    let chip = plugin_chip_meta(package);
+    let open_title = row()
+        .key(format!("plugin-open-{name}"))
+        .role("button")
+        .label(name.clone())
+        .focusable(true)
+        .on_press(move |s: &mut State| s.open_plugin_detail(&open_name))
+        .child(plain_mono(name.as_str(), 13.5, 600.0, TEXT).truncate());
+    let mut tags = row().gap(5.0).center_y().flex_wrap();
+    if !package.version.is_empty() {
+        tags = tags.child(st_pill(package.version.clone(), PillTone::Mono));
+    }
+    if let Some((label, tone)) = chip.clone() {
+        tags = tags.child(st_pill(label, tone));
+    } else {
+        tags = tags.child(st_pill(
+            shared_word("gui.skillsTools.plugins.healthy", "Ready"),
+            PillTone::Ok,
+        ));
+    }
+    let mut body = col()
+        .w_full()
+        .padding(15.0)
+        .px(16.0)
+        .pb(13.0)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(11.0)
+                .child(st_tile(plugin_tone(&name), 36.0, &icons::PLUGINS, 17.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(open_title)
+                        .child(tags),
+                ),
+        );
+    if !package.description.is_empty() {
+        body = body.child(
+            plain(package.description.as_str(), 12.5, 450.0, MUTED)
+                .w_full()
+                .max_lines(2),
+        );
+    }
+    let mut facts = col().w_full().gap(6.0);
+    facts = facts.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(10.0)
+            .child(plain(
+                shared_word("gui.skillsTools.plugins.skills", "Skills"),
+                12.5,
+                450.0,
+                FAINT,
+            ))
+            .child(plain(plugin_skills_line(package), 12.5, 450.0, MUTED)),
+    );
+    for server in &package.mcp.servers {
+        facts = facts.child(
+            row()
+                .key(format!("plugin-server-{name}-{}", server.name))
+                .w_full()
+                .center_y()
+                .justify_between()
+                .gap(10.0)
+                .child(plain_mono(server.name.clone(), 12.0, 450.0, FAINT).truncate())
+                .child(
+                    row()
+                        .center_y()
+                        .gap(6.0)
+                        .child(status_dot(package_server_ink(&server.state)))
+                        .child(plain(
+                            package_server_word(&server.state),
+                            12.0,
+                            450.0,
+                            MUTED,
+                        )),
+                ),
+        );
+    }
+    body = body.child(facts);
+    if !package.skills.is_empty() && !package.skills_imported {
+        let command = package_import_command(&package.source);
+        body = body.child(
+            col()
+                .key(format!("plugin-cli-{name}"))
+                .w_full()
+                .gap(6.0)
+                .mt(2.0)
+                .child(plain(
+                    shared_word(
+                        "gui.skillsTools.plugins.import_hint",
+                        "To use its skills, run this on the Raven host:",
+                    ),
+                    11.5,
+                    450.0,
+                    FAINT,
+                ))
+                .child(plugin_copy_command(
+                    &format!("plugin-copy-import-{name}"),
+                    command,
+                    false,
+                )),
+        );
+    }
+    let switchable = !package.mcp.servers.is_empty() || package.mcp.allowed;
+    let foot_left: El = if switchable {
+        let allowed = package.mcp.allowed;
+        let switch_name = name.clone();
+        let switch_label = shared_word(
+            "gui.skillsTools.plugins.mcp_switch",
+            "Start its MCP servers",
+        );
+        row()
+            .key(format!("plugin-mcp-row-{name}"))
+            .center_y()
+            .gap(9.0)
+            .child(plain(switch_label.clone(), 12.0, 500.0, TEXT))
+            .child(st_switch(
+                &format!("plugin-mcp-{name}"),
+                allowed,
+                &format!("{name} {switch_label}"),
+                None,
+                !state.ext_packages_busy,
+                move |s: &mut State| {
+                    let current = s
+                        .ext_packages
+                        .iter()
+                        .find(|package| package.name == switch_name)
+                        .is_some_and(|package| package.mcp.allowed);
+                    s.set_package_mcp(&switch_name, !current);
+                },
+            ))
+    } else {
+        plain_mono(package.source.clone(), 12.0, 450.0, MUTED).truncate()
+    };
+    let (tray_bg, tray_line, foot_ink) = match chip.as_ref().map(|(_, tone)| *tone) {
+        Some(PillTone::Bad) => (ST_BAD_BG, ST_BAD_LINE, CLAY),
+        Some(PillTone::Warn) => (ST_WARN_BG, ST_WARN_LINE, GOLD),
+        _ => (ST_TRAY, ST_TRAY_LINE, FAINT),
+    };
+    let foot = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .padding(9.0)
+        .px(16.0)
+        .fill(color(tray_bg))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(tray_line))
+        .child(foot_left)
+        .child(
+            row()
+                .center_y()
+                .gap(3.0)
+                .child(plain(
+                    shared_word("gui.skillsTools.details", "Details"),
+                    12.0,
+                    500.0,
+                    if foot_ink == FAINT { MUTED } else { foot_ink },
+                ))
+                .child(glyph(&icons::ARROW_RIGHT, 13.0, MUTED)),
+        );
+    col()
+        .key(format!("plugin-{name}"))
+        .w_full()
+        .role("group")
+        .label(name)
+        .radius(15.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .shadow(1.0, 2.0, color(RING_2))
+        .child(body)
+        .child(foot)
+        .on_press(move |s: &mut State| s.open_plugin_detail(&card_name))
+}
+
+fn plugins_list(state: &State, width: f32) -> El {
     let path = config_path_label(state);
-    let mut meta = col().grow(1.0).min_w(0.0).gap(2.0);
+    let mut meta = row().gap(10.0).center_y().flex_wrap().grow(1.0).min_w(0.0);
     if !state.ext_packages.is_empty() {
-        meta = meta.child(label(
-            crate::i18n::fill(
+        meta = meta.child(mono_label(
+            shared_fill(
+                "gui.skillsTools.plugins.counter",
                 "{n} packages",
                 &[("n", &state.ext_packages.len().to_string())],
             ),
             12.5,
             600.0,
-            TEXT,
+            MUTED,
         ));
     }
     meta = meta.child(
-        label(
-            crate::i18n::fill(
+        plain(
+            shared_fill(
+                "gui.skillsTools.plugins.add_hint",
                 "Packages are read from agentPlugins.packages in {path}.",
                 &[("path", &path)],
             ),
-            11.0,
+            12.5,
             450.0,
-            MUTED,
+            FAINT,
         )
         .wrap_anywhere(),
     );
-    list = list.child(
+    let mut page = col().key("plugins-pane").w_full().gap(16.0).child(
         row()
             .key("plugins-toolbar")
             .w_full()
             .center_y()
             .gap(10.0)
+            .flex_wrap()
             .child(meta),
     );
     if state.ext_packages.is_empty() {
-        let mut empty = col()
-            .key("plugins-empty")
-            .w_full()
-            .gap(6.0)
-            .padding(18.0)
-            .radius(8.0)
-            .fill(color(PANEL))
-            .border_sides([1.0; 4], color(RULE))
-            .child(glyph(&icons::PLUGINS, 22.0, MUTED))
-            .child(label(
-                if state.ext_packages_busy {
-                    "Loading packages..."
-                } else {
-                    "No Agent Plugin package found"
-                },
-                13.5,
-                600.0,
-                TEXT,
-            ));
-        if !state.ext_packages_busy {
-            empty = empty.child(
-                label(
-                    crate::i18n::tr(
-                        "Packages that follow the Agent Plugins format bring skills and MCP servers. List a package's folder in agentPlugins.packages to see it here.",
-                    ),
-                    12.0,
-                    450.0,
-                    MUTED,
-                )
-                .wrap_anywhere(),
-            );
-        }
-        list = list.child(empty);
+        page = page.child(st_empty_box(
+            "plugins-empty",
+            &icons::PLUGINS,
+            Some(&shared_word(
+                "gui.skillsTools.plugins.none",
+                "No Agent Plugin package found",
+            )),
+            Some(&shared_word(
+                "gui.skillsTools.plugins.none_sub",
+                "Packages that follow the Agent Plugins format bring skills and MCP servers. List a package's folder in agentPlugins.packages to see it here.",
+            )),
+            None,
+        ));
     } else {
-        for package in &state.ext_packages {
-            list = list.child(plugin_row(state, package));
-        }
+        let (cols, cell_w) = grid_columns(width, 380.0, 16.0);
+        let cards: Vec<El> = state
+            .ext_packages
+            .iter()
+            .map(|package| plugin_card(state, package))
+            .collect();
+        page = page.child(card_grid(cards, cols, cell_w, 16.0));
     }
     if !state.ext_package_problems.is_empty() {
-        list = list.child(label(
-            "Paths that hold no usable package",
-            12.5,
-            600.0,
-            TEXT,
-        ));
+        let mut section = col()
+            .key("plugins-problems")
+            .w_full()
+            .gap(11.0)
+            .child(st_eyebrow(
+                &shared_word(
+                    "gui.skillsTools.plugins.path_problems",
+                    "Paths that hold no usable package",
+                ),
+                Some(&state.ext_package_problems.len().to_string()),
+                false,
+            ));
+        let mut card = col()
+            .key("plugins-problem-card")
+            .w_full()
+            .gap(8.0)
+            .padding(12.0)
+            .px(15.0)
+            .radius(12.0)
+            .fill(color(ST_BAD_BG))
+            .border_sides([1.0; 4], color(ST_BAD_LINE));
         for problem in &state.ext_package_problems {
-            list = list.child(
+            card = card.child(
                 row()
                     .w_full()
-                    .gap(6.0)
-                    .child(glyph(&icons::ALERT, 13.0, ERROR))
+                    .items_start()
+                    .gap(8.0)
+                    .child(glyph(&icons::ALERT, 15.0, CLAY))
                     .child(
-                        label(
+                        plain_mono(
                             format!("{}: {}", problem.path, problem.reason),
-                            11.5,
+                            12.0,
                             450.0,
-                            ERROR,
+                            CLAY,
                         )
                         .grow(1.0)
                         .min_w(0.0)
@@ -19323,417 +22898,444 @@ fn plugins_list(state: &State) -> El {
                     ),
             );
         }
+        section = section.child(card);
+        page = page.child(section);
     }
-    page_scroll(list, "plugins-list")
+    page
 }
 
-fn plugin_row(state: &State, package: &AgentPluginRow) -> El {
-    let name = package.name.clone();
-    let open_name = name.clone();
-    let (chip, chip_ink) = package_chip(package);
-    let chip_label = crate::i18n::tr(chip);
-    let mut facts = row().gap(8.0).center_y().child(
-        label(package.name.as_str(), 13.5, 600.0, TEXT)
-            .key(format!("plugin-open-{name}"))
-            .on_press(move |s: &mut State| s.open_plugin_detail(&open_name)),
-    );
-    if !package.version.is_empty() {
-        facts = facts.child(skill_tag(&package.version, MUTED));
+fn plugin_detail_modal(state: &State, layout: Layout) -> Option<El> {
+    if !state.plugin_detail_open {
+        return None;
     }
-    facts = facts.child(skill_tag(&chip_label, chip_ink));
-    let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(facts);
-    if !package.description.is_empty() {
-        body = body.child(label(package.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
-    }
-    let skills = crate::i18n::fill(
-        if package.skills_imported {
-            "{n}, imported"
-        } else {
-            "{n}, not imported"
-        },
-        &[("n", &package.skills.len().to_string())],
-    );
-    body = body.child(label(
-        format!("{}: {}", crate::i18n::tr("Skills"), skills),
-        11.5,
-        450.0,
-        MUTED,
-    ));
-    for server in &package.mcp.servers {
-        let (word, ink) = package_server_state(server);
-        let word_label = crate::i18n::tr(word);
-        body = body.child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
-                .child(label(server.name.as_str(), 11.5, 450.0, TEXT))
-                .child(label(word_label.as_str(), 11.0, 500.0, ink)),
-        );
-    }
-    if !package.skills.is_empty() && !package.skills_imported {
-        let command = package_import_command(&package.source);
-        let copy_command = command.clone();
-        body = body.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    label(
-                        crate::i18n::tr("To use its skills, run this on the Raven host:"),
-                        11.5,
-                        500.0,
-                        GOLD,
-                    )
-                    .grow(1.0)
-                    .min_w(0.0),
-                )
-                .child(
-                    row()
-                        .key(format!("plugin-copy-import-{name}"))
-                        .role("button")
-                        .label(crate::i18n::tr("Copy"))
-                        .focusable(true)
-                        .px(6.0)
-                        .py(1.0)
-                        .radius(4.0)
-                        .hover_fill(color(WASH))
-                        .child(label(crate::i18n::tr("Copy"), 10.0, 600.0, GOLD))
-                        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
-                            let text = copy_command.clone();
-                            tx.copy_then(
-                                text,
-                                move |s: &mut State,
-                                      res: Result<(), rune::CopyError>,
-                                      _tx: &mut rune::Tx| {
-                                    if res.is_ok() {
-                                        s.ext_status = Some("Copied the import command.".into());
-                                    }
-                                },
-                            );
-                        }),
-                ),
-        );
-        body = body.child(label(command.as_str(), 11.5, 450.0, TEXT));
-    }
-    let details_name = name.clone();
-    let mut actions = row().gap(8.0).center_y();
-    if !package.mcp.servers.is_empty() || package.mcp.allowed {
-        let switch_name = name.clone();
-        let allowed = package.mcp.allowed;
-        let switch_label = format!("{name} {}", crate::i18n::tr("Start its MCP servers"));
-        actions = actions.child(switch_control(
-            &format!("plugin-mcp-{name}"),
-            allowed,
-            &switch_label,
-            !state.ext_packages_busy,
-            move |s: &mut State| s.set_package_mcp(&switch_name, !allowed),
-        ));
-    } else {
-        actions = actions.child(label(package.source.as_str(), 11.0, 450.0, MUTED));
-    }
-    actions = actions.child(
-        label(crate::i18n::tr("Details"), 11.0, 550.0, GOLD)
-            .key(format!("plugin-details-{name}"))
-            .on_press(move |s: &mut State| s.open_plugin_detail(&details_name)),
-    );
-    row()
-        .key(format!("plugin-{name}"))
-        .w_full()
-        .center_y()
-        .gap(10.0)
-        .px(12.0)
-        .py(9.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            col()
-                .size(26.0, 26.0)
-                .center()
-                .radius(CTL_R)
-                .fill(color(GOLD).alpha(0.14))
-                .child(glyph(&icons::PLUGINS, 14.0, GOLD)),
-        )
-        .child(body)
-        .child(actions)
-}
-
-fn plugin_detail_note(key: &str, text: &str, ink: Tone) -> El {
-    row()
-        .key(key)
-        .w_full()
-        .gap(8.0)
-        .padding(9.0)
-        .radius(8.0)
-        .fill(color(ink).alpha(0.12))
-        .border_sides([1.0; 4], color(ink).alpha(0.5))
-        .child(glyph(&icons::INFO, 13.0, ink))
-        .child(
-            label(text.to_owned(), 11.5, 500.0, ink)
-                .wrap_anywhere()
-                .grow(1.0)
-                .min_w(0.0),
-        )
-}
-
-fn plugin_detail_page(state: &State) -> El {
     let name = state.plugin_detail_name.clone();
     let package = state
         .ext_packages
         .iter()
         .find(|package| package.name == name);
+    let Some(package) = package else {
+        let card = skills_dialog_card(
+            "plugin-detail-page",
+            &name,
+            layout,
+            560.0,
+            |s: &mut State| s.close_plugin_detail(),
+        )
+        .padding(18.0)
+        .gap(12.0)
+        .child(plain("This package is not installed.", 13.0, 500.0, MUTED));
+        return Some(skills_veil("plugin-detail-veil", card));
+    };
+    let chip = plugin_chip_meta(package);
+    let mut tags = row()
+        .key("plugin-detail-tags")
+        .gap(5.0)
+        .center_y()
+        .flex_wrap();
+    if !package.version.is_empty() {
+        tags = tags.child(st_pill(package.version.clone(), PillTone::Mono));
+    }
+    if let Some((label, tone)) = chip.clone() {
+        tags = tags.child(st_pill(label, tone));
+    }
+    let head = row()
+        .w_full()
+        .center_y()
+        .gap(13.0)
+        .padding(18.0)
+        .px(22.0)
+        .pb(16.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .child(st_tile(
+            plugin_tone(&package.name),
+            42.0,
+            &icons::PLUGINS,
+            20.0,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    plain_mono(package.name.as_str(), 16.0, 600.0, TEXT)
+                        .key("plugin-detail-name")
+                        .truncate(),
+                )
+                .child(tags),
+        )
+        .child(
+            st_icon_button(
+                "plugin-detail-close",
+                &icons::CLOSE,
+                &shared_word("gui.close", "Close"),
+                true,
+            )
+            .on_press(State::close_plugin_detail),
+        );
+    let mut content = col().w_full().gap(14.0).padding(18.0).px(22.0).pb(22.0);
+
+    if !package.description.is_empty() {
+        content =
+            content.child(plain(package.description.as_str(), 13.0, 450.0, MUTED).wrap_anywhere());
+    }
+    let problems: Vec<&String> = package
+        .notes
+        .iter()
+        .chain(package.problems.iter())
+        .chain(package.mcp.problems.iter())
+        .collect();
+    for (index, text) in problems.iter().enumerate() {
+        content = content.child(st_callout(
+            &format!("plugin-detail-note-{index}"),
+            text.as_str(),
+            true,
+        ));
+    }
+    let switchable = !package.mcp.servers.is_empty() || package.mcp.allowed;
+    if switchable {
+        let allowed = package.mcp.allowed;
+        let switch_name = package.name.clone();
+        let switch_label = shared_word(
+            "gui.skillsTools.plugins.mcp_switch",
+            "Start its MCP servers",
+        );
+        content = content.child(
+            row()
+                .key("plugin-detail-switch-row")
+                .w_full()
+                .center_y()
+                .justify_between()
+                .gap(14.0)
+                .padding(12.0)
+                .px(14.0)
+                .radius(11.0)
+                .fill(color(ST_TRAY))
+                .border_sides([1.0; 4], color(ST_TRAY_LINE))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(plain(switch_label.clone(), 13.0, 600.0, TEXT))
+                        .child(plain(
+                            shared_word(
+                                "gui.skillsTools.plugins.mcp_switch_sub",
+                                "Applies after Raven restarts.",
+                            ),
+                            12.0,
+                            450.0,
+                            FAINT,
+                        )),
+                )
+                .child(st_switch(
+                    "plugin-detail-switch",
+                    allowed,
+                    &switch_label,
+                    None,
+                    !state.ext_packages_busy,
+                    move |s: &mut State| {
+                        let current = s
+                            .ext_packages
+                            .iter()
+                            .find(|package| package.name == switch_name)
+                            .is_some_and(|package| package.mcp.allowed);
+                        s.set_package_mcp(&switch_name, !current);
+                    },
+                )),
+        );
+    }
+    let mut facts = col()
+        .key("plugin-detail-facts")
+        .w_full()
+        .gap(8.0)
+        .mt(2.0)
+        .pt(10.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT));
+    facts = facts.child(
+        row()
+            .w_full()
+            .items_start()
+            .gap(14.0)
+            .child(
+                plain(
+                    shared_word("gui.skillsTools.plugins.source", "Source"),
+                    12.5,
+                    450.0,
+                    FAINT,
+                )
+                .w(96.0),
+            )
+            .child(
+                plain_mono(package.source.clone(), 12.0, 450.0, TEXT)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap_anywhere()
+                    .help(package.source.clone()),
+            ),
+    );
+    let mut skills_col = col().grow(1.0).min_w(0.0).gap(6.0).child(plain(
+        plugin_skills_line(package),
+        12.5,
+        450.0,
+        TEXT,
+    ));
+    if !package.skills.is_empty() {
+        let mut chips = row().gap(5.0).flex_wrap();
+        for skill in &package.skills {
+            chips = chips.child(st_pill(skill.clone(), PillTone::Mono));
+        }
+        skills_col = skills_col.child(chips);
+    }
+    facts = facts.child(
+        row()
+            .w_full()
+            .items_start()
+            .gap(14.0)
+            .child(
+                plain(
+                    shared_word("gui.skillsTools.plugins.skills", "Skills"),
+                    12.5,
+                    450.0,
+                    FAINT,
+                )
+                .w(96.0),
+            )
+            .child(skills_col),
+    );
+    for server in &package.mcp.servers {
+        let mut col_el = col().grow(1.0).min_w(0.0).gap(2.0).child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .flex_wrap()
+                .child(plain_mono(server.name.clone(), 12.0, 450.0, TEXT))
+                .child(plain(
+                    package_server_word(&server.state),
+                    12.0,
+                    450.0,
+                    FAINT,
+                )),
+        );
+        if let Some(error) = server.error.as_deref().filter(|error| !error.is_empty()) {
+            col_el = col_el.child(plain_mono(error.to_owned(), 11.5, 450.0, CLAY).wrap_anywhere());
+        }
+        facts = facts.child(
+            row()
+                .w_full()
+                .items_start()
+                .gap(14.0)
+                .child(
+                    plain(
+                        shared_word("gui.skillsTools.plugins.server", "MCP server"),
+                        12.5,
+                        450.0,
+                        FAINT,
+                    )
+                    .w(96.0),
+                )
+                .child(col_el),
+        );
+    }
+    content = content.child(facts);
+    if !package.skills.is_empty() && !package.skills_imported {
+        content = content.child(
+            col()
+                .key("plugin-detail-cli")
+                .w_full()
+                .gap(6.0)
+                .child(plain(
+                    shared_word(
+                        "gui.skillsTools.plugins.import_hint",
+                        "To use its skills, run this on the Raven host:",
+                    ),
+                    11.5,
+                    450.0,
+                    FAINT,
+                ))
+                .child(plugin_copy_command(
+                    "plugin-detail-copy",
+                    package_import_command(&package.source),
+                    false,
+                )),
+        );
+    }
+    if let Some(status) = &state.ext_status {
+        content = content.child(plain(status.as_str(), 11.5, 450.0, MUTED));
+    }
+    if let Some(error) = &state.error {
+        content = content.child(st_inline_err("plugin-detail-inline-error", error.as_str()));
+    }
+    let body = col()
+        .key("plugin-detail-body")
+        .w_full()
+        .max_h(dialog_body_max(layout))
+        .scroll(ScrollSpec::default())
+        .scroll_bar_styled(overlay_bar())
+        .child(content);
+    let footer = row()
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .padding(12.0)
+        .px(22.0)
+        .fill(color(ST_TRAY))
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
+        .child(el().grow(1.0))
+        .child(
+            st_button(
+                "plugin-detail-done",
+                &shared_word("gui.skillsTools.done", "Done"),
+                StButtonStyle::Normal,
+                false,
+                true,
+                None,
+            )
+            .on_press(State::close_plugin_detail),
+        );
+    let card = skills_dialog_card(
+        "plugin-detail-page",
+        &name,
+        layout,
+        560.0,
+        |s: &mut State| s.close_plugin_detail(),
+    )
+    .child(head)
+    .child(body)
+    .child(footer);
+    Some(skills_veil("plugin-detail-veil", card))
+}
+
+fn skills_overlays(state: &State, layout: Layout) -> Vec<El> {
+    let mut out = Vec::new();
+    if !state.skills_open {
+        return out;
+    }
+    if state.skill_detail_open {
+        out.push(skill_detail_modal(state, layout));
+        if state.skill_uninstall_confirm {
+            out.push(skill_uninstall_confirm_modal(state, layout));
+        }
+    }
+    if state.tool_detail_open
+        && let Some(modal) = tool_detail_modal(state, layout)
+    {
+        out.push(modal);
+    }
+    if state.mcp_detail_open
+        && let Some(modal) = mcp_detail_modal(state, layout)
+    {
+        out.push(modal);
+    }
+    if state.plugin_detail_open
+        && let Some(modal) = plugin_detail_modal(state, layout)
+    {
+        out.push(modal);
+    }
+    if !state.hub_detail_id.is_empty()
+        && let Some(modal) = hub_detail_modal(state, layout)
+    {
+        out.push(modal);
+    }
+    if !state.hub_install_id.is_empty()
+        && let Some(modal) = hub_install_modal(state, layout)
+    {
+        out.push(modal);
+    }
+    if let Some(modal) = hub_remove_confirm_modal(state, layout) {
+        out.push(modal);
+    }
+    out
+}
+
+fn skills_tab_panel(state: &State, layout: Layout) -> El {
+    let width = (layout.width - 56.0).max(200.0);
+    if !state.skills_loaded {
+        return skills_wait_view(state);
+    }
+    match state.skills_tab {
+        SkillsTab::Skills => {
+            let body = col()
+                .key("skills-pane")
+                .w_full()
+                .gap(18.0)
+                .child(skills_view_tabs(state))
+                .child(match state.skills_view {
+                    SkillsView::All => skills_all_body(state, width),
+                    SkillsView::Hub => hub_body(state, width),
+                });
+            page_scroll(
+                body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()),
+                "skills-list",
+            )
+        }
+        SkillsTab::Tools => {
+            let body = tools_list(state, width, layout.width);
+            page_scroll(
+                body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()),
+                "tools-list",
+            )
+        }
+        SkillsTab::Mcp => {
+            let body = mcp_list(state, width);
+            page_scroll(
+                body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()),
+                "mcp-list",
+            )
+        }
+        SkillsTab::Plugins => {
+            if !state.ext_packages_loaded {
+                return skills_wait_view(state);
+            }
+            let body = plugins_list(state, width);
+            page_scroll(
+                body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()),
+                "plugins-list",
+            )
+        }
+    }
+}
+
+fn skills_page(state: &State, layout: Layout) -> El {
     let mut panel = col()
-        .key("plugin-detail-page")
+        .key("skills-page")
         .w_full()
         .h_full()
         .padding(28.0)
-        .gap(12.0)
+        .gap(18.0)
         .fill(color(PAGE));
-    let (chip, chip_ink) = package.map(package_chip).unwrap_or(("Ready", GREEN));
-    let mut tags = row().key("plugin-detail-tags").gap(6.0).center_y();
-    if let Some(package) = package {
-        if !package.version.is_empty() {
-            tags = tags.child(skill_tag(&package.version, MUTED));
-        }
-        tags = tags.child(skill_tag(&crate::i18n::tr(chip), chip_ink));
-    }
-    let title_col = col()
-        .gap(5.0)
-        .min_w(0.0)
-        .child(
-            label(name.as_str(), FS_PAGE, 600.0, TEXT)
-                .key("plugin-detail-name")
-                .truncate(),
-        )
-        .child(tags);
-    let controls = row().gap(8.0).center_y().child(icon_button(
-        "plugin-detail-close",
-        &icons::CLOSE,
-        "Close",
-        false,
-        true,
-        State::close_plugin_detail,
-    ));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .gap(12.0)
-            .child(title_col)
-            .child(controls),
-    );
-    let mut body = col()
-        .key("plugin-detail-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(10.0);
-    if let Some(package) = package {
-        if !package.description.is_empty() {
-            body =
-                body.child(label(package.description.as_str(), 13.0, 500.0, TEXT).wrap_anywhere());
-        }
-        for (index, note) in package.notes.iter().enumerate() {
-            body = body.child(plugin_detail_note(
-                &format!("plugin-detail-note-{index}"),
-                note,
-                MUTED,
-            ));
-        }
-        for (index, problem) in package
-            .problems
-            .iter()
-            .chain(package.mcp.problems.iter())
-            .enumerate()
-        {
-            body = body.child(plugin_detail_note(
-                &format!("plugin-detail-problem-{index}"),
-                problem,
-                ERROR,
-            ));
-        }
-        let switchable = !package.mcp.servers.is_empty() || package.mcp.allowed;
-        if switchable {
-            let switch_name = name.clone();
-            let allowed = package.mcp.allowed;
-            let switch_label = format!("{name} {}", crate::i18n::tr("Start its MCP servers"));
-            body = body.child(
-                row()
-                    .key("plugin-detail-switch-row")
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .gap(10.0)
-                    .padding(10.0)
-                    .radius(8.0)
-                    .fill(color(PANEL))
-                    .border_sides([1.0; 4], color(RULE))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(label("Start its MCP servers", 12.5, 600.0, TEXT))
-                            .child(label("Applies after Raven restarts.", 11.0, 450.0, MUTED)),
-                    )
-                    .child(switch_control(
-                        "plugin-detail-switch",
-                        allowed,
-                        &switch_label,
-                        !state.ext_packages_busy,
-                        move |s: &mut State| s.set_package_mcp(&switch_name, !allowed),
-                    )),
-            );
-        }
-        let mut facts = col().key("plugin-detail-facts").w_full().gap(6.0).mt(2.0);
-        facts = facts.child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .child(label("Source", 11.5, 600.0, MUTED).w(90.0))
-                .child(
-                    label(package.source.as_str(), 11.5, 450.0, TEXT)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                ),
-        );
-        let skills_line = crate::i18n::fill(
-            if package.skills_imported {
-                "{n}, imported"
-            } else {
-                "{n}, not imported"
-            },
-            &[("n", &package.skills.len().to_string())],
-        );
-        let skills_col = col().grow(1.0).min_w(0.0).gap(2.0).child(label(
-            skills_line.as_str(),
-            12.0,
-            500.0,
-            TEXT,
-        ));
-        let skills_col = if package.skills.is_empty() {
-            skills_col
+    panel = panel.child(page_bar(
+        &shared_word("gui.skillsTools.title", "Skills & Tools"),
+        if layout.width > COMPACT {
+            vec![skills_tab_row(state)]
         } else {
-            skills_col.child(
-                label(package.skills.join(", ").as_str(), 11.5, 450.0, MUTED).wrap_anywhere(),
-            )
-        };
-        facts = facts.child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .child(label("Skills", 11.5, 600.0, MUTED).w(90.0))
-                .child(skills_col),
+            Vec::new()
+        },
+        "skills-close",
+        State::close_skills,
+    ));
+    if layout.width <= COMPACT {
+        panel = panel.child(skills_tab_row(state));
+    }
+    if let Some(error) = &state.error {
+        panel = panel.child(
+            plain(error.as_str(), 13.0, 500.0, CLAY)
+                .key("skills-error")
+                .role("alert")
+                .wrap_anywhere(),
         );
-        for server in &package.mcp.servers {
-            let (word, ink) = package_server_state(server);
-            let word_label = crate::i18n::tr(word);
-            let mut server_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(el().size(7.0, 7.0).radius(4.0).fill(color(ink)))
-                    .child(label(server.name.as_str(), 11.5, 500.0, TEXT).truncate())
-                    .child(label(word_label.as_str(), 11.0, 500.0, ink)),
-            );
-            if let Some(error) = server.error.as_deref().filter(|error| !error.is_empty()) {
-                server_col = server_col.child(label(error, 11.0, 450.0, ERROR).wrap_anywhere());
-            }
-            facts = facts.child(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .center_y()
-                    .child(label("MCP server", 11.5, 600.0, MUTED).w(90.0))
-                    .child(server_col),
-            );
-        }
-        body = body.child(facts);
-        if !package.skills.is_empty() && !package.skills_imported {
-            let command = package_import_command(&package.source);
-            let copy_command = command.clone();
-            body = body.child(
-                col()
-                    .key("plugin-detail-cli")
-                    .w_full()
-                    .gap(5.0)
-                    .padding(10.0)
-                    .radius(8.0)
-                    .fill(color(PANEL))
-                    .border_sides([1.0; 4], color(RULE))
-                    .child(label(
-                        crate::i18n::tr("To use its skills, run this on the Raven host:"),
-                        11.5,
-                        500.0,
-                        GOLD,
-                    ))
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .gap(8.0)
-                            .child(
-                                label(command.as_str(), 11.5, 450.0, TEXT)
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .wrap_anywhere(),
-                            )
-                            .child(
-                                row()
-                                    .key("plugin-detail-copy")
-                                    .role("button")
-                                    .label(crate::i18n::tr("Copy"))
-                                    .focusable(true)
-                                    .px(7.0)
-                                    .py(2.0)
-                                    .radius(5.0)
-                                    .fill(color(WASH))
-                                    .hover_fill(color(SELECTED))
-                                    .child(label(crate::i18n::tr("Copy"), 11.0, 600.0, GOLD))
-                                    .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
-                                        let text = copy_command.clone();
-                                        tx.copy_then(text, move |s: &mut State, res: Result<(), rune::CopyError>, _tx: &mut rune::Tx| {
-                                            if res.is_ok() {
-                                                s.ext_status =
-                                                    Some("Copied the import command.".into());
-                                            }
-                                        });
-                                    }),
-                            ),
-                    ),
-            );
-        }
-    } else {
-        body = body.child(label("This package is not installed.", 13.0, 500.0, MUTED));
     }
+    panel = panel.child(skills_tab_panel(state, layout).grow(1.0).min_h(0.0));
     if let Some(status) = &state.ext_status {
-        body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
+        panel = panel.child(
+            plain(status.as_str(), 12.0, 500.0, MUTED)
+                .key("skills-status")
+                .wrap_anywhere(),
+        );
     }
-    panel = panel.child(
-        body.scroll(ScrollSpec::default())
-            .scroll_bar_styled(overlay_bar()),
-    );
-    panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(el().grow(1.0))
-            .child(button(
-                "plugin-detail-done",
-                "Done",
-                false,
-                true,
-                State::close_plugin_detail,
-            )),
-    )
+    panel
 }
+
 fn join_path(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_owned()

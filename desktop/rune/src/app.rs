@@ -40,19 +40,19 @@ use crate::protocol::{
     BugReportStatus, ChannelField, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest,
     CronJob, CronRunEntry, CronSaved, CtxParts, DagDoneFile, DagNodeDetail, DagRunRow,
     DagRunSnapshot, DagSnapshotNode, DagStartedNode, DagSummary, Decision, Deliverable, DirectTurn,
-    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase,
-    ImportScan, ImportStatus, InstanceRow, InstanceToolCall, KnowledgeBase, KnowledgeChunk,
-    KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgePageRow, KnowledgeStatus,
-    MachineAdded, MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer,
-    MemoryItem, MemoryStats, ModelCandidate, ModelChoice, ModelOptions, PictureSearch,
-    PlughubDetailReply, PresetChoice, PresetOffEntry, ProjectSkillsReply, ProviderModels, Remedy,
-    SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail,
-    StoredMessage, SubagentCall, SubagentContext, SubagentInstanceModeReply,
-    SubagentInstanceModelReply, SubagentMessage, SubagentModeOption, TaskBoardCard, TaskBoardData,
-    TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow, TaskNode, TaskRow, TaskStepRow,
-    TrajectoryBlockDescriptor, TrajectoryChangesReply, TrajectoryDetail, TrajectoryEntry,
-    TrajectoryExportStatus, TrajectoryIndexState, TrajectoryState, TrajectoryTurn, TurnEvent,
-    WireToolCall,
+    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, HubDetail, HubInstallResult,
+    HubItem, HubSearchResult, HubStats, HubSubscores, ImportCurrent, ImportPhase, ImportScan,
+    ImportStatus, InstanceRow, InstanceToolCall, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
+    KnowledgeFolder, KnowledgeHit, KnowledgePageRow, KnowledgeStatus, MachineAdded,
+    MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem,
+    MemoryStats, ModelCandidate, ModelChoice, ModelOptions, PictureSearch, PlughubDetailReply,
+    PresetChoice, PresetOffEntry, ProjectSkillsReply, ProviderModels, Remedy, SearchHit, Session,
+    SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall,
+    SubagentContext, SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentMessage,
+    SubagentModeOption, TaskBoardCard, TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards,
+    TaskGroupRow, TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor,
+    TrajectoryChangesReply, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus,
+    TrajectoryIndexState, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 /// What the pages read for one block: the renderer that drew them, whether
@@ -3067,6 +3067,40 @@ pub enum Action {
     LoadProjectDirs {
         path: Option<String>,
     },
+    PickProjectDir,
+    HubSearch {
+        query: String,
+        category: String,
+        page: u64,
+        limit: u64,
+        epoch: u64,
+        more: bool,
+    },
+    HubStats {
+        epoch: u64,
+    },
+    HubDetail {
+        id: String,
+        epoch: u64,
+    },
+    HubInstall {
+        id: String,
+        skill_id: String,
+        name: String,
+        scope: String,
+        project_dir: Option<String>,
+        overwrite: bool,
+        enable: bool,
+    },
+    HubRemove {
+        item_id: String,
+        item_name: String,
+        global_name: String,
+        project_name: String,
+        global: bool,
+        project: bool,
+        project_dir: Option<String>,
+    },
     InspectSkill {
         name: String,
         project_dir: Option<String>,
@@ -3898,6 +3932,46 @@ pub enum Update {
     },
     SkillDetail(SkillDetail),
     SkillUninstalled(String),
+    HubSearch {
+        epoch: u64,
+        more: bool,
+        page: u64,
+        answer: Option<HubSearchResult>,
+        error: Option<String>,
+    },
+    HubStats {
+        epoch: u64,
+        stats: Option<HubStats>,
+    },
+    HubDetail {
+        epoch: u64,
+        id: String,
+        detail: Option<Box<HubDetail>>,
+        error: Option<String>,
+    },
+    HubInstalled {
+        item_id: String,
+        item_skill_id: String,
+        result: HubInstallResult,
+        block_name: String,
+        enable: bool,
+    },
+    HubInstallFailed {
+        item_id: String,
+        message: String,
+        conflict: bool,
+    },
+    HubRemoved {
+        item_id: String,
+        item_name: String,
+        removed_global: bool,
+        removed_project: bool,
+        error: Option<String>,
+    },
+    ProjectDirPicked {
+        path: String,
+        ok: bool,
+    },
     Ext {
         tools: Vec<ExtTool>,
         mcp: Vec<McpServer>,
@@ -4795,12 +4869,66 @@ pub enum SkillsTab {
 }
 
 /// Which origin of skill the skills page lists.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SkillFilter {
     All,
     Builtin,
     Global,
     Project,
+}
+
+/// Which half of the Skills tab is showing: the installed list or Skillhub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillsView {
+    All,
+    Hub,
+}
+
+/// Which pool a Skillhub install or removal targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubScope {
+    Global,
+    Project,
+}
+
+/// How the Skillhub shelf orders the rows it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubSort {
+    Rank,
+    Score,
+    Installs,
+}
+
+/// Which mounted picker owns the open state: the All view or the install dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectPickerOwner {
+    All,
+    Install,
+}
+
+/// The copies of one Skillhub entry already on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubCopies {
+    pub global: bool,
+    pub project: bool,
+    pub project_name: String,
+    pub project_conflict: bool,
+}
+
+/// The Skillhub card waiting for its removal confirmation.
+#[derive(Clone)]
+pub struct HubRemoveAsk {
+    pub item: HubItem,
+    pub copies: HubCopies,
+}
+
+/// A removed Skillhub entry whose global removal still waits for the
+/// refreshed shelf to say which of two same-named entries survived.
+#[derive(Clone)]
+pub struct PendingHubRemoval {
+    pub item_id: String,
+    pub item_name: String,
+    pub project_gone: bool,
 }
 
 /// Which kind of document the knowledge page's add form is filling in.
@@ -5055,6 +5183,253 @@ pub(crate) fn skill_file_allowed(file: &str) -> bool {
         && trimmed
             .split(['/', '\\'])
             .all(|part| !part.is_empty() && !part.starts_with('.'))
+}
+
+/// The Skillhub categories every page offers, whether or not a page of rows
+/// names each one.
+pub const HUB_CATEGORIES: [&str; 16] = [
+    "AI-ML",
+    "AUTH",
+    "COMMS",
+    "DATA",
+    "DEV",
+    "DEVOPS-INFRA",
+    "DOC-PROC",
+    "FRONTEND-UI",
+    "META",
+    "MULTIMEDIA",
+    "OTHER",
+    "PRODUCTIVITY",
+    "SECURITY",
+    "TESTING",
+    "WORKFLOW",
+    "WRITING",
+];
+
+/// The directory a project skill's SKILL.md lives in: the manifest's parent,
+/// or a directory path unchanged.
+pub(crate) fn skill_dir_name(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let parts: Vec<&str> = trimmed
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let last = parts.last().copied().unwrap_or("");
+    if last == "SKILL.md" && parts.len() > 1 {
+        parts[parts.len() - 2].to_owned()
+    } else {
+        last.to_owned()
+    }
+}
+
+/// Mirror the server's install-directory sanitiser so a hand-written copy at
+/// the target directory is recognised as a conflict.
+pub(crate) fn hub_dir_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+        .collect();
+    let cleaned = cleaned.trim_start_matches('.');
+    let base = if cleaned.is_empty() { "skill" } else { cleaned };
+    base.chars().take(80).collect()
+}
+
+pub(crate) fn fmt_count(n: u64) -> String {
+    if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+pub(crate) fn fmt_bytes(n: u64) -> String {
+    if n >= 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    } else if n >= 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
+    }
+}
+
+/// The hub ranks a page by relevance and ignores sort parameters, so the
+/// other orders are this page's own.
+pub(crate) fn hub_sorted(items: &[HubItem], sort: HubSort) -> Vec<HubItem> {
+    let mut rows = items.to_vec();
+    match sort {
+        HubSort::Rank => {}
+        HubSort::Score => rows.sort_by(|a, b| {
+            b.quality_score
+                .partial_cmp(&a.quality_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
+        HubSort::Installs => rows.sort_by(|a, b| b.install_count.cmp(&a.install_count)),
+    }
+    rows
+}
+
+/// Whether a URL is an http(s) address the page may turn into a link.
+pub(crate) fn is_http_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+        || url
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+}
+
+/// Strip a leading YAML frontmatter block from a skill body.
+pub(crate) fn strip_frontmatter(body: &str) -> &str {
+    let Some(rest) = body
+        .strip_prefix("---\n")
+        .or_else(|| body.strip_prefix("---\r\n"))
+    else {
+        return body;
+    };
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
+        if trimmed == "---" {
+            return &rest[offset + line.len()..];
+        }
+        offset += line.len();
+    }
+    body
+}
+
+fn normalize_hub_path(path: &str) -> String {
+    path.replace('\\', "/").trim_end_matches('/').to_owned()
+}
+
+fn fold_hub_name(value: &str, windows: bool) -> String {
+    if windows {
+        value.to_lowercase()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn project_skill_root(project_dir: Option<&str>) -> String {
+    match project_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
+        Some(dir) => format!("{}/.agents/skills", normalize_hub_path(dir)),
+        None => String::new(),
+    }
+}
+
+fn in_project_skill_root(path: &str, root: &str, windows: bool) -> bool {
+    if root.is_empty() {
+        return false;
+    }
+    let dir = fold_hub_name(&normalize_hub_path(root), windows);
+    let path = fold_hub_name(&normalize_hub_path(path), windows);
+    path.starts_with(&format!("{dir}/"))
+}
+
+/// The copies of one Skillhub entry already on this machine, read off the
+/// page's own skill lists.
+pub(crate) fn hub_copies(
+    item: &HubItem,
+    project_rows: &[ExtSkill],
+    project_dir: Option<&str>,
+    windows: bool,
+) -> HubCopies {
+    let root = project_skill_root(project_dir);
+    let local: Vec<&ExtSkill> = project_rows
+        .iter()
+        .filter(|row| in_project_skill_root(&row.path, &root, windows))
+        .collect();
+    let owned = local.iter().copied().find(|row| {
+        row.hub && !row.hub_id.is_empty() && (row.hub_id == item.id || row.hub_id == item.skill_id)
+    });
+    let target = hub_dir_name(&item.name);
+    let project_conflict = owned.is_none()
+        && local.iter().any(|row| {
+            fold_hub_name(&skill_dir_name(&row.path), windows) == fold_hub_name(&target, windows)
+        });
+    HubCopies {
+        global: item.installed,
+        project: owned.is_some(),
+        project_name: owned
+            .map(|row| skill_dir_name(&row.path))
+            .unwrap_or_default(),
+        project_conflict,
+    }
+}
+
+/// The workspace skill names that can collide with a global install.
+pub(crate) fn global_skill_names(rows: &[ExtSkill], windows: bool) -> BTreeSet<String> {
+    rows.iter()
+        .filter(|row| row.source == "workspace")
+        .map(|row| fold_hub_name(&row.name, windows))
+        .collect()
+}
+
+/// Whether installing into `scope` meets a directory this entry does not own.
+pub(crate) fn hub_conflict(
+    item: &HubItem,
+    scope: HubScope,
+    copies: &HubCopies,
+    global_names: &BTreeSet<String>,
+    windows: bool,
+) -> bool {
+    match scope {
+        HubScope::Global => {
+            !copies.global
+                && global_names.contains(&fold_hub_name(&hub_dir_name(&item.name), windows))
+        }
+        HubScope::Project => copies.project_conflict,
+    }
+}
+
+pub(crate) fn hub_scope_label(scope: HubScope) -> String {
+    let key = match scope {
+        HubScope::Global => "gui.skillsTools.hub.scope_global",
+        HubScope::Project => "gui.skillsTools.hub.scope_project",
+    };
+    crate::i18n::shared(key).unwrap_or_else(|| match scope {
+        HubScope::Global => "Global".into(),
+        HubScope::Project => "Project".into(),
+    })
+}
+
+pub(crate) fn hub_install_notice(result: &HubInstallResult) -> String {
+    let scope = if result.scope == "project" {
+        hub_scope_label(HubScope::Project)
+    } else {
+        hub_scope_label(HubScope::Global)
+    };
+    let mut parts = vec![crate::i18n::shared_fill(
+        "gui.skillsTools.hub.toast_installed",
+        &[("scope", &scope), ("path", &result.path)],
+    )];
+    if result.replaced {
+        parts.push(
+            crate::i18n::shared("gui.skillsTools.hub.toast_replaced")
+                .unwrap_or_else(|| "replaced the existing copy".into()),
+        );
+    }
+    if !result.skipped.is_empty() {
+        let names = result
+            .skipped
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(crate::i18n::shared_fill(
+            "gui.skillsTools.hub.toast_skipped",
+            &[
+                ("count", &result.skipped.len().to_string()),
+                ("names", &names),
+            ],
+        ));
+    }
+    let size = fmt_bytes(result.size_bytes);
+    parts.push(crate::i18n::shared_fill(
+        "gui.skillsTools.hub.toast_size",
+        &[("size", &size)],
+    ));
+    parts.join(" \u{b7} ")
 }
 
 /// One credential field a catalogue's MCP contribution asks for.
@@ -6585,12 +6960,50 @@ pub struct State {
     pub skills_tab: SkillsTab,
     pub skill_search: TextEdit,
     pub skill_filter: SkillFilter,
+    pub skills_loaded: bool,
+    pub skills_view: SkillsView,
+    pub hub_query: TextEdit,
+    pub hub_query_seen: String,
+    pub hub_query_due: Option<f64>,
+    pub hub_cat: String,
+    pub hub_sort: HubSort,
+    pub hub_sort_open: bool,
+    pub hub_items: Vec<HubItem>,
+    pub hub_total: u64,
+    pub hub_page: u64,
+    pub hub_base: String,
+    pub hub_loading: bool,
+    pub hub_more: bool,
+    pub hub_loaded: bool,
+    pub hub_err: Option<String>,
+    pub hub_stats: Option<HubStats>,
+    pub hub_detail_id: String,
+    pub hub_detail: Option<HubDetail>,
+    pub hub_detail_busy: bool,
+    pub hub_install_id: String,
+    pub hub_install_err: Option<String>,
+    pub hub_install_conflict: bool,
+    pub hub_scope: HubScope,
+    pub hub_overwrite: bool,
+    pub hub_enable: bool,
+    pub hub_install_busy: bool,
+    pub hub_remove_busy: bool,
+    pub hub_epoch: u64,
+    pub hub_stats_epoch: u64,
+    pub hub_detail_epoch: u64,
+    pub hub_remove_ask: Option<HubRemoveAsk>,
+    pub pending_hub_removal: Option<PendingHubRemoval>,
     pub skill_hub_on: bool,
     pub project_skills_on: bool,
     pub project_dir: Option<String>,
     pub project_reply: Option<ProjectSkillsReply>,
     pub project_busy: bool,
     pub project_error: Option<String>,
+    pub project_unsupported: bool,
+    pub picker_owner: Option<ProjectPickerOwner>,
+    pub project_picking: bool,
+    pub project_show_drives: bool,
+    pub project_use_after_browse: Option<String>,
     pub project_menu_open: bool,
     pub project_browser_open: bool,
     pub project_browser: Option<FsDirsReply>,
@@ -6611,6 +7024,7 @@ pub struct State {
     pub ext_packages: Vec<AgentPluginRow>,
     pub ext_package_problems: Vec<AgentPluginPathProblem>,
     pub ext_packages_busy: bool,
+    pub ext_packages_loaded: bool,
     pub ext_skills: Vec<ExtSkill>,
     pub tool_search: TextEdit,
     pub tool_group: String,
@@ -6619,6 +7033,7 @@ pub struct State {
     pub plugin_detail_open: bool,
     pub plugin_detail_name: String,
     pub web_key_input: TextEdit,
+    pub web_vendor_menu_open: bool,
     pub picture_search: Option<PictureSearch>,
     pub workspace_open: bool,
     pub workspace_root: Option<String>,
@@ -7395,12 +7810,50 @@ impl Default for State {
             skills_tab: SkillsTab::Skills,
             skill_search: TextEdit::new(""),
             skill_filter: SkillFilter::All,
+            skills_loaded: false,
+            skills_view: SkillsView::All,
+            hub_query: TextEdit::new(""),
+            hub_query_seen: String::new(),
+            hub_query_due: None,
+            hub_cat: String::new(),
+            hub_sort: HubSort::Rank,
+            hub_sort_open: false,
+            hub_items: Vec::new(),
+            hub_total: 0,
+            hub_page: 1,
+            hub_base: String::new(),
+            hub_loading: false,
+            hub_more: false,
+            hub_loaded: false,
+            hub_err: None,
+            hub_stats: None,
+            hub_detail_id: String::new(),
+            hub_detail: None,
+            hub_detail_busy: false,
+            hub_install_id: String::new(),
+            hub_install_err: None,
+            hub_install_conflict: false,
+            hub_scope: HubScope::Global,
+            hub_overwrite: false,
+            hub_enable: true,
+            hub_install_busy: false,
+            hub_remove_busy: false,
+            hub_epoch: 0,
+            hub_stats_epoch: 0,
+            hub_detail_epoch: 0,
+            hub_remove_ask: None,
+            pending_hub_removal: None,
             skill_hub_on: false,
             project_skills_on: true,
             project_dir: None,
             project_reply: None,
             project_busy: false,
             project_error: None,
+            project_unsupported: false,
+            picker_owner: None,
+            project_picking: false,
+            project_show_drives: false,
+            project_use_after_browse: None,
             project_menu_open: false,
             project_browser_open: false,
             project_browser: None,
@@ -7421,6 +7874,7 @@ impl Default for State {
             ext_packages: Vec::new(),
             ext_package_problems: Vec::new(),
             ext_packages_busy: false,
+            ext_packages_loaded: false,
             ext_skills: Vec::new(),
             tool_search: TextEdit::new(""),
             tool_group: "all".into(),
@@ -7429,6 +7883,7 @@ impl Default for State {
             plugin_detail_open: false,
             plugin_detail_name: String::new(),
             web_key_input: TextEdit::new(""),
+            web_vendor_menu_open: false,
             picture_search: None,
             workspace_open: false,
             workspace_root: None,
@@ -10743,12 +11198,30 @@ impl State {
         self.extagents_open = false;
         self.trajectory_open = false;
         self.project_menu_open = false;
+        self.picker_owner = None;
         self.project_browser_open = false;
         self.project_browser_error = None;
+        self.project_picking = false;
+        self.project_show_drives = false;
+        self.project_use_after_browse = None;
+        self.skill_detail_open = false;
+        self.skill_detail_busy = false;
         self.tool_detail_open = false;
         self.tool_detail_name.clear();
         self.plugin_detail_open = false;
         self.plugin_detail_name.clear();
+        self.mcp_detail_open = false;
+        self.mcp_detail_busy = false;
+        self.mcp_detail_name.clear();
+        self.mcp_detail = None;
+        self.mcp_field_inputs.clear();
+        self.hub_detail_id.clear();
+        self.hub_detail = None;
+        self.hub_detail_busy = false;
+        self.hub_install_id.clear();
+        self.hub_install_err = None;
+        self.hub_install_conflict = false;
+        self.hub_remove_ask = None;
         self.web_key_input = TextEdit::new("");
         self.role_picker = None;
         self.load_ext();
@@ -10763,9 +11236,13 @@ impl State {
         self.ext_busy = false;
         self.project_busy = false;
         self.project_menu_open = false;
+        self.picker_owner = None;
         self.project_browser_open = false;
         self.project_browser_busy = false;
         self.project_browser_error = None;
+        self.project_picking = false;
+        self.project_show_drives = false;
+        self.project_use_after_browse = None;
         self.mcp_detail_open = false;
         self.mcp_detail_busy = false;
         self.mcp_detail_name.clear();
@@ -10775,6 +11252,22 @@ impl State {
         self.tool_detail_name.clear();
         self.plugin_detail_open = false;
         self.plugin_detail_name.clear();
+        self.skill_detail_open = false;
+        self.skill_detail_busy = false;
+        self.skill_detail_name.clear();
+        self.skill_detail_project = None;
+        self.skill_uninstall_confirm = false;
+        self.skill_uninstall_busy = false;
+        self.hub_query_due = None;
+        self.hub_detail_id.clear();
+        self.hub_detail = None;
+        self.hub_detail_busy = false;
+        self.hub_install_id.clear();
+        self.hub_install_err = None;
+        self.hub_install_conflict = false;
+        self.hub_remove_ask = None;
+        self.hub_install_busy = false;
+        self.hub_remove_busy = false;
         self.web_key_input = TextEdit::new("");
         self.role_picker = None;
         self.ext_auth_urls.clear();
@@ -10806,36 +11299,63 @@ impl State {
             .map(str::to_owned)
     }
 
+    pub fn close_project_picker(&mut self) {
+        if !self.project_menu_open && self.picker_owner.is_none() {
+            return;
+        }
+        self.project_menu_open = false;
+        self.picker_owner = None;
+        self.project_browser_open = false;
+        self.project_browser_error = None;
+        self.project_picking = false;
+        self.project_show_drives = false;
+    }
+
     /// Point the project section at a folder, or at the open conversation's
     /// folder when `dir` is empty.
     pub fn select_project_dir(&mut self, dir: Option<String>) {
         self.project_menu_open = false;
+        self.picker_owner = None;
         self.project_browser_open = false;
         self.project_browser = None;
         self.project_browser_error = None;
+        self.project_picking = false;
+        self.project_show_drives = false;
+        self.project_use_after_browse = None;
         self.project_dir = dir.and_then(|dir| {
             let trimmed = dir.trim().to_owned();
             (!trimmed.is_empty()).then_some(trimmed)
         });
         self.project_reply = None;
         self.project_error = None;
+        self.project_unsupported = false;
         if let Some(effective) = self.effective_project_dir() {
             self.load_project_skills(&effective);
         }
     }
 
-    pub fn toggle_project_menu(&mut self) {
-        self.project_menu_open = !self.project_menu_open;
-        if !self.project_menu_open {
+    pub fn toggle_picker(&mut self, owner: ProjectPickerOwner) {
+        if self.project_menu_open && self.picker_owner == Some(owner) {
+            self.close_project_picker();
+        } else {
+            self.project_menu_open = true;
+            self.picker_owner = Some(owner);
             self.project_browser_open = false;
             self.project_browser_error = None;
+            self.project_show_drives = false;
         }
+    }
+
+    pub fn toggle_project_menu(&mut self) {
+        self.toggle_picker(ProjectPickerOwner::All);
     }
 
     /// Open the folder browser at the folder the reader is looking at, or
     /// at the home folder when none is chosen yet.
     pub fn open_project_browser(&mut self) {
+        let owner = self.picker_owner.unwrap_or(ProjectPickerOwner::All);
         self.project_menu_open = true;
+        self.picker_owner = Some(owner);
         self.project_browser_open = true;
         self.project_browser_error = None;
         let start = self
@@ -10855,14 +11375,63 @@ impl State {
     /// Walk one directory of the folder browser; `None` asks for the home
     /// folder.
     pub fn browse_project_dir(&mut self, path: Option<String>) {
+        let owner = self.picker_owner.unwrap_or(ProjectPickerOwner::All);
+        self.browse_project_dir_for(path, owner);
+    }
+
+    pub fn browse_project_dir_for_owner(
+        &mut self,
+        path: Option<String>,
+        owner: ProjectPickerOwner,
+    ) {
+        self.browse_project_dir_for(path, owner);
+    }
+
+    fn browse_project_dir_for(&mut self, path: Option<String>, owner: ProjectPickerOwner) {
         if self.project_browser_busy {
             return;
         }
+        self.project_menu_open = true;
+        self.picker_owner = Some(owner);
+        self.project_browser_open = true;
+        self.project_show_drives = false;
         self.project_browser_error = None;
+        if self.connection == Connection::Demo {
+            let listing = Self::demo_dirs(path.as_deref());
+            self.project_path_input = TextEdit::new(listing.path.clone());
+            self.project_browser = Some(listing);
+            self.project_browser_busy = false;
+            return;
+        }
         self.project_browser_busy = true;
         if !self.dispatch(Action::LoadProjectDirs { path }) {
             self.project_browser_busy = false;
         }
+    }
+
+    /// Choose a project folder, through the host's own dialog where it has
+    /// one and the in-page browser otherwise.
+    pub fn choose_project_folder(&mut self, owner: ProjectPickerOwner) {
+        if self.project_picking {
+            return;
+        }
+        if self.folder_dialog && self.connection != Connection::Demo {
+            self.project_picking = true;
+            self.project_browser_error = None;
+            if !self.dispatch(Action::PickProjectDir) {
+                self.project_picking = false;
+                self.project_browser_error = Some(crate::i18n::shared_fill(
+                    "gui.skillsTools.skills.project_browse_unavailable",
+                    &[],
+                ));
+            }
+            return;
+        }
+        let start = self
+            .project_dir
+            .clone()
+            .or_else(|| self.effective_project_dir());
+        self.browse_project_dir_for(start, owner);
     }
 
     /// Walk to the path typed into the folder browser.
@@ -10871,7 +11440,8 @@ impl State {
         if typed.is_empty() {
             return;
         }
-        self.browse_project_dir(Some(typed));
+        let owner = self.picker_owner.unwrap_or(ProjectPickerOwner::All);
+        self.browse_project_dir_for(Some(typed), owner);
     }
 
     /// Use the directory the folder browser is standing in.
@@ -10879,6 +11449,13 @@ impl State {
         let Some(listing) = self.project_browser.as_ref() else {
             return;
         };
+        let typed = self.project_path_input.text.trim().to_owned();
+        if !typed.is_empty() && typed != listing.path {
+            self.project_use_after_browse = Some(typed.clone());
+            let owner = self.picker_owner.unwrap_or(ProjectPickerOwner::All);
+            self.browse_project_dir_for(Some(typed), owner);
+            return;
+        }
         if !listing.ok {
             return;
         }
@@ -10891,6 +11468,11 @@ impl State {
             return;
         }
         self.project_error = None;
+        if self.connection == Connection::Demo {
+            self.project_reply = Some(Self::demo_project_reply(dir));
+            self.project_busy = false;
+            return;
+        }
         self.project_busy = true;
         if !self.dispatch(Action::LoadProjectSkills {
             dir: dir.to_owned(),
@@ -10900,17 +11482,55 @@ impl State {
     }
 
     pub fn set_skills_tab(&mut self, tab: SkillsTab) {
+        if self.skills_tab != tab {
+            self.close_project_picker();
+            self.close_skill_detail();
+            self.close_tool_detail();
+            self.close_mcp_detail();
+            self.close_plugin_detail();
+            self.close_hub_detail();
+            self.close_hub_install();
+            self.hub_remove_ask = None;
+        }
         self.skills_tab = tab;
         if tab != SkillsTab::Skills && self.ext_tools.is_empty() && self.ext_mcp.is_empty() {
             self.load_ext();
         }
-        if tab == SkillsTab::Plugins {
+        if tab == SkillsTab::Plugins && !self.ext_packages_loaded && !self.ext_packages_busy {
             self.load_packages();
         }
     }
 
     pub fn set_skill_filter(&mut self, filter: SkillFilter) {
         self.skill_filter = filter;
+    }
+
+    pub fn set_skills_view(&mut self, view: SkillsView) {
+        if self.skills_view == view {
+            return;
+        }
+        self.close_project_picker();
+        self.hub_query_due = None;
+        self.hub_query_seen = self.hub_query.text.clone();
+        self.hub_detail_id.clear();
+        self.hub_detail = None;
+        self.hub_detail_busy = false;
+        self.hub_install_id.clear();
+        self.hub_install_err = None;
+        self.hub_install_conflict = false;
+        self.hub_overwrite = false;
+        self.hub_enable = true;
+        self.hub_remove_ask = None;
+        self.hub_sort_open = false;
+        self.skills_view = view;
+        if view != SkillsView::Hub {
+            return;
+        }
+        if !self.hub_loaded {
+            self.hub_load(false);
+        } else {
+            self.hub_stats_load();
+        }
     }
 
     /// The Agent Plugin packages the host can see.
@@ -10926,6 +11546,7 @@ impl State {
         if self.skill_detail_busy {
             return;
         }
+        self.close_project_picker();
         self.skill_detail_open = true;
         self.skill_detail_name = name.to_owned();
         self.skill_detail_project = project_dir.map(str::to_owned);
@@ -10933,6 +11554,11 @@ impl State {
         self.skill_uninstall_busy = false;
         self.skill_detail_busy = true;
         self.skill_detail = None;
+        if self.connection == Connection::Demo {
+            self.skill_detail = Some(Self::demo_skill_detail(name, project_dir));
+            self.skill_detail_busy = false;
+            return;
+        }
         self.skill_detail_busy = self.dispatch(Action::InspectSkill {
             name: name.to_owned(),
             project_dir: project_dir.map(str::to_owned),
@@ -10962,13 +11588,24 @@ impl State {
         if self.skill_uninstall_busy {
             return;
         }
-        let name = self
+        let declared = self
             .skill_detail
             .as_ref()
-            .map(|detail| detail.info.name.as_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or(self.skill_detail_name.as_str())
-            .to_owned();
+            .map(|detail| detail.info.name.clone())
+            .unwrap_or_default();
+        let path = self
+            .skill_detail
+            .as_ref()
+            .map(|detail| detail.info.path.clone())
+            .unwrap_or_default();
+        let dir_name = skill_dir_name(&path);
+        let name = if !dir_name.is_empty() {
+            dir_name
+        } else if !declared.is_empty() {
+            declared
+        } else {
+            self.skill_detail_name.clone()
+        };
         if name.is_empty() {
             return;
         }
@@ -10983,7 +11620,416 @@ impl State {
         }
     }
 
-    /// Open one file of the skill whose detail is showing.
+    pub fn poll_skills(&mut self, seconds: f64, tx: &mut Tx) -> bool {
+        if !self.skills_open || self.skills_tab != SkillsTab::Skills {
+            return false;
+        }
+        if self.skills_view != SkillsView::Hub {
+            return false;
+        }
+        let mut active = false;
+        if self.hub_query.text != self.hub_query_seen {
+            self.hub_query_seen = self.hub_query.text.clone();
+            self.hub_query_due = Some(seconds + 0.28);
+            active = true;
+        }
+        if let Some(due) = self.hub_query_due {
+            if seconds >= due {
+                self.hub_query_due = None;
+                self.hub_load(false);
+            } else {
+                tx.wake_after_key(
+                    rune::WakeKey::new(7),
+                    std::time::Duration::from_secs_f64((due - seconds).max(0.016)),
+                );
+            }
+            active = true;
+        }
+        active
+    }
+
+    pub fn hub_category(&mut self, category: &str) {
+        self.hub_cat = category.to_owned();
+        self.hub_query_due = None;
+        self.hub_sort_open = false;
+        self.hub_load(false);
+    }
+
+    pub fn hub_reset(&mut self) {
+        self.hub_query = TextEdit::new("");
+        self.hub_query_seen.clear();
+        self.hub_query_due = None;
+        self.hub_cat.clear();
+        self.hub_sort_open = false;
+        self.hub_load(false);
+    }
+
+    pub fn hub_sort_by(&mut self, sort: HubSort) {
+        self.hub_sort = sort;
+        self.hub_sort_open = false;
+    }
+
+    pub fn toggle_hub_sort_menu(&mut self) {
+        self.hub_sort_open = !self.hub_sort_open;
+    }
+
+    pub fn close_hub_sort_menu(&mut self) {
+        self.hub_sort_open = false;
+    }
+
+    pub fn picker_drives(&mut self) {
+        self.project_show_drives = true;
+        self.project_browser_error = None;
+    }
+
+    pub fn picker_back(&mut self) {
+        if self.project_show_drives {
+            self.project_show_drives = false;
+            self.project_browser_error = None;
+            return;
+        }
+        self.back_project_menu();
+    }
+
+    pub fn hub_load(&mut self, more: bool) {
+        if more && self.hub_loading {
+            return;
+        }
+        self.hub_sort_open = false;
+        let page = if more { self.hub_page + 1 } else { 1 };
+        self.hub_epoch += 1;
+        let epoch = self.hub_epoch;
+        self.hub_loading = true;
+        self.hub_err = None;
+        if !more {
+            self.hub_items.clear();
+            self.hub_page = 1;
+            self.hub_more = false;
+        }
+        if self.connection == Connection::Demo {
+            let answer = Self::demo_hub_search(self.hub_query.text.trim(), &self.hub_cat, page, 8);
+            self.apply(
+                Update::HubSearch {
+                    epoch,
+                    more,
+                    page,
+                    answer: Some(answer),
+                    error: None,
+                },
+                &mut Tx::default(),
+            );
+            return;
+        }
+        let sent = self.dispatch(Action::HubSearch {
+            query: self.hub_query.text.trim().to_owned(),
+            category: self.hub_cat.clone(),
+            page,
+            limit: 8,
+            epoch,
+            more,
+        });
+        if !sent {
+            self.hub_loading = false;
+            self.hub_loaded = true;
+            self.hub_err = Some("The gateway worker is unavailable.".into());
+        }
+    }
+
+    pub fn hub_stats_load(&mut self) {
+        if self.connection == Connection::Demo {
+            self.hub_stats = Some(Self::demo_hub_stats());
+            return;
+        }
+        self.hub_stats_epoch += 1;
+        let epoch = self.hub_stats_epoch;
+        let _ = self.dispatch(Action::HubStats { epoch });
+    }
+
+    fn invalidate_shelf(&mut self) {
+        self.hub_query_due = None;
+        self.hub_query_seen = self.hub_query.text.clone();
+        self.hub_epoch += 1;
+        self.close_hub_detail();
+        self.hub_loaded = false;
+        self.hub_loading = false;
+        self.hub_items.clear();
+        self.hub_page = 1;
+        self.hub_more = false;
+        self.hub_total = 0;
+        self.hub_err = None;
+    }
+
+    pub fn open_hub_detail(&mut self, id: &str) {
+        self.close_project_picker();
+        self.hub_detail_epoch += 1;
+        let epoch = self.hub_detail_epoch;
+        self.hub_detail_id = id.to_owned();
+        self.hub_detail = None;
+        self.hub_detail_busy = true;
+        if self.connection == Connection::Demo {
+            let item = self
+                .hub_items
+                .iter()
+                .find(|item| item.id == id)
+                .cloned()
+                .or_else(|| {
+                    Self::demo_hub_items()
+                        .into_iter()
+                        .find(|item| item.id == id)
+                });
+            self.hub_detail = item.as_ref().map(Self::demo_hub_detail);
+            self.hub_detail_busy = false;
+            return;
+        }
+        if !self.dispatch(Action::HubDetail {
+            id: id.to_owned(),
+            epoch,
+        }) {
+            self.hub_detail_id.clear();
+            self.hub_detail_busy = false;
+            self.ext_status = Some("The gateway worker is unavailable.".into());
+        }
+    }
+
+    pub fn close_hub_detail(&mut self) {
+        self.hub_detail_epoch += 1;
+        self.hub_detail_id.clear();
+        self.hub_detail = None;
+        self.hub_detail_busy = false;
+    }
+
+    pub fn open_hub_install(&mut self, id: &str, scope: Option<HubScope>) {
+        self.close_project_picker();
+        let wanted = scope.unwrap_or(self.hub_scope);
+        self.hub_install_id = id.to_owned();
+        self.hub_detail_id.clear();
+        self.hub_overwrite = false;
+        self.hub_enable = true;
+        self.hub_install_err = None;
+        self.hub_install_conflict = false;
+        self.hub_scope = if wanted == HubScope::Project && self.effective_project_dir().is_some() {
+            HubScope::Project
+        } else {
+            HubScope::Global
+        };
+    }
+
+    pub fn close_hub_install(&mut self) {
+        self.close_project_picker();
+        self.hub_install_id.clear();
+        self.hub_install_err = None;
+        self.hub_install_conflict = false;
+        self.hub_overwrite = false;
+        self.hub_enable = true;
+    }
+
+    pub fn choose_hub_scope(&mut self, scope: HubScope) {
+        if scope == HubScope::Project && self.effective_project_dir().is_none() {
+            return;
+        }
+        self.hub_scope = scope;
+        self.hub_overwrite = false;
+        self.hub_install_conflict = false;
+    }
+
+    pub fn set_hub_overwrite(&mut self, on: bool) {
+        self.hub_overwrite = on;
+    }
+
+    pub fn set_hub_enable(&mut self, on: bool) {
+        self.hub_enable = on;
+    }
+
+    pub fn hub_install_item(&self) -> Option<HubItem> {
+        let id = self.hub_install_id.as_str();
+        if id.is_empty() {
+            return None;
+        }
+        self.hub_items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+            .or_else(|| {
+                self.hub_detail
+                    .as_ref()
+                    .filter(|detail| detail.item.id == id)
+                    .map(|detail| detail.item.clone())
+            })
+    }
+
+    pub fn hub_copies_for(&self, item: &HubItem) -> HubCopies {
+        let windows = self.host_platform == "windows";
+        let dir = self.effective_project_dir();
+        let rows: &[ExtSkill] = self
+            .project_reply
+            .as_ref()
+            .map(|reply| reply.project_skills.as_slice())
+            .unwrap_or(&[]);
+        hub_copies(item, rows, dir.as_deref(), windows)
+    }
+
+    pub fn hub_conflict_for(&self, item: &HubItem, scope: HubScope, copies: &HubCopies) -> bool {
+        let windows = self.host_platform == "windows";
+        let names = global_skill_names(&self.ext_skills, windows);
+        hub_conflict(item, scope, copies, &names, windows)
+    }
+
+    pub fn install_hub_skill(&mut self, enable: bool) {
+        if self.hub_install_busy {
+            return;
+        }
+        let Some(item) = self.hub_install_item() else {
+            return;
+        };
+        let dir = self.effective_project_dir();
+        if self.hub_scope == HubScope::Project && dir.is_none() {
+            return;
+        }
+        let scope = match self.hub_scope {
+            HubScope::Global => "global",
+            HubScope::Project => "project",
+        };
+        self.hub_install_err = None;
+        self.hub_install_busy = true;
+        if self.connection == Connection::Demo {
+            let dir_name = hub_dir_name(&item.name);
+            let result = HubInstallResult {
+                name: dir_name.clone(),
+                path: if scope == "project" {
+                    format!(
+                        "{}/.agents/skills/{dir_name}",
+                        dir.clone().unwrap_or_default()
+                    )
+                } else {
+                    format!("~/.raven/workspace/skills/{dir_name}")
+                },
+                files: vec!["SKILL.md".into()],
+                skipped: Vec::new(),
+                replaced: false,
+                size_bytes: 2048,
+                install_count: 0,
+                scope: scope.into(),
+                skill_name: item.name.clone(),
+            };
+            self.apply(
+                Update::HubInstalled {
+                    item_id: item.id.clone(),
+                    item_skill_id: item.skill_id.clone(),
+                    result,
+                    block_name: item.name.clone(),
+                    enable,
+                },
+                &mut Tx::default(),
+            );
+            return;
+        }
+        let sent = self.dispatch(Action::HubInstall {
+            id: item.id.clone(),
+            skill_id: item.skill_id.clone(),
+            name: item.name.clone(),
+            scope: scope.into(),
+            project_dir: if scope == "project" { dir } else { None },
+            overwrite: self.hub_overwrite,
+            enable,
+        });
+        if !sent {
+            self.hub_install_busy = false;
+            self.hub_install_err = Some("The gateway worker is unavailable.".into());
+        }
+    }
+
+    pub fn ask_remove_hub_skill(&mut self, item: &HubItem, copies: &HubCopies) {
+        self.hub_remove_ask = Some(HubRemoveAsk {
+            item: item.clone(),
+            copies: copies.clone(),
+        });
+    }
+
+    pub fn cancel_remove_hub_skill(&mut self) {
+        self.hub_remove_ask = None;
+    }
+
+    pub fn confirm_remove_hub_skill(&mut self) {
+        if self.hub_remove_busy {
+            return;
+        }
+        let Some(ask) = self.hub_remove_ask.take() else {
+            return;
+        };
+        let global_name = if ask.item.installed_name.is_empty() {
+            ask.item.name.clone()
+        } else {
+            ask.item.installed_name.clone()
+        };
+        let project_name = if ask.copies.project_name.is_empty() {
+            ask.item.name.clone()
+        } else {
+            ask.copies.project_name.clone()
+        };
+        if ask.copies.global && !skill_name_allowed(&global_name) {
+            self.ext_status = Some("That skill name cannot be removed.".into());
+            return;
+        }
+        if ask.copies.project && !skill_name_allowed(&project_name) {
+            self.ext_status = Some("That skill name cannot be removed.".into());
+            return;
+        }
+        let dir = self.effective_project_dir();
+        self.hub_remove_busy = true;
+        if self.connection == Connection::Demo {
+            self.apply(
+                Update::HubRemoved {
+                    item_id: ask.item.id.clone(),
+                    item_name: ask.item.name.clone(),
+                    removed_global: ask.copies.global,
+                    removed_project: ask.copies.project,
+                    error: None,
+                },
+                &mut Tx::default(),
+            );
+            return;
+        }
+        let sent = self.dispatch(Action::HubRemove {
+            item_id: ask.item.id.clone(),
+            item_name: ask.item.name.clone(),
+            global_name,
+            project_name,
+            global: ask.copies.global,
+            project: ask.copies.project,
+            project_dir: if ask.copies.project { dir } else { None },
+        });
+        if !sent {
+            self.hub_remove_busy = false;
+            self.ext_status = Some("The gateway worker is unavailable.".into());
+        }
+    }
+
+    fn finish_pending_hub_removal(&mut self) {
+        let Some(pending) = self.pending_hub_removal.take() else {
+            return;
+        };
+        let global_gone = self
+            .hub_items
+            .iter()
+            .find(|item| item.id == pending.item_id)
+            .is_some_and(|item| !item.installed);
+        let mut scopes: Vec<String> = Vec::new();
+        if global_gone {
+            scopes.push(hub_scope_label(HubScope::Global));
+        }
+        if pending.project_gone {
+            scopes.push(hub_scope_label(HubScope::Project));
+        }
+        if scopes.is_empty() {
+            return;
+        }
+        let joined = scopes.join(" + ");
+        self.ext_status = Some(crate::i18n::shared_fill(
+            "gui.skillsTools.hub.toast_removed",
+            &[("name", &pending.item_name), ("scopes", &joined)],
+        ));
+    }
+
     pub fn open_skill_file(&mut self, file: &str) {
         let name = self
             .skill_detail
@@ -11028,6 +12074,10 @@ impl State {
         if self.ext_busy {
             return;
         }
+        if self.connection == Connection::Demo {
+            self.skill_hub_on = enabled;
+            return;
+        }
         self.ext_status = Some(
             if enabled {
                 "Turning on Skill Hub search..."
@@ -11042,6 +12092,13 @@ impl State {
     /// Switch the runtime's offer of project skills on or off.
     pub fn set_project_skills(&mut self, enabled: bool) {
         if self.ext_busy {
+            return;
+        }
+        if self.connection == Connection::Demo {
+            self.project_skills_on = enabled;
+            if let Some(reply) = self.project_reply.as_mut() {
+                reply.project_skills_enabled = enabled;
+            }
             return;
         }
         self.ext_status = Some(
@@ -11152,6 +12209,7 @@ impl State {
         self.tool_detail_open = true;
         self.tool_detail_name = name.to_owned();
         self.web_key_input = TextEdit::new("");
+        self.web_vendor_menu_open = false;
         self.role_picker = None;
         if tool_role_of(name).is_some() {
             self.reload_roles();
@@ -11162,6 +12220,7 @@ impl State {
         self.tool_detail_open = false;
         self.tool_detail_name.clear();
         self.web_key_input = TextEdit::new("");
+        self.web_vendor_menu_open = false;
         self.role_picker = None;
     }
 
@@ -11296,6 +12355,11 @@ impl State {
         self.mcp_detail_name = name.to_owned();
         self.mcp_detail = None;
         self.mcp_field_inputs.clear();
+        if self.connection == Connection::Demo {
+            self.mcp_detail = Some(Self::demo_mcp_detail());
+            self.mcp_detail_busy = false;
+            return;
+        }
         self.mcp_detail_busy = true;
         if !self.dispatch(Action::LoadMcpDetail {
             name: name.to_owned(),
@@ -16858,6 +17922,11 @@ impl State {
                 self.project_busy = false;
                 self.project_browser_busy = false;
                 self.ext_packages_busy = false;
+                self.project_picking = false;
+                self.hub_loading = false;
+                self.hub_detail_busy = false;
+                self.hub_install_busy = false;
+                self.hub_remove_busy = false;
                 self.skill_detail_busy = false;
                 self.skill_uninstall_busy = false;
                 self.mcp_detail_busy = false;
@@ -17555,26 +18624,63 @@ impl State {
                 if !config_path.is_empty() {
                     self.about_config_path = Some(config_path);
                 }
+                self.skills_loaded = true;
                 self.ext_busy = false;
             }
             Update::ProjectSkills(reply) => {
                 self.project_reply = Some(*reply);
                 self.project_error = None;
+                self.project_unsupported = false;
                 self.project_busy = false;
             }
             Update::ProjectSkillsFailed(message) => {
-                self.project_error = Some(message);
+                if message.to_lowercase().contains("unknown skills action") {
+                    self.project_reply = None;
+                    self.project_error = None;
+                    self.project_unsupported = true;
+                    if self.skill_filter == SkillFilter::Project {
+                        self.skill_filter = SkillFilter::All;
+                    }
+                } else {
+                    self.project_error = Some(message);
+                }
                 self.project_busy = false;
             }
             Update::ProjectDirs(reply) => {
-                self.project_path_input = TextEdit::new(reply.path.clone());
+                let path = reply.path.clone();
+                let ok = reply.ok;
+                self.project_path_input = TextEdit::new(path.clone());
                 self.project_browser = Some(*reply);
                 self.project_browser_busy = false;
                 self.project_browser_error = None;
+                if self.project_use_after_browse.as_deref() == Some(path.as_str()) {
+                    self.project_use_after_browse = None;
+                    if ok {
+                        self.select_project_dir(Some(path));
+                    }
+                }
+                if self.project_menu_open && self.project_browser_open {
+                    tx.focus("skill-project-home", true);
+                }
             }
             Update::ProjectDirsFailed(message) => {
                 self.project_browser_error = Some(message);
                 self.project_browser_busy = false;
+                self.project_use_after_browse = None;
+            }
+            Update::ProjectDirPicked { path, ok } => {
+                self.project_picking = false;
+                if path.trim().is_empty() {
+                    return;
+                }
+                if !ok {
+                    let message =
+                        crate::i18n::shared_fill("gui.skillsTools.skills.dir_blocked", &[]);
+                    self.project_browser_error = Some(message.clone());
+                    self.ext_status = Some(message);
+                    return;
+                }
+                self.select_project_dir(Some(path));
             }
             Update::ExtStatus(message) => {
                 self.ext_status = Some(message);
@@ -17591,13 +18697,177 @@ impl State {
                 self.skill_detail_project = None;
                 self.skill_uninstall_confirm = false;
                 self.skill_uninstall_busy = false;
+                self.invalidate_shelf();
+                if self.skills_view == SkillsView::Hub {
+                    self.hub_load(false);
+                }
                 self.ext_status = Some(format!("Uninstalled {name}."));
                 self.ext_busy = false;
+            }
+            Update::HubSearch {
+                epoch,
+                more,
+                page,
+                answer,
+                error,
+            } => {
+                if epoch != self.hub_epoch {
+                    return;
+                }
+                match answer {
+                    Some(answer) => {
+                        let mut items = if more {
+                            let mut existing = self.hub_items.clone();
+                            existing.extend(answer.items);
+                            existing
+                        } else {
+                            answer.items
+                        };
+                        let total = if answer.total == 0 {
+                            items.len() as u64
+                        } else {
+                            answer.total
+                        };
+                        self.hub_total = total;
+                        self.hub_page = page;
+                        self.hub_more = (items.len() as u64) < total;
+                        self.hub_base = answer.base_url;
+                        self.hub_items = std::mem::take(&mut items);
+                        self.hub_loading = false;
+                        self.hub_loaded = true;
+                        self.hub_err = None;
+                        self.finish_pending_hub_removal();
+                    }
+                    None => {
+                        self.hub_loading = false;
+                        self.hub_loaded = true;
+                        self.hub_err = error;
+                        self.pending_hub_removal = None;
+                    }
+                }
+                self.hub_stats_load();
+            }
+            Update::HubStats { epoch, stats } => {
+                if epoch != self.hub_stats_epoch {
+                    return;
+                }
+                if let Some(stats) = stats {
+                    self.hub_stats = Some(stats);
+                }
+            }
+            Update::HubDetail {
+                epoch,
+                id,
+                detail,
+                error,
+            } => {
+                if epoch != self.hub_detail_epoch {
+                    return;
+                }
+                self.hub_detail_busy = false;
+                if let Some(detail) = detail {
+                    if self.hub_detail_id == id {
+                        self.hub_detail = Some(*detail);
+                    }
+                } else if self.hub_detail_id == id {
+                    self.hub_detail_id.clear();
+                    self.hub_detail = None;
+                    if let Some(error) = error {
+                        self.ext_status = Some(crate::i18n::shared_fill(
+                            "gui.op.load_failed",
+                            &[("detail", &error)],
+                        ));
+                    }
+                }
+            }
+            Update::HubInstalled {
+                item_id,
+                item_skill_id: _,
+                result,
+                block_name: _,
+                enable: _,
+            } => {
+                self.hub_install_busy = false;
+                self.close_hub_install();
+                if result.scope != "project" {
+                    let name = result.name.clone();
+                    for item in &mut self.hub_items {
+                        if item.id != item_id && (item.installed_name == name || item.name == name)
+                        {
+                            item.installed = false;
+                            item.installed_name.clear();
+                        }
+                    }
+                    if let Some(detail) = self.hub_detail.as_mut()
+                        && detail.item.id != item_id
+                        && (detail.item.installed_name == name || detail.item.name == name)
+                    {
+                        detail.item.installed = false;
+                        detail.item.installed_name.clear();
+                    }
+                    for item in &mut self.hub_items {
+                        if item.id == item_id {
+                            item.installed = true;
+                            item.installed_name = name.clone();
+                        }
+                    }
+                    if let Some(detail) = self.hub_detail.as_mut()
+                        && detail.item.id == item_id
+                    {
+                        detail.item.installed = true;
+                        detail.item.installed_name = name;
+                    }
+                }
+                self.ext_status = Some(hub_install_notice(&result));
+                self.hub_stats_load();
+            }
+            Update::HubInstallFailed {
+                item_id,
+                message,
+                conflict,
+            } => {
+                self.hub_install_busy = false;
+                if !self.hub_install_id.is_empty() && self.hub_install_id == item_id {
+                    self.hub_install_err = Some(message);
+                    if conflict {
+                        self.hub_install_conflict = true;
+                    }
+                } else {
+                    self.ext_status = Some(message);
+                }
+            }
+            Update::HubRemoved {
+                item_id,
+                item_name,
+                removed_global,
+                removed_project,
+                error,
+            } => {
+                self.hub_remove_busy = false;
+                if let Some(error) = error.as_ref() {
+                    self.ext_status = Some(error.clone());
+                }
+                if removed_global {
+                    self.invalidate_shelf();
+                    self.pending_hub_removal = error.is_none().then_some(PendingHubRemoval {
+                        item_id,
+                        item_name,
+                        project_gone: removed_project,
+                    });
+                    self.hub_load(false);
+                } else if removed_project && error.is_none() {
+                    let scopes = hub_scope_label(HubScope::Project);
+                    self.ext_status = Some(crate::i18n::shared_fill(
+                        "gui.skillsTools.hub.toast_removed",
+                        &[("name", &item_name), ("scopes", &scopes)],
+                    ));
+                }
             }
             Update::Packages { packages, problems } => {
                 self.ext_packages = packages;
                 self.ext_package_problems = problems;
                 self.ext_packages_busy = false;
+                self.ext_packages_loaded = true;
             }
             Update::McpAuth { name, url } => {
                 self.ext_busy = false;
@@ -24574,6 +25844,662 @@ mod skills_state_tests {
         state.back_project_menu();
         assert!(!state.project_browser_open);
         assert!(state.project_browser_error.is_none());
+    }
+
+    fn hub_item(id: &str, name: &str, installed: bool) -> HubItem {
+        HubItem {
+            id: id.into(),
+            skill_id: id.into(),
+            name: name.into(),
+            installed,
+            ..Default::default()
+        }
+    }
+
+    fn project_skill(name: &str, path: &str, hub: bool, hub_id: &str) -> ExtSkill {
+        ExtSkill {
+            name: name.into(),
+            description: String::new(),
+            source: "project".into(),
+            path: path.into(),
+            always: false,
+            hub,
+            hub_id: hub_id.into(),
+            blocked: false,
+        }
+    }
+
+    #[test]
+    fn hub_names_are_sanitised_like_the_installer() {
+        assert_eq!(hub_dir_name("My Skill!"), "MySkill");
+        assert_eq!(hub_dir_name("  .dot-name_1  "), "dot-name_1");
+        assert_eq!(hub_dir_name("..."), "skill");
+        assert_eq!(hub_dir_name(""), "skill");
+        assert_eq!(hub_dir_name("Stra\u{df}e"), "Stra\u{df}e");
+        assert_eq!(hub_dir_name(&"a".repeat(100)).chars().count(), 80);
+        assert_eq!(
+            skill_dir_name("/x/skills/Stra\u{df}e/SKILL.md"),
+            "Stra\u{df}e"
+        );
+        assert_eq!(skill_dir_name("/x/skills/Stra\u{df}e/"), "Stra\u{df}e");
+        assert_eq!(
+            skill_dir_name("C:\\repo\\.agents\\skills\\Demo\\SKILL.md"),
+            "Demo"
+        );
+    }
+
+    #[test]
+    fn hub_copies_read_project_ownership_and_conflicts() {
+        let item = hub_item("sh-strasse", "Stra\u{df}e", false);
+        let owned = project_skill(
+            "Stra\u{df}e",
+            "/work/raven/.agents/skills/Stra\u{df}e/SKILL.md",
+            true,
+            "sh-strasse",
+        );
+        let copies = hub_copies(&item, &[owned], Some("/work/raven"), false);
+        assert_eq!(
+            copies,
+            HubCopies {
+                global: false,
+                project: true,
+                project_name: "Stra\u{df}e".into(),
+                project_conflict: false,
+            }
+        );
+        let handmade = project_skill(
+            "Stra\u{df}e",
+            "/work/raven/.agents/skills/Stra\u{df}e/SKILL.md",
+            false,
+            "",
+        );
+        let clash = hub_copies(&item, &[handmade], Some("/work/raven"), false);
+        assert!(!clash.project);
+        assert!(clash.project_conflict);
+        let ancestor = project_skill(
+            "Stra\u{df}e",
+            "/work/repo/.agents/skills/Stra\u{df}e/SKILL.md",
+            true,
+            "sh-strasse",
+        );
+        let nested = hub_copies(&item, &[ancestor], Some("/work/repo/packages/app"), false);
+        assert!(!nested.project);
+        assert!(!nested.project_conflict);
+    }
+
+    #[test]
+    fn hub_copies_fold_case_only_on_windows() {
+        let item = hub_item("sh-demo", "demo-skill", false);
+        let owned = project_skill(
+            "Demo-Skill",
+            "C:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md",
+            true,
+            "sh-demo",
+        );
+        let windows = hub_copies(&item, &[owned.clone()], Some("c:\\repo"), true);
+        assert!(windows.project);
+        assert_eq!(windows.project_name, "Demo-Skill");
+        let posix = hub_copies(&item, &[owned], Some("c:\\repo"), false);
+        assert!(!posix.project);
+        let handmade = project_skill(
+            "Demo-Skill",
+            "c:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md",
+            false,
+            "",
+        );
+        assert!(hub_copies(&item, &[handmade.clone()], Some("c:\\repo"), true).project_conflict);
+        assert!(!hub_copies(&item, &[handmade], Some("c:\\repo"), false).project_conflict);
+    }
+
+    #[test]
+    fn global_conflicts_only_count_workspace_skills() {
+        let item = hub_item("sh-weather", "weather", false);
+        let copies = hub_copies(&item, &[], None, false);
+        let names = global_skill_names(
+            &[
+                ExtSkill {
+                    name: "weather".into(),
+                    description: String::new(),
+                    source: "builtin".into(),
+                    path: String::new(),
+                    always: false,
+                    hub: false,
+                    hub_id: String::new(),
+                    blocked: false,
+                },
+                ExtSkill {
+                    name: "weather".into(),
+                    description: String::new(),
+                    source: "hub".into(),
+                    path: String::new(),
+                    always: false,
+                    hub: false,
+                    hub_id: String::new(),
+                    blocked: false,
+                },
+            ],
+            false,
+        );
+        assert!(!hub_conflict(
+            &item,
+            HubScope::Global,
+            &copies,
+            &names,
+            false
+        ));
+        let names = global_skill_names(
+            &[ExtSkill {
+                name: "weather".into(),
+                description: String::new(),
+                source: "workspace".into(),
+                path: String::new(),
+                always: false,
+                hub: false,
+                hub_id: String::new(),
+                blocked: false,
+            }],
+            false,
+        );
+        assert!(hub_conflict(
+            &item,
+            HubScope::Global,
+            &copies,
+            &names,
+            false
+        ));
+        let sanitized = hub_item("sh-my-skill", "My Skill!", false);
+        let copies = hub_copies(&sanitized, &[], None, false);
+        let names = global_skill_names(
+            &[ExtSkill {
+                name: "MySkill".into(),
+                description: String::new(),
+                source: "workspace".into(),
+                path: String::new(),
+                always: false,
+                hub: false,
+                hub_id: String::new(),
+                blocked: false,
+            }],
+            false,
+        );
+        assert!(hub_conflict(
+            &sanitized,
+            HubScope::Global,
+            &copies,
+            &names,
+            false
+        ));
+    }
+
+    #[test]
+    fn hub_helpers_format_and_strip_frontmatter() {
+        assert_eq!(fmt_count(999), "999");
+        assert_eq!(fmt_count(1200), "1.2k");
+        assert_eq!(fmt_bytes(512), "512 B");
+        assert_eq!(fmt_bytes(2048), "2.0 KB");
+        assert_eq!(fmt_bytes(2 * 1024 * 1024), "2.0 MB");
+        assert!(is_http_url("https://example.com/a"));
+        assert!(is_http_url("HTTP://example.com"));
+        assert!(!is_http_url("javascript:alert(1)"));
+        assert!(!is_http_url("ftp://example.com"));
+        assert_eq!(
+            strip_frontmatter("---\nname: x\n---\n# Title\n"),
+            "# Title\n"
+        );
+        assert_eq!(strip_frontmatter("---\r\nname: x\r\n---\r\nBody"), "Body");
+        assert_eq!(strip_frontmatter("plain body"), "plain body");
+        let mut rows = vec![
+            HubItem {
+                id: "a".into(),
+                quality_score: 0.4,
+                install_count: 10,
+                ..Default::default()
+            },
+            HubItem {
+                id: "b".into(),
+                quality_score: 0.9,
+                install_count: 5,
+                ..Default::default()
+            },
+            HubItem {
+                id: "c".into(),
+                quality_score: 0.7,
+                install_count: 50,
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            hub_sorted(&rows, HubSort::Rank)
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        assert_eq!(
+            hub_sorted(&rows, HubSort::Score)
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "c", "a"]
+        );
+        assert_eq!(
+            hub_sorted(&rows, HubSort::Installs)
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["c", "a", "b"]
+        );
+        let _ = &mut rows;
+    }
+
+    #[test]
+    fn typing_in_the_hub_search_debounces_into_one_request() {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        state.skills_open = true;
+        state.skills_tab = SkillsTab::Skills;
+        state.skills_view = SkillsView::Hub;
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.hub_query = TextEdit::new("re");
+        assert!(state.poll_skills(0.0, &mut Tx::default()));
+        state.hub_query = TextEdit::new("review");
+        assert!(state.poll_skills(0.1, &mut Tx::default()));
+        assert!(actions.try_recv().is_err(), "the query waits for the delay");
+        assert!(state.poll_skills(0.3, &mut Tx::default()));
+        assert!(actions.try_recv().is_err());
+        state.poll_skills(0.4, &mut Tx::default());
+        let action = actions.try_recv().expect("the search is dispatched");
+        let Action::HubSearch {
+            query,
+            category,
+            page,
+            limit,
+            more,
+            ..
+        } = action
+        else {
+            panic!("the action searches the hub");
+        };
+        assert_eq!(query, "review");
+        assert_eq!(category, "");
+        assert_eq!((page, limit, more), (1, 8, false));
+        assert!(state.hub_loading);
+    }
+
+    #[test]
+    fn opening_the_hub_view_loads_only_the_first_time() {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        state.skills_open = true;
+        state.skills_tab = SkillsTab::Skills;
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.set_skills_view(SkillsView::Hub);
+        let action = actions.try_recv().expect("the shelf is loaded");
+        assert!(matches!(
+            action,
+            Action::HubSearch {
+                page: 1,
+                limit: 8,
+                ..
+            }
+        ));
+        assert!(actions.try_recv().is_err(), "stats wait for the search");
+        state.apply(
+            Update::HubSearch {
+                epoch: state.hub_epoch,
+                more: false,
+                page: 1,
+                answer: Some(HubSearchResult {
+                    items: vec![hub_item("a", "a", false)],
+                    total: 1,
+                    page: 1,
+                    limit: 8,
+                    base_url: "https://skillhub.evermind.ai".into(),
+                }),
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        let stats = actions.try_recv().expect("stats are read after the search");
+        assert!(matches!(stats, Action::HubStats { .. }));
+        state.set_skills_view(SkillsView::All);
+        state.set_skills_view(SkillsView::Hub);
+        let action = actions
+            .try_recv()
+            .expect("the loaded shelf only refreshes stats");
+        assert!(matches!(action, Action::HubStats { .. }));
+    }
+
+    #[test]
+    fn superseded_hub_answers_are_dropped_and_pages_append() {
+        let mut state = State::default();
+        state.hub_loading = true;
+        state.hub_epoch = 2;
+        state.hub_items = vec![hub_item("a", "a", false)];
+        state.hub_page = 1;
+        state.apply(
+            Update::HubSearch {
+                epoch: 1,
+                more: true,
+                page: 2,
+                answer: Some(HubSearchResult {
+                    items: vec![hub_item("old", "old", false)],
+                    total: 99,
+                    ..Default::default()
+                }),
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.hub_items.len(), 1);
+        state.apply(
+            Update::HubSearch {
+                epoch: 2,
+                more: true,
+                page: 2,
+                answer: Some(HubSearchResult {
+                    items: vec![hub_item("b", "b", false)],
+                    total: 2,
+                    ..Default::default()
+                }),
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .hub_items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(state.hub_page, 2);
+        assert!(!state.hub_more);
+        assert!(state.hub_loaded);
+    }
+
+    #[test]
+    fn install_dialog_resets_and_keeps_project_only_with_a_directory() {
+        let mut state = State::default();
+        state.project_dir = Some("/work/raven".into());
+        state.hub_detail = Some(HubDetail {
+            item: hub_item("sh-a", "A", false),
+            ..Default::default()
+        });
+        state.open_hub_install("sh-a", Some(HubScope::Project));
+        assert_eq!(state.hub_install_id, "sh-a");
+        assert_eq!(state.hub_scope, HubScope::Project);
+        assert_eq!(state.hub_detail_id, "");
+        assert!(state.hub_detail.is_some());
+        assert!(state.hub_enable);
+        state.set_hub_enable(false);
+        state.set_hub_overwrite(true);
+        state.close_hub_install();
+        assert!(state.hub_install_id.is_empty());
+        assert!(state.hub_enable);
+        assert!(!state.hub_overwrite);
+        state.project_dir = None;
+        state.selected = None;
+        state.open_hub_install("sh-a", Some(HubScope::Project));
+        assert_eq!(state.hub_scope, HubScope::Global);
+    }
+
+    #[test]
+    fn install_dispatches_the_chosen_scope_and_tracks_the_worker() {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.project_dir = Some("/work/raven".into());
+        state.hub_items = vec![hub_item("sh-a", "My Skill!", false)];
+        state.open_hub_install("sh-a", Some(HubScope::Project));
+        state.set_hub_overwrite(true);
+        state.set_hub_enable(false);
+        state.install_hub_skill(false);
+        let action = actions.try_recv().expect("the install is dispatched");
+        let Action::HubInstall {
+            id,
+            scope,
+            project_dir,
+            overwrite,
+            enable,
+            ..
+        } = action
+        else {
+            panic!("the action installs a hub skill");
+        };
+        assert_eq!(id, "sh-a");
+        assert_eq!(scope, "project");
+        assert_eq!(project_dir.as_deref(), Some("/work/raven"));
+        assert!(overwrite);
+        assert!(!enable);
+        assert!(state.hub_install_busy);
+        state.apply(
+            Update::HubInstallFailed {
+                item_id: "sh-a".into(),
+                message: "disk full".into(),
+                conflict: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.hub_install_busy);
+        assert_eq!(state.hub_install_id, "sh-a");
+        assert_eq!(state.hub_install_err.as_deref(), Some("disk full"));
+        state.close_hub_install();
+        assert!(state.hub_install_err.is_none());
+    }
+
+    #[test]
+    fn installed_update_patches_the_row_and_clears_a_same_named_bundle() {
+        let mut state = State::default();
+        state.hub_items = vec![
+            hub_item("sh-old", "shared", true),
+            hub_item("sh-new", "shared", false),
+        ];
+        state.hub_items[0].installed_name = "shared".into();
+        state.hub_install_id = "sh-new".into();
+        state.hub_install_busy = true;
+        state.apply(
+            Update::HubInstalled {
+                item_id: "sh-new".into(),
+                item_skill_id: "sh-new".into(),
+                result: HubInstallResult {
+                    name: "shared".into(),
+                    path: "~/.raven/workspace/skills/shared".into(),
+                    scope: "global".into(),
+                    size_bytes: 2048,
+                    ..Default::default()
+                },
+                block_name: "shared".into(),
+                enable: true,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.hub_install_busy);
+        assert!(state.hub_install_id.is_empty());
+        assert!(!state.hub_items[0].installed);
+        assert!(state.hub_items[0].installed_name.is_empty());
+        assert!(state.hub_items[1].installed);
+        assert_eq!(state.hub_items[1].installed_name, "shared");
+        assert!(
+            state
+                .ext_status
+                .as_deref()
+                .is_some_and(|status| status.contains("shared"))
+        );
+    }
+
+    #[test]
+    fn remove_confirmation_names_both_copies_and_dispatches_them() {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.project_dir = Some("/work/raven".into());
+        let item = hub_item("sh-a", "sql-style", true);
+        let copies = HubCopies {
+            global: true,
+            project: true,
+            project_name: "sql-style".into(),
+            project_conflict: false,
+        };
+        state.ask_remove_hub_skill(&item, &copies);
+        assert!(state.hub_remove_ask.is_some());
+        state.cancel_remove_hub_skill();
+        assert!(state.hub_remove_ask.is_none());
+        state.ask_remove_hub_skill(&item, &copies);
+        state.confirm_remove_hub_skill();
+        let action = actions.try_recv().expect("the removal is dispatched");
+        let Action::HubRemove {
+            global_name,
+            project_name,
+            global,
+            project,
+            project_dir,
+            ..
+        } = action
+        else {
+            panic!("the action removes a hub skill");
+        };
+        assert_eq!(global_name, "sql-style");
+        assert_eq!(project_name, "sql-style");
+        assert!(global);
+        assert!(project);
+        assert_eq!(project_dir.as_deref(), Some("/work/raven"));
+        assert!(state.hub_remove_busy);
+    }
+
+    #[test]
+    fn global_removal_waits_for_the_refreshed_shelf_before_announcing() {
+        let mut state = State::default();
+        state.skills_open = true;
+        state.skills_tab = SkillsTab::Skills;
+        state.skills_view = SkillsView::Hub;
+        state.hub_loaded = true;
+        state.hub_remove_busy = true;
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.apply(
+            Update::HubRemoved {
+                item_id: "sh-a".into(),
+                item_name: "tool".into(),
+                removed_global: true,
+                removed_project: true,
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.hub_remove_ask.is_none());
+        assert!(!state.hub_loaded);
+        assert!(state.pending_hub_removal.is_some());
+        state.apply(
+            Update::HubSearch {
+                epoch: state.hub_epoch,
+                more: false,
+                page: 1,
+                answer: Some(HubSearchResult {
+                    items: vec![hub_item("sh-a", "tool", false)],
+                    total: 1,
+                    ..Default::default()
+                }),
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        let status = state.ext_status.as_deref().unwrap_or("");
+        assert!(
+            status.contains("Global") && status.contains("Project"),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn removing_a_market_entry_that_survived_does_not_claim_it_was_removed() {
+        let mut state = State::default();
+        state.skills_open = true;
+        state.skills_tab = SkillsTab::Skills;
+        state.skills_view = SkillsView::Hub;
+        state.hub_loaded = true;
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.apply(
+            Update::HubRemoved {
+                item_id: "sh-market".into(),
+                item_name: "tool".into(),
+                removed_global: true,
+                removed_project: false,
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        state.ext_status = None;
+        state.apply(
+            Update::HubSearch {
+                epoch: state.hub_epoch,
+                more: false,
+                page: 1,
+                answer: Some(HubSearchResult {
+                    items: vec![hub_item("sh-market", "tool", true)],
+                    total: 1,
+                    ..Default::default()
+                }),
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.ext_status.is_none());
+    }
+
+    #[test]
+    fn uninstalling_from_the_detail_uses_the_directory_name() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.skill_detail = Some(SkillDetail {
+            info: crate::protocol::SkillDetailInfo {
+                name: "sql-style".into(),
+                path: "/skills/MySkill/SKILL.md".into(),
+                ..Default::default()
+            },
+        });
+        state.confirm_uninstall_skill();
+        let action = actions.try_recv().expect("the removal is dispatched");
+        let Action::UninstallSkill { name } = action else {
+            panic!("the action uninstalls a skill");
+        };
+        assert_eq!(name, "MySkill");
+    }
+
+    #[test]
+    fn project_picker_ownership_switches_and_closes() {
+        let mut state = State::default();
+        state.toggle_picker(ProjectPickerOwner::All);
+        assert_eq!(state.picker_owner, Some(ProjectPickerOwner::All));
+        state.toggle_picker(ProjectPickerOwner::Install);
+        assert_eq!(state.picker_owner, Some(ProjectPickerOwner::Install));
+        assert!(state.project_menu_open);
+        state.toggle_picker(ProjectPickerOwner::Install);
+        assert!(!state.project_menu_open);
+        assert!(state.picker_owner.is_none());
+        state.project_show_drives = true;
+        state.picker_back();
+        assert!(!state.project_show_drives);
+    }
+
+    #[test]
+    fn an_unknown_project_list_action_hides_the_project_section() {
+        let mut state = State::default();
+        state.skill_filter = SkillFilter::Project;
+        state.apply(
+            Update::ProjectSkillsFailed("unknown skills action: project_list".into()),
+            &mut Tx::default(),
+        );
+        assert!(state.project_unsupported);
+        assert!(state.project_error.is_none());
+        assert_eq!(state.skill_filter, SkillFilter::All);
     }
 }
 #[cfg(test)]

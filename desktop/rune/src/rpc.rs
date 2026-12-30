@@ -20,14 +20,14 @@ use crate::protocol::{
     ConfigSet, CredentialPendingReply, CronDeleted, CronEnabled, CronList, CronRun, CronRuns,
     CronSaved, DagGet, DagNodeReply, DagRunList, Decision, DeckTemplatePagesReply,
     DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows,
-    ExtList, FsDirsReply, FsList, FsOkReply, FsPickDirReply, FsRead, FsUpload, ImportRun,
-    ImportScan, ImportStatus, ImportStop, ImportedUploadReply, InputHistoryList,
-    KnowledgeBaseReply, KnowledgeBases, KnowledgeChunksReply, KnowledgeDocumentReply,
-    KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders, KnowledgePagesReply,
-    KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblems,
-    MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryApplyRuntime, MemoryCloudProbe,
-    MemoryList, MemoryLocalStart, MemoryStats, MemorySwitchStatus, ModelCheckKey, ModelDisconnect,
-    ModelFetchModelsReply, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
+    ExtList, FsDirsReply, FsList, FsOkReply, FsPickDirReply, FsRead, FsUpload, HubDetail,
+    HubInstallResult, HubSearchResult, HubStats, ImportRun, ImportScan, ImportStatus, ImportStop,
+    ImportedUploadReply, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
+    KnowledgeChunksReply, KnowledgeDocumentReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
+    KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
+    MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryApplyRuntime,
+    MemoryCloudProbe, MemoryList, MemoryLocalStart, MemoryStats, MemorySwitchStatus, ModelCheckKey,
+    ModelDisconnect, ModelFetchModelsReply, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
     PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push, Remedy, Sent, Session,
     SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
     SessionExport, SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned,
@@ -69,6 +69,8 @@ pub enum Failure {
         code: i64,
         /// The server's own sentence about the refusal, when it sent one.
         detail: String,
+        /// Whether the refusal reports a name collision at the target.
+        conflict: bool,
         /// The command the reader can run by hand, when the refusal named
         /// one.
         command: Command,
@@ -612,10 +614,14 @@ impl<W: Wire> Rpc<'_, W> {
                             // from it, and may say there is none.
                             let command = refusal_command(&reply["error"]["data"]);
                             let remedy = refusal_remedy(&reply["error"]["data"]);
+                            let conflict = reply["error"]["data"]["conflict"]
+                                .as_bool()
+                                .unwrap_or(false);
                             return Err(Failure::Rejected {
                                 method,
                                 code,
                                 detail,
+                                conflict,
                                 command,
                                 remedy,
                             });
@@ -1515,6 +1521,49 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Err(error) => return Err(error),
         }
         Ok(())
+    }
+
+    async fn installed_skill_name(
+        &mut self,
+        scope: &str,
+        project_dir: Option<&str>,
+        id: &str,
+        skill_id: &str,
+    ) -> Result<Option<String>> {
+        let matches = |row: &crate::protocol::ExtSkill| {
+            row.hub && !row.hub_id.is_empty() && (row.hub_id == id || row.hub_id == skill_id)
+        };
+        if scope == "project" {
+            let Some(dir) = project_dir.filter(|dir| !dir.is_empty()) else {
+                return Ok(None);
+            };
+            match self
+                .rpc
+                .call::<ProjectSkillsReply>(
+                    "skills.manage",
+                    json!({"action": "project_list", "project_dir": dir}),
+                )
+                .await
+            {
+                Ok(reply) => Ok(reply
+                    .project_skills
+                    .iter()
+                    .find(|row| matches(row))
+                    .map(|row| row.name.clone())),
+                Err(Failure::Rejected { .. }) => Ok(None),
+                Err(error) => Err(error),
+            }
+        } else {
+            match self.rpc.call::<ExtList>("ext.list", json!({})).await {
+                Ok(reply) => Ok(reply
+                    .skills
+                    .iter()
+                    .find(|row| matches(row))
+                    .map(|row| row.name.clone())),
+                Err(Failure::Rejected { .. }) => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
     }
 
     async fn load_browser(&mut self) -> Result<()> {
@@ -3012,6 +3061,244 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
+            Action::PickProjectDir => {
+                match self
+                    .rpc
+                    .call::<FsPickDirReply>("fs.pick_dir", json!({}))
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::ProjectDirPicked {
+                        path: reply.path,
+                        ok: reply.ok,
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ProjectDirsFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::HubSearch {
+                query,
+                category,
+                page,
+                limit,
+                epoch,
+                more,
+            } => {
+                match self
+                    .rpc
+                    .call::<HubSearchResult>(
+                        "skillhub.search",
+                        json!({
+                            "query": query,
+                            "category": category,
+                            "page": page,
+                            "limit": limit,
+                        }),
+                    )
+                    .await
+                {
+                    Ok(answer) => (self.notify)(Update::HubSearch {
+                        epoch,
+                        more,
+                        page,
+                        answer: Some(answer),
+                        error: None,
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::HubSearch {
+                            epoch,
+                            more,
+                            page,
+                            answer: None,
+                            error: Some(error.message()),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::HubStats { epoch } => {
+                match self.rpc.call::<HubStats>("skillhub.stats", json!({})).await {
+                    Ok(stats) => (self.notify)(Update::HubStats {
+                        epoch,
+                        stats: Some(stats),
+                    }),
+                    Err(Failure::Rejected { .. }) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::HubDetail { id, epoch } => {
+                match self
+                    .rpc
+                    .call::<HubDetail>("skillhub.detail", json!({"id": id}))
+                    .await
+                {
+                    Ok(detail) => (self.notify)(Update::HubDetail {
+                        epoch,
+                        id,
+                        detail: Some(Box::new(detail)),
+                        error: None,
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::HubDetail {
+                            epoch,
+                            id,
+                            detail: None,
+                            error: Some(error.message()),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::HubInstall {
+                id,
+                skill_id,
+                name,
+                scope,
+                project_dir,
+                overwrite,
+                enable,
+            } => {
+                let mut params = json!({"id": id, "scope": scope});
+                if let Some(dir) = project_dir.as_deref().filter(|dir| !dir.is_empty()) {
+                    params["project_dir"] = json!(dir);
+                }
+                if overwrite {
+                    params["overwrite"] = json!(true);
+                }
+                match self
+                    .rpc
+                    .call::<HubInstallResult>("skillhub.install", params)
+                    .await
+                {
+                    Ok(result) => {
+                        let mut block_name = result.skill_name.clone();
+                        if block_name.is_empty() {
+                            block_name = self
+                                .installed_skill_name(
+                                    &scope,
+                                    project_dir.as_deref(),
+                                    &id,
+                                    &skill_id,
+                                )
+                                .await?
+                                .unwrap_or_else(|| {
+                                    if result.name.is_empty() {
+                                        name.clone()
+                                    } else {
+                                        result.name.clone()
+                                    }
+                                });
+                        }
+                        let action = if enable { "unblock" } else { "block" };
+                        match self
+                            .rpc
+                            .call::<Value>(
+                                "skills.manage",
+                                json!({"action": action, "query": block_name}),
+                            )
+                            .await
+                        {
+                            Ok(_) | Err(Failure::Rejected { .. }) => {}
+                            Err(error) => return Err(error),
+                        }
+                        (self.notify)(Update::HubInstalled {
+                            item_id: id,
+                            item_skill_id: skill_id,
+                            result,
+                            block_name,
+                            enable,
+                        });
+                        self.load_ext().await?;
+                        if let Some(dir) = project_dir.as_deref().filter(|dir| !dir.is_empty()) {
+                            self.load_project_skills(dir).await?;
+                        }
+                    }
+                    Err(Failure::Rejected {
+                        detail,
+                        conflict,
+                        method,
+                        code,
+                        ..
+                    }) => {
+                        let message = if detail.is_empty() {
+                            format!("The gateway refused {method} ({code}).")
+                        } else {
+                            detail
+                        };
+                        (self.notify)(Update::HubInstallFailed {
+                            item_id: id,
+                            message,
+                            conflict,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::HubRemove {
+                item_id,
+                item_name,
+                global_name,
+                project_name,
+                global,
+                project,
+                project_dir,
+            } => {
+                let mut removed_global = false;
+                let mut removed_project = false;
+                let mut error: Option<String> = None;
+                if global {
+                    match self
+                        .rpc
+                        .call::<SkillhubRemoveReply>(
+                            "skillhub.remove",
+                            json!({"name": global_name, "scope": "global"}),
+                        )
+                        .await
+                    {
+                        Ok(reply) => removed_global = reply.removed,
+                        Err(failure @ Failure::Rejected { .. }) => {
+                            error = Some(failure.message());
+                        }
+                        Err(failure) => return Err(failure),
+                    }
+                }
+                if project && error.is_none() {
+                    if let Some(dir) = project_dir.as_deref().filter(|dir| !dir.is_empty()) {
+                        match self
+                            .rpc
+                            .call::<SkillhubRemoveReply>(
+                                "skillhub.remove",
+                                json!({
+                                    "name": project_name,
+                                    "scope": "project",
+                                    "project_dir": dir,
+                                }),
+                            )
+                            .await
+                        {
+                            Ok(reply) => removed_project = reply.removed,
+                            Err(failure @ Failure::Rejected { .. }) => {
+                                error = Some(failure.message());
+                            }
+                            Err(failure) => return Err(failure),
+                        }
+                    }
+                }
+                if removed_global || removed_project {
+                    self.load_ext().await?;
+                    if let Some(dir) = project_dir.as_deref().filter(|dir| !dir.is_empty()) {
+                        self.load_project_skills(dir).await?;
+                    }
+                }
+                (self.notify)(Update::HubRemoved {
+                    item_id,
+                    item_name,
+                    removed_global,
+                    removed_project,
+                    error,
+                });
+            }
             Action::InspectSkill { name, project_dir } => {
                 let mut params = json!({"action": "inspect", "query": name});
                 if let Some(dir) = project_dir {
@@ -3046,7 +3333,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 let reply: SkillhubRemoveReply = self
                     .rpc
-                    .call("skillhub.remove", json!({"name": name}))
+                    .call("skillhub.remove", json!({"name": name, "scope": "global"}))
                     .await?;
                 if reply.removed {
                     (self.notify)(Update::SkillUninstalled(if reply.name.is_empty() {

@@ -613,3 +613,9 @@ mod tests {
         assert_eq!(count, names.len(), "two glyphs share a name");
     }
 }
+
+pub static STAR: Icon = Icon {
+    name: "star",
+    view: 24.0,
+    body: r#"<path d="M12 3.5L14.6 8.8L20.5 9.6L16.2 13.8L17.2 19.7L12 16.9L6.8 19.7L7.8 13.8L3.5 9.6L9.4 8.8L12 3.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+};
