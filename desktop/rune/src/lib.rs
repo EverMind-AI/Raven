@@ -962,9 +962,38 @@ fn agent_hub_scene(state: &mut State) {
         row.model_source = "fixed".into();
         row
     };
+    let mut installable = template.clone();
+    installable.name = "codex".into();
+    installable.preset = Some("codex".into());
+    installable.kind = "cli".into();
+    installable.description = "OpenAI Codex, not installed yet.".into();
+    installable.enabled = false;
+    installable.configured = false;
+    installable.group = "uninstalled".into();
+    installable.probe_status = "missing".into();
+    installable.probe_detail = "the codex command was not found on this computer".into();
+    installable.machine = None;
+    installable.stateful = false;
+    installable.last_test_ok = None;
+    installable.last_test_detail = None;
+    installable.last_test_at_ms = None;
+    installable.last_test_remedy = None;
+    installable.model = None;
+    installable.model_choices.clear();
+    installable.effort = None;
+    installable.effort_choices.clear();
+    installable.model_source = "fixed".into();
+    installable.installation = Some(crate::protocol::AgentInstallation {
+        availability: "auto".into(),
+        reason: String::new(),
+        method: Some("npm".into()),
+        prepared: Some(false),
+        operation: None,
+    });
     let rows = vec![
         connected,
         failed,
+        installable,
         member("mirasim_codex", "ready"),
         member("mirasim_kimi", "ready"),
         member("mirasim_grok", "missing"),
@@ -972,7 +1001,7 @@ fn agent_hub_scene(state: &mut State) {
     state.subagent_roster = Some(rows.clone());
     state.extagents_rows = Some(rows);
     state.agent_failed.clear();
-    state.agent_selected = Some("qwen_code".into());
+    state.agent_selected = None;
     state.agent_family_selected = None;
     state.extagents_tab = crate::app::ExtAgentsTab::Agents;
     state.extagents_open = true;

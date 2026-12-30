@@ -4420,9 +4420,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::LoadSubagentPresets => {
                 self.load_subagent_presets().await?;
             }
-            Action::ConnectPresetOnMachine { machine, preset } => {
+            Action::ConnectPresetOnMachine {
+                machine,
+                preset,
+                remote_cwd,
+            } => {
                 let pending = format!("{preset}@{machine}");
-                let params = json!({"preset": preset, "machine": machine});
+                let mut params = json!({"preset": preset, "machine": machine});
+                if !remote_cwd.is_empty() {
+                    params["remote_cwd"] = json!(remote_cwd);
+                }
                 let landed = match self
                     .rpc
                     .call_within::<AgentWrite>("subagents.add", params, 180)

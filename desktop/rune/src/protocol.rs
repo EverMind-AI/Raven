@@ -1514,6 +1514,22 @@ pub struct ExtAgentRow {
     /// host's catalogue, or nothing at all.
     #[serde(default)]
     pub model_source: String,
+    /// The executable the probe looked for and did not find, on a missing row.
+    #[serde(default)]
+    pub probe_missing: Option<String>,
+    /// The routes this row offers to other agents.
+    #[serde(default)]
+    pub routes: Vec<AgentRoute>,
+}
+
+/// One route a row offers to another agent, with the readiness the server's
+/// router applies.
+#[derive(Clone, Deserialize, Default)]
+pub struct AgentRoute {
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub image_search_ready: Option<bool>,
 }
 
 /// One model an agent can run on, as the menu that offers it names it.

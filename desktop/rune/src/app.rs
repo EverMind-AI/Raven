@@ -16,8 +16,17 @@ pub use trajectory::trajectory_visible_tabs;
 
 pub use agents::{
     AGENT_FAMILY_MIN, AGENT_FAMILY_MIRASIM, AgentFailure, AgentFailureKind, AgentGridEntry,
-    agent_family_of, agent_grid_entries, agent_last_test_title, agent_test_age,
-    agent_test_press_label, remedy_command, remedy_lead, remedy_why,
+    AgentHealth, AgentHealthFrom, AgentInstallView, AgentRetry, AgentShown, AgentShownModel,
+    AgentTone, AgentVerdict, AgentVerdictAct, agent_ask_prompt, agent_ask_reason, agent_bad_of,
+    agent_busy_verdict, agent_by, agent_catalogue, agent_effort_rungs, agent_family_of,
+    agent_grid_entries, agent_has_entry, agent_health, agent_install_of,
+    agent_installation_running, agent_installation_view, agent_is_own, agent_kind_label,
+    agent_last_test_title, agent_local_installation, agent_model_menu, agent_model_menuless,
+    agent_one_line, agent_pending, agent_pending_label, agent_quiet, agent_quiet_of,
+    agent_refused_label, agent_refused_write, agent_route_no_picture, agent_short, agent_shown,
+    agent_shown_model, agent_sign_in_note, agent_tab_entries, agent_test_age,
+    agent_test_press_label, agent_testing, agent_verdict, agent_what_failed, agent_why,
+    remedy_command, remedy_lead, remedy_why,
 };
 
 pub(crate) use sessions::Unread;
@@ -3450,6 +3459,7 @@ pub enum Action {
     ConnectPresetOnMachine {
         machine: String,
         preset: String,
+        remote_cwd: String,
     },
     /// The registered machines, with the state of each one's link and node.
     /// `refresh` reaches them first, all of them or the one `id` names.
@@ -4681,11 +4691,7 @@ pub fn agent_install_reason_line(reason: &str) -> &'static str {
 
 /// Whether an install is on its way for this row.
 pub fn agent_install_running(agent: &ExtAgentRow) -> bool {
-    agent
-        .installation
-        .as_ref()
-        .and_then(|installation| installation.operation.as_ref())
-        .is_some_and(|operation| matches!(operation.state.as_str(), "queued" | "running"))
+    agents::agent_installation_running(agent)
 }
 
 /// Whether this agent can be given a fresh instance: enabled, and it
@@ -4699,30 +4705,7 @@ pub fn agent_addressable(agent: &ExtAgentRow) -> bool {
 /// installer the server says it may run, with nothing installed yet and no
 /// install in flight.
 pub fn agent_can_install(agent: &ExtAgentRow) -> bool {
-    let Some(installation) = &agent.installation else {
-        return false;
-    };
-    if agent.builtin
-        || agent.vendored
-        || agent.own
-        || agent.machine.is_some()
-        || matches!(agent_stage(agent), "unauthorized" | "stale")
-    {
-        return false;
-    }
-    if agent.preset.is_none() {
-        return false;
-    }
-    if agent.kind != "cli" && agent.kind != "acp" {
-        return false;
-    }
-    if installation.availability != "auto" {
-        return false;
-    }
-    if installation.prepared == Some(true) {
-        return false;
-    }
-    !agent_install_running(agent)
+    agents::agent_can_install(agent)
 }
 
 pub fn agent_can_build(agent: &ExtAgentRow) -> bool {
@@ -4740,29 +4723,32 @@ pub fn agent_stage(agent: &ExtAgentRow) -> &'static str {
         "builtin"
     } else if agent.building {
         "building"
-    } else if agent.vendored && agent.probe_status == "missing" {
-        "install"
-    } else if !agent.vendored
-        && !agent.enabled
-        && agent.needs_auth
-        && matches!(agent.kind.as_str(), "acp" | "cli")
-    {
+    } else if agent.vendored {
+        if agent.probe_status == "missing" {
+            "install"
+        } else if agent.enabled {
+            "live"
+        } else {
+            "off"
+        }
+    } else if !agent.enabled && (agent.kind == "cli" || agent.kind == "acp") && agent.needs_auth {
         "unauthorized"
-    } else if !agent.vendored
+    } else if agent.configured
         && !agent.enabled
-        && agent.configured
         && agent
             .upgrade_to
             .as_deref()
             .is_some_and(|kind| !kind.is_empty())
     {
         "stale"
+    } else if agent.kind == "openai" && !agent.has_api_key {
+        "key"
+    } else if !agent.configured {
+        "add"
     } else if agent.enabled {
         "live"
-    } else if agent.configured || agent.vendored {
-        "off"
     } else {
-        "add"
+        "off"
     }
 }
 
@@ -6927,6 +6913,10 @@ pub struct State {
     pub channels_busy: bool,
     pub channels_status: Option<String>,
     pub channel_form: Option<(String, Vec<ChannelEdit>)>,
+    /// The entrance whose sheet is open in the drawer.
+    pub channel_selected: Option<String>,
+    /// Whether the sheet's optional fields are unfolded.
+    pub channel_advanced_open: bool,
     /// The entrance whose sign-in panel is open, and what it shows.
     pub channel_qr_name: Option<String>,
     pub channel_qr: Option<ChannelQr>,
@@ -7322,6 +7312,22 @@ pub struct State {
     pub agent_filter: AgentFilter,
     /// Whether the model's own menu is open in the sheet.
     pub agent_model_open: bool,
+    /// What the reader typed for a preset before connecting it.
+    pub agent_drafts: BTreeMap<String, String>,
+    /// The model picked for a preset before connecting it.
+    pub agent_picked: BTreeMap<String, String>,
+    /// Where a preset will run, as `(machine, remote_cwd)`, before the add.
+    pub agent_where: BTreeMap<String, (String, String)>,
+    /// The last write per agent, so a refusal's Retry repeats it.
+    pub agent_retry: BTreeMap<String, agents::AgentRetry>,
+    /// The installer's own refusal per agent.
+    pub agent_install_errors: BTreeMap<String, String>,
+    /// Rows a re-check still found absent.
+    pub agent_still_missing: Vec<String>,
+    /// The agent a re-check is measuring.
+    pub agent_recheck: Option<String>,
+    /// The family member whose model menu is open in the picker.
+    pub agent_family_model: Option<String>,
     /// Whether an install is on its way, so the list is read again.
     pub agent_install_watching: bool,
     /// When the list is read again for that install.
@@ -7339,6 +7345,16 @@ pub struct State {
     pub machines: Option<Vec<MachineRow>>,
     pub machines_busy: bool,
     pub machines_error: Option<String>,
+    /// The machine whose connect-an-agent form is open in the drawer.
+    pub machine_connect: Option<String>,
+    /// The preset chosen in that form, or the switched-off entry's name.
+    pub machine_connect_preset: Option<String>,
+    /// The working directory on that machine for a new entry.
+    pub machine_connect_cwd: TextEdit,
+    /// Where the node is installed, optional.
+    pub machine_node_dir: TextEdit,
+    /// The machine whose removal is waiting for confirmation.
+    pub machine_remove_ask: Option<String>,
     /// The private keys on this computer, read once for the machines page.
     pub local_keys: Vec<String>,
     /// Whether the keys are on their way.
@@ -7349,6 +7365,8 @@ pub struct State {
     pub machine_form: Option<MachineForm>,
     /// The writes in flight on the machines page, by the machine's id.
     pub machine_busy: Option<String>,
+    /// Whether that write is a node install (the other kinds are not).
+    pub machine_install_busy: bool,
     /// The last refusal per machine, one sentence each.
     pub machine_failed: BTreeMap<String, String>,
     /// The register form's own refusal: the kind the page explains, and the
@@ -7781,6 +7799,8 @@ impl Default for State {
             channels_busy: false,
             channels_status: None,
             channel_form: None,
+            channel_selected: None,
+            channel_advanced_open: false,
             channel_qr_name: None,
             channel_qr: None,
             channel_qr_busy: false,
@@ -8081,6 +8101,14 @@ impl Default for State {
             agent_upgrade_ask: None,
             agent_filter: AgentFilter::All,
             agent_model_open: false,
+            agent_drafts: BTreeMap::new(),
+            agent_picked: BTreeMap::new(),
+            agent_where: BTreeMap::new(),
+            agent_retry: BTreeMap::new(),
+            agent_install_errors: BTreeMap::new(),
+            agent_still_missing: Vec::new(),
+            agent_recheck: None,
+            agent_family_model: None,
             agent_install_watching: false,
             agent_install_poll_at: 0.0,
             subagent_presets: None,
@@ -8091,11 +8119,17 @@ impl Default for State {
             machines: None,
             machines_busy: false,
             machines_error: None,
+            machine_connect: None,
+            machine_connect_preset: None,
+            machine_connect_cwd: TextEdit::new(""),
+            machine_node_dir: TextEdit::new(""),
+            machine_remove_ask: None,
             local_keys: Vec::new(),
             local_keys_busy: false,
             machine_selected: None,
             machine_form: None,
             machine_busy: None,
+            machine_install_busy: false,
             machine_failed: BTreeMap::new(),
             machine_add_reason: None,
             machine_add_detail: None,
@@ -10746,7 +10780,7 @@ impl State {
     }
 
     pub fn open_channel_form(&mut self, name: &str) {
-        let Some(row) = self.channel_row(name) else {
+        let Some(row) = self.channel_row(name).cloned() else {
             return;
         };
         let edits = row
@@ -10765,8 +10799,39 @@ impl State {
         self.channels_status = None;
     }
 
-    pub fn close_channel_form(&mut self) {
+    /// Open the entrance's sheet in the shared drawer: its sign-in wizard for
+    /// a scan channel still to pair, its credential form otherwise.
+    pub fn open_channel_sheet(&mut self, name: &str) {
+        let Some(row) = self.channel_row(name).cloned() else {
+            return;
+        };
+        self.close_hub_drawers();
+        self.channel_selected = Some(name.to_owned());
+        self.channel_advanced_open = false;
+        self.open_channel_form(name);
+        if channel_scan_login(&row)
+            && channel_conn_state(&row) != ChannelConnState::Live
+            && row.running == Some(true)
+            && row.connected != Some(true)
+        {
+            self.open_channel_qr(name);
+        }
+    }
+
+    pub fn close_channel_sheet(&mut self) {
+        self.channel_selected = None;
         self.channel_form = None;
+        self.channel_advanced_open = false;
+        self.channels_status = None;
+        self.close_channel_qr();
+    }
+
+    pub fn toggle_channel_advanced(&mut self) {
+        self.channel_advanced_open = !self.channel_advanced_open;
+    }
+
+    pub fn close_channel_form(&mut self) {
+        self.close_channel_sheet();
     }
 
     pub fn channel_field(&mut self, key: &str) -> &mut TextEdit {
@@ -10810,6 +10875,9 @@ impl State {
             Outcome::Done(message) => {
                 if from_form {
                     self.channel_form = None;
+                    self.channel_selected = None;
+                    self.channel_qr_name = None;
+                    self.channel_qr = None;
                 }
                 self.channels_status = None;
                 self.notify(&message);
@@ -14517,6 +14585,24 @@ impl State {
         self.dispatch(Action::ForgetSubagentInstance { agent, handle });
     }
 
+    /// Drop a row from the roster at once and ask the server to forget it.
+    /// The records it wrote stay on disk; a failed call is corrected by the
+    /// next list read.
+    pub fn forget_subagent_instance(&mut self, agent: &str, handle: &str) {
+        if let Some(rows) = self.subagent_instances.as_mut() {
+            rows.retain(|row| row.agent != agent || row.handle != handle);
+        }
+        if self.subagent_instance_selected.as_ref() == Some(&(agent.to_owned(), handle.to_owned()))
+        {
+            self.subagent_instance_selected = None;
+            self.subagent_instance_turns = None;
+        }
+        let _ = self.dispatch(Action::ForgetSubagentInstance {
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+        });
+    }
+
     pub fn select_subagent(&mut self, id: &str) {
         self.subagent_selected = Some(id.to_owned());
         self.subagent_context = None;
@@ -14741,7 +14827,7 @@ impl State {
         if self.models.is_none() && !self.model_busy {
             self.model_busy = self.dispatch(Action::LoadModels);
         }
-        if self.extagents_rows.is_none() && !self.extagents_busy {
+        if !self.extagents_busy {
             self.extagents_busy = self.dispatch(Action::LoadExtAgents);
         }
         if self.machines.is_none() && !self.machines_busy {
@@ -14755,9 +14841,30 @@ impl State {
         }
     }
 
-    pub fn close_extagents(&mut self) {
+    /// Close every drawer the hub can show.
+    pub fn close_hub_drawers(&mut self) {
         self.agent_upgrade_ask = None;
+        self.agent_remove_ask = None;
+        self.agent_model_open = false;
+        self.agent_family_model = None;
+        self.agent_selected = None;
+        self.agent_form = None;
         self.agent_family_selected = None;
+        self.machine_selected = None;
+        self.machine_form = None;
+        self.machine_connect = None;
+        self.machine_remove_ask = None;
+        self.machine_add_reason = None;
+        self.machine_add_detail = None;
+        self.channel_selected = None;
+        self.channel_form = None;
+        self.channel_qr_name = None;
+        self.channel_qr = None;
+        self.channel_advanced_open = false;
+    }
+
+    pub fn close_extagents(&mut self) {
+        self.close_hub_drawers();
         self.extagents_open = false;
         self.extagents_busy = false;
     }
@@ -14771,6 +14878,9 @@ impl State {
 
     /// Which half of the Agent Hub the page shows.
     pub fn set_extagents_tab(&mut self, tab: ExtAgentsTab) {
+        if self.extagents_tab != tab {
+            self.close_hub_drawers();
+        }
         self.extagents_tab = tab;
         // The agents tab offers the registered machines as the place an agent
         // may run, so both halves need the list.
@@ -14793,6 +14903,26 @@ impl State {
         if let Some(form) = &mut self.agent_form {
             form.machine = machine.to_owned();
             form.cwd = TextEdit::new("");
+            let name = form.name.clone();
+            if machine.is_empty() {
+                self.agent_where.remove(&name);
+            } else {
+                self.agent_where
+                    .insert(name, (machine.to_owned(), String::new()));
+            }
+        }
+    }
+
+    fn sync_agent_where(&self, name: &str, form: Option<&AgentForm>) -> (String, String) {
+        if let Some(form) = form {
+            if form.machine.is_empty() {
+                return (String::new(), String::new());
+            }
+            return (form.machine.clone(), form.cwd.text.trim().to_owned());
+        }
+        match self.agent_where.get(name) {
+            Some((machine, cwd)) if !machine.is_empty() => (machine.clone(), cwd.clone()),
+            _ => (String::new(), String::new()),
         }
     }
 
@@ -14802,62 +14932,190 @@ impl State {
         self.agent_upgrade_ask = None;
         self.agent_model_open = false;
         self.agent_family_selected = None;
+        self.agent_family_model = None;
+        self.channel_selected = None;
+        self.machine_selected = None;
+        self.machine_form = None;
+        self.machine_connect = None;
         self.agent_selected = Some(name.to_owned());
         self.agent_remove_ask = None;
         let Some(row) = self
             .extagents_rows
             .as_ref()
             .and_then(|rows| rows.iter().find(|row| row.name == name))
+            .cloned()
         else {
             return;
         };
+        let description = self
+            .agent_drafts
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| row.description.clone());
+        let (machine, cwd) = self
+            .agent_where
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), String::new()));
+        let model = if agent_stage(&row) == "add" {
+            self.agent_picked.get(name).cloned()
+        } else {
+            None
+        };
         self.agent_form = Some(AgentForm {
-            model: None,
+            model,
             name: name.to_owned(),
-            description: TextEdit::new(&row.description),
+            description: TextEdit::new(&description),
             api_key: TextEdit::new("").secure(),
-            machine: String::new(),
-            cwd: TextEdit::new(""),
+            machine,
+            cwd: TextEdit::new(&cwd),
             saved_description: row.description.clone(),
         });
+    }
+
+    pub fn close_agent_sheet(&mut self) {
+        self.agent_selected = None;
+        self.agent_form = None;
+        self.agent_model_open = false;
+        self.agent_upgrade_ask = None;
+        self.agent_remove_ask = None;
+        self.agent_family_selected = None;
+        self.agent_family_model = None;
+    }
+
+    pub fn close_family_sheet(&mut self) {
+        self.agent_family_selected = None;
+        self.agent_family_model = None;
+    }
+
+    /// Update the draft the description box holds; an unconfigured preset
+    /// keeps its draft until the add writes the row.
+    pub fn edit_agent_description(&mut self) {
+        let Some(form) = &self.agent_form else {
+            return;
+        };
+        let name = form.name.clone();
+        let text = form.description.text.clone();
+        let configured = self
+            .agent_row(&name)
+            .is_some_and(|row| row.configured || row.vendored);
+        if !configured {
+            if text.trim().is_empty() {
+                self.agent_drafts.remove(&name);
+            } else {
+                self.agent_drafts.insert(name, text);
+            }
+        }
+    }
+
+    /// The description box's edit handle: keeps a preset's draft alongside.
+    pub fn agent_description_edit(&mut self) -> &mut TextEdit {
+        let Some(form) = &self.agent_form else {
+            return &mut self.channel_scratch;
+        };
+        let name = form.name.clone();
+        let configured = self
+            .agent_row(&name)
+            .is_some_and(|row| row.configured || row.vendored);
+        if !configured {
+            let text = form.description.text.clone();
+            if text.trim().is_empty() {
+                self.agent_drafts.remove(&name);
+            } else {
+                self.agent_drafts.insert(name, text);
+            }
+        }
+        &mut self
+            .agent_form
+            .as_mut()
+            .expect("the agent sheet is open")
+            .description
+    }
+
+    pub fn agent_cwd_edit(&mut self) -> &mut TextEdit {
+        &mut self
+            .agent_form
+            .as_mut()
+            .expect("the agent sheet is open")
+            .cwd
+    }
+
+    /// Commit the description when its field is left, the way the React sheet
+    /// does: an existing row takes it as a write, a preset keeps it as a
+    /// draft, and a blank field goes back to what was there.
+    pub fn commit_agent_description(&mut self) {
+        let Some(form) = self.agent_form.clone() else {
+            return;
+        };
+        let Some(row) = self.agent_row(&form.name).cloned() else {
+            return;
+        };
+        let next = form.description.text.trim().to_owned();
+        if next.is_empty() {
+            if let Some(form) = &mut self.agent_form {
+                form.description = TextEdit::new(&row.description);
+            }
+            self.agent_drafts.remove(&row.name);
+            return;
+        }
+        if row.configured || row.vendored {
+            if next != row.description {
+                self.save_agent_form(false, Some(next));
+            }
+        } else {
+            self.agent_drafts.insert(row.name.clone(), next);
+        }
     }
 
     /// Write what the reader typed: the line that says what the agent is
     /// good at, and the key, when one was typed.
     pub fn save_agent(&mut self) {
-        self.save_agent_form(false);
+        self.save_agent_form(false, None);
     }
 
     pub fn connect_with_key(&mut self) {
-        self.save_agent_form(true);
+        self.save_agent_form(true, None);
     }
 
-    fn save_agent_form(&mut self, connect: bool) {
+    fn save_agent_form(&mut self, connect: bool, forced_description: Option<String>) {
         let Some(form) = self.agent_form.clone() else {
             return;
         };
         if self.agent_busy.is_some() {
             return;
         }
-        let description = form.description.text.trim().to_owned();
+        let description =
+            forced_description.unwrap_or_else(|| form.description.text.trim().to_owned());
+        let is_preset = self
+            .agent_row(&form.name)
+            .is_some_and(|row| !row.configured && !row.vendored);
+        let description = (description != form.saved_description
+            && !(is_preset && description.is_empty()))
+        .then_some(description);
         let api_key = form.api_key.text.trim().to_owned();
-        let description = (description != form.saved_description).then_some(description);
-        if connect
-            && (api_key.is_empty()
-                || !self
-                    .agent_row(&form.name)
-                    .is_some_and(|r| r.kind == "openai" && agent_stage(r) == "off"))
-        {
+        if connect && api_key.is_empty() {
             return;
         }
         if description.is_none() && api_key.is_empty() {
             return;
         }
+        if connect && let Some(row) = self.agent_row(&form.name).cloned() {
+            if !row.configured {
+                self.connect_preset_with(
+                    &row,
+                    description.clone().unwrap_or_default(),
+                    api_key,
+                    None,
+                );
+                return;
+            }
+            if matches!(agent_stage(&row), "stale") {
+                return;
+            }
+        }
         self.agent_busy = Some(form.name.clone());
         self.agent_busy_note = Some("Saving.".into());
         self.agent_failed.remove(&form.name);
-        // The key travels once, in this write: the field is emptied right
-        // away, so it does not sit in the client waiting to be read.
         if let Some(form) = &mut self.agent_form {
             form.api_key = TextEdit::new("").secure();
         }
@@ -14872,51 +15130,58 @@ impl State {
         }
     }
 
-    /// Put a preset on the roster, with what the reader typed about it.
-    pub fn connect_agent(&mut self) {
-        let Some(form) = self.agent_form.clone() else {
-            return;
-        };
+    fn connect_preset_with(
+        &mut self,
+        row: &ExtAgentRow,
+        description: String,
+        api_key: String,
+        model: Option<String>,
+    ) -> bool {
         if self.agent_busy.is_some() {
-            return;
+            return false;
         }
-        let Some(row) = self
-            .extagents_rows
-            .as_ref()
-            .and_then(|rows| rows.iter().find(|row| row.name == form.name))
-        else {
-            return;
-        };
         if row.configured
             || row.builtin
             || row.vendored
             || row.needs_auth
-            || (row.kind == "openai" && form.api_key.text.trim().is_empty())
+            || matches!(agent_stage(row), "stale" | "unauthorized")
+            || (row.kind == "openai" && api_key.is_empty())
         {
-            return;
+            return false;
         }
-        let model = form
-            .model
-            .filter(|value| row.model_choices.iter().any(|c| &c.value == value));
-        let preset = row.preset.clone().unwrap_or_else(|| row.name.clone());
-        let description = form.description.text.trim().to_owned();
-        let api_key = form.api_key.text.trim().to_owned();
-        let machine = form.machine.clone();
-        // A working directory means something only on a machine: this
-        // computer has the one the agent starts in.
-        let remote_cwd = if machine.is_empty() {
-            String::new()
-        } else {
-            form.cwd.text.trim().to_owned()
-        };
-        self.agent_busy = Some(form.name.clone());
+        let name = row.name.clone();
+        let preset = row.preset.clone().unwrap_or_else(|| name.clone());
+        let model = model
+            .or_else(|| self.agent_picked.get(&name).cloned())
+            .filter(|value| {
+                row.model_choices
+                    .iter()
+                    .any(|choice| &choice.value == value)
+            });
+        let (machine, remote_cwd) = self.sync_agent_where(
+            &name,
+            self.agent_form.as_ref().filter(|form| form.name == name),
+        );
+        self.agent_busy = Some(name.clone());
         self.agent_busy_note = Some("Connecting.".into());
-        self.agent_failed.remove(&form.name);
-        if let Some(form) = &mut self.agent_form {
+        self.agent_failed.remove(&name);
+        self.agent_install_errors.remove(&name);
+        if let Some(form) = &mut self.agent_form
+            && form.name == name
+        {
             form.api_key = TextEdit::new("").secure();
         }
-        if !self.dispatch(Action::ConnectAgent {
-            name: form.name.clone(),
+        let retry = AgentRetry::Connect {
+            name: name.clone(),
+            preset: preset.clone(),
+            model: model.clone(),
+            description: description.clone(),
+            api_key: api_key.clone(),
+            machine: machine.clone(),
+            remote_cwd: remote_cwd.clone(),
+        };
+        if self.dispatch(Action::ConnectAgent {
+            name: name.clone(),
             preset,
             model,
             description,
@@ -14924,9 +15189,118 @@ impl State {
             machine,
             remote_cwd,
         }) {
+            self.agent_retry.insert(name, retry);
+            true
+        } else {
+            self.agent_busy = None;
+            self.agent_busy_note = None;
+            false
+        }
+    }
+
+    /// Connect a row from a card or the family picker, by the stage its
+    /// state calls for.
+    pub fn connect_agent_row(&mut self, name: &str) {
+        if self.agent_busy.is_some() {
+            return;
+        }
+        let Some(row) = self.agent_row(name).cloned() else {
+            return;
+        };
+        match agent_stage(&row) {
+            "key" | "stale" => {
+                self.open_agent(name);
+                if agent_stage(&row) == "stale" {
+                    self.ask_agent_upgrade();
+                }
+            }
+            "add" | "install" => {
+                let description = self.agent_drafts.get(name).cloned().unwrap_or_default();
+                let _ = self.connect_preset_with(&row, description, String::new(), None);
+            }
+            "off" => self.toggle_agent(name, true),
+            _ => {}
+        }
+    }
+
+    /// Put a preset on the roster, with what the reader typed about it.
+    pub fn connect_agent(&mut self) {
+        let Some(form) = self.agent_form.clone() else {
+            return;
+        };
+        let Some(row) = self.agent_row(&form.name).cloned() else {
+            return;
+        };
+        if form.api_key.text.trim().is_empty() && row.kind == "openai" {
+            return;
+        }
+        let description = form.description.text.trim().to_owned();
+        let description = if description == row.description {
+            String::new()
+        } else {
+            description
+        };
+        let model = form
+            .model
+            .clone()
+            .filter(|value| row.model_choices.iter().any(|c| &c.value == value));
+        let _ = self.connect_preset_with(
+            &row,
+            description,
+            form.api_key.text.trim().to_owned(),
+            model,
+        );
+    }
+
+    /// The key press in a sheet: an entry that exists takes it as an edit
+    /// (and is switched on when it was off), a preset is added with it.
+    pub fn save_agent_key(&mut self, name: &str, api_key: &str) {
+        let api_key = api_key.trim().to_owned();
+        if api_key.is_empty() || self.agent_busy.is_some() {
+            return;
+        }
+        let Some(row) = self.agent_row(name).cloned() else {
+            return;
+        };
+        if !row.configured {
+            let description = self
+                .agent_drafts
+                .get(name)
+                .cloned()
+                .filter(|text| !text.trim().is_empty() && text.trim() != row.description)
+                .unwrap_or_default();
+            let _ = self.connect_preset_with(&row, description, api_key, None);
+            return;
+        }
+        if matches!(agent_stage(&row), "stale") {
+            return;
+        }
+        self.agent_busy = Some(name.to_owned());
+        self.agent_busy_note = Some("Saving.".into());
+        self.agent_failed.remove(name);
+        if let Some(form) = &mut self.agent_form
+            && form.name == name
+        {
+            form.api_key = TextEdit::new("").secure();
+        }
+        let connect = !row.enabled;
+        if !self.dispatch(Action::SaveAgent {
+            connect,
+            name: name.to_owned(),
+            description: None,
+            api_key,
+        }) {
             self.agent_busy = None;
             self.agent_busy_note = None;
         }
+    }
+
+    /// The button the sheet's failure note offers: hand this agent's
+    /// problem to Raven, as a new message waiting in the composer.
+    pub fn hand_agent_to_raven(&mut self, prompt: &str) {
+        self.close_extagents();
+        let typed = self.composer.text.trim_end().to_owned();
+        self.composer = TextEdit::new(&format!("{typed}\n\n{prompt}\n"));
     }
 
     /// Hand the reader's problem to the main Raven: the ask is written in
@@ -14936,9 +15310,7 @@ impl State {
             "The agent {name} did not work: {reason}. Look into it and fix what you can yourself; tell me only when something needs me.",
             &[("name", name), ("reason", reason)],
         );
-        self.close_extagents();
-        let typed = self.composer.text.trim_end().to_owned();
-        self.composer = TextEdit::new(&format!("{typed}\n\n{ask}\n"));
+        self.hand_agent_to_raven(&ask);
     }
 
     /// Show or hide the model's own menu in the sheet.
@@ -14953,20 +15325,18 @@ impl State {
         let Some(name) = self.agent_selected.clone() else {
             return;
         };
-        let Some(row) = self
-            .extagents_rows
-            .as_ref()
-            .and_then(|rows| rows.iter().find(|row| row.name == name))
-        else {
+        self.refresh_agent_models_for(&name, force);
+    }
+
+    pub fn refresh_agent_models_for(&mut self, name: &str, force: bool) {
+        let Some(row) = self.agent_row(name).cloned() else {
             return;
         };
-        if row.model_source != "agent"
-            || row.kind != "acp"
-            || self.agent_menu_pending.contains(&name)
-        {
+        if row.model_source != "agent" || self.agent_menu_pending.contains(name) {
             return;
         }
-        let source = agent_source(row);
+        let source = agent_source(&row);
+        let name = name.to_owned();
         if self.dispatch(Action::RefreshAgentModels {
             name: name.clone(),
             source,
@@ -15014,12 +15384,48 @@ impl State {
             "Disconnecting.".into()
         });
         self.agent_failed.remove(name);
-        if !self.dispatch(Action::ToggleAgent {
+        if self.dispatch(Action::ToggleAgent {
             name: name.to_owned(),
             enabled,
         }) {
+            self.agent_retry.insert(
+                name.to_owned(),
+                AgentRetry::Toggle {
+                    name: name.to_owned(),
+                    enabled,
+                },
+            );
+        } else {
             self.agent_busy = None;
             self.agent_busy_note = None;
+        }
+    }
+
+    /// Repeat the last write a refusal kept, or open the sheet when there is
+    /// nothing exact to repeat.
+    pub fn retry_agent(&mut self, name: &str) {
+        if self.agent_busy.is_some() {
+            return;
+        }
+        let Some(retry) = self.agent_retry.get(name).cloned() else {
+            self.open_agent(name);
+            return;
+        };
+        match retry {
+            AgentRetry::Connect { .. } => self.connect_agent_row(name),
+            AgentRetry::Toggle { name, enabled } => self.toggle_agent(&name, enabled),
+            AgentRetry::Model {
+                name,
+                model,
+                provider,
+            } => self.pick_agent_model(&name, model, provider),
+            AgentRetry::Effort { name, effort } => self.set_agent_effort(&name, effort),
+            AgentRetry::Migrate(upgrade) => {
+                self.agent_upgrade_ask = Some(upgrade.clone());
+                self.confirm_agent_upgrade();
+            }
+            AgentRetry::Install { name } => self.install_agent(&name),
+            AgentRetry::Test { name, source } => self.test_agent(&name, &source),
         }
     }
 
@@ -15055,29 +15461,32 @@ impl State {
         self.agent_filter = filter;
     }
 
-    /// How many cards each question holds, in the order the chips are drawn.
+    /// How many cards each tab holds, in the order the tabs are drawn.
     pub fn agent_filter_counts(&self) -> (usize, usize, usize, usize) {
         let Some(rows) = &self.extagents_rows else {
             return (0, 0, 0, 0);
         };
-        let entries = agent_grid_entries(rows);
-        let mut counts = (entries.len(), 0usize, 0usize, 0usize);
-        for entry in &entries {
-            match entry.section() {
-                "on" => counts.1 += 1,
-                "avail" => counts.2 += 1,
-                "missing" => counts.3 += 1,
-                _ => {}
-            }
-        }
-        counts
+        let count = |tab: AgentFilter| agent_tab_entries(rows, tab).len();
+        (
+            count(AgentFilter::All),
+            count(AgentFilter::On),
+            count(AgentFilter::Avail),
+            count(AgentFilter::Missing),
+        )
     }
 
-    /// The entries the chosen question draws, in the list's own order.
+    /// The cards one tab draws: All concatenates connected, available and
+    /// missing, each folded on its own.
+    pub fn agent_entries_for(&self, tab: AgentFilter) -> Vec<AgentGridEntry> {
+        let Some(rows) = &self.extagents_rows else {
+            return Vec::new();
+        };
+        agent_tab_entries(rows, tab)
+    }
+
+    /// The entries the chosen tab draws.
     pub fn agent_entries(&self) -> Vec<AgentGridEntry> {
-        let mut rows = self.agent_filtered_rows();
-        rows.sort_by(|a, b| a.group.cmp(&b.group).then(a.name.cmp(&b.name)));
-        agent_grid_entries(&rows)
+        self.agent_entries_for(self.agent_filter)
     }
 
     /// The rows the chosen question holds.
@@ -15119,10 +15528,40 @@ impl State {
         self.agent_busy = Some(name.to_owned());
         self.agent_busy_note = Some("Installing.".into());
         self.agent_failed.remove(name);
+        self.agent_install_errors.remove(name);
         self.agent_install_watching = true;
-        if !self.dispatch(Action::InstallAgent { preset }) {
+        if self.dispatch(Action::InstallAgent { preset }) {
+            self.agent_retry.insert(
+                name.to_owned(),
+                AgentRetry::Install {
+                    name: name.to_owned(),
+                },
+            );
+        } else {
             self.agent_busy = None;
             self.agent_busy_note = None;
+        }
+    }
+
+    /// Measure the agents again from the shell the host has now.
+    pub fn recheck_agents(&mut self) {
+        if self.extagents_busy {
+            return;
+        }
+        self.extagents_busy = self.dispatch(Action::RescanExtAgents);
+    }
+
+    /// Measure one absent agent again and remember when it is still absent.
+    pub fn recheck_agent(&mut self, name: &str) {
+        if self.extagents_busy {
+            return;
+        }
+        self.agent_recheck = Some(name.to_owned());
+        self.agent_still_missing.retain(|row| row != name);
+        if !self.dispatch(Action::RescanExtAgents) {
+            self.agent_recheck = None;
+        } else {
+            self.extagents_busy = true;
         }
     }
 
@@ -15155,6 +15594,13 @@ impl State {
             self.agent_busy_note = Some("Testing.".into());
             self.agent_failed.remove(name);
             self.agent_test = Some(AgentTestControl::Running(stop));
+            self.agent_retry.insert(
+                name.to_owned(),
+                AgentRetry::Test {
+                    name: name.to_owned(),
+                    source: source.to_owned(),
+                },
+            );
         }
     }
 
@@ -15204,8 +15650,15 @@ impl State {
 
     /// The machine's own sheet: what it is, and what to do about it.
     pub fn select_machine(&mut self, id: &str) {
+        self.agent_selected = None;
+        self.agent_form = None;
+        self.agent_family_selected = None;
+        self.channel_selected = None;
         self.machine_selected = Some(id.to_owned());
         self.machine_form = None;
+        self.machine_connect = None;
+        self.machine_remove_ask = None;
+        self.machine_node_dir = TextEdit::new("");
         self.machine_add_reason = None;
         self.machine_add_detail = None;
     }
@@ -15213,8 +15666,41 @@ impl State {
     pub fn close_machine(&mut self) {
         self.machine_selected = None;
         self.machine_form = None;
+        self.machine_connect = None;
+        self.machine_remove_ask = None;
         self.machine_add_reason = None;
         self.machine_add_detail = None;
+    }
+
+    /// The form that connects an agent on a machine, opened from its sheet.
+    pub fn open_machine_connect(&mut self, id: &str) {
+        self.agent_selected = None;
+        self.agent_form = None;
+        self.agent_family_selected = None;
+        self.channel_selected = None;
+        self.machine_selected = None;
+        self.machine_form = None;
+        self.machine_connect = Some(id.to_owned());
+        self.machine_connect_preset = None;
+        self.machine_connect_cwd = TextEdit::new("");
+        self.presets_failed = None;
+        if self.commands.is_some() {
+            self.presets_busy = self.dispatch(Action::LoadSubagentPresets);
+        }
+    }
+
+    pub fn close_machine_connect(&mut self) {
+        self.machine_connect = None;
+        self.machine_connect_preset = None;
+        self.machine_connect_cwd = TextEdit::new("");
+    }
+
+    pub fn select_machine_preset(&mut self, key: &str) {
+        self.machine_connect_preset = Some(key.to_owned());
+    }
+
+    pub fn edit_machine_cwd(&mut self) -> &mut TextEdit {
+        &mut self.machine_connect_cwd
     }
 
     /// Open or close the machine sheet's preset list. The presets are read
@@ -15231,6 +15717,10 @@ impl State {
     /// `<preset>@<machine>`, so a second entry of one preset on one machine
     /// is refused before anything is spent.
     pub fn connect_preset(&mut self, machine: &str, preset: &str) {
+        self.connect_preset_with_cwd(machine, preset, "");
+    }
+
+    pub fn connect_preset_with_cwd(&mut self, machine: &str, preset: &str, remote_cwd: &str) {
         if self.preset_busy.is_some() || self.commands.is_none() {
             return;
         }
@@ -15239,6 +15729,7 @@ impl State {
         if !self.dispatch(Action::ConnectPresetOnMachine {
             machine: machine.to_owned(),
             preset: preset.to_owned(),
+            remote_cwd: remote_cwd.trim().to_owned(),
         }) {
             self.preset_busy = None;
         }
@@ -15246,6 +15737,11 @@ impl State {
 
     /// The register form, empty: a machine that is not registered yet.
     pub fn open_machine_form(&mut self) {
+        self.agent_selected = None;
+        self.agent_form = None;
+        self.agent_family_selected = None;
+        self.channel_selected = None;
+        self.machine_connect = None;
         // The key field starts on the key this computer has: ssh's own default
         // identity first, which is what the form would have used anyway.
         let key = self.local_keys.first().cloned().unwrap_or_default();
@@ -15370,11 +15866,16 @@ impl State {
             return;
         }
         self.machine_busy = Some(id.to_owned());
+        self.machine_install_busy = true;
         self.machine_failed.remove(id);
-        self.machines_busy = self.dispatch(Action::InstallMachineNode {
+        let dispatched = self.dispatch(Action::InstallMachineNode {
             id: id.to_owned(),
             node_dir: node_dir.trim().to_owned(),
         });
+        self.machines_busy = dispatched;
+        if !dispatched {
+            self.machine_install_busy = false;
+        }
     }
 
     /// Reach this one machine and ask its node who it is.
@@ -15398,11 +15899,28 @@ impl State {
         self.machines_busy = self.dispatch(Action::MachineDoctor);
     }
 
+    /// Ask before taking a machine out of the registry.
+    pub fn ask_remove_machine(&mut self, id: &str) {
+        self.machine_remove_ask = Some(id.to_owned());
+    }
+
+    pub fn cancel_remove_machine(&mut self) {
+        self.machine_remove_ask = None;
+    }
+
+    pub fn confirm_remove_machine(&mut self) {
+        let Some(id) = self.machine_remove_ask.take() else {
+            return;
+        };
+        self.remove_machine(&id);
+    }
+
     /// Take a machine out of the registry. A refusal stays on its row.
     pub fn remove_machine(&mut self, id: &str) {
         if self.machines_busy {
             return;
         }
+        self.machine_remove_ask = None;
         self.machine_busy = Some(id.to_owned());
         self.machine_failed.remove(id);
         self.machines_busy = self.dispatch(Action::RemoveMachine { id: id.to_owned() });
@@ -18517,6 +19035,28 @@ impl State {
                 if !form_exists {
                     self.channel_form = None;
                 }
+                if let Some(name) = self.channel_selected.clone() {
+                    let row = self.channel_row(&name).cloned();
+                    match row {
+                        Some(row) => {
+                            if channel_scan_login(&row)
+                                && channel_conn_state(&row) == ChannelConnState::Live
+                                && self.channel_qr_name.is_none()
+                            {
+                                self.channel_qr_name = Some(name);
+                                self.channel_qr = None;
+                                self.channel_qr_busy = false;
+                                self.channel_qr_poll_at = 0.0;
+                            }
+                        }
+                        None => {
+                            self.channel_selected = None;
+                            self.channel_form = None;
+                            self.channel_qr_name = None;
+                            self.channel_qr = None;
+                        }
+                    }
+                }
             }
             Update::ChannelQr {
                 name,
@@ -18526,6 +19066,10 @@ impl State {
             } => {
                 self.channel_qr_busy = false;
                 if self.channel_qr_name.as_deref() == Some(name.as_str()) {
+                    if phase == ChannelQrPhase::Done {
+                        self.channel_qr_name = None;
+                        let _ = self.dispatch(Action::LoadChannels);
+                    }
                     self.channel_qr = Some(ChannelQr {
                         name,
                         phase,
@@ -19676,6 +20220,25 @@ impl State {
                 {
                     self.agent_family_selected = None;
                 }
+                if let Some(name) = self.agent_recheck.take() {
+                    let still = self
+                        .agent_row(&name)
+                        .is_some_and(|row| agent_section(row) == "missing");
+                    self.agent_still_missing.retain(|row| row != &name);
+                    if still {
+                        self.agent_still_missing.push(name);
+                    }
+                }
+                let still_missing: Vec<String> = self
+                    .agent_still_missing
+                    .iter()
+                    .filter(|name| {
+                        self.agent_row(name)
+                            .is_some_and(|row| agent_section(row) == "missing")
+                    })
+                    .cloned()
+                    .collect();
+                self.agent_still_missing = still_missing;
             }
 
             Update::AgentSaved {
@@ -19689,6 +20252,7 @@ impl State {
                 self.agent_busy_note = None;
                 if ok {
                     self.agent_failed.remove(&name);
+                    self.agent_retry.remove(&name);
                     if let Some(description) = description
                         && let Some(form) = &mut self.agent_form
                         && form.name == name
@@ -19717,6 +20281,10 @@ impl State {
                 self.agent_busy_note = None;
                 if ok {
                     self.agent_failed.remove(&name);
+                    self.agent_retry.remove(&name);
+                    self.agent_picked.remove(&name);
+                    self.agent_drafts.remove(&name);
+                    self.agent_where.remove(&name);
                     self.notify("Connected.");
                 } else {
                     self.agent_failed.insert(
@@ -19742,6 +20310,12 @@ impl State {
                 self.preset_busy = None;
                 if ok {
                     self.presets_failed = None;
+                    if let Some(machine) = self.machine_connect.take() {
+                        self.machine_connect_preset = None;
+                        self.machine_connect_cwd = TextEdit::new("");
+                        self.machine_selected = Some(machine);
+                        self.machine_remove_ask = None;
+                    }
                     let said = crate::i18n::fill("{name} is connected.", &[("name", &name)]);
                     self.notify(&said);
                 } else {
@@ -19759,6 +20333,13 @@ impl State {
                 self.agent_busy_note = None;
                 if ok {
                     self.agent_failed.remove(&name);
+                    self.agent_retry.remove(&name);
+                    self.agent_picked.remove(&name);
+                    if let Some(machine) = self.machine_connect.take() {
+                        self.machine_connect_preset = None;
+                        self.machine_connect_cwd = TextEdit::new("");
+                        self.machine_selected = Some(machine);
+                    }
                     self.notify(if enabled {
                         "Connected."
                     } else {
@@ -19789,6 +20370,10 @@ impl State {
                 self.agent_busy_note = None;
                 if ok {
                     self.agent_failed.remove(&name);
+                    self.agent_retry.remove(&name);
+                    self.agent_drafts.remove(&name);
+                    self.agent_picked.remove(&name);
+                    self.agent_where.remove(&name);
                     if self.agent_selected.as_deref() == Some(name.as_str()) {
                         self.agent_form = None;
                         self.agent_selected = None;
@@ -19897,9 +20482,11 @@ impl State {
                     self.notify("Test stopped.");
                 } else if ok {
                     self.agent_failed.remove(&name);
+                    self.agent_retry.remove(&name);
                     self.notify("Test passed.");
                 } else {
                     self.agent_failed.remove(&name);
+                    self.agent_retry.remove(&name);
                 }
             }
             Update::AgentInstall {
@@ -19911,6 +20498,7 @@ impl State {
                 self.agent_busy = None;
                 self.agent_busy_note = None;
                 if started {
+                    self.agent_retry.remove(&name);
                     self.notify("Installing.");
                 } else if !name.is_empty() {
                     let said = if detail.is_empty() {
@@ -19918,14 +20506,7 @@ impl State {
                     } else {
                         detail
                     };
-                    self.agent_failed.insert(
-                        name,
-                        AgentFailure {
-                            kind: AgentFailureKind::Other,
-                            detail: said,
-                            remedy: None,
-                        },
-                    );
+                    self.agent_install_errors.insert(name, said);
                 }
             }
             Update::Machines(rows) => {
@@ -19947,6 +20528,7 @@ impl State {
             Update::MachinesFailed(message) => {
                 self.machines_busy = false;
                 self.machine_busy = None;
+                self.machine_install_busy = false;
                 self.machines_error = Some(message);
             }
             Update::MachineAdded(added) => {
@@ -19968,6 +20550,7 @@ impl State {
             }
             Update::MachineInstallStarted(started) => {
                 self.machines_busy = false;
+                self.machine_install_busy = false;
                 if started.started {
                     self.notify(&started.detail);
                 } else {
@@ -19986,6 +20569,7 @@ impl State {
                 self.machines_busy = false;
                 let id = self.machine_busy.clone().unwrap_or_default();
                 self.machine_busy = None;
+                self.machine_install_busy = false;
                 if removed.removed {
                     self.machine_selected = None;
                     self.notify("Machine removed.");
@@ -22336,6 +22920,8 @@ mod agent_sheet_tests {
 
     pub(super) fn agent_row_for(name: &str) -> ExtAgentRow {
         ExtAgentRow {
+            probe_missing: None,
+            routes: Vec::new(),
             name: name.into(),
             preset: Some(name.into()),
             kind: "cli".into(),
@@ -22493,7 +23079,7 @@ mod agent_sheet_tests {
             }) => {
                 assert_eq!(name, "gemini_cli");
                 assert_eq!(preset, "gemini_cli");
-                assert_eq!(description, "What it does.");
+                assert_eq!(description, "");
                 assert_eq!(api_key, "sk-x");
                 assert!(machine.is_empty());
                 assert!(remote_cwd.is_empty());
@@ -22822,7 +23408,7 @@ mod agent_sheet_tests {
 
     #[test]
     fn a_preset_this_computer_can_install_is_offered_the_install() {
-        let mut agent = agent_row_for("gemini_cli");
+        let mut agent = agent_row_for("codex");
         agent.configured = false;
         agent.enabled = false;
         agent.probe_status = "missing".into();
@@ -22838,9 +23424,9 @@ mod agent_sheet_tests {
         let mut state = State::default();
         state.commands = Some(sender);
         state.extagents_rows = Some(vec![agent]);
-        state.install_agent("gemini_cli");
+        state.install_agent("codex");
         match actions.try_recv() {
-            Ok(Action::InstallAgent { preset }) => assert_eq!(preset, "gemini_cli"),
+            Ok(Action::InstallAgent { preset }) => assert_eq!(preset, "codex"),
             _ => panic!("expected an InstallAgent action"),
         }
         assert!(state.agent_install_watching);
@@ -22896,6 +23482,8 @@ mod subagent_instance_tests {
 
     fn agent_row_for(name: &str) -> ExtAgentRow {
         ExtAgentRow {
+            probe_missing: None,
+            routes: Vec::new(),
             name: name.into(),
             preset: Some(name.into()),
             kind: "acp".into(),
@@ -23810,6 +24398,8 @@ mod orb_tests {
 
     fn roster_row(name: &str, preset: Option<&str>, own: bool) -> ExtAgentRow {
         ExtAgentRow {
+            probe_missing: None,
+            routes: Vec::new(),
             name: name.into(),
             preset: preset.map(str::to_owned),
             kind: String::new(),
@@ -28981,7 +29571,9 @@ mod preset_tests {
         state.connect_preset("lab-box", "gemini_cli");
         assert_eq!(state.preset_busy.as_deref(), Some("gemini_cli@lab-box"));
         match actions.try_recv() {
-            Ok(Action::ConnectPresetOnMachine { machine, preset }) => {
+            Ok(Action::ConnectPresetOnMachine {
+                machine, preset, ..
+            }) => {
                 assert_eq!(machine, "lab-box");
                 assert_eq!(preset, "gemini_cli");
             }

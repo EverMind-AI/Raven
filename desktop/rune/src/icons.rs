@@ -619,3 +619,51 @@ pub static STAR: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M12 3.5L14.6 8.8L20.5 9.6L16.2 13.8L17.2 19.7L12 16.9L6.8 19.7L7.8 13.8L3.5 9.6L9.4 8.8L12 3.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
 };
+
+pub static RETRY: Icon = Icon {
+    name: "retry",
+    view: 24.0,
+    body: r#"<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static REFRESH: Icon = Icon {
+    name: "refresh",
+    view: 24.0,
+    body: r#"<path d="M20 11a8 8 0 1 0-2.3 5.7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M20 4v7h-7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static MACHINE: Icon = Icon {
+    name: "machine",
+    view: 24.0,
+    body: r#"<path d="M4 5.5h16v9.5H4zM9.5 19h5M12 15.5V19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static EXTERNAL: Icon = Icon {
+    name: "external",
+    view: 24.0,
+    body: r#"<path d="M14 5h5v5M19 5l-7.5 7.5M17 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static MAIL: Icon = Icon {
+    name: "mail",
+    view: 24.0,
+    body: r#"<rect x="3.5" y="5.5" width="17" height="13" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="m4.5 7.5 7.5 5.5 7.5-5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static CHANNEL_PLAIN: Icon = Icon {
+    name: "channel-plain",
+    view: 24.0,
+    body: r#"<path d="M20.5 12c0 4-3.8 7.2-8.5 7.2-1 0-2-.15-2.9-.42L4.5 20.5l1.3-3.6C4.3 15.6 3.5 13.9 3.5 12c0-4 3.8-7.2 8.5-7.2s8.5 3.2 8.5 7.2Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static CHEVRON_LEFT: Icon = Icon {
+    name: "chevronleft",
+    view: 24.0,
+    body: r#"<path d="M14.5 6.5 9 12l5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static CHEVRON_RIGHT: Icon = Icon {
+    name: "chevronright",
+    view: 24.0,
+    body: r#"<path d="m9.5 6.5 5.5 5.5-5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};

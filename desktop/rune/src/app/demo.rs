@@ -365,6 +365,8 @@ impl State {
         });
         self.extagents_rows = Some(vec![
             ExtAgentRow {
+                probe_missing: None,
+                routes: Vec::new(),
                 name: "claude_code".into(),
                 preset: Some("claude_code".into()),
                 kind: "cli".into(),
@@ -396,6 +398,8 @@ impl State {
                 model_source: String::new(),
             },
             ExtAgentRow {
+                probe_missing: None,
+                routes: Vec::new(),
                 name: "codex".into(),
                 preset: Some("codex".into()),
                 kind: "cli".into(),
@@ -427,6 +431,8 @@ impl State {
                 model_source: String::new(),
             },
             ExtAgentRow {
+                probe_missing: None,
+                routes: Vec::new(),
                 name: "gemini_cli".into(),
                 preset: Some("gemini_cli".into()),
                 kind: "cli".into(),
@@ -464,6 +470,8 @@ impl State {
                 model_source: String::new(),
             },
             ExtAgentRow {
+                probe_missing: None,
+                routes: Vec::new(),
                 name: "mira_agent".into(),
                 preset: Some("mira".into()),
                 kind: "acp".into(),
@@ -506,6 +514,8 @@ impl State {
                 model_source: "agent".into(),
             },
             ExtAgentRow {
+                probe_missing: None,
+                routes: Vec::new(),
                 name: "gpt_agent".into(),
                 preset: None,
                 kind: "openai".into(),

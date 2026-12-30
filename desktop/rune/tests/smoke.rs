@@ -297,10 +297,11 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         &[
             "extagents-page",
             "extagents-close",
+            "hub-head",
             "extagents-tabs",
             "extagents-tab-agents",
             "extagents-tab-machines",
-            "extagents-list",
+            "extagents-grid",
             "agent-filter-all",
             "agent-claude_code",
             "agent-codex",
@@ -408,114 +409,124 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         ],
     ),
     (
-        "12.72",
+        "13.00",
         &[
             "extagents-page",
-            "extagents-tab-agents",
-            "extagents-tab-machines",
-            "extagents-list",
-            "agent-filters",
-            "agent-filter-all",
-            "agent-filter-on",
-            "agent-filter-avail",
-            "agent-filter-missing",
-            "agent-claude_code",
-            "agent-codex",
-            "agent-gemini_cli",
-            "agent-gpt_agent",
-            "agent-mira_agent",
+            "hub-veil",
             "agent-detail",
-            "agent-field-description",
-            "agent-description",
-            "agent-actions",
-            "agent-disconnect",
-            "agent-save",
-            "agent-test",
-            "agent-remove",
-            "agent-remove-ask",
-            "agent-refusal",
+            "agent-sheet-close",
+            "agent-note",
+            "agent-note-title",
+            "agent-note-lead",
+            "agent-note-raw",
+            "agent-note-actions",
             "agent-hand-raven",
+            "agent-description",
+            "agent-field-description",
+            "agent-description-hint",
+            "agent-connect",
         ],
         &[
             "agent-api-key",
             "agent-field-key",
-            "agent-connect",
-            "machines-page",
+            "agent-model-list",
+            "machines-module",
         ],
     ),
     (
-        "12.92",
-        &["extagents-list", "agent-gemini_cli", "agent-detail"],
-        &["agent-claude_code", "agent-codex", "agent-gpt_agent"],
+        "13.55",
+        &["extagents-grid", "agent-filter-missing", "agent-gemini_cli"],
+        &[
+            "agent-claude_code",
+            "agent-codex",
+            "agent-gpt_agent",
+            "agent-mira_agent",
+            "agent-detail",
+        ],
     ),
     (
-        "13.07",
+        "13.80",
         &[
             "agent-detail",
-            "agent-actions",
-            "agent-install",
-            "agent-test",
-            "agent-remove",
-            "agent-remove-ask",
+            "agent-sheet-close",
+            "agent-stat",
+            "agent-recheck",
             "agent-field-where",
             "agent-where-chips",
             "agent-where-local",
             "agent-where-lab-box",
             "agent-where-gpu-box",
+            "agent-about",
         ],
         &[
-            "agent-save",
-            "agent-connect",
-            "agent-disconnect",
+            "agent-install-block",
+            "agent-model-toggle",
             "agent-api-key",
-            "agent-where-cwd",
+            "agent-field-key",
         ],
     ),
     (
-        "13.85",
-        &["agent-detail", "agent-field-where", "agent-where-cwd"],
-        &["agent-api-key"],
-    ),
-    (
-        "14.35",
+        "14.55",
         &[
             "agent-detail",
+            "agent-sheet-close",
+            "agent-stat",
+            "agent-field-description",
+            "agent-description",
+            "agent-description-hint",
             "agent-field-model",
             "agent-model-toggle",
             "agent-model-refresh",
             "agent-model-clear",
+            "agent-disconnect",
+            "agent-test",
+            "agent-sheet-group",
         ],
-        &["agent-model-list", "agent-install"],
+        &[
+            "agent-model-list",
+            "agent-install",
+            "agent-recheck",
+            "agent-field-where",
+        ],
     ),
     (
-        "14.85",
+        "14.90",
         &[
             "agent-detail",
             "agent-field-model",
             "agent-model-list",
             "agent-model-gpt-5",
             "agent-model-claude-sonnet",
+            "agent-model-clear",
         ],
         &["agent-install"],
     ),
     (
-        "15.10",
-        &[
-            "extagents-page",
-            "extagents-tab-machines",
-            "machines-page",
-            "machines-list-scroll",
-            "machines-register",
-            "machine-lab-box",
-            "machine-gpu-box",
-        ],
-        &["machine-form", "machine-detail", "agent-detail"],
+        "15.20",
+        &["agent-detail", "agent-field-model", "agent-model-toggle"],
+        &["agent-model-list"],
     ),
     (
-        "15.35",
+        "15.72",
         &[
-            "machines-page",
+            "extagents-page",
+            "hub-head",
+            "extagents-tab-machines",
+            "machines-module",
+            "machines-toolbar",
+            "machines-register",
+            "machines-grid",
+            "machine-lab-box",
+            "machine-gpu-box",
+            "machine-register-card",
+        ],
+        &["machine-detail", "machine-form", "agent-detail"],
+    ),
+    (
+        "15.98",
+        &[
             "machine-detail",
+            "machine-sheet-close",
             "machine-detail-id",
             "machine-detail-transport",
             "machine-detail-auth",
@@ -526,28 +537,26 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
             "machine-detail-probe",
             "machine-detail-doctor",
             "machine-detail-remove",
+            "machine-connect-open",
+            "machine-next-note",
         ],
-        &["machine-form"],
+        &["machine-form", "machine-connect"],
     ),
     (
-        "15.40",
+        "16.25",
         &[
-            "machines-page",
-            "machine-detail",
-            "machine-presets",
-            "machine-presets-toggle",
-            "machine-preset-claude_code",
-            "machine-preset-codex",
-            "machine-preset-gemini_cli",
-            "machine-preset-connect-gemini_cli",
+            "machines-grid",
+            "machine-lab-box",
+            "machine-gpu-box",
+            "machines-register",
         ],
-        &["machine-form"],
+        &["machine-detail", "machine-form"],
     ),
     (
-        "15.65",
+        "16.55",
         &[
-            "machines-page",
             "machine-form",
+            "machine-form-close",
             "machine-form-name",
             "machine-form-id",
             "machine-form-host",
@@ -559,7 +568,6 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
             "machine-form-key",
             "machine-form-paths",
             "machine-form-submit",
-            "machine-form-cancel",
             "machine-local-keys",
             "machine-key-~/.ssh/id_ed25519",
             "machine-key-~/.ssh/id_rsa",
@@ -1344,7 +1352,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
     let script = dir.join("instances.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.25, "type": "tap", "key": "instance-forget-ask"}, {"t": 2.10, "type": "tap", "key": "instance-mode-toggle"}, {"t": 2.70, "type": "tap", "key": "instance-new-toggle"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.00, "type": "tap", "key": "instance-mode-toggle"}, {"t": 1.45, "type": "tap", "key": "instance-back"}, {"t": 1.70, "type": "tap", "key": "instance-new-toggle"}, {"t": 2.10, "type": "tap", "key": "instance-forget-hermes-hermes-1"}]}"#,
     )
     .expect("write the instances script");
     App::new(raven_rune::headless_spec())
@@ -1354,15 +1362,18 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.35,0.95,1.60,2.70,3.40".to_owned(),
+            "0.35,0.80,1.20,1.60,1.95,2.35".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the scripted instances run must finish");
-    let calls_raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the calls tree");
-    let calls_tree: serde_json::Value =
-        serde_json::from_str(&calls_raw).expect("the calls tree is valid JSON");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .expect("read the instances tree");
+        serde_json::from_str(&raw).expect("the instances tree is valid JSON")
+    };
+    let calls_tree = read(0);
     let calls_keys = tree_keys(&calls_tree);
     for key in ["subagents-page", "subagents-tabs", "subagents-tab-calls"] {
         assert!(
@@ -1370,53 +1381,31 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             "the subagents tree has no {key}: {calls_keys:?}"
         );
     }
-    let list_raw =
-        std::fs::read_to_string(dir.join("tree.1.json")).expect("read the instances tree");
-    let list_tree: serde_json::Value =
-        serde_json::from_str(&list_raw).expect("the instances tree is valid JSON");
-    let list_keys = tree_keys(&list_tree);
+    let detail_tree = read(1);
+    let detail_keys = tree_keys(&detail_tree);
     for key in [
         "subagents-tab-instances",
-        "subagent-instances",
-        "instance-hermes-hermes-1",
-        "instance-researcher-researcher-1",
         "instance-detail",
+        "instance-header",
+        "instance-back",
+        "instance-open-desk",
         "instance-turn-0",
         "instance-turn-1",
-        "instance-forget",
-        "instance-forget-ask",
         "instance-composer",
         "instance-input",
         "instance-send",
+        "instance-handoff",
         "instance-field-mode",
         "instance-mode-toggle",
         "instance-field-model",
         "instance-model-toggle",
-        "instance-clock-researcher-researcher-1",
     ] {
         assert!(
-            list_keys.iter().any(|found| found == key),
-            "the instances tree has no {key}: {list_keys:?}"
+            detail_keys.iter().any(|found| found == key),
+            "the instance detail has no {key}: {detail_keys:?}"
         );
     }
-    let forget_raw =
-        std::fs::read_to_string(dir.join("tree.2.json")).expect("read the forget tree");
-    let forget_tree: serde_json::Value =
-        serde_json::from_str(&forget_raw).expect("the forget tree is valid JSON");
-    let forget_keys = tree_keys(&forget_tree);
-    for key in [
-        "instance-forget-row",
-        "instance-forget-cancel",
-        "instance-forget-confirm",
-    ] {
-        assert!(
-            forget_keys.iter().any(|found| found == key),
-            "the forget tree has no {key}: {forget_keys:?}"
-        );
-    }
-    let mode_raw = std::fs::read_to_string(dir.join("tree.3.json")).expect("read the mode tree");
-    let mode_tree: serde_json::Value =
-        serde_json::from_str(&mode_raw).expect("the mode tree is valid JSON");
+    let mode_tree = read(2);
     let mode_keys = tree_keys(&mode_tree);
     for key in [
         "instance-mode-list",
@@ -1428,9 +1417,26 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             "the mode tree has no {key}: {mode_keys:?}"
         );
     }
-    let new_raw = std::fs::read_to_string(dir.join("tree.4.json")).expect("read the new tree");
-    let new_tree: serde_json::Value =
-        serde_json::from_str(&new_raw).expect("the new tree is valid JSON");
+    let list_tree = read(3);
+    let list_keys = tree_keys(&list_tree);
+    for key in [
+        "subagent-instances",
+        "instance-hermes-hermes-1",
+        "instance-researcher-researcher-1",
+        "instance-forget-hermes-hermes-1",
+        "instance-clock-researcher-researcher-1",
+        "instance-new-toggle",
+    ] {
+        assert!(
+            list_keys.iter().any(|found| found == key),
+            "the instances list has no {key}: {list_keys:?}"
+        );
+    }
+    assert!(
+        !list_keys.iter().any(|found| found == "instance-detail"),
+        "the list is its own view: {list_keys:?}"
+    );
+    let new_tree = read(4);
     let new_keys = tree_keys(&new_tree);
     for key in [
         "instance-new",
@@ -1443,6 +1449,20 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             "the new instance tree has no {key}: {new_keys:?}"
         );
     }
+    let gone_tree = read(5);
+    let gone_keys = tree_keys(&gone_tree);
+    assert!(
+        !gone_keys
+            .iter()
+            .any(|found| found == "instance-hermes-hermes-1"),
+        "the forgotten row is gone: {gone_keys:?}"
+    );
+    assert!(
+        gone_keys
+            .iter()
+            .any(|found| found == "instance-researcher-researcher-1"),
+        "the other row stays: {gone_keys:?}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1688,18 +1708,21 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
         serde_json::from_str(&all_raw).expect("the all tree is valid JSON");
     let all_keys = tree_keys(&all_tree);
     for key in [
-        "connections-page",
+        "extagents-page",
+        "hub-head",
+        "extagents-tab-channels",
         "channel-tabs",
         "channel-tab-all",
         "channel-tab-on",
         "channel-tab-off",
-        "channels-list",
-        "channel-toggle-slack",
-        "channel-signin-weixin",
-        "channel-toggle-feishu",
-        "channel-toggle-qq",
-        "channel-configure-telegram",
-        "channel-configure-email",
+        "channels-grid",
+        "channel-card-slack",
+        "channel-card-weixin",
+        "channel-card-feishu",
+        "channel-card-qq",
+        "channel-card-telegram",
+        "channel-card-email",
+        "channel-connect-weixin",
     ] {
         assert!(
             all_keys.iter().any(|found| found == key),
@@ -1711,13 +1734,11 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
         serde_json::from_str(&off_raw).expect("the off tree is valid JSON");
     let off_keys = tree_keys(&off_tree);
     assert!(
-        off_keys
-            .iter()
-            .any(|found| found == "channel-signin-weixin"),
+        off_keys.iter().any(|found| found == "channel-card-weixin"),
         "the entrances still to get in are listed: {off_keys:?}"
     );
     assert!(
-        !off_keys.iter().any(|found| found == "channel-toggle-slack"),
+        !off_keys.iter().any(|found| found == "channel-card-slack"),
         "the entrance that receives is left out: {off_keys:?}"
     );
     let on_raw = std::fs::read_to_string(dir.join("tree.2.json")).expect("read the on tree");
@@ -1725,11 +1746,11 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
         serde_json::from_str(&on_raw).expect("the on tree is valid JSON");
     let on_keys = tree_keys(&on_tree);
     assert!(
-        on_keys.iter().any(|found| found == "channel-toggle-slack"),
+        on_keys.iter().any(|found| found == "channel-card-slack"),
         "the entrance that receives is listed: {on_keys:?}"
     );
     assert!(
-        !on_keys.iter().any(|found| found == "channel-signin-weixin"),
+        !on_keys.iter().any(|found| found == "channel-card-weixin"),
         "the entrances still to get in are left out: {on_keys:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -1743,7 +1764,7 @@ fn the_configure_form_points_at_the_console_where_the_keys_are_made() {
     let script = dir.join("guide.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.05, "type": "tap", "key": "channel-configure-telegram"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.05, "type": "tap", "key": "channel-card-telegram"}]}"#,
     )
     .expect("write the guide script");
     App::new(raven_rune::headless_spec())
@@ -1763,11 +1784,11 @@ fn the_configure_form_points_at_the_console_where_the_keys_are_made() {
     let tree: serde_json::Value = serde_json::from_str(&raw).expect("the guide tree is valid JSON");
     let keys = tree_keys(&tree);
     for key in [
+        "channel-sheet",
+        "channel-sheet-close",
         "channel-guide",
-        "channel-guide-open",
         "channel-field-bot_token",
         "channel-save",
-        "channel-cancel",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
@@ -1785,7 +1806,7 @@ fn the_mail_form_splits_receiving_from_sending() {
     let script = dir.join("mail.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.05, "type": "tap", "key": "channel-configure-email"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.05, "type": "tap", "key": "channel-card-email"}, {"t": 1.35, "type": "tap", "key": "channel-advanced"}]}"#,
     )
     .expect("write the mail script");
     App::new(raven_rune::headless_spec())
@@ -1805,8 +1826,9 @@ fn the_mail_form_splits_receiving_from_sending() {
     let tree: serde_json::Value = serde_json::from_str(&raw).expect("the mail tree is valid JSON");
     let keys = tree_keys(&tree);
     for key in [
+        "channel-sheet",
+        "channel-advanced",
         "channel-group-imap",
-        "channel-group-smtp",
         "channel-field-imap_host",
         "channel-field-smtp_host",
     ] {
@@ -1983,7 +2005,7 @@ fn the_sign_in_panel_walks_through_the_three_steps() {
     let script = dir.join("qr.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.05, "type": "tap", "key": "channel-signin-weixin"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.45, "type": "tap", "key": "extagents-tab-channels"}, {"t": 1.05, "type": "tap", "key": "channel-card-weixin"}]}"#,
     )
     .expect("write the sign-in script");
     App::new(raven_rune::headless_spec())
@@ -2004,9 +2026,10 @@ fn the_sign_in_panel_walks_through_the_three_steps() {
         serde_json::from_str(&raw).expect("the sign-in tree is valid JSON");
     let keys = tree_keys(&tree);
     for key in [
+        "channel-sheet",
+        "channel-sheet-close",
         "channel-qr-panel",
         "channel-qr-code",
-        "channel-qr-close",
         "channel-qr-step-1",
         "channel-qr-step-2",
         "channel-qr-step-3",
@@ -3481,7 +3504,7 @@ fn a_preset_can_be_chosen_on_a_machine() {
     let script = dir.join("presets.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.60, "type": "tap", "key": "extagents-tab-machines"}, {"t": 0.95, "type": "tap", "key": "machine-lab-box"}, {"t": 1.30, "type": "tap", "key": "machine-presets-toggle"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.60, "type": "tap", "key": "extagents-tab-machines"}, {"t": 0.95, "type": "tap", "key": "machine-lab-box"}, {"t": 1.30, "type": "tap", "key": "machine-connect-open"}]}"#,
     )
     .expect("write the presets script");
     App::new(raven_rune::headless_spec())
@@ -3502,14 +3525,14 @@ fn a_preset_can_be_chosen_on_a_machine() {
         serde_json::from_str(&raw).expect("the presets tree is valid JSON");
     let keys = tree_keys(&tree);
     for key in [
-        "machines-page",
-        "machine-detail",
-        "machine-presets",
-        "machine-presets-toggle",
-        "machine-preset-claude_code",
-        "machine-preset-codex",
-        "machine-preset-gemini_cli",
-        "machine-preset-connect-gemini_cli",
+        "machine-connect",
+        "machine-connect-close",
+        "machine-connect-options",
+        "machine-connect-option-claude_code",
+        "machine-connect-option-codex",
+        "machine-connect-option-gemini_cli",
+        "machine-connect-do",
+        "machine-connect-cwd",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
@@ -3527,7 +3550,7 @@ fn a_key_on_this_computer_can_be_picked_for_the_machine() {
     let script = dir.join("machine-keys.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.60, "type": "tap", "key": "extagents-tab-machines"}, {"t": 0.95, "type": "tap", "key": "machines-register"}, {"t": 1.30, "type": "tap", "key": "machine-key-~/.ssh/id_rsa"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.60, "type": "tap", "key": "extagents-tab-machines"}, {"t": 0.95, "type": "tap", "key": "machines-register"}, {"t": 1.40, "type": "wheel", "dy": -300, "x": 530, "y": 420}, {"t": 1.65, "type": "tap", "key": "machine-key-~/.ssh/id_rsa"}]}"#,
     )
     .expect("write the machine keys script");
     App::new(raven_rune::headless_spec())
@@ -3537,7 +3560,7 @@ fn a_key_on_this_computer_can_be_picked_for_the_machine() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.15,1.80".to_owned(),
+            "1.15,1.95".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -10082,7 +10105,7 @@ fn a_shortcut_view_and_a_preview_window_are_pages_of_their_own() {
     };
     let connections = read("web-connections");
     let keys = tree_keys(&connections);
-    for key in ["extagents-page", "extagents-tabs", "extagents-list"] {
+    for key in ["extagents-page", "extagents-tabs", "extagents-grid"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the connections shortcut has no {key}: {keys:?}"
@@ -10127,7 +10150,7 @@ fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
     let script = dir.join("agent-hub.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.45, "type": "tap", "key": "agent-family-mirasim-avail"}, {"t": 0.95, "type": "tap", "key": "agent-mirasim_claude"}]}"#,
+        r#"{"events": [{"t": 0.45, "type": "tap", "key": "agent-qwen_code"}, {"t": 0.95, "type": "tap", "key": "agent-sheet-close"}, {"t": 1.15, "type": "tap", "key": "agent-family-mirasim-avail"}, {"t": 1.60, "type": "tap", "key": "agent-family-close"}, {"t": 1.80, "type": "tap", "key": "agent-mirasim_claude"}]}"#,
     )
     .expect("write the agent hub script");
     App::new(raven_rune::headless_spec())
@@ -10137,7 +10160,7 @@ fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.35,0.80,1.35".to_owned(),
+            "0.35,0.80,1.45,2.10".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -10152,16 +10175,12 @@ fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
     let keys = tree_keys(&list);
     for key in [
         "extagents-page",
-        "extagents-list",
+        "hub-head",
+        "extagents-grid",
         "agent-family-mirasim-avail",
         "agent-mirasim_claude",
         "agent-mirasim_grok",
         "agent-qwen_code",
-        "agent-last-test",
-        "agent-remedy",
-        "agent-remedy-command",
-        "agent-remedy-then",
-        "agent-test-again",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
@@ -10185,22 +10204,45 @@ fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
         1,
         "a connected family member appears once: {keys:?}"
     );
-    for said in [
-        "Last test failed",
-        "2h ago",
-        "Model unavailable",
-        "qwen",
-        "/auth",
-        "Test again",
-    ] {
+    for said in ["Test failed", "Model unavailable"] {
         assert!(
             tree_has_name(&list, said),
-            "the failed test remedy does not show {said:?}: {:?}",
+            "the failed card does not show {said:?}: {:?}",
             tree_names(&list)
         );
     }
 
-    let family = read(1);
+    let sheet = read(1);
+    let sheet_keys = tree_keys(&sheet);
+    for key in [
+        "agent-detail",
+        "agent-sheet-close",
+        "agent-note",
+        "agent-note-title",
+        "agent-note-lead",
+        "agent-note-cmd",
+        "agent-note-then",
+        "agent-note-copy",
+        "agent-note-then-copy",
+        "agent-note-raw",
+        "agent-note-actions",
+        "agent-test",
+        "agent-hand-raven",
+    ] {
+        assert!(
+            sheet_keys.iter().any(|found| found == key),
+            "the failed agent sheet has no {key}: {sheet_keys:?}"
+        );
+    }
+    for said in ["2h ago", "not available", "qwen", "/auth", "Test again"] {
+        assert!(
+            tree_has_name(&sheet, said),
+            "the failed test remedy does not show {said:?}: {:?}",
+            tree_names(&sheet)
+        );
+    }
+
+    let family = read(2);
     let keys = tree_keys(&family);
     for key in [
         "agent-family-detail",
@@ -10209,7 +10251,7 @@ fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
         "agent-family-member-mirasim_grok",
         "agent-family-connect-mirasim_codex",
         "agent-family-connect-mirasim_kimi",
-        "agent-family-install-mirasim_grok",
+        "agent-family-connect-mirasim_grok",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
@@ -10226,7 +10268,7 @@ fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
             "the family picker repeats or unfolds {key}: {keys:?}"
         );
     }
-    for said in ["Choose an agent to run through Mira", "3 agents"] {
+    for said in ["Choose an agent to run through Mira"] {
         assert!(
             tree_has_name(&family, said),
             "the family picker does not show {said:?}: {:?}",
@@ -10234,9 +10276,9 @@ fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
         );
     }
 
-    let passed = read(2);
+    let passed = read(3);
     let keys = tree_keys(&passed);
-    for key in ["agent-detail", "agent-last-test"] {
+    for key in ["agent-detail", "agent-stat", "agent-test"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the connected member sheet has no {key}: {keys:?}"
@@ -11352,4 +11394,158 @@ fn row_switches_do_not_open_their_detail() {
             &["plugin-detail-page", "plugin-detail-veil"],
         ],
     );
+}
+
+#[test]
+fn the_agent_hub_draws_short_catalogue_lines_and_corner_controls() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-agent-cards-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the agent cards directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("cards.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}]}"#,
+    )
+    .expect("write the cards script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted cards run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the cards tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the cards tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "hub-head",
+        "extagents-tab-agents",
+        "extagents-tab-channels",
+        "extagents-tab-machines",
+        "extagents-tabs",
+        "agent-filter-all",
+        "agent-filter-on",
+        "agent-filter-avail",
+        "agent-filter-missing",
+        "extagents-grid",
+        "agent-card-retry-claude_code",
+        "agent-card-connect-codex",
+        "agent-card-install-gemini_cli",
+        "agent-card-connect-gpt_agent",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the agent cards have no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "Anthropic's coding agent",
+        "OpenAI's coding agent",
+        "Not installed",
+    ] {
+        assert!(
+            tree_has_name(&tree, said),
+            "the cards do not show {said:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    for long in [
+        "Claude Code on the command line.",
+        "OpenAI Codex, switched off for now.",
+    ] {
+        assert!(
+            !tree_has_name(&tree, long),
+            "a card shows its long description {long:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_agent_hub_offers_an_install_for_an_absent_agent() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-agent-install-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the agent install directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("install.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.45, "type": "tap", "key": "agent-codex"}]}"#,
+    )
+    .expect("write the install script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "agent-hub".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.35,0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted install run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .expect("read the install tree");
+        serde_json::from_str(&raw).expect("the install tree is valid JSON")
+    };
+    let list = read(0);
+    let keys = tree_keys(&list);
+    for key in [
+        "agent-codex",
+        "agent-card-install-codex",
+        "agent-family-mirasim-avail",
+        "agent-qwen_code",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the install list has no {key}: {keys:?}"
+        );
+    }
+    for said in ["OpenAI's coding agent", "Not installed"] {
+        assert!(
+            tree_has_name(&list, said),
+            "the absent agent card does not show {said:?}: {:?}",
+            tree_names(&list)
+        );
+    }
+    let sheet = read(1);
+    let keys = tree_keys(&sheet);
+    for key in [
+        "agent-detail",
+        "agent-sheet-close",
+        "agent-stat",
+        "agent-install",
+        "agent-install-block",
+        "agent-install-cmd",
+        "agent-install-copy",
+        "agent-install-site",
+        "agent-about",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the install sheet has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "Not installed",
+        "npm install -g @openai/codex",
+        "openai.com/codex",
+        "Install",
+    ] {
+        assert!(
+            tree_has_name(&sheet, said),
+            "the install sheet does not show {said:?}: {:?}",
+            tree_names(&sheet)
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

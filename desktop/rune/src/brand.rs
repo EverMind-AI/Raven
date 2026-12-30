@@ -337,6 +337,55 @@ fn fallback_cache() -> &'static ImageCache {
 
 /// Demo scenes wait for their embedded fixtures so the first snapshot is deterministic.
 /// Interactive windows repaint when the cache worker finishes decoding.
+/// The brand mark of a channel entrance: the file name and whether the mark
+/// sits inset on a plate rather than filling the frame.
+pub fn channel_mark(id: &str) -> Option<(&'static str, bool)> {
+    Some(match id {
+        "dingtalk" => ("dingtalk.png", false),
+        "discord" => ("discord.png", false),
+        "feishu" => ("feishu.png", false),
+        "matrix" => ("matrix.svg", true),
+        "mochat" => ("mochat.svg", false),
+        "qq" => ("qq.png", false),
+        "slack" => ("slack.png", false),
+        "telegram" => ("telegram.png", false),
+        "wecom" => ("wecom.png", false),
+        "weixin" => ("weixin.png", false),
+        "whatsapp" => ("whatsapp.png", false),
+        _ => return None,
+    })
+}
+
+pub fn channel_asset(file: &str) -> Option<&'static [u8]> {
+    match file {
+        "dingtalk.png" => Some(include_bytes!("../assets/channels/dingtalk.png")),
+        "discord.png" => Some(include_bytes!("../assets/channels/discord.png")),
+        "feishu.png" => Some(include_bytes!("../assets/channels/feishu.png")),
+        "matrix.svg" => Some(include_bytes!("../assets/channels/matrix.svg")),
+        "mochat.svg" => Some(include_bytes!("../assets/channels/mochat.svg")),
+        "qq.png" => Some(include_bytes!("../assets/channels/qq.png")),
+        "slack.png" => Some(include_bytes!("../assets/channels/slack.png")),
+        "telegram.png" => Some(include_bytes!("../assets/channels/telegram.png")),
+        "wecom.png" => Some(include_bytes!("../assets/channels/wecom.png")),
+        "weixin.png" => Some(include_bytes!("../assets/channels/weixin.png")),
+        "whatsapp.png" => Some(include_bytes!("../assets/channels/whatsapp.png")),
+        _ => None,
+    }
+}
+
+pub fn channel_pixels(state: &State, id: &str, size: f32) -> Option<Pixels> {
+    let (file, inset) = channel_mark(id)?;
+    let bytes = channel_asset(file)?;
+    let inner = if inset { size * 0.58 } else { size };
+    let key = format!("channel:{id}:{size:.1}:{}", light_mode(state));
+    let svg_pt = file.ends_with(".svg").then_some(inner);
+    cached_pixels(state, &key, bytes, svg_pt)
+}
+
+fn light_mode(state: &State) -> bool {
+    matches!(state.theme, crate::app::Theme::Light)
+}
+
 pub fn cached_pixels(
     state: &State,
     key: &str,
