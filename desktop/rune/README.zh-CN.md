@@ -8,9 +8,11 @@ Raven Rune 原生界面支持 macOS、Linux 和 Windows，并与浏览器构建�
 
 消息和输入区共用最大宽度为 1112 个逻辑像素的内容列。悬浮顶栏可切换到轨迹页，也可打开右侧工作区查看变更、文件、浏览器与子智能体。工作区含分隔线最大宽 421 个逻辑像素。点击交付卡可查看任务图。切换会话时，Desk 布局和选中的 DAG 运行按会话恢复。
 
+子智能体页直接显示实例。在 Desk 中打开实例可切换模式和模型。选中窗格后，Desk 面板自动收起。点击顶栏按钮可以再次展开面板，保留已开的窗格。有两个窗格时，横向拖动窗格标题可左右并排，纵向拖动可上下排列。
+
 窗口宽度不足 640 个逻辑像素时，侧栏改为抽屉，底栏可切换会话、连接、技能与工具、记忆和任务看板。滚动时底栏折叠，点击或反向滚动可展开。唤起软键盘时输入区随之上移。
 
-新会话在首次发送时创建。欢迎页可选择团队成员查看职责，点击快捷任务会把提示词追加到草稿。在输入区点击 `+` 可添加附件或选择模板，点击 `@` 可选择目录和知识库。执行期间，状态行固定在输入区上方。
+新会话在首次发送时创建。欢迎页可选择团队成员查看职责，点击快捷任务会把提示词追加到草稿。在输入区点击 `+` 可添加附件或选择模板，点击 `@` 可选择目录和知识库。执行期间，状态行固定在输入区上方。草稿正文按会话保存在本地，同一次运行中切换会话时，暂存的附件也会随草稿恢复。派发消息按 Markdown 渲染。
 
 在“连接”中切换智能体、渠道和机器，打开卡片配置或测试连接。在“技能与工具”中，“全部”用于管理已安装的技能，Skillhub 可搜索目录、查看文件，并将技能安装到全局或指定项目。工具、MCP 和插件各有独立标签页。
 
@@ -20,7 +22,17 @@ Raven Rune 原生界面支持 macOS、Linux 和 Windows，并与浏览器构建�
 
 界面文案统一放在仓库根目录的 `i18n/messages.json`。`ui` 段属于 React 客户端，与终端客户端共用，Rune 不改写其中的措辞。Rune 独有的短语放在 `rune` 段。`i18n.rs` 先按英文原文查 `rune`，找不到时再按同一英文反查 `ui` 条目并取对应中文，因此 React 新增的文案会自动在 Rune 中显示中文。按 `gui.*` 键名取用的占位符和工具/状态文案仍用 `shared()` / `shared_fill()`。
 
-文案表含 3,728 个共享 UI 键和 1,906 条 Rune 文案，其中技能与工具新增 80 条。更新文案后，在仓库根目录运行 `node ui-tui/scripts/gen-i18n.mjs` 同步终端客户端的生成文件。运行 `python3 desktop/rune/scripts/check_i18n_parity.py`，会对照 `origin/main` 检查文案表与 Rune 源码。出现改写 `ui` 键、同英文异译、文案缺失或未本地化的字面量时报错退出。`cargo test --locked --lib` 也会校验 `rune` 译文与共享 `ui` 表一致。
+文案表含 3,728 个共享 UI 键和 1,919 条 Rune 文案。组合标签使用完整模板，语序和标点由各语言的译文决定。更新文案后，在仓库根目录运行 `node ui-tui/scripts/gen-i18n.mjs` 同步终端客户端的生成文件。运行 `python3 desktop/rune/scripts/check_i18n_parity.py`，会对照 `origin/main` 检查文案表与 Rune 源码。出现改写 `ui` 键、同英文异译、文案缺失或未本地化的字面量时报错退出。`cargo test --locked --lib` 也会校验 `rune` 译文与共享 `ui` 表一致。
+
+## 扁平风格头像
+
+静态头像以及开启“减少动效”时使用 SVG。扁平风格的动态头像使用 5 个预先生成的 WebP 文件，采样率为每秒 20 帧。修改 SVG 关键帧后，安装系统 Cairo 库，在 `desktop/rune` 下运行以下命令重新生成。
+
+```sh
+uv run --no-project scripts/gen_flat_avatars.py
+```
+
+脚本通过内联依赖固定 CairoSVG 和 Pillow 的版本。只有生成头像时需要这两个包，桌面和浏览器的构建、测试及运行都使用仓库中的现成资源。
 
 ## 工作区 HTML 预览
 
@@ -154,13 +166,13 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 open /tmp/raven-rune.png
 ```
 
-在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 894 个单元测试。181 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。
+在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 905 个单元测试。181 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
 ```
 
-主脚本 `scripts/smoke.json` 包含 77 个事件，在 52 个检查点核对元素树。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情弹窗和四个标签页）、Workspace、Tasks、Memory、Knowledge、DAG、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`desktop/rune/tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、多题澄清、文件预览和降级提示、任务看板和列表、记忆后端与分页、窄屏布局、记忆图形动画与减少动态效果、轨迹渲染与虚拟滚动、Desk 浮窗以及 Browser 和 DAG。
+主脚本 `scripts/smoke.json` 包含 77 个事件，在 52 个检查点核对元素树。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情弹窗和四个标签页）、Workspace、Tasks、Memory、Knowledge、DAG、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`desktop/rune/tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、多题澄清、文件预览和降级提示、任务看板和列表、记忆后端与分页、窄屏布局、记忆图形动画与减少动态效果、轨迹渲染与虚拟滚动、Desk 面板的显示与收起、实例模式和模型菜单，以及 Browser 和 DAG。
 
 桌面 CI 在 Linux 上运行单元测试、构建 wasm 包、用真实 Gateway 验证页面，并运行虚拟化回归测试和性能基准。Linux 和 Windows 都会渲染示例截图并运行冒烟测试。macOS 任务检查原生目标、构建应用包并用包内程序渲染示例截图。CI 还会核对包内程序的最低系统版本。macOS 菜单和快捷键的实际交互仍需在 Mac 上验证。
 

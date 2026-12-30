@@ -28,6 +28,12 @@ Subagents in a side pane up to 421 pixels wide including the divider.
 Open a task graph from a delivery card. Switching conversations restores
 the Desk layout and selected DAG run for each session.
 
+Subagents opens directly on instances. Open an instance in Desk to change
+its mode or model. Choosing a pane hides the Desk palette. Use the header
+button to bring the palette back without closing the panes. With two panes,
+drag a pane header horizontally to switch to columns or vertically to stack
+them. Each conversation remembers its layout.
+
 Below 640 logical pixels the rail becomes a drawer. The bottom bar links to
 Chat, Connectors, Skills & Tools, Memory and Task Board. It folds on scroll,
 expands on a tap or reverse scroll, and makes room for the software keyboard.
@@ -36,6 +42,9 @@ A new conversation stays local until the first send. Choose a team member
 on the welcome screen to read about its role. A quick task appends a prompt
 to the draft. Use `+` for attachments and templates and `@` for folders and
 knowledge bases. The live row stays above the composer while work continues.
+Draft text is saved locally per conversation. Staged files follow the draft
+when switching conversations in the same run. Dispatch messages render as
+Markdown.
 
 In Connectors, switch between Agents, Channels and Machines. Open a card to
 configure or test a connection. In Skills & Tools, use All to manage installed
@@ -59,13 +68,29 @@ use `shared()` or `shared_fill()`.
 After editing the catalogue, run `node ui-tui/scripts/gen-i18n.mjs` from
 the repository root to regenerate the terminal client messages.
 
-The catalogue has 3,728 shared UI keys and 1,906 Rune entries, including
-80 entries for Skills & Tools. Run
+The catalogue has 3,728 shared UI keys and 1,919 Rune entries. Composed
+labels use whole templates so each language controls word order and
+punctuation. Run
 `python3 desktop/rune/scripts/check_i18n_parity.py` from the repository
 root to check the catalogue and Rune source against `origin/main`. It fails on
 any changed `ui` key, divergent Chinese translation, missing phrase, or
 unlocalized literal. `cargo test --locked --lib` also checks that `rune`
 translations agree with the shared `ui` table.
+
+## Flat avatars
+
+Rune uses the SVG for still avatars and reduced motion. Animated Flat
+avatars use five bundled WebP files sampled at 20 fps. To regenerate them
+after changing the SVG keyframes, install system Cairo and run the following
+command from `desktop/rune`.
+
+```sh
+uv run --no-project scripts/gen_flat_avatars.py
+```
+
+The script pins CairoSVG and Pillow in its inline dependencies. Only asset
+generation needs those packages. Desktop and browser builds, tests and
+runtime use the checked-in drawings.
 
 ## Workspace HTML preview
 
@@ -257,7 +282,7 @@ cargo test --locked --lib
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 ```
 
-On Linux, `cargo test --locked --lib` runs 894 unit tests for the shared
+On Linux, `cargo test --locked --lib` runs 905 unit tests for the shared
 state machine, protocol and view helpers. To include all 181 smoke tests
 and six virtualization tests, run `cargo test --locked -- --test-threads=1`.
 
@@ -305,7 +330,8 @@ the agent and machine forms. The page tests in `desktop/rune/tests/smoke.rs` cov
 onboarding, channel forms, batch clarification, file previews and fallbacks,
 the task board and list, memory backends and pagination, narrow layouts,
 animated and reduced-motion memory figures, trajectory renderers and virtual
-scrolling, Desk panes, Browser and DAG.
+scrolling, Desk palette visibility, instance mode and model menus, Browser
+and DAG.
 
 On Linux, desktop CI runs unit tests, builds the wasm bundle, exercises it
 with the real Gateway and runs the virtualization tests and benchmarks.
