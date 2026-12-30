@@ -1988,3 +1988,44 @@ fn renaming_another_row_opens_that_conversation_first() {
         Some("demo:docs")
     );
 }
+
+#[test]
+fn a_live_thought_clocks_and_keeps_its_span_when_the_answer_starts() {
+    let mut state = online_state();
+    state.turn = Some("turn-1".into());
+    state.running = true;
+    state.clock_s = 10.0;
+    state.event(TurnEvent::Thinking {
+        text: "plan".into(),
+    });
+    let entry = state.entries.last().expect("the thought");
+    assert!(entry.think_live);
+    assert_eq!(entry.think_started, 10.0);
+
+    state.clock_s = 15.0;
+    state.event(TurnEvent::Thinking {
+        text: " more".into(),
+    });
+    assert_eq!(state.entries.len(), 1);
+    assert_eq!(state.entries[0].text, "plan more");
+
+    state.event(TurnEvent::Token {
+        text: "answer".into(),
+        target: None,
+    });
+    let thought = &state.entries[0];
+    assert!(!thought.think_live);
+    assert_eq!(thought.think_ms, Some(5000));
+    assert_eq!(state.entries.len(), 2);
+
+    state.clock_s = 20.0;
+    state.event(TurnEvent::Thinking {
+        text: "again".into(),
+    });
+    state.clock_s = 22.0;
+    state.finish_turn();
+    let thought = state.entries.last().expect("the second thought");
+    assert_eq!(thought.role, Role::Thinking);
+    assert!(!thought.think_live);
+    assert_eq!(thought.think_ms, Some(2000));
+}

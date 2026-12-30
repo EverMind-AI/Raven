@@ -6254,6 +6254,12 @@ pub struct Entry {
     pub fold: Option<Fold>,
     /// When this row was written: the clock the reader reads it against.
     pub when: Option<Moment>,
+    /// Whether the model is still writing this thought.
+    pub think_live: bool,
+    /// The client clock, in seconds, when this thought began streaming.
+    pub think_started: f64,
+    /// How long the thought took once it stopped, in milliseconds.
+    pub think_ms: Option<u64>,
     /// A bubble the reader typed into a turn already under way: it opens no
     /// turn of its own.
     pub mid_turn: bool,
@@ -10040,6 +10046,9 @@ impl State {
                 self.save_drafts_pref();
             }
         }
+        if self.entries.last().is_some_and(|entry| entry.think_live) {
+            active = true;
+        }
         if self.running {
             if self.turn_started.is_none() {
                 self.turn_started = Some(seconds);
@@ -10731,6 +10740,9 @@ impl State {
                     auto: true,
                 }),
                 when: None,
+                think_live: false,
+                think_started: 0.0,
+                think_ms: None,
                 mid_turn: false,
             },
         );
@@ -21569,8 +21581,23 @@ impl State {
         self.add_at(role, text, Some(crate::clock::now()));
     }
 
+    fn finish_thinking(&mut self) {
+        let now = self.clock_s;
+        if let Some(entry) = self.entries.last_mut()
+            && entry.role == Role::Thinking
+            && entry.think_live
+        {
+            let elapsed = ((now - entry.think_started).max(0.0) * 1000.0) as u64;
+            entry.think_ms = Some(elapsed);
+            entry.think_live = false;
+        }
+    }
+
     /// Add a row with the moment it was written.
     fn add_at(&mut self, role: Role, text: String, when: Option<Moment>) {
+        if role != Role::Thinking {
+            self.finish_thinking();
+        }
         if role == Role::User {
             // A picture the reader sent is a thing to look at, so the host is
             // asked to draw it.
@@ -21588,12 +21615,16 @@ impl State {
             notice: None,
             fold: None,
             when,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         });
     }
 
     /// Add a bubble the reader typed into a turn already under way.
     fn add_mid_turn(&mut self, text: String) {
+        self.finish_thinking();
         self.ask_message_pictures(&text);
         self.revision += 1;
         self.entries.push(Entry {
@@ -21607,12 +21638,16 @@ impl State {
             notice: None,
             fold: None,
             when: Some(crate::clock::now()),
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: true,
         });
     }
 
     /// Add a note the runtime wrote in place of the model's answer.
     fn add_notice(&mut self, notice: Notice) {
+        self.finish_thinking();
         self.revision += 1;
         let text = crate::i18n::shared(&format!("gui.notice.{}", notice.kind))
             .unwrap_or_else(|| notice_text(&notice.kind).to_owned());
@@ -21627,6 +21662,9 @@ impl State {
             notice: Some(notice),
             fold: None,
             when: None,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         });
     }
@@ -21640,6 +21678,7 @@ impl State {
         note: String,
         when: Option<Moment>,
     ) {
+        self.finish_thinking();
         self.revision += 1;
         self.entries.push(Entry {
             id: self.revision,
@@ -21656,6 +21695,9 @@ impl State {
             notice: None,
             fold: None,
             when,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         });
     }
@@ -21663,6 +21705,7 @@ impl State {
     /// Add a delivered file to the transcript, the way the React transcript
     /// draws the files a turn produced.
     fn add_artifact(&mut self, file: Deliverable) {
+        self.finish_thinking();
         self.revision += 1;
         let size = file_size_label(file.size);
         let title = file
@@ -21688,6 +21731,9 @@ impl State {
             notice: None,
             fold: None,
             when: None,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         });
     }
@@ -21695,6 +21741,7 @@ impl State {
     /// Add a delegated run's result, the row that says a sub-agent's answer
     /// came back.
     fn add_delivery(&mut self, delivery: Delivery) {
+        self.finish_thinking();
         self.revision += 1;
         let text = delivery.body.clone();
         self.entries.push(Entry {
@@ -21708,6 +21755,9 @@ impl State {
             notice: None,
             fold: None,
             when: None,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         });
     }
@@ -21987,6 +22037,7 @@ impl State {
     }
 
     fn add_tool(&mut self, call: ToolCall) {
+        self.finish_thinking();
         self.revision += 1;
         let text = call.preview.clone();
         self.entries.push(Entry {
@@ -22000,6 +22051,9 @@ impl State {
             notice: None,
             fold: None,
             when: None,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         });
     }
@@ -22019,6 +22073,7 @@ impl State {
     }
 
     fn finish_turn(&mut self) {
+        self.finish_thinking();
         self.reset_episode();
         self.running = false;
         self.stopping = false;
@@ -22123,6 +22178,7 @@ impl State {
                 updating,
             } => self.board_updating(&session_key, updating),
             TurnEvent::Token { text, target: None } => {
+                self.finish_thinking();
                 if let Some(i) = self.live {
                     self.entries[i].text.push_str(&text);
                 } else {
@@ -22137,13 +22193,23 @@ impl State {
                         .last()
                         .is_some_and(|entry| entry.role == Role::Thinking);
                 if thinking {
+                    let now = self.clock_s;
                     if let Some(entry) = self.entries.last_mut() {
                         entry.text.push_str(&text);
+                        if !entry.think_live {
+                            entry.think_live = true;
+                            entry.think_started = now;
+                        }
                     }
                     self.revision += 1;
                 } else {
                     self.live = None;
+                    let now = self.clock_s;
                     self.add(Role::Thinking, text);
+                    if let Some(entry) = self.entries.last_mut() {
+                        entry.think_live = true;
+                        entry.think_started = now;
+                    }
                 }
             }
             TurnEvent::Tool {
@@ -22152,6 +22218,7 @@ impl State {
                 arguments,
                 display,
             } => {
+                self.finish_thinking();
                 self.live = None;
                 self.record_page(&name, &arguments);
                 let label = tool_label(&name, &arguments, display.as_deref());
@@ -22188,6 +22255,7 @@ impl State {
                 file_removed,
                 file_written,
             } => {
+                self.finish_thinking();
                 let mut call = self
                     .tools
                     .remove(&tool_call_id)
@@ -25033,6 +25101,9 @@ mod turn_nav_tests {
             notice: None,
             fold: None,
             when: None,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         };
         assert!(entry.opens_turn());
@@ -26374,6 +26445,9 @@ mod turn_reveal_tests {
             notice: None,
             fold: None,
             when,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         }
     }

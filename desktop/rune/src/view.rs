@@ -2403,6 +2403,11 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
     let pictures = row_pictures(state, entry);
     let code_copied = state.code_copied_block(&entry.id.to_string());
     let now = crate::clock::now();
+    let think_tick = if entry.role == Role::Thinking && entry.think_live {
+        (state.clock_s - entry.think_started).max(0.0) as u64
+    } else {
+        0
+    };
     rune::memo(
         format!(
             "entry-{}-{}",
@@ -2421,7 +2426,12 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             tool_open,
             pictures,
             (now.year, now.month, now.day),
-            previous.map(|when| (when.year, when.month, when.day, when.hour, when.minute)),
+            (
+                previous.map(|when| (when.year, when.month, when.day, when.hour, when.minute)),
+                entry.think_live,
+                entry.think_ms,
+                think_tick,
+            ),
         ),
         || {
             if entry.role == Role::User {
@@ -2516,7 +2526,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                 }
                 column.child(ask_foot(entry, copied, &now).group_opacity(0.0, 1.0))
             } else if entry.role == Role::Thinking {
-                thinking_entry_card(entry)
+                thinking_entry_card(state, entry)
             } else if entry.role == Role::Tool {
                 tool_entry_card(state, entry, copied)
             } else if entry.role == Role::Deliverable {
@@ -5284,9 +5294,34 @@ fn live_meter(state: &State, narrow: bool) -> El {
         .child(line)
 }
 
+/// The words a thought wears: live with its clock, or done with its span.
+fn thinking_label(entry: &crate::app::Entry, now: f64) -> String {
+    if entry.think_live {
+        let word = shared_word("gui.think.live", "Thinking\u{2026}");
+        let elapsed = ((now - entry.think_started).max(0.0) * 1000.0) as u64;
+        if elapsed >= 1000 {
+            return format!("{word} ({})", crate::app::format_duration(elapsed));
+        }
+        return word;
+    }
+    let word = shared_word("gui.think.label", "Thought");
+    match entry.think_ms {
+        Some(ms) if ms >= 1000 => {
+            let duration = crate::app::format_duration(ms);
+            shared_fill(
+                "gui.transcript.think_done",
+                "{label} for {t}",
+                &[("label", &word), ("t", &duration)],
+            )
+        }
+        _ => word,
+    }
+}
+
 /// The assistant's thought, as the transcript shows it: a quiet card above the
 /// reply it belongs to.
-fn thinking_entry_card(entry: &crate::app::Entry) -> El {
+fn thinking_entry_card(state: &State, entry: &crate::app::Entry) -> El {
+    let label_text = thinking_label(entry, state.clock_s);
     col().w_full().gap(6.0).child(
         col()
             .w_full()
@@ -5295,7 +5330,10 @@ fn thinking_entry_card(entry: &crate::app::Entry) -> El {
             .radius(8.0)
             .fill(color(RAISED))
             .border_sides([1.0; 4], color(RULE))
-            .child(label("Thinking", 11.0, 600.0, MUTED))
+            .child(
+                label(label_text.as_str(), 11.0, 600.0, MUTED)
+                    .key(format!("think-label-{}", entry.id)),
+            )
             .child(
                 label(entry.text.as_str(), 12.0, 450.0, MUTED)
                     .wrap_anywhere()
@@ -7685,6 +7723,9 @@ mod turn_nav_tests {
             notice: None,
             fold: None,
             when: None,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         }
     }
@@ -27003,6 +27044,7 @@ fn instance_turn_row(state: &State, turn: &DirectTurn, index: usize) -> El {
     if let Some(thought) = &turn.reasoning_content
         && !thought.trim().is_empty()
     {
+        let thought_word = shared_word("gui.think.label", "Thought");
         panel = panel.child(
             col()
                 .w_full()
@@ -27011,7 +27053,7 @@ fn instance_turn_row(state: &State, turn: &DirectTurn, index: usize) -> El {
                 .fill(color(RAISED))
                 .border_sides([1.0; 4], color(RULE))
                 .gap(4.0)
-                .child(label("Thinking", 10.5, 600.0, MUTED))
+                .child(label(thought_word.as_str(), 10.5, 600.0, MUTED))
                 .child(
                     label(thought.as_str(), 11.5, 450.0, MUTED)
                         .wrap_anywhere()
@@ -27453,5 +27495,65 @@ mod visual_tests {
         assert_eq!(tool_call_icon("web_fetch", true).name, "internet");
         assert_eq!(tool_call_icon("read_file", true).name, "bookopen02");
         assert_eq!(tool_call_icon("exec", false).name, "alertcircle");
+    }
+}
+
+#[cfg(test)]
+mod thinking_label_tests {
+    use super::thinking_label;
+    use crate::app::{Entry, Role};
+
+    fn thought(live: bool, started: f64, ms: Option<u64>) -> Entry {
+        Entry {
+            id: 1,
+            role: Role::Thinking,
+            text: "plan".into(),
+            tool: None,
+            delivery: None,
+            artifact: None,
+            runtime: None,
+            notice: None,
+            fold: None,
+            when: None,
+            think_live: live,
+            think_started: started,
+            think_ms: ms,
+            mid_turn: false,
+        }
+    }
+
+    #[test]
+    fn a_live_thought_clocks_its_seconds() {
+        crate::i18n::set_language("en");
+        let live = thought(true, 10.0, None);
+        assert_eq!(thinking_label(&live, 10.4), "Thinking\u{2026}");
+        assert_eq!(thinking_label(&live, 15.0), "Thinking\u{2026} (5s)");
+    }
+
+    #[test]
+    fn a_finished_thought_says_its_span() {
+        crate::i18n::set_language("en");
+        assert_eq!(thinking_label(&thought(false, 0.0, None), 0.0), "Thought");
+        assert_eq!(
+            thinking_label(&thought(false, 0.0, Some(500)), 0.0),
+            "Thought"
+        );
+        assert_eq!(
+            thinking_label(&thought(false, 0.0, Some(5000)), 0.0),
+            "Thought for 5s"
+        );
+        for key in [
+            "gui.think.live",
+            "gui.think.label",
+            "gui.transcript.think_done",
+        ] {
+            let values = crate::i18n::shared_values(key);
+            assert_eq!(values.len(), 2, "{key} needs both languages");
+            assert!(
+                values[1].chars().any(|ch| ch as u32 >= 0x4e00),
+                "{key} has no Chinese: {}",
+                values[1]
+            );
+        }
     }
 }
