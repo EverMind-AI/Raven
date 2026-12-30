@@ -322,6 +322,9 @@ fn the_drawer_opens_over_the_phone_and_selecting_a_session_closes_it() {
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "phone-nav-drawer"));
     assert!(has(&rt, "phone-tabs"));
+    assert!(has(&rt, "title-fresh"));
+    assert!(has(&rt, "welcome-flock"));
+    assert!(!has(&rt, "session-title"));
     assert_eq!(
         rt.state
             .selected

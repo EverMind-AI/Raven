@@ -1596,6 +1596,20 @@ fn an_instance_can_be_watched_in_the_desk() {
             "the desk tree has no {prefix}: {keys:?}"
         );
     }
+    let width = tree["viewport"][0].as_f64().unwrap();
+    let height = tree["viewport"][1].as_f64().unwrap();
+    for key in keys.iter().filter(|key| {
+        key.as_str() == "desk-panes"
+            || key.starts_with("instance-mode-toggle-")
+            || key.starts_with("instance-model-toggle-")
+            || key.starts_with("desk-instance-send-")
+    }) {
+        let [x, y, w, h] = element_rect(&tree, key).unwrap();
+        assert!(
+            w > 0.0 && h > 0.0 && x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= height,
+            "{key} must fit in the window: {x},{y} {w}x{h} in {width}x{height}"
+        );
+    }
     let mode_keys = tree_keys(&read(1));
     for key in [
         "instance-mode-list",
@@ -9168,7 +9182,8 @@ fn the_phone_keeps_the_conversation_and_navigation_inside_the_window() {
             {"t": 1.30, "type": "tap", "key": "phone-nav-open"},
             {"t": 1.90, "type": "tap", "key": "session-demo:docs"},
             {"t": 2.50, "type": "tap", "key": "phone-tab-tasks"},
-            {"t": 3.10, "type": "tap", "key": "phone-tab-chat"}
+            {"t": 3.10, "type": "tap", "key": "phone-tab-chat"},
+            {"t": 3.80, "type": "tap", "key": "phone-nav-open"}
         ]}"#,
     )
     .expect("write the phone script");
@@ -9181,7 +9196,7 @@ fn the_phone_keeps_the_conversation_and_navigation_inside_the_window() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.55,1.15,1.75,2.35,2.95,3.55".to_owned(),
+            "0.55,1.15,1.75,2.35,2.95,3.55,4.25".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -9291,13 +9306,16 @@ fn the_phone_keeps_the_conversation_and_navigation_inside_the_window() {
     );
 
     let switched = read(3);
-    assert_eq!(
-        tree_name(&switched, "session-title").as_deref(),
-        Some("Outline the setup guide"),
-        "the drawer row did not open its conversation"
-    );
     let keys = tree_keys(&switched);
-    for key in ["raven-window", "conversation", "send", "phone-tabs"] {
+    assert!(!keys.iter().any(|key| key == "session-title"));
+    for key in [
+        "raven-window",
+        "conversation",
+        "send",
+        "phone-tabs",
+        "title-fresh",
+        "welcome-flock",
+    ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the switched conversation has no {key}: {keys:?}"
@@ -9323,13 +9341,16 @@ fn the_phone_keeps_the_conversation_and_navigation_inside_the_window() {
     );
 
     let back = read(5);
-    assert_eq!(
-        tree_name(&back, "session-title").as_deref(),
-        Some("Outline the setup guide"),
-        "returning from a page lost the session"
-    );
     let keys = tree_keys(&back);
-    for key in ["raven-window", "conversation", "send", "phone-tabs"] {
+    assert!(!keys.iter().any(|key| key == "session-title"));
+    for key in [
+        "raven-window",
+        "conversation",
+        "send",
+        "phone-tabs",
+        "title-fresh",
+        "welcome-flock",
+    ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the conversation after the pages has no {key}: {keys:?}"
@@ -9338,6 +9359,14 @@ fn the_phone_keeps_the_conversation_and_navigation_inside_the_window() {
     assert!(
         !keys.iter().any(|found| found == "tasks-page"),
         "the tasks page stayed after the chat tab: {keys:?}"
+    );
+    let reopened = read(6);
+    let current = a11y_node(&reopened["accessibility"], "session-demo:docs")
+        .expect("the chosen conversation is in the drawer");
+    assert_eq!(current["name"], "Outline the setup guide");
+    assert_eq!(
+        current["current"], "true",
+        "the tasks round trip lost the selected conversation"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

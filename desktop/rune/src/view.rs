@@ -9514,7 +9514,11 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
             .filter(|run| !run.trim().is_empty())
             .map(|run| dotted(&run, &pane.agent))
             .unwrap_or_else(|| pane.agent.clone());
-        grip = grip.child(label(meta.as_str(), 11.0, 500.0, MUTED));
+        grip = grip.child(
+            label(meta.as_str(), 11.0, 500.0, MUTED)
+                .min_w(0.0)
+                .truncate(),
+        );
         if let Some(clock) = instance.as_ref().and_then(instance_turn_clock) {
             grip = grip.child(
                 mono_label(clock.as_str(), 11.0, 600.0, GOLD).key(format!("desk-pane-{id}-clock")),
@@ -9538,17 +9542,17 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
                 }
             });
     }
-    let mut head = row().w_full().center_y().gap(8.0).child(grip);
+    let mut controls = Vec::new();
     if pane.kind == DeskPaneKind::Instance {
         if let Some(chip) = instance_model_chip(state, &pane.agent, &pane.handle, id) {
-            head = head.child(chip);
+            controls.push(chip);
         }
         if let Some(chip) = instance_mode_chip(state, &pane.agent, &pane.handle, id) {
-            head = head.child(chip);
+            controls.push(chip);
         }
     }
     if pane.kind == DeskPaneKind::Change {
-        head = head.child(label(
+        controls.push(label(
             format!("+{} -{}", pane.added, pane.deleted),
             11.0,
             450.0,
@@ -9557,7 +9561,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
     }
     if pane.kind == DeskPaneKind::Change && !pane.path.is_empty() {
         let path = pane.path.clone();
-        head = head.child(button_tx(
+        controls.push(button_tx(
             &format!("desk-pane-{id}-copy"),
             "Copy path",
             false,
@@ -9565,6 +9569,19 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
             move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&path, tx),
         ));
     }
+    let mut head = row().w_full().center_y().gap(8.0).child(grip);
+    let secondary = if slot[2] < 520.0 && !controls.is_empty() {
+        let mut line = row().w_full().center_y().gap(8.0).flex_wrap();
+        for control in controls {
+            line = line.child(control);
+        }
+        Some(line)
+    } else {
+        for control in controls {
+            head = head.child(control);
+        }
+        None
+    };
     head = head
         .child(button(
             &format!("desk-pane-{id}-solo"),
@@ -9701,9 +9718,11 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
                     .w_full()
                     .gap(8.0)
                     .center_y()
+                    .flex_wrap()
                     .child(
                         mono_label(path.as_str(), 11.0, 450.0, MUTED)
                             .grow(1.0)
+                            .min_w(0.0)
                             .truncate(),
                     )
                     .child(if rendered {
@@ -9761,21 +9780,22 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
         .radius(10.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(if solo { GOLD } else { RULE }))
-        .child(head)
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body),
-        );
+        .child(head);
+    if let Some(line) = secondary {
+        card = card.child(line);
+    }
+    card = card.child(
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(body),
+    );
     if let Some(composer) = composer {
         card = card.child(composer);
     }
-    if solo {
-        card = card.absolute(0.0, 0.0).w(1248.0).h(680.0);
-    } else {
+    if !solo {
         let resize = row()
             .key(format!("desk-pane-{id}-resize"))
             .w_full()
@@ -9797,13 +9817,9 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
                     }
                 }
             });
-        card = card
-            .absolute(slot[0], slot[1])
-            .w(slot[2])
-            .h(slot[3])
-            .child(resize);
+        card = card.child(resize);
     }
-    card
+    card.absolute(slot[0], slot[1]).w(slot[2]).h(slot[3])
 }
 
 /// The box a reader talks to the instance a desk pane holds. Each pane keeps
@@ -9864,7 +9880,12 @@ fn desk_instance_composer(
     ));
     if running {
         actions = actions
-            .child(label("The instance is answering.", 11.5, 500.0, GOLD))
+            .child(
+                label("The instance is answering.", 11.5, 500.0, GOLD)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            )
             .child(button(
                 &format!("desk-instance-stop-{pane_id}"),
                 "Stop",
@@ -9877,12 +9898,17 @@ fn desk_instance_composer(
                 },
             ));
     } else {
-        actions = actions.child(label(
-            "Enter sends this message to the instance.",
-            11.0,
-            450.0,
-            MUTED,
-        ));
+        actions = actions.child(
+            label(
+                "Enter sends this message to the instance.",
+                11.0,
+                450.0,
+                MUTED,
+            )
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap_anywhere(),
+        );
     }
     let ready = state
         .desk_instance_input
@@ -9912,15 +9938,19 @@ fn desk_instance_composer(
     composer.child(actions)
 }
 
-fn desk_panes(state: &State) -> El {
+fn desk_panes(state: &State, layout: Layout) -> El {
     let solo = state.desk_solo.is_some();
-    let left = if solo { 16.0 } else { 610.0 };
-    let width = if solo { 1248.0 } else { 640.0 };
+    let edge = crate::app::DESK_LAUNCHER_EDGE;
+    let top = layout.safe_top + 74.0;
+    let right = layout.width - layout.safe_right - edge;
+    let width = (right - layout.safe_left - edge).clamp(1.0, if solo { 1248.0 } else { 640.0 });
+    let height = (layout.height - layout.bottom_inset() - top - crate::app::DESK_VIEWPORT_GUTTER)
+        .clamp(1.0, 700.0);
     let mut area = col()
         .key("desk-panes")
-        .absolute(left, 74.0)
+        .absolute(right - width, top)
         .w(width)
-        .h(700.0);
+        .h(height);
     if state.desk_panes.is_empty() {
         area = area.child(
             col()
@@ -9945,10 +9975,8 @@ fn desk_panes(state: &State) -> El {
             .filter(|pane| state.desk_solo.is_none_or(|only| only == pane.id))
             .collect();
         let count = visible.len();
-        let gap = 6.0_f32;
+        let gap = 6.0_f32.min(width * 0.25).min(height * 0.25);
         let half = gap * 0.5;
-        let width = 640.0_f32;
-        let height = 700.0_f32;
         let left_w = width * 0.5 - half;
         let right_x = width * 0.5 + half;
         let right_w = width - right_x;
@@ -9972,7 +10000,16 @@ fn desk_panes(state: &State) -> El {
             ],
             _ => visible
                 .iter()
-                .map(|pane| [pane.x, pane.y, pane.w, pane.h])
+                .map(|pane| {
+                    let w = pane.w.min(width);
+                    let h = pane.h.min(height);
+                    [
+                        pane.x.clamp(0.0, width - w),
+                        pane.y.clamp(0.0, height - h),
+                        w,
+                        h,
+                    ]
+                })
                 .collect(),
         };
         let solo_id = state.desk_solo;
@@ -10592,7 +10629,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     }
     if state.desk_open {
         if !state.desk_panes.is_empty() {
-            root = root.child(desk_panes(state));
+            root = root.child(desk_panes(state, layout));
         }
         if state.desk_palette_visible() {
             let composer_h = cx
@@ -26330,7 +26367,7 @@ fn instance_mode_chip(state: &State, agent: &str, handle: &str, _pane_id: u64) -
             .fill(color(if open { SELECTED } else { PANEL }))
             .border_sides([1.0; 4], color(RULE))
             .hover_fill(color(WASH))
-            .child(label(shown, 11.0, 550.0, MUTED))
+            .child(label(shown, 11.0, 550.0, MUTED).max_w(185.0).truncate())
             .on_press(move |s: &mut State| s.toggle_instance_mode_list(&agent, &handle)),
     )
 }
@@ -26381,7 +26418,7 @@ fn instance_model_chip(state: &State, agent: &str, handle: &str, _pane_id: u64) 
             .fill(color(if open { SELECTED } else { PANEL }))
             .border_sides([1.0; 4], color(RULE))
             .hover_fill(color(WASH))
-            .child(label(shown, 11.0, 550.0, MUTED))
+            .child(label(shown, 11.0, 550.0, MUTED).max_w(185.0).truncate())
             .on_press(move |s: &mut State| s.toggle_instance_model_list(&agent, &handle)),
     )
 }
