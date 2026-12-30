@@ -2133,7 +2133,14 @@ fn session_write_refusals_name_the_session_or_the_reason() {
         state.notices.last().map(|notice| notice.text.as_str()),
         Some("Could not save the name - too long")
     );
-    state.apply(Update::PinFailed("denied".into()), &mut Tx::default());
+    state.apply(
+        Update::PinFailed {
+            session: "s1".into(),
+            pinned: true,
+            detail: "denied".into(),
+        },
+        &mut Tx::default(),
+    );
     assert_eq!(
         state.notices.last().map(|notice| notice.text.as_str()),
         Some("Could not save the pin - denied")
@@ -2303,11 +2310,26 @@ fn clearing_and_compacting_say_the_catalogue_words() {
 fn a_settings_write_that_failed_is_a_notice() {
     crate::i18n::set_language("en");
     let mut state = State::default();
+    state.archive_busy = true;
+    state.archive_status = Some("Restoring session...".into());
     state.apply(Update::OperationFailed("denied".into()), &mut Tx::default());
+    assert!(!state.archive_busy);
+    assert!(state.archive_status.is_none());
     assert_eq!(
         state.notices.last().map(|notice| notice.text.as_str()),
         Some("Operation failed: denied")
     );
+    state.general_busy = true;
+    state.cron_busy = true;
+    state.apply(
+        Update::ActionError {
+            key: "gui.op.lang_failed",
+            detail: "denied".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert!(!state.general_busy);
+    assert!(state.cron_busy);
     state.apply(
         Update::ActionError {
             key: "gui.op.action_failed",
@@ -2319,6 +2341,7 @@ fn a_settings_write_that_failed_is_a_notice() {
         state.notices.last().map(|notice| notice.text.as_str()),
         Some("That did not work - nope")
     );
+    assert!(!state.cron_busy);
 }
 
 fn cron_job(id: &str, name: &str) -> crate::protocol::CronJob {
@@ -2715,4 +2738,93 @@ fn an_import_rejection_is_said_and_an_empty_search_key_is_refused_where_the_read
     state.onboard_open = true;
     state.submit_web_key("web_search", false);
     assert_eq!(state.onboard_status.as_deref(), Some("Enter the key first"));
+}
+
+#[test]
+fn escape_preserves_provider_composition_then_peels_find_sheet_menu_and_settings() {
+    let mut state = State::default();
+    let mut tx = Tx::default();
+    let escape = KeyEvent {
+        key: Key::Escape,
+        mods: rune::Mods::default(),
+    };
+    state.settings_open = true;
+    state.settings_tab = SettingsTab::Providers;
+    state.prov_filt_open = true;
+    state.provider_candidates_for = Some("acme".into());
+    state
+        .provider_candidates_q
+        .ime(&rune::Ime::Preedit("ni".into(), None, vec![]));
+    assert!(!state.global_key(&escape, &mut tx));
+    assert!(state.provider_candidates_for.is_some());
+    state.provider_candidates_q.cancel_composition();
+    state.open_find(None);
+    assert!(state.global_key(&escape, &mut tx));
+    assert!(!state.find_open);
+    assert!(state.provider_candidates_for.is_some());
+    assert!(state.global_key(&escape, &mut tx));
+    assert!(state.provider_candidates_for.is_none());
+    assert!(state.prov_filt_open);
+    assert!(state.global_key(&escape, &mut tx));
+    assert!(!state.prov_filt_open);
+    assert!(state.settings_open);
+    assert!(state.global_key(&escape, &mut tx));
+    assert!(!state.settings_open);
+}
+
+#[test]
+fn a_rejected_pin_restores_both_copies_of_the_row_and_clears_the_pending_write() {
+    let mut state = online_state();
+    state.sessions = vec![state.selected.clone().unwrap()];
+    let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.toggle_session_pin("s1");
+    assert!(state.sessions[0].pinned);
+    state.apply(
+        Update::PinFailed {
+            session: "s1".into(),
+            pinned: true,
+            detail: "denied".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert!(!state.sessions[0].pinned);
+    assert!(!state.selected.unwrap().pinned);
+    assert!(state.pin_pending.is_none());
+}
+
+#[test]
+fn a_full_desk_does_not_bind_or_load_a_rejected_pane() {
+    let mut state = State::default();
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    for id in 1..=4 {
+        assert_eq!(state.desk_push(desk_pane_of(id, DeskPaneKind::File)), id);
+    }
+    state.desk_next_id = 5;
+    state.open_instance_in_desk("worker", "one");
+    state.open_subagent_record("two");
+    assert_eq!(state.desk_panes.len(), 4);
+    assert_eq!(state.desk_active, Some(4));
+    assert!(state.desk_instance_input.is_empty());
+    assert!(state.desk_instance_turns.is_empty());
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn a_restored_upgrade_uses_the_original_deadline_and_discards_the_expired_mark() {
+    let mut prefs = rune::prefs::Prefs::memory();
+    let t0 = crate::clock::now_ms() - 1_190_000;
+    let raw = json!({"to": "2.0", "t0": t0}).to_string();
+    prefs.set(PREFS_UPGRADE_MARK, &raw).unwrap();
+    let mut state = State::default();
+    state.adopt_prefs(prefs);
+    assert!(state.poll_clock(1.0));
+    assert!(state.upgrade_card.as_ref().unwrap().failure.is_none());
+    assert!(state.poll_clock(11.0));
+    assert!(state.upgrade_card.as_ref().unwrap().failure.is_some());
+    assert!(state.upgrade_mark.is_none());
+    assert!(state.upgrade_started_at.is_none());
+    assert!(state.escape(&mut Tx::default()));
+    assert!(state.upgrade_card.is_none());
 }

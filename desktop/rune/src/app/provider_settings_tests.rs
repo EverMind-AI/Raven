@@ -1,3 +1,5 @@
+//! Provider settings and role picker behavior.
+
 use super::*;
 
 fn provider(value: Value) -> ProviderModels {

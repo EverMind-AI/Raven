@@ -2,12 +2,10 @@
 
 use super::{
     ExtSkill, TileTone, category_tone, hash_tone, mcp_chip, mcp_tone, pkg_chip, plugin_tone,
-    skill_dir_path, skill_files, skill_install_line, skill_list_count, skill_matches,
-    skill_tone, tool_tone,
+    skill_dir_path, skill_files, skill_install_line, skill_list_count, skill_matches, skill_tone,
+    tool_tone,
 };
-use crate::protocol::{
-    AgentPluginMcp, AgentPluginRow, McpServer, SkillDetailInfo, SkillInstall,
-};
+use crate::protocol::{AgentPluginMcp, AgentPluginRow, McpServer, SkillDetailInfo, SkillInstall};
 
 fn skill(name: &str, description: &str, source: &str, blocked: bool) -> ExtSkill {
     ExtSkill {

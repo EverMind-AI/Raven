@@ -2638,7 +2638,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         });
                     }
                     Err(error @ Failure::Rejected { .. }) => {
-                        (self.notify)(Update::PinFailed(error.message()));
+                        (self.notify)(Update::PinFailed {
+                            session,
+                            pinned,
+                            detail: error.message(),
+                        });
                     }
                     Err(error) => return Err(error),
                 }
@@ -3577,6 +3581,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Ok(reply) if !reply.archived && reply.session_key == id && !reply.pending => {
                         (self.notify)(Update::ArchiveStatus("Session restored.".into()));
                         self.load_archive().await?;
+                        self.refresh().await?;
                     }
                     Ok(_) => {
                         let detail = format!("session {id} was not restored");
@@ -3668,10 +3673,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await
                 {
                     Ok(reply) => {
-                        let target = if reply.to_version.trim().is_empty() { to.unwrap_or_default() } else { reply.to_version };
+                        let target = if reply.to_version.trim().is_empty() {
+                            to.unwrap_or_default()
+                        } else {
+                            reply.to_version
+                        };
                         let working = crate::i18n::shared("gui.upg.working")
                             .unwrap_or_else(|| "Upgrading Raven...".into());
-                        (self.notify)(Update::UpgradeInfo { message: working, to: target });
+                        (self.notify)(Update::UpgradeInfo {
+                            message: working,
+                            to: target,
+                        });
                     }
                     // The refusal is the card's business: it says what went
                     // wrong and how to recover by hand.
@@ -3689,7 +3701,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                             Some("in_progress") => {
                                 let working = crate::i18n::shared("gui.upg.working")
                                     .unwrap_or_else(|| "Upgrading Raven...".into());
-                                (self.notify)(Update::UpgradeInfo { message: working, to: to.unwrap_or_default() });
+                                (self.notify)(Update::UpgradeInfo {
+                                    message: working,
+                                    to: to.unwrap_or_default(),
+                                });
                             }
                             Some("busy") => {
                                 (self.notify)(Update::UpgradeBusy);
@@ -7100,7 +7115,7 @@ mod tests {
         assert_eq!(frame.loading, Some(true));
         assert_eq!((frame.vw, frame.vh), (Some(1000), Some(340)));
         assert_eq!(frame.jpeg, vec![0xff, 0xd8, 0xff, 0x00]);
-        assert!(decode_binary_browser_frame(b"NOPE    ").is_none());
+        assert!(decode_binary_browser_frame(b"NOPE\0\0\0\0").is_none());
         assert!(decode_binary_browser_frame(&packet[..packet.len() - 5]).is_none());
         assert!(decode_binary_browser_frame(&packet[..12]).is_none());
     }

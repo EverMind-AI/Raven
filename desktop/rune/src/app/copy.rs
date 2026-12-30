@@ -228,7 +228,7 @@ impl State {
                     }
                 }
             }
-            Update::UpgradeInfo {message, to} => {
+            Update::UpgradeInfo { message, to } => {
                 self.save_upgrade_mark(Some(&to));
                 self.upgrade_status = Some(message.clone());
                 self.upgrade_busy = false;
@@ -300,7 +300,19 @@ impl State {
                     crate::i18n::shared_fill("gui.sess.rename_failed", &[("detail", &detail)]);
                 self.notify(&notice);
             }
-            Update::PinFailed(detail) => {
+            Update::PinFailed {
+                session,
+                pinned,
+                detail,
+            } => {
+                if self
+                    .pin_pending
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &session)
+                {
+                    self.pin_pending = None;
+                }
+                self.set_session_pinned(&session, !pinned);
                 let notice =
                     crate::i18n::shared_fill("gui.sess.pin_failed", &[("detail", &detail)]);
                 self.notify(&notice);
@@ -374,13 +386,18 @@ impl State {
                 self.dispatch(Action::Refresh);
             }
             Update::ActionError { key, detail } => {
-                self.cron_busy = false;
-                self.cron_running = false;
-                self.slash_busy = false;
+                if key == "gui.op.lang_failed" {
+                    self.general_busy = false;
+                } else {
+                    self.cron_busy = false;
+                    self.cron_running = false;
+                }
                 let notice = crate::i18n::shared_fill(key, &[("detail", &detail)]);
                 self.notify(&notice);
             }
             Update::OperationFailed(detail) => {
+                self.archive_busy = false;
+                self.archive_status = None;
                 let notice = crate::i18n::shared_fill("gui.plug.op_failed", &[("err", &detail)]);
                 self.notify(&notice);
             }
@@ -517,6 +534,9 @@ impl State {
             }),
             fold: None,
             when: None,
+            think_live: false,
+            think_started: 0.0,
+            think_ms: None,
             mid_turn: false,
         });
     }

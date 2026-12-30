@@ -1,3 +1,5 @@
+//! Shared attachment and machine error messages.
+
 use super::*;
 
 #[test]

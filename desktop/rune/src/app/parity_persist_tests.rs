@@ -1,3 +1,5 @@
+//! View persistence, upgrade recovery and machine connection tests.
+
 use super::*;
 
 fn temp_prefs(name: &str) -> (std::path::PathBuf, rune::prefs::Prefs) {

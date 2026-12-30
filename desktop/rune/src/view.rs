@@ -30,18 +30,19 @@ use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, AgentGridEntry, AvatarStyle, ChannelEdit, ChannelQrPhase,
     ChannelShown, ChannelTab, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
     DeskPaneKind, Entry, ExtAgentsTab, HUB_CATEGORIES, HubScope, HubSort, ImportRowKind,
-    KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MachineConnectStopped, MoveOn, NoticeAction, PERMISSION_TIERS, ProjectPickerOwner,
-    ProvFilter, Role, RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab,
-    SkillsView, State, SubagentOrb, TaskBoardView, TasksView, Theme, UpgradeCard, ask_is_clipped,
-    channel_console_url, channel_scan_login, channel_shown, chat_context_pin, chat_effort,
-    chat_iter_cap, current_chat_provider, fmt_count, format_token_count, guess_model_kind,
-    hub_dir_name, hub_scope_label, hub_sorted, is_http_url, is_image_path, looks_binary,
-    model_bare_id, model_kind_of, model_own_id, model_same, model_type_fallback, model_type_key,
-    provider_kind, provider_needs_key, provider_rows, provider_takes_base, provider_takes_key,
-    role_clearable, role_display_name, role_everos_missing, role_everos_section, role_follows_chat,
-    role_kind, role_locked, role_media_kind, role_name, role_offered_models, role_optional,
-    role_provider_name, role_providers, role_use, role_value, role_visible, sheet_all_rows,
-    sheet_groups, sheet_kind_counts, sheet_picked_effective, sheet_row_name, sheet_shown_rows,
+    KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MachineConnectStopped, MoveOn, NoticeAction,
+    PERMISSION_TIERS, ProjectPickerOwner, ProvFilter, Role, RoleValue, SavedRule, SearchMatch,
+    SettingsTab, SkillFilter, SkillsTab, SkillsView, State, SubagentOrb, TaskBoardView, TasksView,
+    Theme, UpgradeCard, ask_is_clipped, channel_console_url, channel_scan_login, channel_shown,
+    chat_context_pin, chat_effort, chat_iter_cap, current_chat_provider, fmt_count,
+    format_token_count, guess_model_kind, hub_dir_name, hub_scope_label, hub_sorted, is_http_url,
+    is_image_path, looks_binary, model_bare_id, model_kind_of, model_own_id, model_same,
+    model_type_fallback, model_type_key, provider_kind, provider_needs_key, provider_rows,
+    provider_takes_base, provider_takes_key, role_clearable, role_display_name,
+    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
+    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
+    role_providers, role_use, role_value, role_visible, sheet_all_rows, sheet_groups,
+    sheet_kind_counts, sheet_picked_effective, sheet_row_name, sheet_shown_rows,
     sheet_unadded_rows, split_attachments, strip_frontmatter, tool_blocker, tool_role_of,
     web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices, web_vendor_label,
     web_vendor_serves_pictures, web_vendor_url,
@@ -56,7 +57,8 @@ use crate::protocol::{
     FsDirsReply, Grant, HubItem, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
     KnowledgeHit, MachineRow, McpServer, MemoryItem, MemoryStats, PresetChoice, ProviderModels,
     Remedy, SearchHit, Session, SessionOrigin, SubagentInstanceModeReply, TaskBoardCard, TaskNode,
-    TaskRow, TaskStepRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    TaskRow, TaskStepRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel,
+    UsageTotals,
 };
 
 use phone::*;
@@ -10967,7 +10969,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     }
     let composer_limit = (layout.visible_height() * 0.5).max(crate::app::COMPOSER_HEIGHT);
     let title = match (&state.selected, &state.draft) {
-        (Some(session), _) => session.label().to_owned(),
+        (Some(session), _) => session.label(),
         (None, Some(_)) => crate::i18n::localize("New session".into()),
         (None, None) => crate::i18n::localize("Sessions".into()),
     };
@@ -15403,9 +15405,9 @@ fn settings_modal(state: &State, layout: Layout) -> El {
         .role("dialog")
         .label(shared_word("gui.page.set", "Settings"))
         .modal(true, State::close_settings)
-        .on_escape(|s: &mut State, _tx: &mut rune::Tx| {
-            if !s.escape_settings_overlay() {
-                s.close_settings();
+        .on_escape(|s: &mut State, tx: &mut rune::Tx| {
+            if !s.text_composing() {
+                s.escape(tx);
             }
         })
         .w(width)

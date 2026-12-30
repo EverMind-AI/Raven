@@ -5,8 +5,8 @@ mod model_settings;
 pub use model_settings::*;
 mod clarify;
 mod confirm;
-mod desk;
 mod copy;
+mod desk;
 pub use clarify::ClarifyForm;
 pub use confirm::{AppConfirm, AppConfirmAction};
 mod machine_connect;
@@ -4375,7 +4375,11 @@ pub enum Update {
         still_on_disk: bool,
     },
     RenameFailed(String),
-    PinFailed(String),
+    PinFailed {
+        session: String,
+        pinned: bool,
+        detail: String,
+    },
     ArchiveFailed(String),
     RestoreFailed(String),
     DeleteFailed {
@@ -9465,7 +9469,11 @@ impl State {
         self.model_picker_open = false;
     }
 
-    pub(crate) fn escape_settings_overlay(&mut self) -> bool {
+    fn escape_settings_overlay(&mut self) -> bool {
+        if self.provider_candidates_for.is_some() {
+            self.close_provider_sheet();
+            return true;
+        }
         if self.role_picker.is_some() {
             self.role_picker = None;
             return true;
@@ -9476,10 +9484,6 @@ impl State {
         }
         if self.provider_ovl_menu_open {
             self.provider_ovl_menu_open = false;
-            return true;
-        }
-        if self.provider_candidates_for.is_some() {
-            self.close_provider_sheet();
             return true;
         }
         if self.model_picker_open {
@@ -10329,6 +10333,7 @@ impl State {
         if before != self.notices.len() {
             active = true;
         }
+        active |= self.upgrade_started_at.is_some();
         if let Some(started) = self.upgrade_started_at
             && seconds - started > UPGRADE_CEILING_SECONDS
             && let Some(card) = self.upgrade_card.as_mut()
@@ -10643,7 +10648,7 @@ impl State {
         let Some((id, title)) = self
             .selected
             .as_ref()
-            .map(|session| (session.id.clone(), session.label().to_owned()))
+            .map(|session| (session.id.clone(), session.label()))
         else {
             return;
         };
@@ -14609,7 +14614,7 @@ impl State {
             .and_then(|_| self.subagent_instance_turns.clone())
             .unwrap_or_default();
         let reading = self.commands.is_some();
-        self.desk_push(DeskPane {
+        if self.desk_push(DeskPane {
             id,
             kind: DeskPaneKind::Instance,
             title,
@@ -14624,7 +14629,10 @@ impl State {
             y: 0.0,
             w: 624.0,
             h: 330.0,
-        });
+        }) == 0
+        {
+            return;
+        }
         // The conversation is left out of the pane while it is being read, so
         // the pane says it is loading rather than claiming the instance has
         // said nothing.
@@ -14670,7 +14678,7 @@ impl State {
         let pane_id = self.desk_next_id;
         self.desk_next_id += 1;
         let reading = self.commands.is_some();
-        self.desk_push(DeskPane {
+        if self.desk_push(DeskPane {
             id: pane_id,
             kind: DeskPaneKind::Agent,
             title: id.to_owned(),
@@ -14685,7 +14693,10 @@ impl State {
             y: 0.0,
             w: 624.0,
             h: 330.0,
-        });
+        }) == 0
+        {
+            return;
+        }
         if reading {
             let dispatched = self.dispatch(Action::LoadDeskAgent {
                 pane_id,
@@ -17159,6 +17170,16 @@ impl State {
     /// order: menus, overlays, dialogs, module pages, the desk, the composer
     /// popovers, and finally the running turn.
     pub fn escape(&mut self, tx: &mut Tx) -> bool {
+        if let Some(card) = &self.upgrade_card {
+            if card.failure.is_some() {
+                self.close_upgrade_card();
+            }
+            return true;
+        }
+        if self.upgrade_notice.is_some() {
+            self.close_upgrade_notice();
+            return true;
+        }
         if self.credential.is_some() {
             self.skip_credential();
             return true;
