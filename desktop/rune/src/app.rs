@@ -3413,6 +3413,49 @@ pub enum AgentTestControl {
     Stopping,
 }
 
+pub const MACHINE_CONNECT_CEILING_MS: u64 = 10 * 60 * 1000;
+pub const MACHINE_CONNECT_GRACE_MS: u64 = 8_000;
+
+/// How a machine connect form's wait ended without the connect's own answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineConnectStopped {
+    Cancelled,
+    Timeout,
+    Missed,
+    Unconfirmed,
+}
+
+impl MachineConnectStopped {
+    pub fn head_key(self) -> &'static str {
+        match self {
+            Self::Cancelled => "gui.machine.connect_cancelled_head",
+            Self::Timeout => "gui.machine.connect_timeout_head",
+            Self::Missed => "gui.machine.connect_missed_head",
+            Self::Unconfirmed => "gui.machine.connect_unconfirmed_head",
+        }
+    }
+
+    pub fn said_key(self) -> &'static str {
+        match self {
+            Self::Cancelled => "gui.machine.connect_cancelled",
+            Self::Timeout => "gui.machine.connect_timeout",
+            Self::Missed => "gui.machine.connect_missed",
+            Self::Unconfirmed => "gui.machine.connect_unconfirmed",
+        }
+    }
+
+    pub fn unsure(self) -> bool {
+        matches!(self, Self::Timeout | Self::Missed | Self::Unconfirmed)
+    }
+}
+
+/// Whether a machine connect form's write adds an entry or reconnects one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineConnectKind {
+    Connect,
+    Reconnect,
+}
+
 pub enum Action {
     Reconnect,
     ReadSessionTitle {
@@ -3950,6 +3993,19 @@ pub enum Action {
         machine: String,
         preset: String,
         remote_cwd: String,
+        generation: u64,
+        cancel: oneshot::Receiver<()>,
+        ceiling_ms: u64,
+        grace_ms: u64,
+    },
+    /// Switch a switched-off entry back on from the machine's connect form.
+    ReconnectPresetOnMachine {
+        machine: String,
+        name: String,
+        generation: u64,
+        cancel: oneshot::Receiver<()>,
+        ceiling_ms: u64,
+        grace_ms: u64,
     },
     /// The registered machines, with the state of each one's link and node.
     /// `refresh` reaches them first, all of them or the one `id` names.
@@ -4870,9 +4926,22 @@ pub enum Update {
     SubagentPresetsFailed(String),
     /// A preset landed on a machine, or the server refused it.
     PresetConnected {
+        generation: u64,
+        kind: MachineConnectKind,
         name: String,
         ok: bool,
         detail: String,
+        cancelled: bool,
+        late: bool,
+    },
+    /// The stop found nothing running; the connect may still land.
+    MachineConnectLate {
+        generation: u64,
+    },
+    /// A machine connect form's wait ended without the connect's own answer.
+    MachineConnectStopped {
+        generation: u64,
+        stopped: MachineConnectStopped,
     },
     Machines(Vec<MachineRow>),
     MachinesFailed(String),
@@ -8015,6 +8084,7 @@ pub struct State {
     pub presets_open: bool,
     /// The preset a write is in flight for, as `<preset>@<machine>`.
     pub preset_busy: Option<String>,
+    machine_connect_pending_gen: Option<u64>,
     pub machines: Option<Vec<MachineRow>>,
     pub machines_busy: bool,
     pub machines_error: Option<String>,
@@ -8024,6 +8094,14 @@ pub struct State {
     pub machine_connect_preset: Option<String>,
     /// The working directory on that machine for a new entry.
     pub machine_connect_cwd: TextEdit,
+    pub machine_connect_gen: u64,
+    pub machine_connect_active_gen: Option<u64>,
+    pub machine_connect_since: Option<f64>,
+    pub machine_connect_cancelling: bool,
+    pub machine_connect_late: bool,
+    pub machine_connect_stopped: Option<MachineConnectStopped>,
+    pub machine_connect_failed: Option<String>,
+    machine_connect_cancel: Option<oneshot::Sender<()>>,
     /// Where the node is installed, optional.
     pub machine_node_dir: TextEdit,
     /// The machine whose removal is waiting for confirmation.
@@ -8877,12 +8955,21 @@ impl Default for State {
             presets_failed: None,
             presets_open: false,
             preset_busy: None,
+            machine_connect_pending_gen: None,
             machines: None,
             machines_busy: false,
             machines_error: None,
             machine_connect: None,
             machine_connect_preset: None,
             machine_connect_cwd: TextEdit::new(""),
+            machine_connect_gen: 0,
+            machine_connect_active_gen: None,
+            machine_connect_since: None,
+            machine_connect_cancelling: false,
+            machine_connect_late: false,
+            machine_connect_stopped: None,
+            machine_connect_failed: None,
+            machine_connect_cancel: None,
             machine_node_dir: TextEdit::new(""),
             machine_remove_ask: None,
             local_keys: Vec::new(),
@@ -10271,6 +10358,9 @@ impl State {
                 self.update_check_note = None;
                 self.update_check_note_until = 0.0;
             }
+        }
+        if self.machine_connect_busy() {
+            active = true;
         }
         if self
             .copied_at
@@ -14930,6 +15020,7 @@ impl State {
         self.machine_selected = None;
         self.machine_form = None;
         self.machine_connect = None;
+        self.reset_machine_connect_form();
         self.machine_remove_ask = None;
         self.machine_add_reason = None;
         self.machine_add_detail = None;
@@ -15014,6 +15105,7 @@ impl State {
         self.machine_selected = None;
         self.machine_form = None;
         self.machine_connect = None;
+        self.reset_machine_connect_form();
         self.agent_selected = Some(name.to_owned());
         self.agent_remove_ask = None;
         let Some(row) = self
@@ -15734,6 +15826,7 @@ impl State {
         self.machine_selected = Some(id.to_owned());
         self.machine_form = None;
         self.machine_connect = None;
+        self.reset_machine_connect_form();
         self.machine_remove_ask = None;
         self.machine_node_dir = TextEdit::new("");
         self.machine_add_reason = None;
@@ -15744,6 +15837,7 @@ impl State {
         self.machine_selected = None;
         self.machine_form = None;
         self.machine_connect = None;
+        self.reset_machine_connect_form();
         self.machine_remove_ask = None;
         self.machine_add_reason = None;
         self.machine_add_detail = None;
@@ -15761,15 +15855,51 @@ impl State {
         self.machine_connect_preset = None;
         self.machine_connect_cwd = TextEdit::new("");
         self.presets_failed = None;
+        self.reset_machine_connect_form();
         if self.commands.is_some() {
             self.presets_busy = self.dispatch(Action::LoadSubagentPresets);
         }
+    }
+
+    pub(crate) fn reset_machine_connect_form(&mut self) {
+        self.machine_connect_gen = self.machine_connect_gen.wrapping_add(1);
+        self.machine_connect_active_gen = None;
+        self.machine_connect_since = None;
+        self.machine_connect_cancelling = false;
+        self.machine_connect_late = false;
+        self.machine_connect_stopped = None;
+        self.machine_connect_failed = None;
+        self.machine_connect_cancel = None;
     }
 
     pub fn close_machine_connect(&mut self) {
         self.machine_connect = None;
         self.machine_connect_preset = None;
         self.machine_connect_cwd = TextEdit::new("");
+        self.reset_machine_connect_form();
+    }
+
+    pub fn machine_connect_busy(&self) -> bool {
+        self.machine_connect_active_gen == Some(self.machine_connect_gen)
+            && self.machine_connect.is_some()
+    }
+
+    pub fn machine_connect_elapsed(&self) -> u64 {
+        let since = self.machine_connect_since.unwrap_or(self.clock_s);
+        (self.clock_s - since).max(0.0).floor() as u64
+    }
+
+    pub fn cancel_machine_connect(&mut self) {
+        if !self.machine_connect_busy()
+            || self.machine_connect_cancelling
+            || self.machine_connect_late
+        {
+            return;
+        }
+        self.machine_connect_cancelling = true;
+        if let Some(stop) = self.machine_connect_cancel.take() {
+            let _ = stop.send(());
+        }
     }
 
     pub fn select_machine_preset(&mut self, key: &str) {
@@ -15801,14 +15931,60 @@ impl State {
         if self.preset_busy.is_some() || self.commands.is_none() {
             return;
         }
-        self.presets_failed = None;
+        self.machine_connect_failed = None;
+        self.machine_connect_stopped = None;
+        self.machine_connect_late = false;
+        self.machine_connect_cancelling = false;
+        self.machine_connect_since = Some(self.clock_s);
+        self.machine_connect_active_gen = Some(self.machine_connect_gen);
         self.preset_busy = Some(format!("{preset}@{machine}"));
+        self.machine_connect_pending_gen = Some(self.machine_connect_gen);
+        let (cancel_tx, cancel) = oneshot::channel();
+        self.machine_connect_cancel = Some(cancel_tx);
         if !self.dispatch(Action::ConnectPresetOnMachine {
             machine: machine.to_owned(),
             preset: preset.to_owned(),
             remote_cwd: remote_cwd.trim().to_owned(),
+            generation: self.machine_connect_gen,
+            cancel,
+            ceiling_ms: MACHINE_CONNECT_CEILING_MS,
+            grace_ms: MACHINE_CONNECT_GRACE_MS,
         }) {
             self.preset_busy = None;
+            self.machine_connect_pending_gen = None;
+            self.machine_connect_active_gen = None;
+            self.machine_connect_since = None;
+            self.machine_connect_cancel = None;
+        }
+    }
+
+    pub fn reconnect_preset_on_machine(&mut self, machine: &str, name: &str) {
+        if self.preset_busy.is_some() || self.commands.is_none() {
+            return;
+        }
+        self.machine_connect_failed = None;
+        self.machine_connect_stopped = None;
+        self.machine_connect_late = false;
+        self.machine_connect_cancelling = false;
+        self.machine_connect_since = Some(self.clock_s);
+        self.machine_connect_active_gen = Some(self.machine_connect_gen);
+        self.preset_busy = Some(name.to_owned());
+        self.machine_connect_pending_gen = Some(self.machine_connect_gen);
+        let (cancel_tx, cancel) = oneshot::channel();
+        self.machine_connect_cancel = Some(cancel_tx);
+        if !self.dispatch(Action::ReconnectPresetOnMachine {
+            machine: machine.to_owned(),
+            name: name.to_owned(),
+            generation: self.machine_connect_gen,
+            cancel,
+            ceiling_ms: MACHINE_CONNECT_CEILING_MS,
+            grace_ms: MACHINE_CONNECT_GRACE_MS,
+        }) {
+            self.preset_busy = None;
+            self.machine_connect_pending_gen = None;
+            self.machine_connect_active_gen = None;
+            self.machine_connect_since = None;
+            self.machine_connect_cancel = None;
         }
     }
 
@@ -15819,6 +15995,7 @@ impl State {
         self.agent_family_selected = None;
         self.channel_selected = None;
         self.machine_connect = None;
+        self.reset_machine_connect_form();
         // The key field starts on the key this computer has: ssh's own default
         // identity first, which is what the form would have used anyway.
         let key = self.local_keys.first().cloned().unwrap_or_default();
@@ -20026,20 +20203,99 @@ impl State {
                 self.presets_busy = false;
                 self.presets_failed = Some(detail);
             }
-            Update::PresetConnected { name, ok, detail } => {
-                self.preset_busy = None;
+            Update::PresetConnected {
+                generation,
+                kind,
+                name,
+                ok,
+                detail,
+                cancelled,
+                late,
+            } => {
+                let current =
+                    self.machine_connect_gen == generation && self.machine_connect.is_some();
+                if self.machine_connect_active_gen == Some(generation) {
+                    self.machine_connect_active_gen = None;
+                    self.machine_connect_cancel = None;
+                    self.machine_connect_cancelling = false;
+                    self.machine_connect_late = false;
+                    self.machine_connect_since = None;
+                }
+                if self.machine_connect_pending_gen == Some(generation) {
+                    self.preset_busy = None;
+                    self.machine_connect_pending_gen = None;
+                }
                 if ok {
-                    self.presets_failed = None;
-                    if let Some(machine) = self.machine_connect.take() {
-                        self.machine_connect_preset = None;
-                        self.machine_connect_cwd = TextEdit::new("");
-                        self.machine_selected = Some(machine);
-                        self.machine_remove_ask = None;
+                    if current {
+                        if !late {
+                            if let Some(machine) = self.machine_connect.take() {
+                                self.machine_connect_preset = None;
+                                self.machine_connect_cwd = TextEdit::new("");
+                                self.machine_selected = Some(machine);
+                                self.machine_remove_ask = None;
+                            }
+                        }
+                        self.machine_connect_failed = None;
+                        self.machine_connect_stopped = None;
                     }
-                    let said = crate::i18n::fill("{name} is connected.", &[("name", &name)]);
+                    let key = if late {
+                        "gui.machine.connected_said"
+                    } else {
+                        match kind {
+                            MachineConnectKind::Connect => "gui.machine.connected_said",
+                            MachineConnectKind::Reconnect => "gui.machine.reconnected_said",
+                        }
+                    };
+                    let said = crate::i18n::shared_fill(key, &[("name", &name)]);
                     self.notify(&said);
+                } else if late && cancelled {
+                    if current
+                        && self.machine_connect_stopped == Some(MachineConnectStopped::Unconfirmed)
+                    {
+                        self.machine_connect_stopped = Some(MachineConnectStopped::Cancelled);
+                    }
+                } else if current {
+                    self.machine_connect_failed = (!cancelled).then_some(detail);
+                    self.machine_connect_stopped =
+                        cancelled.then_some(MachineConnectStopped::Cancelled);
                 } else {
-                    self.presets_failed = Some(detail);
+                    let said = crate::i18n::shared_fill(
+                        "gui.machine.connect_bad_named",
+                        &[("name", &name)],
+                    );
+                    self.notify(&said);
+                }
+            }
+            Update::MachineConnectLate { generation } => {
+                if self.machine_connect_active_gen == Some(generation)
+                    && self.machine_connect_gen == generation
+                {
+                    self.machine_connect_late = true;
+                    self.machine_connect_cancelling = false;
+                    self.machine_connect_cancel = None;
+                }
+            }
+            Update::MachineConnectStopped {
+                generation,
+                stopped,
+            } => {
+                let current =
+                    self.machine_connect_gen == generation && self.machine_connect.is_some();
+                if self.machine_connect_active_gen == Some(generation) {
+                    self.machine_connect_active_gen = None;
+                    self.machine_connect_cancel = None;
+                    self.machine_connect_cancelling = false;
+                    self.machine_connect_late = false;
+                    self.machine_connect_since = None;
+                }
+                if self.machine_connect_pending_gen == Some(generation) {
+                    self.preset_busy = None;
+                    self.machine_connect_pending_gen = None;
+                }
+                if current {
+                    self.machine_connect_stopped = Some(stopped);
+                    self.machine_connect_failed = None;
+                    self.machine_connect_late = false;
                 }
             }
             Update::AgentToggled {
@@ -20055,11 +20311,6 @@ impl State {
                     self.agent_failed.remove(&name);
                     self.agent_retry.remove(&name);
                     self.agent_picked.remove(&name);
-                    if let Some(machine) = self.machine_connect.take() {
-                        self.machine_connect_preset = None;
-                        self.machine_connect_cwd = TextEdit::new("");
-                        self.machine_selected = Some(machine);
-                    }
                     self.notify(if enabled {
                         "Connected."
                     } else {
@@ -20291,15 +20542,36 @@ impl State {
                 self.machine_busy = None;
                 self.machine_install_busy = false;
                 if removed.removed {
+                    let name = self
+                        .machines
+                        .as_ref()
+                        .and_then(|rows| rows.iter().find(|row| row.id == id))
+                        .map(|row| {
+                            if row.name.is_empty() {
+                                row.id.clone()
+                            } else {
+                                row.name.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| id.clone());
                     self.machine_selected = None;
-                    self.notify("Machine removed.");
+                    let said = crate::i18n::shared_fill("gui.machine.removed", &[("name", &name)]);
+                    self.notify(&said);
                 } else {
-                    let said = if removed.agents.is_empty() {
-                        removed.detail.clone()
-                    } else {
-                        crate::i18n::fill(
-                            "Not removed: {agents} still run on this machine.",
+                    let said = if !removed.agents.is_empty() {
+                        crate::i18n::shared_fill(
+                            "gui.machine.remove_named",
                             &[("agents", &removed.agents.join(", "))],
+                        )
+                    } else if removed.detail.contains("running on machine") {
+                        crate::i18n::shared_fill(
+                            "gui.machine.remove_running",
+                            &[("said", &removed.detail)],
+                        )
+                    } else {
+                        crate::i18n::shared_fill(
+                            "gui.machine.remove_bad_said",
+                            &[("said", &removed.detail)],
                         )
                     };
                     if !id.is_empty() {
@@ -28506,5 +28778,426 @@ mod web_route_tests {
             "/?preview=1&path=%2Fwork%2Fraven%2Fnotes.md&session=s1"
         );
         assert_eq!(preview_url("README.md", None), "/?preview=1&path=README.md");
+    }
+}
+
+#[cfg(test)]
+mod parity_persist_tests {
+    use super::*;
+
+    fn temp_prefs(name: &str) -> (std::path::PathBuf, rune::prefs::Prefs) {
+        let dir = std::env::temp_dir().join(format!(
+            "raven-rune-parity-prefs-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let prefs = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        (dir, prefs)
+    }
+
+    #[test]
+    fn desk_palette_open_is_remembered_per_conversation_with_a_cap_and_legacy_boolean() {
+        let (dir, prefs) = temp_prefs("desk-open");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        state.selected = Some(Session::new("a".into(), "A"));
+        state.toggle_desk();
+        assert!(state.desk_palette_visible());
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        let raw: String = saved
+            .get(PREFS_DESK_OPEN)
+            .expect("the desk open map is stored");
+        let value: Value = serde_json::from_str(&raw).expect("desk open JSON");
+        assert_eq!(value["a"]["open"], true);
+        assert!(value["a"]["at"].as_u64().is_some_and(|at| at > 0));
+
+        state.toggle_desk();
+        assert!(!state.desk_palette_visible());
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        let raw: String = saved.get(PREFS_DESK_OPEN).expect("the map is updated");
+        let value: Value = serde_json::from_str(&raw).expect("desk open JSON");
+        assert_eq!(value["a"]["open"], false);
+
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        assert_eq!(reopened.desk_palette_stated(Some("a")), Some(false));
+        std::fs::remove_dir_all(&dir).ok();
+
+        let (legacy_dir, mut legacy) = temp_prefs("desk-open-legacy");
+        legacy.set(PREFS_DESK_OPEN, "true").expect("legacy boolean");
+        let mut legacy_state = State::default();
+        legacy_state.adopt_prefs(legacy);
+        assert_eq!(legacy_state.desk_palette_stated(Some("a")), None);
+        legacy_state.selected = Some(Session::new("a".into(), "A"));
+        legacy_state.toggle_desk();
+        let saved = rune::prefs::Prefs::at(legacy_dir.join("prefs.json"));
+        let raw: String = saved.get(PREFS_DESK_OPEN).expect("the map is written");
+        let value: Value = serde_json::from_str(&raw).expect("desk open JSON");
+        assert_eq!(value["a"]["open"], true);
+        std::fs::remove_dir_all(&legacy_dir).ok();
+
+        let (cap_dir, cap_prefs) = temp_prefs("desk-open-cap");
+        let mut capped = State::default();
+        capped.adopt_prefs(cap_prefs);
+        for index in 0..55 {
+            capped.write_desk_palette(Some(&format!("s{index}")), true);
+        }
+        assert_eq!(capped.desk_open_rows.len(), DESK_OPEN_CAP);
+        assert!(!capped.desk_open_rows.contains_key("s0"));
+        assert!(capped.desk_open_rows.contains_key("s54"));
+        assert_eq!(capped.desk_palette_stated(Some("s0")), None);
+        assert_eq!(capped.desk_palette_stated(Some("s54")), Some(true));
+        let saved = rune::prefs::Prefs::at(cap_dir.join("prefs.json"));
+        let raw: String = saved.get(PREFS_DESK_OPEN).expect("capped map");
+        let value: Value = serde_json::from_str(&raw).expect("desk open JSON");
+        assert_eq!(
+            value.as_object().map(serde_json::Map::len),
+            Some(DESK_OPEN_CAP)
+        );
+        std::fs::remove_dir_all(&cap_dir).ok();
+    }
+
+    #[test]
+    fn a_draft_desk_answer_is_not_stored_until_it_becomes_a_conversation() {
+        let (dir, prefs) = temp_prefs("desk-open-draft");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        state.toggle_desk();
+        assert_eq!(state.desk_palette_stated(None), Some(true));
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        assert!(saved.get::<String>(PREFS_DESK_OPEN).is_none());
+        state.adopt_desk_palette("a");
+        assert_eq!(state.desk_palette_stated(Some("a")), Some(true));
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        let raw: String = saved.get(PREFS_DESK_OPEN).expect("adopted map");
+        let value: Value = serde_json::from_str(&raw).expect("desk open JSON");
+        assert_eq!(value["a"]["open"], true);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn old_session_view_preferences_are_ignored_without_dropping_other_prefs() {
+        let (dir, mut prefs) = temp_prefs("legacy-session-view");
+        prefs
+            .set(
+                PREFS_LOOK,
+                r#"{"theme":"dark","codeFont":"jetbrains","motion":"off","avatar":"flat"}"#,
+            )
+            .expect("look");
+        prefs
+            .set(
+                "raven.session.view.a",
+                r#"{"desk_open":true,"desk_palette_open":true,"desk_palette_dismissed":false,"desk_tab":"tasks","desk_palette_x":0.0,"desk_palette_y":0.0,"desk_panes":[],"dag_selected":"run-old"}"#,
+            )
+            .expect("legacy view");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        assert_eq!(state.theme, Theme::Dark);
+        assert!(state.reduce_motion);
+        assert!(state.avatar_style == AvatarStyle::Flat);
+        assert!(state.desk_open_rows.is_empty());
+        assert_eq!(state.desk_palette_stated(Some("a")), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_upgrade_mark_restores_the_card_and_clears_on_its_outcomes() {
+        let (dir, prefs) = temp_prefs("upgrade-mark");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        state.save_upgrade_mark(Some("1.5"));
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        let raw: String = saved.get(PREFS_UPGRADE_MARK).expect("mark saved");
+        let value: Value = serde_json::from_str(&raw).expect("mark JSON");
+        assert_eq!(value["to"], "1.5");
+        assert!(value["t0"].as_u64().is_some_and(|t0| t0 > 0));
+
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        let card = reopened.upgrade_card.as_ref().expect("the card comes back");
+        assert!(card.failure.is_none());
+        assert_eq!(
+            reopened.upgrade_mark_active().and_then(|mark| mark.to),
+            Some("1.5".to_owned())
+        );
+        reopened.latest_version = Some("1.5".into());
+        reopened.ask_upgrade();
+        assert!(
+            !reopened.confirm_upgrade,
+            "a running upgrade is not offered again"
+        );
+        assert!(reopened.upgrade_card.is_some());
+
+        reopened.apply(Update::Connected, &mut Tx::default());
+        assert!(reopened.upgrade_card.is_none());
+        assert!(reopened.upgrade_mark_active().is_none());
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        assert!(saved.get::<String>(PREFS_UPGRADE_MARK).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+
+        let (flow_dir, flow_prefs) = temp_prefs("upgrade-flow");
+        let mut flow = State::default();
+        flow.adopt_prefs(flow_prefs);
+        flow.upgrade_card = Some(UpgradeCard {
+            text: "Upgrading Raven...".into(),
+            failure: None,
+        });
+        flow.apply(
+            Update::UpgradeInfo {
+                message: "Upgrade started.".into(),
+                to: "2.0".into(),
+            },
+            &mut Tx::default(),
+        );
+        let saved = rune::prefs::Prefs::at(flow_dir.join("prefs.json"));
+        let raw: String = saved.get(PREFS_UPGRADE_MARK).expect("mark saved on start");
+        let value: Value = serde_json::from_str(&raw).expect("mark JSON");
+        assert_eq!(value["to"], "2.0");
+        flow.apply(
+            Update::UpgradeFailed {
+                detail: "failed".into(),
+                command: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(flow.upgrade_mark_active().is_none());
+        let saved = rune::prefs::Prefs::at(flow_dir.join("prefs.json"));
+        assert!(saved.get::<String>(PREFS_UPGRADE_MARK).is_none());
+        std::fs::remove_dir_all(&flow_dir).ok();
+
+        let (expired_dir, mut expired) = temp_prefs("upgrade-expired");
+        let old = crate::clock::now_ms().saturating_sub(UPGRADE_MARK_CEILING_MS + 1_000);
+        let expired_raw = json!({"to": "1.5", "t0": old}).to_string();
+        expired
+            .set(PREFS_UPGRADE_MARK, expired_raw.as_str())
+            .expect("expired mark");
+        let mut stale = State::default();
+        stale.adopt_prefs(expired);
+        assert!(stale.upgrade_card.is_none());
+        assert!(stale.upgrade_mark_active().is_none());
+        std::fs::remove_dir_all(&expired_dir).ok();
+    }
+
+    #[test]
+    fn machine_connect_tracks_its_countdown_cancel_and_stopped_states() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.clock_s = 10.0;
+        state.open_machine_connect("lab-box");
+        while actions.try_recv().is_ok() {}
+        state.connect_preset_with_cwd("lab-box", "codex", "");
+        let (machine, preset, generation, mut cancel) = match actions.try_recv() {
+            Ok(Action::ConnectPresetOnMachine {
+                machine,
+                preset,
+                generation,
+                cancel,
+                ..
+            }) => (machine, preset, generation, cancel),
+            _ => panic!("expected ConnectPresetOnMachine"),
+        };
+        assert_eq!(machine, "lab-box");
+        assert_eq!(preset, "codex");
+        assert!(state.machine_connect_busy());
+        assert_eq!(state.machine_connect_elapsed(), 0);
+        assert!(state.poll_clock(13.0));
+        assert_eq!(state.machine_connect_elapsed(), 3);
+
+        state.cancel_machine_connect();
+        assert!(state.machine_connect_cancelling);
+        assert!(cancel.try_recv().is_ok());
+        assert!(state.machine_connect_cancelling);
+        state.apply(
+            Update::MachineConnectLate { generation },
+            &mut Tx::default(),
+        );
+        assert!(state.machine_connect_late);
+        assert!(!state.machine_connect_cancelling);
+        state.apply(
+            Update::MachineConnectStopped {
+                generation,
+                stopped: MachineConnectStopped::Missed,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.machine_connect_busy());
+        assert_eq!(
+            state.machine_connect_stopped,
+            Some(MachineConnectStopped::Missed)
+        );
+        assert!(state.preset_busy.is_none());
+        assert!(state.machine_connect.is_some());
+    }
+
+    #[test]
+    fn machine_connect_reconnect_and_outcomes_update_the_form_and_toasts() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.open_machine_connect("lab-box");
+        while actions.try_recv().is_ok() {}
+        state.reconnect_preset_on_machine("lab-box", "codex@lab-box");
+        let (name, generation) = match actions.try_recv() {
+            Ok(Action::ReconnectPresetOnMachine {
+                name, generation, ..
+            }) => (name, generation),
+            _ => panic!("expected ReconnectPresetOnMachine"),
+        };
+        assert_eq!(name, "codex@lab-box");
+        state.apply(
+            Update::PresetConnected {
+                generation,
+                kind: MachineConnectKind::Reconnect,
+                name: "codex@lab-box".into(),
+                ok: true,
+                detail: String::new(),
+                cancelled: false,
+                late: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.machine_connect.is_none());
+        assert_eq!(state.machine_selected.as_deref(), Some("lab-box"));
+        assert!(
+            state
+                .notices
+                .last()
+                .is_some_and(|notice| { notice.text.contains("codex@lab-box") })
+        );
+
+        state.open_machine_connect("lab-box");
+        while actions.try_recv().is_ok() {}
+        state.connect_preset_with_cwd("lab-box", "codex", "");
+        let generation = match actions.try_recv() {
+            Ok(Action::ConnectPresetOnMachine { generation, .. }) => generation,
+            _ => panic!("expected ConnectPresetOnMachine"),
+        };
+        state.apply(
+            Update::PresetConnected {
+                generation,
+                kind: MachineConnectKind::Connect,
+                name: "codex@lab-box".into(),
+                ok: false,
+                detail: "no answer".into(),
+                cancelled: true,
+                late: false,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.machine_connect_stopped,
+            Some(MachineConnectStopped::Cancelled)
+        );
+        assert!(state.machine_connect_failed.is_none());
+
+        state.apply(
+            Update::PresetConnected {
+                generation,
+                kind: MachineConnectKind::Connect,
+                name: "codex@lab-box".into(),
+                ok: false,
+                detail: "refused".into(),
+                cancelled: false,
+                late: false,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.machine_connect_failed.as_deref(), Some("refused"));
+        assert!(state.machine_connect_stopped.is_none());
+
+        state.close_machine_connect();
+        state.apply(
+            Update::PresetConnected {
+                generation,
+                kind: MachineConnectKind::Connect,
+                name: "codex@lab-box".into(),
+                ok: false,
+                detail: "refused".into(),
+                cancelled: false,
+                late: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(
+            state
+                .notices
+                .last()
+                .is_some_and(|notice| { notice.text.contains("codex@lab-box") })
+        );
+    }
+}
+
+#[cfg(test)]
+mod parity_copy_tests {
+    use super::*;
+
+    #[test]
+    fn attachment_pending_and_failed_use_the_shared_copy() {
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.connection = Connection::Online;
+        state.selected = Some(Session::new("s1".into(), "One"));
+        state.composer = TextEdit::new("hello");
+        state.attachments.push(ComposerAttachment {
+            name: "a.md".into(),
+            path: String::new(),
+            uploading: true,
+            size: None,
+        });
+        state.send();
+        let pending = crate::i18n::shared("gui.att.pending").expect("shared pending copy");
+        assert_eq!(state.composer_status.as_deref(), Some(pending.as_str()));
+
+        state.apply(
+            Update::AttachmentFailed {
+                name: "a.md".into(),
+                message: "boom".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.attachments.is_empty());
+        let failed = crate::i18n::shared_fill("gui.att.fail", &[("name", "a.md")]);
+        let status = state
+            .attach_status
+            .as_deref()
+            .expect("attachment failure copy");
+        assert!(status.contains(&failed), "{status}");
+        assert!(status.contains("boom"), "{status}");
+    }
+
+    #[test]
+    fn machine_removal_refusals_use_the_shared_copy() {
+        let mut state = State::default();
+        state.machine_busy = Some("lab-box".into());
+        state.apply(
+            Update::MachineRemoved(Box::new(MachineRemoved {
+                removed: false,
+                detail: "running on machine lab-box".into(),
+                agents: Vec::new(),
+            })),
+            &mut Tx::default(),
+        );
+        let running = crate::i18n::shared_fill(
+            "gui.machine.remove_running",
+            &[("said", "running on machine lab-box")],
+        );
+        assert_eq!(state.machine_failed.get("lab-box"), Some(&running));
+
+        state.machine_busy = Some("lab-box".into());
+        state.apply(
+            Update::MachineRemoved(Box::new(MachineRemoved {
+                removed: false,
+                detail: "registry is busy".into(),
+                agents: Vec::new(),
+            })),
+            &mut Tx::default(),
+        );
+        let bad = crate::i18n::shared_fill(
+            "gui.machine.remove_bad_said",
+            &[("said", "registry is busy")],
+        );
+        assert_eq!(state.machine_failed.get("lab-box"), Some(&bad));
     }
 }

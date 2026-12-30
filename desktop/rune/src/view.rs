@@ -30,7 +30,7 @@ use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, AgentGridEntry, AvatarStyle, ChannelEdit, ChannelQrPhase,
     ChannelShown, ChannelTab, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
     DeskPaneKind, Entry, ExtAgentsTab, HUB_CATEGORIES, HubScope, HubSort, ImportRowKind,
-    KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MoveOn, NoticeAction, PERMISSION_TIERS, ProjectPickerOwner,
+    KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MachineConnectStopped, MoveOn, NoticeAction, PERMISSION_TIERS, ProjectPickerOwner,
     ProvFilter, Role, RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab,
     SkillsView, State, SubagentOrb, TaskBoardView, TasksView, Theme, UpgradeCard, ask_is_clipped,
     channel_console_url, channel_scan_login, channel_shown, chat_context_pin, chat_effort,

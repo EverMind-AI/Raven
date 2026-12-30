@@ -648,3 +648,77 @@ fn the_upgrade_card_holds_the_web_width() {
         "the card leaves the window its margins: {card:?}"
     );
 }
+
+fn keys(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|element| !element.exiting)
+        .filter_map(|element| element.key)
+        .collect()
+}
+
+#[test]
+fn the_instance_composer_lists_and_removes_queued_messages() {
+    let mut state = State::default();
+    state.demo();
+    state.subagents_open = true;
+    state.subagent_instance_selected = Some(("hermes".into(), "hermes-1".into()));
+    state.instance_queue.insert(
+        ("hermes".into(), "hermes-1".into()),
+        vec![crate::app::InstanceQueued {
+            text: "wait for the answer".into(),
+            media: Vec::new(),
+        }],
+    );
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let found = keys(&rt);
+    for key in [
+        "instance-queue",
+        "instance-queue-0",
+        "instance-queue-remove-0",
+    ] {
+        assert!(found.iter().any(|item| item == key), "no {key}: {found:?}");
+    }
+    let [x, y, w, h] = rect(&rt, "instance-queue-remove-0");
+    rt.pointer_down(x + w * 0.5, y + h * 0.5);
+    rt.pointer_up(x + w * 0.5, y + h * 0.5);
+    settle(&mut rt);
+    assert!(rt.state.instance_queued("hermes", "hermes-1").is_empty());
+}
+
+#[test]
+fn the_machine_connect_form_shows_the_countdown_cancel_and_pending_choice() {
+    let mut state = State::default();
+    state.demo();
+    state.extagents_open = true;
+    state.extagents_tab = crate::app::ExtAgentsTab::Machines;
+    state.machine_connect = Some("lab-box".into());
+    state.machine_connect_gen = 1;
+    state.machine_connect_active_gen = Some(1);
+    state.machine_connect_since = Some(0.0);
+    state.clock_s = 4.0;
+    state.preset_busy = Some("gemini_cli@lab-box".into());
+    state.machine_connect_preset = Some("gemini_cli".into());
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let found = keys(&rt);
+    for key in [
+        "machine-connect",
+        "machine-connect-cancel",
+        "machine-connect-do",
+        "machine-connect-pending-gemini_cli",
+    ] {
+        assert!(found.iter().any(|item| item == key), "no {key}: {found:?}");
+    }
+    for hidden in [
+        "machine-connect-options",
+        "machine-connect-cwd",
+        "machine-connect-option-claude_code",
+    ] {
+        assert!(
+            !found.iter().any(|item| item == hidden),
+            "{hidden} should be hidden while busy: {found:?}"
+        );
+    }
+}

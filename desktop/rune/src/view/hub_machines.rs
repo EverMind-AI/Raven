@@ -3,7 +3,7 @@
 
 use super::hub::{
     drawer_height, drawer_width, hub_columns, hub_fill, hub_grid_tracks, icon_square, mini_button,
-    wait_grid,
+    mini_button_busy, wait_grid,
 };
 use super::*;
 
@@ -1413,8 +1413,8 @@ fn machine_connect_choices(state: &State, machine: &str) -> Vec<MachineConnectCh
             .filter(|entry| entry.machine == machine)
             .collect();
         for entry in &offs {
-            let pending = state.agent_busy.as_deref() == Some(entry.name.as_str())
-                || state.preset_busy.as_deref() == Some(entry.name.as_str());
+            let pending = state.preset_busy.as_deref() == Some(entry.name.as_str())
+                || state.agent_busy.as_deref() == Some(entry.name.as_str());
             choices.push(MachineConnectChoice {
                 key: format!("{}::{}", preset.preset, entry.name),
                 preset: preset.clone(),
@@ -1494,7 +1494,20 @@ pub(super) fn machine_connect_drawer(state: &State, machine: &MachineRow, layout
         "Connect an agent on {name}",
         &[("name", &name)],
     );
-    let busy = state.preset_busy.is_some();
+    let busy = state.machine_connect_busy();
+    let late = busy && state.machine_connect_late;
+    let stopped = if busy {
+        None
+    } else {
+        state.machine_connect_stopped
+    };
+    let failed = if busy || stopped.is_some() {
+        None
+    } else {
+        state.machine_connect_failed.as_deref()
+    };
+    let cancelling = state.machine_connect_cancelling;
+    let waited = state.machine_connect_elapsed();
     let choices = machine_connect_choices(state, id.as_str());
     let pickable: Vec<&MachineConnectChoice> = choices
         .iter()
@@ -1505,9 +1518,32 @@ pub(super) fn machine_connect_drawer(state: &State, machine: &MachineRow, layout
         .as_deref()
         .and_then(|key| pickable.iter().find(|choice| choice.key == key).copied())
         .or_else(|| pickable.first().copied());
+    let head_bad = !busy
+        && (failed.is_some()
+            || stopped.is_some_and(MachineConnectStopped::unsure)
+            || state.presets_failed.is_some());
     let sub = if busy {
-        shared_word("gui.machine.connecting", "Starting it on the machine")
-    } else if state.presets_failed.is_some() {
+        let (key, fallback) = if late {
+            (
+                "gui.machine.connect_late_for",
+                "Too late to cancel; waiting for it to finish, {s}s so far",
+            )
+        } else {
+            (
+                "gui.machine.connecting_for",
+                "Starting it on the machine, {s}s so far",
+            )
+        };
+        hub_fill(key, fallback, &[("s", &waited.to_string())])
+    } else if let Some(stopped) = stopped {
+        let fallback = match stopped {
+            MachineConnectStopped::Cancelled => "Cancelled",
+            MachineConnectStopped::Timeout => "No answer",
+            MachineConnectStopped::Missed => "Not stopped",
+            MachineConnectStopped::Unconfirmed => "Cancel not confirmed",
+        };
+        shared_word(stopped.head_key(), fallback)
+    } else if failed.is_some() || state.presets_failed.is_some() {
         shared_word("gui.machine.connect_bad", "Not connected")
     } else if chosen.is_some_and(|choice| !choice.off.is_empty()) {
         shared_word(
@@ -1539,11 +1575,7 @@ pub(super) fn machine_connect_drawer(state: &State, machine: &MachineRow, layout
                         sub.as_str(),
                         12.0,
                         450.0,
-                        if state.presets_failed.is_some() && !busy {
-                            CLAY
-                        } else {
-                            FAINT
-                        },
+                        if head_bad { CLAY } else { FAINT },
                     )
                     .wrap_anywhere(),
                 ),
@@ -1566,7 +1598,31 @@ pub(super) fn machine_connect_drawer(state: &State, machine: &MachineRow, layout
         .pl(20.0)
         .pr(20.0)
         .gap(14.0);
-    if state.subagent_presets.is_none() && !state.presets_busy && state.presets_failed.is_none() {
+    if busy {
+        for choice in choices.iter().filter(|choice| choice.pending) {
+            body = body.child(
+                label(machine_connect_label(choice).as_str(), 12.5, 450.0, MUTED)
+                    .key(format!("machine-connect-pending-{}", choice.key))
+                    .wrap_anywhere(),
+            );
+        }
+        let (key, fallback) = if late {
+            (
+                "gui.machine.connect_late_hint",
+                "There was nothing left to stop: it had already answered, or had not started yet, so it may still be written. This form says how it ends.",
+            )
+        } else {
+            (
+                "gui.machine.connecting_hint",
+                "The node on the machine starts it, then it has to answer one test message: a few seconds to a minute as a rule, ten minutes at most. Cancel asks it to stop, and this form says whether anything was written.",
+            )
+        };
+        body = body
+            .child(label(shared_word(key, fallback).as_str(), 12.5, 450.0, MUTED).wrap_anywhere());
+    } else if state.subagent_presets.is_none()
+        && !state.presets_busy
+        && state.presets_failed.is_none()
+    {
         body = body.child(label(
             shared_word("gui.machine.presets_loading", "Reading the agents").as_str(),
             12.5,
@@ -1586,7 +1642,7 @@ pub(super) fn machine_connect_drawer(state: &State, machine: &MachineRow, layout
                     MUTED,
                 )),
         );
-    } else if let Some(failed) = &state.presets_failed {
+    } else if let Some(presets_failed) = &state.presets_failed {
         body = body.child(
             col()
                 .key("machine-connect-failed")
@@ -1596,7 +1652,7 @@ pub(super) fn machine_connect_drawer(state: &State, machine: &MachineRow, layout
                 .radius(10.0)
                 .fill(color(GOLD).alpha(0.05))
                 .border_sides([1.0; 4], color(GOLD).alpha(0.28))
-                .child(label(failed.as_str(), 12.5, 450.0, TEXT).wrap_anywhere()),
+                .child(label(presets_failed.as_str(), 12.5, 450.0, TEXT).wrap_anywhere()),
         );
     } else if pickable.is_empty() {
         let (key, fallback) = if choices.iter().any(|choice| choice.pending) {
@@ -1712,6 +1768,62 @@ pub(super) fn machine_connect_drawer(state: &State, machine: &MachineRow, layout
             );
         }
     }
+    if let Some(detail) = failed {
+        body = body.child(
+            col()
+                .key("machine-connect-refusal")
+                .w_full()
+                .gap(3.0)
+                .padding(12.0)
+                .radius(10.0)
+                .fill(color(CLAY).alpha(0.04))
+                .border_sides([1.0; 4], color(CLAY).alpha(0.24))
+                .child(label(
+                    shared_word("gui.machine.connect_bad", "Not connected").as_str(),
+                    12.5,
+                    600.0,
+                    CLAY,
+                ))
+                .child(label(detail, 12.5, 450.0, TEXT).wrap_anywhere()),
+        );
+    }
+    if let Some(stopped) = stopped {
+        let fallback_head = match stopped {
+            MachineConnectStopped::Cancelled => "Cancelled",
+            MachineConnectStopped::Timeout => "No answer",
+            MachineConnectStopped::Missed => "Not stopped",
+            MachineConnectStopped::Unconfirmed => "Cancel not confirmed",
+        };
+        let fallback_said = match stopped {
+            MachineConnectStopped::Cancelled => {
+                "Cancelled; nothing was written. It can be connected again."
+            }
+            MachineConnectStopped::Timeout => {
+                "No answer in ten minutes, so the form asked the run to stop. See the Agents page for whether it connected; if not, connect again."
+            }
+            MachineConnectStopped::Missed => {
+                "It was past the point where it could be cancelled, so it may have been written. See the Agents page for whether it connected; if not, connect again."
+            }
+            MachineConnectStopped::Unconfirmed => {
+                "The stop gave no answer, so it may still be written. See the Agents page for whether it connected; if not, connect again."
+            }
+        };
+        let head = shared_word(stopped.head_key(), fallback_head);
+        let said = shared_word(stopped.said_key(), fallback_said);
+        let ink = if stopped.unsure() { GOLD } else { MUTED };
+        body = body.child(
+            col()
+                .key("machine-connect-stopped")
+                .w_full()
+                .gap(3.0)
+                .padding(12.0)
+                .radius(10.0)
+                .fill(color(ink).alpha(0.05))
+                .border_sides([1.0; 4], color(ink).alpha(0.24))
+                .child(label(head.as_str(), 12.5, 600.0, ink))
+                .child(label(said.as_str(), 12.5, 450.0, TEXT).wrap_anywhere()),
+        );
+    }
     body = body.scroll_bar_styled(overlay_bar());
     let go_label = if busy {
         shared_word("gui.machine.connecting", "Starting it on the machine")
@@ -1724,36 +1836,50 @@ pub(super) fn machine_connect_drawer(state: &State, machine: &MachineRow, layout
     let machine_id = id.clone();
     let pick = chosen.map(|choice| (choice.preset.preset.clone(), choice.off.clone()));
     let cwd = state.machine_connect_cwd.text.trim().to_owned();
-    let foot = rune::row()
+    let mut foot = rune::row()
         .key("machine-connect-foot")
         .w_full()
         .justify_end()
+        .gap(8.0)
         .padding(14.0)
         .pl(20.0)
         .pr(20.0)
         .pb(18.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
-        .child(mini_button(
-            "machine-connect-do",
-            go_label.as_str(),
-            true,
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT));
+    if busy && !late {
+        let cancel_label = if cancelling {
+            shared_word("gui.machine.cancelling", "Stopping")
+        } else {
+            shared_word("gui.cancel", "Cancel")
+        };
+        foot = foot.child(mini_button_busy(
+            "machine-connect-cancel",
+            cancel_label.as_str(),
             false,
-            can_go,
-            move |s: &mut State| {
-                let Some((preset, off)) = pick.clone() else {
-                    return;
-                };
-                if !off.is_empty() {
-                    let before = s.machine_connect.clone();
-                    s.toggle_agent(&off, true);
-                    if s.agent_busy.is_some() {
-                        s.machine_connect = before;
-                    }
-                } else {
-                    s.connect_preset_with_cwd(&machine_id, &preset, &cwd);
-                }
-            },
+            true,
+            !cancelling,
+            cancelling,
+            State::cancel_machine_connect,
         ));
+    }
+    foot = foot.child(mini_button_busy(
+        "machine-connect-do",
+        go_label.as_str(),
+        true,
+        false,
+        can_go,
+        busy,
+        move |s: &mut State| {
+            let Some((preset, off)) = pick.clone() else {
+                return;
+            };
+            if !off.is_empty() {
+                s.reconnect_preset_on_machine(&machine_id, &off);
+            } else {
+                s.connect_preset_with_cwd(&machine_id, &preset, &cwd);
+            }
+        },
+    ));
     col()
         .key("machine-connect")
         .role("dialog")

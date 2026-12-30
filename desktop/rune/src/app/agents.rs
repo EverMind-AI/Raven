@@ -350,6 +350,7 @@ impl State {
         self.machine_selected = None;
         self.machine_form = None;
         self.machine_connect = None;
+        self.reset_machine_connect_form();
         self.agent_family_selected = Some(family.to_owned());
     }
 

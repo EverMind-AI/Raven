@@ -93,6 +93,18 @@ pub(super) fn mini_button(
     enabled: bool,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
+    mini_button_busy(key, title, primary, danger, enabled, false, action)
+}
+
+pub(super) fn mini_button_busy(
+    key: &str,
+    title: &str,
+    primary: bool,
+    danger: bool,
+    enabled: bool,
+    spinning: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
     let title = crate::i18n::localize(title.to_owned());
     let ink = if primary {
         INK
@@ -102,7 +114,7 @@ pub(super) fn mini_button(
         TEXT
     };
     let fill_tone = if primary { TEXT } else { PAPER };
-    let control = rune::row()
+    let mut control = rune::row()
         .key(key)
         .role("button")
         .label(title.as_str())
@@ -125,8 +137,11 @@ pub(super) fn mini_button(
                 RULE
             }),
         )
-        .hover_fill(color(if primary { HUB_PRIMARY_HOVER } else { WASH }))
-        .child(label(title.as_str(), 12.5, 600.0, ink));
+        .hover_fill(color(if primary { HUB_PRIMARY_HOVER } else { WASH }));
+    if spinning {
+        control = control.child(spinner(11.0, ink));
+    }
+    control = control.child(label(title.as_str(), 12.5, 600.0, ink));
     if enabled {
         control.on_press(action)
     } else {
@@ -1825,6 +1840,29 @@ fn agent_sheet(state: &State, row: &ExtAgentRow, layout: Layout) -> El {
                     CLAY,
                 )
                 .key("agent-still-missing"),
+            );
+        }
+        let offers_machines = !row.configured
+            && !row.builtin
+            && !row.vendored
+            && state
+                .machines
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|m| m.transport == "ssh"));
+        if offers_machines {
+            body = body.child(
+                label(
+                    shared_word(
+                        "gui.machine.missing_but_machine",
+                        "Not installed on this computer, but it can run on a registered machine where it is installed and signed in.",
+                    )
+                    .as_str(),
+                    12.5,
+                    450.0,
+                    MUTED,
+                )
+                .key("agent-missing-machine")
+                .wrap_anywhere(),
             );
         }
         if let Some(block) = agent_where_field(state, row) {

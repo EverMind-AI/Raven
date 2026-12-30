@@ -1653,3 +1653,210 @@ async fn browser_favicons_share_an_origin_and_do_not_block_other_replies() {
         matches!(route_push(rpc.buffered.pop().unwrap(),None,None,&rpc.background),Some(Update::BrowserFavicon{origin,..}) if origin == "https://a.test")
     );
 }
+
+fn connect_action(cancel: oneshot::Receiver<()>, ceiling_ms: u64, grace_ms: u64) -> Action {
+    Action::ConnectPresetOnMachine {
+        machine: "box".into(),
+        preset: "codex".into(),
+        remote_cwd: String::new(),
+        generation: 7,
+        cancel,
+        ceiling_ms,
+        grace_ms,
+    }
+}
+
+#[tokio::test]
+async fn a_machine_connect_lands_and_reloads_the_roster_and_presets() {
+    let (_stop, cancel) = oneshot::channel();
+    let updates = run_action(connect_action(cancel, 1_000, 50), async |mut gateway| {
+        let id = gateway
+            .request("subagents.add", json!({"preset":"codex","machine":"box"}))
+            .await;
+        gateway.answer(id, json!({"added":true,"name":"codex@box"}));
+        let id = gateway
+            .request("subagents.list", json!({"probe":false}))
+            .await;
+        gateway.answer(id, json!({"rows":[]}));
+        let id = gateway.request("subagents.presets", json!({})).await;
+        gateway.answer(id, json!({"presets":[]}));
+    })
+    .await;
+    assert!(
+        matches!(
+            &updates[0],
+            Update::PresetConnected {
+                generation: 7,
+                kind: MachineConnectKind::Connect,
+                name,
+                ok: true,
+                cancelled: false,
+                late: false,
+                ..
+            } if name == "codex@box"
+        ),
+        "expected the connect to land"
+    );
+    assert!(matches!(updates[1], Update::ExtAgents { .. }));
+    assert!(matches!(updates[2], Update::SubagentPresets(_)));
+}
+
+#[tokio::test]
+async fn cancelling_a_machine_connect_stops_it_through_test_cancel() {
+    let (stop, cancel) = oneshot::channel();
+    let updates = run_action(
+        connect_action(cancel, 1_000, 40),
+        async move |mut gateway| {
+            let _add = gateway
+                .request("subagents.add", json!({"preset":"codex","machine":"box"}))
+                .await;
+            stop.send(()).unwrap();
+            let stop_id = gateway
+                .request("subagents.test_cancel", json!({"name":"codex@box"}))
+                .await;
+            gateway.answer(stop_id, json!({"cancelled":true}));
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::MachineConnectStopped {
+                generation: 7,
+                stopped: MachineConnectStopped::Cancelled
+            }]
+        ),
+        "expected cancelled"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_that_finds_nothing_running_turns_into_a_missed_outcome() {
+    let (stop, cancel) = oneshot::channel();
+    let updates = run_action(connect_action(cancel, 100, 30), async move |mut gateway| {
+        let _add = gateway
+            .request("subagents.add", json!({"preset":"codex","machine":"box"}))
+            .await;
+        stop.send(()).unwrap();
+        let stop_id = gateway
+            .request("subagents.test_cancel", json!({"name":"codex@box"}))
+            .await;
+        gateway.answer(stop_id, json!({"cancelled":false}));
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    })
+    .await;
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [
+                Update::MachineConnectLate { generation: 7 },
+                Update::MachineConnectStopped {
+                    generation: 7,
+                    stopped: MachineConnectStopped::Missed
+                }
+            ]
+        ),
+        "expected late then missed"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_without_a_stop_answer_is_unconfirmed() {
+    let (stop, cancel) = oneshot::channel();
+    let updates = run_action(
+        connect_action(cancel, 1_000, 30),
+        async move |mut gateway| {
+            let _add = gateway
+                .request("subagents.add", json!({"preset":"codex","machine":"box"}))
+                .await;
+            stop.send(()).unwrap();
+            let _stop = gateway
+                .request("subagents.test_cancel", json!({"name":"codex@box"}))
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::MachineConnectStopped {
+                generation: 7,
+                stopped: MachineConnectStopped::Unconfirmed
+            }]
+        ),
+        "expected unconfirmed"
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_connect_refusal_reports_cancelled() {
+    let (stop, cancel) = oneshot::channel();
+    let updates = run_action(
+        connect_action(cancel, 1_000, 50),
+        async move |mut gateway| {
+            let add = gateway
+                .request("subagents.add", json!({"preset":"codex","machine":"box"}))
+                .await;
+            stop.send(()).unwrap();
+            let stop_id = gateway
+                .request("subagents.test_cancel", json!({"name":"codex@box"}))
+                .await;
+            gateway.answer(stop_id, json!({"cancelled":true}));
+            gateway
+                .replies
+                .send(json!({
+                    "jsonrpc":"2.0",
+                    "id": add,
+                    "error": {
+                        "code": -32603,
+                        "message": "cancelled",
+                        "data": {"detail": "cancelled by the reader", "cancelled": true}
+                    }
+                }))
+                .unwrap();
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::PresetConnected {
+                generation: 7,
+                kind: MachineConnectKind::Connect,
+                name,
+                ok: false,
+                cancelled: true,
+                late: false,
+                ..
+            }] if name == "codex@box"
+        ),
+        "expected a cancelled refusal"
+    );
+}
+
+#[tokio::test]
+async fn a_machine_connect_that_times_out_stops_its_run() {
+    let (_stop, cancel) = oneshot::channel();
+    let updates = run_action(connect_action(cancel, 30, 30), async |mut gateway| {
+        let _add = gateway
+            .request("subagents.add", json!({"preset":"codex","machine":"box"}))
+            .await;
+        let _stop = gateway
+            .request("subagents.test_cancel", json!({"name":"codex@box"}))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    })
+    .await;
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::MachineConnectStopped {
+                generation: 7,
+                stopped: MachineConnectStopped::Timeout
+            }]
+        ),
+        "expected timeout"
+    );
+}

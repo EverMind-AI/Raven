@@ -9,8 +9,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::app::{
     Action, AskKind, ChannelQrPhase, Command, DEFAULT_PERMISSION, DEFAULT_UPGRADE_COMMAND,
-    ExportFault, ExportRefusal, MEMORY_PAGE_SIZE, Outcome, PERMISSION_TIERS, TemplateEntry, Update,
-    role_everos_section, role_name, role_stated_tags,
+    ExportFault, ExportRefusal, MEMORY_PAGE_SIZE, MachineConnectKind, MachineConnectStopped,
+    Outcome, PERMISSION_TIERS, TemplateEntry, Update, role_everos_section, role_name,
+    role_stated_tags,
 };
 use crate::protocol::{
     AgentBuild, AgentInstallReply, AgentMenu, AgentPluginList, AgentTest, AgentWrite, ApprovalList,
@@ -509,6 +510,16 @@ async fn with_timeout<F: std::future::Future>(seconds: u64, future: F) -> Result
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+async fn delay_ms(ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn delay_ms(ms: u64) {
+    gloo_timers::future::TimeoutFuture::new(ms.min(u32::MAX as u64) as u32).await;
+}
+
 const BACKGROUND_LIMIT: usize = 16;
 
 fn route_push(
@@ -581,12 +592,37 @@ struct LiveRoute<'a> {
     notify: &'a dyn Fn(Update),
 }
 
+struct LateConnect {
+    id: u64,
+    generation: u64,
+    kind: MachineConnectKind,
+    name: String,
+    method: &'static str,
+}
+
+enum ConnectWait<T> {
+    Answered(Result<T>),
+    Stopped {
+        stopped: MachineConnectStopped,
+        late_id: u64,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StopAnswer {
+    Stopped,
+    Nothing,
+    Unknown,
+}
+
 pub struct Rpc<'a, W> {
     wire: W,
     background: VecDeque<(String, String)>,
     live: Option<LiveRoute<'a>>,
     request_id: u64,
     favicons: VecDeque<(Option<u64>, String)>,
+    late_connect: Option<LateConnect>,
+    late_reply: Option<(LateConnect, Value)>,
     pub buffered: Vec<Push>,
     pub buffered_frames: Vec<BrowserFramePacket>,
 }
@@ -604,9 +640,31 @@ impl<W: Wire> Rpc<'_, W> {
             live: None,
             request_id: 0,
             favicons: VecDeque::new(),
+            late_connect: None,
+            late_reply: None,
             buffered: Vec::new(),
             buffered_frames: Vec::new(),
         }
+    }
+
+    fn track_late_connect(&mut self, meta: LateConnect) {
+        self.late_connect = Some(meta);
+    }
+
+    fn capture_late_reply(&mut self, reply: &Value) -> bool {
+        let Some(meta) = self.late_connect.as_ref() else {
+            return false;
+        };
+        if reply.get("id").and_then(Value::as_u64) != Some(meta.id) {
+            return false;
+        }
+        let meta = self.late_connect.take().expect("checked above");
+        self.late_reply = Some((meta, reply.clone()));
+        true
+    }
+
+    fn take_late_reply(&mut self) -> Option<(LateConnect, Value)> {
+        self.late_reply.take()
     }
 
     pub async fn download(&mut self, url: &str, file_name: &str) -> Result<String> {
@@ -766,36 +824,44 @@ impl<W: Wire> Rpc<'_, W> {
         .await?
     }
 
-    async fn wait_for<T: DeserializeOwned>(&mut self, method: &'static str, id: u64) -> Result<T> {
+    async fn wait_reply_any(
+        &mut self,
+        targets: &[(u64, &'static str)],
+    ) -> Result<(usize, Result<Value>)> {
         loop {
             match self.receive().await? {
                 Incoming::Message(mut reply) => {
-                    if reply["id"].as_u64() == Some(id) {
+                    if let Some(id) = reply["id"].as_u64()
+                        && let Some(index) = targets.iter().position(|(wanted, _)| *wanted == id)
+                    {
+                        let method = targets[index].1;
                         if let Some(code) = reply["error"]["code"].as_i64() {
-                            // The server puts its own sentence about the
-                            // refusal in ``error.data.detail``; the web
-                            // client shows it, so this one keeps it too.
                             let detail = reply["error"]["data"]["detail"]
                                 .as_str()
                                 .unwrap_or_default()
                                 .to_owned();
-                            // A refusal may name the command that recovers
-                            // from it, and may say there is none.
                             let command = refusal_command(&reply["error"]["data"]);
                             let remedy = refusal_remedy(&reply["error"]["data"]);
                             let data = reply["error"]["data"].clone();
-                            return Err(Failure::Rejected {
-                                method,
-                                code,
-                                detail,
-                                data,
-                                command,
-                                remedy,
-                            });
+                            return Ok((
+                                index,
+                                Err(Failure::Rejected {
+                                    method,
+                                    code,
+                                    detail,
+                                    data,
+                                    command,
+                                    remedy,
+                                }),
+                            ));
                         }
-                        return serde_json::from_value(reply["result"].take()).map_err(|_| {
+                        let result = serde_json::from_value(reply["result"].take()).map_err(|_| {
                             Failure::Protocol("The gateway returned an invalid RPC result.")
                         });
+                        return Ok((index, result));
+                    }
+                    if self.capture_late_reply(&reply) {
+                        continue;
                     }
                     if let Some(push) = self.background_message(reply) {
                         if let Some(route) = &self.live {
@@ -815,6 +881,21 @@ impl<W: Wire> Rpc<'_, W> {
                 Incoming::Frame(frame) => self.buffered_frames.push(frame),
             }
         }
+    }
+
+    async fn wait_for<T: DeserializeOwned>(&mut self, method: &'static str, id: u64) -> Result<T> {
+        let (_, reply) = self.wait_reply_any(&[(id, method)]).await?;
+        let value = reply?;
+        serde_json::from_value(value)
+            .map_err(|_| Failure::Protocol("The gateway returned an invalid RPC result."))
+    }
+}
+
+fn instance_failure(error: &Failure, key: &str, fallback: &str) -> String {
+    match error {
+        Failure::Rejected { detail, .. } if !detail.trim().is_empty() => detail.clone(),
+        Failure::Rejected { .. } => crate::i18n::shared(key).unwrap_or_else(|| fallback.to_owned()),
+        _ => error.message(),
     }
 }
 
@@ -1375,6 +1456,210 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             remedy: None,
         });
         self.load_ext_agents(true).await
+    }
+
+    async fn wait_machine_connect<T: DeserializeOwned>(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        cancel_name: &str,
+        mut cancel: oneshot::Receiver<()>,
+        generation: u64,
+        ceiling_ms: u64,
+        grace_ms: u64,
+    ) -> Result<ConnectWait<T>> {
+        let id = match self.rpc.send_request(method, params).await {
+            Ok(id) => id,
+            Err(error) => return Ok(ConnectWait::Answered(Err(error))),
+        };
+        let deadline = crate::clock::now_ms().saturating_add(ceiling_ms);
+        enum First {
+            Reply(Result<(usize, Result<Value>)>),
+            Stop(MachineConnectStopped),
+        }
+        let first_targets = [(id, method)];
+        let first = {
+            let receive = self.rpc.wait_reply_any(&first_targets);
+            tokio::pin!(receive);
+            let cancel_wait = async {
+                match (&mut cancel).await {
+                    Ok(()) => {}
+                    Err(_) => std::future::pending::<()>().await,
+                }
+            };
+            tokio::pin!(cancel_wait);
+            let timer = delay_ms(ceiling_ms);
+            tokio::pin!(timer);
+            tokio::select! {
+                reply = &mut receive => First::Reply(reply),
+                _ = &mut cancel_wait => First::Stop(MachineConnectStopped::Cancelled),
+                _ = &mut timer => First::Stop(MachineConnectStopped::Timeout),
+            }
+        };
+        let reason = match first {
+            First::Reply(Ok((_, Ok(value)))) => {
+                let parsed = serde_json::from_value(value)
+                    .map_err(|_| Failure::Protocol("The gateway returned an invalid RPC result."));
+                return Ok(ConnectWait::Answered(parsed));
+            }
+            First::Reply(Ok((_, Err(error)))) => {
+                return Ok(ConnectWait::Answered(Err(error)));
+            }
+            First::Reply(Err(error)) => return Err(error),
+            First::Stop(reason) => reason,
+        };
+        let stop_id = self
+            .rpc
+            .send_request("subagents.test_cancel", json!({"name": cancel_name}))
+            .await
+            .ok();
+        let grace_end = crate::clock::now_ms().saturating_add(grace_ms);
+        let mut wait_end = grace_end;
+        let mut answer: Option<StopAnswer> = None;
+        let mut late = false;
+        loop {
+            let remaining = wait_end.saturating_sub(crate::clock::now_ms());
+            let mut targets = vec![(id, method)];
+            if answer.is_none()
+                && let Some(stop_id) = stop_id
+            {
+                targets.push((stop_id, "subagents.test_cancel"));
+            }
+            enum Next {
+                Reply(Result<(usize, Result<Value>)>),
+                Timer,
+            }
+            let next = {
+                let receive = self.rpc.wait_reply_any(&targets);
+                tokio::pin!(receive);
+                let timer = delay_ms(remaining);
+                tokio::pin!(timer);
+                tokio::select! {
+                    reply = &mut receive => Next::Reply(reply),
+                    _ = &mut timer => Next::Timer,
+                }
+            };
+            match next {
+                Next::Reply(Err(error)) => return Err(error),
+                Next::Reply(Ok((0, Ok(value)))) => {
+                    let parsed = serde_json::from_value(value).map_err(|_| {
+                        Failure::Protocol("The gateway returned an invalid RPC result.")
+                    });
+                    return Ok(ConnectWait::Answered(parsed));
+                }
+                Next::Reply(Ok((0, Err(error)))) => {
+                    return Ok(ConnectWait::Answered(Err(error)));
+                }
+                Next::Reply(Ok((1, reply))) => {
+                    let said = match reply {
+                        Ok(value)
+                            if value
+                                .get("cancelled")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false) =>
+                        {
+                            StopAnswer::Stopped
+                        }
+                        Ok(_) => StopAnswer::Nothing,
+                        Err(_) => StopAnswer::Unknown,
+                    };
+                    answer = Some(said);
+                    if said == StopAnswer::Nothing && !late {
+                        late = true;
+                        let now = crate::clock::now_ms();
+                        let rest = deadline.saturating_sub(now).max(grace_ms);
+                        wait_end = now.saturating_add(rest);
+                        (self.notify)(Update::MachineConnectLate { generation });
+                    }
+                }
+                Next::Reply(Ok(_)) => {}
+                Next::Timer => {
+                    if late {
+                        return Ok(ConnectWait::Stopped {
+                            stopped: MachineConnectStopped::Missed,
+                            late_id: id,
+                        });
+                    }
+                    let stopped = match reason {
+                        MachineConnectStopped::Cancelled => {
+                            if answer == Some(StopAnswer::Stopped) {
+                                MachineConnectStopped::Cancelled
+                            } else {
+                                MachineConnectStopped::Unconfirmed
+                            }
+                        }
+                        other => other,
+                    };
+                    return Ok(ConnectWait::Stopped {
+                        stopped,
+                        late_id: id,
+                    });
+                }
+            }
+        }
+    }
+
+    async fn drain_late_connect(&mut self) -> Result<()> {
+        let Some((meta, reply)) = self.rpc.take_late_reply() else {
+            return Ok(());
+        };
+        if reply.get("error").is_some() {
+            let data = &reply["error"]["data"];
+            let detail = data
+                .get("detail")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    reply["error"]["message"]
+                        .as_str()
+                        .unwrap_or("The gateway refused the write.")
+                        .to_owned()
+                });
+            let cancelled = data
+                .get("cancelled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            (self.notify)(Update::PresetConnected {
+                generation: meta.generation,
+                kind: meta.kind,
+                name: meta.name,
+                ok: false,
+                detail,
+                cancelled,
+                late: true,
+            });
+            return Ok(());
+        }
+        let name = if meta.method == "subagents.add" {
+            serde_json::from_value::<AgentWrite>(reply["result"].clone())
+                .ok()
+                .map(|reply| reply.name)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| meta.name.clone())
+        } else {
+            meta.name.clone()
+        };
+        (self.notify)(Update::PresetConnected {
+            generation: meta.generation,
+            kind: meta.kind,
+            name,
+            ok: true,
+            detail: String::new(),
+            cancelled: false,
+            late: true,
+        });
+        match meta.kind {
+            MachineConnectKind::Connect => {
+                self.load_ext_agents(false).await?;
+                self.load_subagent_presets().await?;
+            }
+            MachineConnectKind::Reconnect => {
+                self.load_subagent_presets().await?;
+                self.load_ext_agents(true).await?;
+            }
+        }
+        Ok(())
     }
 
     /// The presets a machine's node can start, and where each of them
@@ -4872,7 +5157,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     match self.rpc.call("subagents.instance.set_mode", params).await {
                         Ok(reply) => reply,
                         Err(error @ Failure::Rejected { .. }) => {
-                            (self.notify)(Update::SubagentInstanceFailed(error.message()));
+                            let why = instance_failure(
+                                &error,
+                                "gui.imode.failed",
+                                "Could not change this instance's mode",
+                            );
+                            (self.notify)(Update::SubagentInstanceFailed(why));
                             return Ok(());
                         }
                         Err(error) => return Err(error),
@@ -4901,7 +5191,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     match self.rpc.call("subagents.instance.set_model", params).await {
                         Ok(reply) => reply,
                         Err(error @ Failure::Rejected { .. }) => {
-                            (self.notify)(Update::SubagentInstanceFailed(error.message()));
+                            let why = instance_failure(
+                                &error,
+                                "gui.imodel.failed",
+                                "Could not change this instance's model",
+                            );
+                            (self.notify)(Update::SubagentInstanceFailed(why));
                             return Ok(());
                         }
                         Err(error) => return Err(error),
@@ -4923,7 +5218,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 {
                     Ok(reply) => reply,
                     Err(error @ Failure::Rejected { .. }) => {
-                        (self.notify)(Update::SubagentInstanceFailed(error.message()));
+                        let why = match &error {
+                            Failure::Rejected { detail, .. } if !detail.trim().is_empty() => {
+                                detail.clone()
+                            }
+                            _ => error.message(),
+                        };
+                        (self.notify)(Update::SubagentInstanceCreateFailed { agent, why });
                         return Ok(());
                     }
                     Err(error) => return Err(error),
@@ -4947,45 +5248,140 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 machine,
                 preset,
                 remote_cwd,
+                generation,
+                cancel,
+                ceiling_ms,
+                grace_ms,
             } => {
                 let pending = format!("{preset}@{machine}");
                 let mut params = json!({"preset": preset, "machine": machine});
                 if !remote_cwd.is_empty() {
                     params["remote_cwd"] = json!(remote_cwd);
                 }
-                let landed = match self
-                    .rpc
-                    .call_within::<AgentWrite>("subagents.add", params, 180)
-                    .await
-                {
-                    Ok(reply) => {
+                let outcome = self
+                    .wait_machine_connect::<AgentWrite>(
+                        "subagents.add",
+                        params,
+                        &pending,
+                        cancel,
+                        generation,
+                        ceiling_ms,
+                        grace_ms,
+                    )
+                    .await?;
+                match outcome {
+                    ConnectWait::Answered(Ok(reply)) => {
                         let name = if reply.name.is_empty() {
                             pending.clone()
                         } else {
                             reply.name.clone()
                         };
                         (self.notify)(Update::PresetConnected {
+                            generation,
+                            kind: MachineConnectKind::Connect,
                             name,
                             ok: true,
                             detail: String::new(),
+                            cancelled: false,
+                            late: false,
                         });
-                        true
+                        self.load_ext_agents(false).await?;
+                        self.load_subagent_presets().await?;
                     }
-                    Err(error @ Failure::Rejected { .. }) => {
+                    ConnectWait::Answered(Err(error)) => {
+                        let cancelled = error
+                            .data()
+                            .and_then(|data| data.get("cancelled"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         (self.notify)(Update::PresetConnected {
-                            name: pending.clone(),
+                            generation,
+                            kind: MachineConnectKind::Connect,
+                            name: pending,
                             ok: false,
                             detail: error.message(),
+                            cancelled,
+                            late: false,
                         });
-                        false
                     }
-                    Err(error) => return Err(error),
-                };
-                if landed {
-                    // The add changed what the roster holds and what the
-                    // catalogue says, so both are read again.
-                    self.load_ext_agents(false).await?;
-                    self.load_subagent_presets().await?;
+                    ConnectWait::Stopped { stopped, late_id } => {
+                        self.rpc.track_late_connect(LateConnect {
+                            id: late_id,
+                            generation,
+                            kind: MachineConnectKind::Connect,
+                            name: pending,
+                            method: "subagents.add",
+                        });
+                        (self.notify)(Update::MachineConnectStopped {
+                            generation,
+                            stopped,
+                        });
+                    }
+                }
+            }
+            Action::ReconnectPresetOnMachine {
+                machine: _,
+                name,
+                generation,
+                cancel,
+                ceiling_ms,
+                grace_ms,
+            } => {
+                let params = json!({"name": name, "enabled": true});
+                let outcome = self
+                    .wait_machine_connect::<Value>(
+                        "subagents.toggle",
+                        params,
+                        &name,
+                        cancel,
+                        generation,
+                        ceiling_ms,
+                        grace_ms,
+                    )
+                    .await?;
+                match outcome {
+                    ConnectWait::Answered(Ok(_)) => {
+                        (self.notify)(Update::PresetConnected {
+                            generation,
+                            kind: MachineConnectKind::Reconnect,
+                            name,
+                            ok: true,
+                            detail: String::new(),
+                            cancelled: false,
+                            late: false,
+                        });
+                        self.load_subagent_presets().await?;
+                        self.load_ext_agents(true).await?;
+                    }
+                    ConnectWait::Answered(Err(error)) => {
+                        let cancelled = error
+                            .data()
+                            .and_then(|data| data.get("cancelled"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        (self.notify)(Update::PresetConnected {
+                            generation,
+                            kind: MachineConnectKind::Reconnect,
+                            name,
+                            ok: false,
+                            detail: error.message(),
+                            cancelled,
+                            late: false,
+                        });
+                    }
+                    ConnectWait::Stopped { stopped, late_id } => {
+                        self.rpc.track_late_connect(LateConnect {
+                            id: late_id,
+                            generation,
+                            kind: MachineConnectKind::Reconnect,
+                            name,
+                            method: "subagents.toggle",
+                        });
+                        (self.notify)(Update::MachineConnectStopped {
+                            generation,
+                            stopped,
+                        });
+                    }
                 }
             }
             Action::RescanExtAgents => self.read_agents(true, true).await?,
@@ -6617,14 +7013,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         Err(error @ Failure::Rejected { .. }) => (self.notify)(Update::Failed(error.message())),
                         Err(error) => return Err(error),
                     }
+                    self.drain_late_connect().await?;
                     self.flush();
                 }
                 frame = self.rpc.receive() => {
                     match frame? {
                         Incoming::Message(frame) => {
-                            if let Some(push) = self.rpc.background_message(frame) {
+                            if self.rpc.capture_late_reply(&frame) {
+                            } else if let Some(push) = self.rpc.background_message(frame) {
                                 self.push(push);
                             }
+                            self.drain_late_connect().await?;
                         }
                         Incoming::Frame(frame) => self.push_binary_frame(frame),
                     }
