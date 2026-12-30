@@ -537,19 +537,23 @@ fn stats_header(state: &State) -> El {
             .key(format!("trajectory-wf-stat-{}", cell.key))
             .h_full()
             .w(cell.width)
-            .pl(if index == 0 { 4.0 } else { 12.0 })
-            .pr(12.0)
+            .pl(if index == 0 { 4.0 } else { 20.0 })
+            .pr(20.0)
             .gap(8.0)
             .justify_center();
         if index > 0 {
             wrap = wrap
                 .border_sides([0.0, 0.0, 0.0, 1.0], color(LINE_SOFT))
-                .pl(12.0);
+                .pl(20.0);
         }
-        wrap = wrap.child(label(cell.label.as_str(), 10.5, 500.0, FAINT).truncate());
         wrap = wrap.child(
-            label(cell.value.as_str(), 21.0, 600.0, cell.value_ink)
-                .font(TextStyle::new(21.0, 600.0).lh(24.0).tracking(-0.2))
+            label(cell.label.as_str(), 11.0, 500.0, FAINT)
+                .font(TextStyle::new(11.0, 500.0).lh(11.0).tracking(1.1))
+                .truncate(),
+        );
+        wrap = wrap.child(
+            label(cell.value.as_str(), 23.0, 600.0, cell.value_ink)
+                .font(TextStyle::new(23.0, 600.0).lh(23.0).tracking(-0.23))
                 .truncate(),
         );
         if let Some(sub) = &cell.sub {
@@ -724,6 +728,10 @@ fn stats_header(state: &State) -> El {
         .key("trajectory-wf-stats")
         .w_full()
         .h(model::WF_STATS_H)
+        .pt(16.0)
+        .pb(16.0)
+        .pl(24.0)
+        .pr(24.0)
         .scroll_x()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE))
         .child(inner)
@@ -765,12 +773,15 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
         "calls per {length} \u{b7} idle time folded",
         &[("length", &model::length_of(bucket_ms))],
     );
-    let mut legend = row().gap(6.0).center_y();
-    for (kind, key, text) in [
+    let mut legend = row().gap(0.0).center_y();
+    for (index, (kind, key, text)) in [
         ("llm", "gui.trajectory.activity.llm", "LLM call"),
         ("tool", "gui.trajectory.activity.tool", "Tool call"),
         ("error", "gui.trajectory.activity.error", "Error"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let swatch = if kind == "error" {
             diamond(0.0, 0.0, 7.0, WF_ERR).absolute(0.0, 0.0)
         } else {
@@ -778,9 +789,11 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
                 .radius(2.0)
                 .fill(color(if kind == "llm" { WF_MODEL } else { WF_TOOL }))
         };
-        legend = legend
-            .child(swatch)
-            .child(label(tw(key, text).as_str(), 11.5, 450.0, MUTED));
+        let swatch = if index > 0 { swatch.ml(12.0) } else { swatch };
+        legend =
+            legend
+                .child(swatch.mr(5.0))
+                .child(label(tw(key, text).as_str(), 11.5, 450.0, MUTED));
     }
     let key_col = col()
         .key("trajectory-act-key")
@@ -1021,7 +1034,7 @@ fn head_row(state: &State, gutter: f32, track: f32, view: Viewport) -> El {
         .w(gutter)
         .h(model::WF_RULER_H)
         .pl(24.0)
-        .pr(0.0)
+        .pr(16.0)
         .center_y()
         .gap(8.0);
     if has_agents {
@@ -1098,7 +1111,7 @@ fn head_row(state: &State, gutter: f32, track: f32, view: Viewport) -> El {
                     .justify_center()
                     .child(label(
                         text.as_str(),
-                        12.5,
+                        14.0,
                         if tick.major { 500.0 } else { 400.0 },
                         if tick.major { TEXT } else { FAINT },
                     )),

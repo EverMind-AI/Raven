@@ -377,7 +377,6 @@ fn the_memory_page_folds_into_the_phone_column() {
     assert!(inside(window, page), "the page leaves the phone: {page:?}");
     for key in [
         "memory-hero",
-        "memory-figure",
         "memory-side",
         "memory-list",
         "memory-search",
@@ -385,6 +384,7 @@ fn the_memory_page_folds_into_the_phone_column() {
     ] {
         assert!(has(&rt, key), "the phone memory page has no {key}");
     }
+    assert!(!has(&rt, "memory-figure"), "a narrow page hides the figure");
     let close = rect(&rt, "memory-close");
     assert!(
         inside(window, close),
@@ -392,11 +392,6 @@ fn the_memory_page_folds_into_the_phone_column() {
     );
     let hero = rect(&rt, "memory-hero");
     assert!(inside(page, hero), "the hero leaves the page: {hero:?}");
-    let figure = rect(&rt, "memory-figure");
-    assert!(
-        inside(hero, figure),
-        "the figure leaves the hero: hero {hero:?}, figure {figure:?}"
-    );
     let episode = rect(&rt, "memory-kind-episode");
     let profile = rect(&rt, "memory-kind-profile");
     let cases = rect(&rt, "memory-kind-agent_case");
@@ -422,7 +417,7 @@ fn the_memory_page_folds_into_the_phone_column() {
     let side = rect(&rt, "memory-side");
     assert!(inside(page, side), "the list leaves the page: {side:?}");
     assert!(
-        side[2] >= 340.0,
+        side[2] >= 330.0,
         "the list is squeezed on the phone: {side:?}"
     );
     assert!(
@@ -472,14 +467,10 @@ fn the_memory_page_fits_the_landscape_window() {
     let hero = rect(&rt, "memory-hero");
     assert!(inside(page, hero), "the hero leaves the page: {hero:?}");
     assert!(
-        hero[3] <= 121.0,
+        hero[3] <= 132.5,
         "the short window keeps a small hero: {hero:?}"
     );
-    let figure = rect(&rt, "memory-figure");
-    assert!(
-        inside(hero, figure),
-        "the figure leaves the hero: hero {hero:?}, figure {figure:?}"
-    );
+    assert!(!has(&rt, "memory-figure"), "a narrow page hides the figure");
     let side = rect(&rt, "memory-side");
     let detail = rect(&rt, "memory-detail");
     assert!(inside(page, side), "the list leaves the page: {side:?}");
@@ -500,20 +491,20 @@ fn the_memory_page_fits_the_landscape_window() {
 
 #[test]
 fn the_desktop_memory_page_keeps_its_columns() {
-    let rt = memory_runtime(memory_state(Some("ep-1")), (1060.0, 730.0));
+    let rt = memory_runtime(memory_state(Some("ep-1")), (1060.0, 900.0));
     let hero = rect(&rt, "memory-hero");
     assert!(
-        (hero[3] - 200.0).abs() < 0.5,
+        (hero[3] - 228.0).abs() < 0.5,
         "the desktop hero changed: {hero:?}"
     );
     let figure = rect(&rt, "memory-figure");
     assert!(
-        (figure[2] - 300.0).abs() < 0.5 && (figure[3] - 200.0).abs() < 0.5,
+        (figure[2] - 420.0).abs() < 0.5 && (figure[3] - 228.0).abs() < 0.5,
         "the desktop figure changed: {figure:?}"
     );
     let side = rect(&rt, "memory-side");
     assert!(
-        (side[2] - 360.0).abs() < 0.5,
+        (side[2] - 372.0).abs() < 0.5,
         "the desktop side changed: {side:?}"
     );
     let detail = rect(&rt, "memory-detail");
@@ -542,7 +533,7 @@ fn a_phone_memory_profile_fills_the_width_and_empty_or_switching_fit() {
         inside(window, pane),
         "the profile leaves the phone: {pane:?}"
     );
-    assert!(pane[2] >= 340.0, "the profile is squeezed: {pane:?}");
+    assert!(pane[2] >= 330.0, "the profile is squeezed: {pane:?}");
 
     let mut empty = memory_state(None);
     empty.memory_items = Some(Vec::new());

@@ -5327,11 +5327,13 @@ fn welcome(state: &State, layout: Layout, available: f32) -> El {
     let greeting_line = row()
         .key("welcome-greeting-line")
         .label(greeting.clone())
+        .live_region(rune::LiveRegion::Polite)
         .flex_wrap()
         .center()
         .center_y()
         .child(
             star_decoration(greeting_size * 0.4, greeting_size * 0.52, color(WARM))
+                .mt(greeting_size * 0.05)
                 .mr(greeting_size * 0.4),
         )
         .child(
@@ -5352,7 +5354,7 @@ fn welcome(state: &State, layout: Layout, available: f32) -> El {
         .child(
             star_decoration(greeting_size * 0.28, greeting_size * 0.35, color(WARM))
                 .ml(greeting_size * 0.4)
-                .mt(greeting_size * 0.4),
+                .mt(greeting_size * 0.53),
         );
     let mut greeting_block = col()
         .key("welcome-greeting")
@@ -5462,7 +5464,9 @@ fn welcome(state: &State, layout: Layout, available: f32) -> El {
     col()
         .key("brand")
         .w(brand_width)
+        .h(height)
         .items_center()
+        .justify_end()
         .gap(18.0)
         .pb(34.0)
         .child(greeting_block)
@@ -5503,7 +5507,7 @@ fn quick_tasks(width: f32) -> El {
         .center()
         .flex_wrap()
         .gap(10.0)
-        .pt(20.0);
+        .pt(11.0);
     for (icon, label_key, fallback, prompt_key) in tasks {
         let caption = shared_word(label_key, fallback);
         let prompt = shared_word(prompt_key, fallback);
@@ -5515,7 +5519,7 @@ fn quick_tasks(width: f32) -> El {
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
             .hover_group()
-            .h(34.0)
+            .py(9.0)
             .px(if compact { 10.0 } else { 15.0 })
             .gap(8.0)
             .center()
@@ -5528,9 +5532,10 @@ fn quick_tasks(width: f32) -> El {
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.append_prompt(&prompt, tx);
             })
-            .child(glyph(icon, 14.0, MUTED).group_color(color(GOLD)))
+            .child(glyph(icon, 16.0, MUTED).group_color(color(GOLD)))
             .child(
                 label(caption.as_str(), 13.0, 500.0, MUTED)
+                    .font(TextStyle::new(13.0, 500.0).lh(19.5))
                     .group_color(color(GOLD))
                     .shrink()
                     .min_w(0.0)
@@ -5546,7 +5551,14 @@ fn quick_tasks(width: f32) -> El {
 
 fn live_feather() -> El {
     let animated = motion_allowed();
-    let mut feather = el().key("live-feather").size(40.0, 46.0).a11y_hidden();
+    let mut feather = el()
+        .key("live-feather")
+        .size(40.0, 46.0)
+        .ml(-6.0)
+        .mr(-4.0)
+        .mt(-13.0)
+        .mb(-13.0)
+        .a11y_hidden();
     let ink = Tone::fixed(0xe8edf2);
     let streaks: [(f32, f32, f64, f32); 3] = [
         (8.0, 2.5, 2.6, 0.32),
@@ -5618,7 +5630,7 @@ fn live_meter(state: &State, narrow: bool) -> El {
         .w_full()
         .max_w(COLUMN)
         .items_center()
-        .pb(14.0)
+        .mb(5.0)
         .child(line)
 }
 
@@ -8969,7 +8981,13 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
         .w_full()
         .max_w(column + gutter * 2.0)
         .px(gutter)
-        .pt(if typing { 6.0 } else { 10.0 })
+        .pt(if typing {
+            6.0
+        } else if fresh || state.running || state.waiting_for_subagents() {
+            0.0
+        } else {
+            10.0
+        })
         .pb(if typing { 6.0 } else { 22.0 })
         .gap(if narrow { 6.0 } else { 9.0 });
     if (state.running || state.waiting_for_subagents()) && !typing {
@@ -9130,7 +9148,8 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
     } else {
         shared_word("gui.composer_ph", "What can I help you with today?")
     };
-    let mut editor = text_input(&state.composer, TextStyle::new(FS_BODY, 400.0).lh(26.0))
+    let editor_size = if fresh { 16.0 } else { FS_BODY };
+    let mut editor = text_input(&state.composer, TextStyle::new(editor_size, 400.0).lh(26.0))
         .key("composer")
         .label(crate::i18n::localize("Message to Raven".into()))
         .w_full()
@@ -9293,8 +9312,18 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
             col()
                 .key("composer-editor-area")
                 .w_full()
-                .px(18.0)
-                .pt(if typing { 8.0 } else { 16.0 })
+                .px(if fresh {
+                    if narrow { 16.0 } else { 22.0 }
+                } else {
+                    18.0
+                })
+                .pt(if typing {
+                    8.0
+                } else if fresh {
+                    if narrow { 14.0 } else { 20.0 }
+                } else {
+                    16.0
+                })
                 .child(
                     col()
                         .key("draft-scroll")
@@ -9310,10 +9339,24 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
                 .w_full()
                 .center_y()
                 .gap(2.0)
-                .pt(10.0)
-                .pr(12.0)
-                .pb(12.0)
-                .pl(10.0)
+                .pt(if fresh {
+                    if narrow { 9.0 } else { 12.0 }
+                } else {
+                    10.0
+                })
+                .pr(if fresh && !narrow { 16.0 } else { 12.0 })
+                .pb(if fresh && !narrow {
+                    15.0
+                } else if fresh {
+                    9.0
+                } else {
+                    12.0
+                })
+                .pl(if fresh {
+                    if narrow { 12.0 } else { 16.0 }
+                } else {
+                    10.0
+                })
                 .child(plus_toggle_button(state))
                 .child(at_toggle_button(state))
                 .child(el().grow(1.0))
@@ -23405,7 +23448,7 @@ fn skills_overlays(state: &State, layout: Layout) -> Vec<El> {
 }
 
 fn skills_tab_panel(state: &State, layout: Layout) -> El {
-    let width = (layout.width - 56.0).max(200.0);
+    let width = (layout.width - 52.0).max(200.0);
     if !state.skills_loaded {
         return skills_wait_view(state);
     }
@@ -23457,7 +23500,10 @@ fn skills_page(state: &State, layout: Layout) -> El {
         .key("skills-page")
         .w_full()
         .h_full()
-        .padding(28.0)
+        .pt(24.0)
+        .pr(26.0)
+        .pb(60.0)
+        .pl(26.0)
         .gap(18.0)
         .fill(color(PAGE));
     panel = panel.child(page_bar(
@@ -28267,27 +28313,36 @@ fn memory_row(state: &State, item: &MemoryItem) -> El {
         .role("button")
         .label(subject)
         .focusable(true)
-        .h(46.0)
         .center_y()
-        .gap(8.0)
+        .gap(9.0)
+        .pt(8.0)
+        .pb(8.0)
         .px(9.0)
         .w_full()
-        .radius(CTL_R)
+        .radius(8.0)
         .fill(if selected {
-            color(SELECTED)
+            color(RAISED)
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(color(WASH))
+        .hover_fill(color(PANEL))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
-                .child(label(subject, 12.5, 550.0, if selected { TEXT } else { MUTED }).truncate())
-                .child(label(sub, 11.0, 450.0, MUTED).truncate()),
+                .child(
+                    label(
+                        subject,
+                        13.0,
+                        if selected { 500.0 } else { 400.0 },
+                        if selected { TEXT } else { TEXT },
+                    )
+                    .truncate(),
+                )
+                .child(label(sub, 12.0, 450.0, FAINT).truncate()),
         )
-        .child(mono_label(when.as_str(), 10.5, 450.0, MUTED));
+        .child(mono_label(when.as_str(), 11.0, 450.0, FAINT));
     row = row.on_press(move |s: &mut State| s.select_memory(&id));
     row
 }
@@ -28620,10 +28675,12 @@ const HERO_ACCENT: Tone = Tone::fixed(0xffe9a6);
 const HERO_FROM: Tone = Tone::fixed(0x7e6328);
 const HERO_TO: Tone = Tone::fixed(0xa3884a);
 const HERO_HOVER: Tone = Tone::rgba(0xfffdf5, 0.12, 0xfffdf5, 0.12);
+const HERO_SUB: Tone = Tone::rgba(0xfffdf5, 0.92, 0xfffdf5, 0.92);
+const HERO_RULE: Tone = Tone::rgba(0xfffdf5, 0.24, 0xfffdf5, 0.24);
 
 const MEMORY_COMPACT_WIDTH: f32 = 920.0;
 const MEMORY_PHONE_WIDTH: f32 = PHONE;
-const MEMORY_SHORT_HEIGHT: f32 = 620.0;
+const MEMORY_SHORT_HEIGHT: f32 = 800.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MemoryPageLayout {
@@ -28636,70 +28693,48 @@ fn memory_page_layout(width: f32, height: f32) -> MemoryPageLayout {
     MemoryPageLayout {
         compact: width < MEMORY_COMPACT_WIDTH,
         phone: width < MEMORY_PHONE_WIDTH,
-        short: height < MEMORY_SHORT_HEIGHT,
+        short: height <= MEMORY_SHORT_HEIGHT,
     }
 }
 
 impl MemoryPageLayout {
-    fn padding(self) -> f32 {
-        if self.compact { 16.0 } else { 28.0 }
+    fn page_padding(self) -> [f32; 4] {
+        [24.0, 26.0, 22.0, 26.0]
     }
 
     fn gap(self) -> f32 {
-        if self.compact { 10.0 } else { 14.0 }
+        16.0
     }
 
-    fn hero_padding(self) -> f32 {
-        if !self.compact {
-            18.0
-        } else if self.short {
-            8.0
+    fn hero_padding(self) -> [f32; 4] {
+        if self.short {
+            [13.0, 26.0, 11.0, 26.0]
         } else {
-            12.0
+            [24.0, 30.0, 20.0, 30.0]
         }
     }
 
     fn hero_gap(self) -> f32 {
-        if self.compact { 2.0 } else { 3.0 }
+        8.0
     }
 
     fn hero_height(self) -> f32 {
-        if !self.compact {
-            200.0
-        } else if self.short {
-            120.0
-        } else {
-            176.0
-        }
+        if self.short { 132.0 } else { 228.0 }
     }
 
     fn hero_title_size(self) -> f32 {
-        if self.short {
-            22.0
-        } else if self.compact {
-            26.0
-        } else {
-            30.0
-        }
+        if self.short { 22.0 } else { 30.0 }
     }
 
     fn hero_shows_sub(self) -> bool {
         !self.short
     }
 
-    fn figure_size(self, content_width: f32) -> (f32, f32) {
-        if !self.compact {
-            (
-                crate::memory_figure::FIGURE_WIDTH,
-                crate::memory_figure::FIGURE_HEIGHT,
-            )
-        } else if self.phone {
-            (
-                (content_width - 24.0).max(16.0),
-                if self.short { 64.0 } else { 76.0 },
-            )
+    fn figure_size(self, _content_width: f32) -> (f32, f32) {
+        if self.compact {
+            (0.0, 0.0)
         } else {
-            (180.0, self.hero_height())
+            (420.0, self.hero_height())
         }
     }
 }
@@ -28838,7 +28873,11 @@ fn memory_title(size: f32, wrap: bool) -> El {
     };
     let title = title
         .key("memory-hero-title")
-        .font(TextStyle::new(size, 500.0).lh(size + 4.0))
+        .font(
+            TextStyle::new(size, 500.0)
+                .lh(size * 1.1)
+                .tracking(-size * 0.035),
+        )
         .color(color(HERO_TEXT));
     if wrap { title.wrap() } else { title }
 }
@@ -28852,7 +28891,10 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
     } else {
         col().grow(1.0).min_w(0.0).h_full()
     }
-    .padding(page.hero_padding())
+    .pt(page.hero_padding()[0])
+    .pr(page.hero_padding()[1])
+    .pb(page.hero_padding()[2])
+    .pl(page.hero_padding()[3])
     .gap(page.hero_gap());
     if everme {
         let connected = !state.memory_switching
@@ -28864,7 +28906,7 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
         };
         text_col = text_col.child(row().key("memory-hero-eyebrow").role("status").child(label(
             said,
-            12.0,
+            12.5,
             500.0,
             HERO_ACCENT,
         )));
@@ -28873,7 +28915,7 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
         let said = crate::i18n::fill("[ Kept by {source} ]", &[("source", &source)]);
         text_col = text_col.child(row().key("memory-hero-eyebrow").child(label(
             said.as_str(),
-            12.0,
+            12.5,
             500.0,
             HERO_ACCENT,
         )));
@@ -28886,7 +28928,8 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them."
         };
         text_col = text_col.child(
-            label(sub, 13.0, 450.0, HERO_TEXT)
+            label(sub, 13.5, 450.0, HERO_SUB)
+                .font(TextStyle::new(13.5, 450.0).lh(20.25))
                 .max_w(520.0)
                 .wrap_anywhere(),
         );
@@ -28895,9 +28938,13 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
         text_col = text_col.child(rune::spacer());
     }
     let mut kpi_items = Vec::with_capacity(4);
-    for kind in ["episode", "profile", "agent_case", "agent_skill"] {
+    for (index, kind) in ["episode", "profile", "agent_case", "agent_skill"]
+        .into_iter()
+        .enumerate()
+    {
         let word = crate::i18n::localize(memory_kind_label(kind).to_owned());
         let pressed = hero.switchable && state.memory_kind == kind;
+        let first = index == 0 || (page.phone && index == 2);
         let mut inner = col().w_full().min_w(0.0).gap(1.0);
         if !everme {
             let count = stats.map(|stats| match kind {
@@ -28911,7 +28958,16 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             } else {
                 "\u{2014}".to_owned()
             };
-            inner = inner.child(label(value.as_str(), 20.0, 500.0, HERO_TEXT));
+            let value_size = if page.short { 20.0 } else { 24.0 };
+            inner = inner.child(
+                label(value.as_str(), value_size, 500.0, HERO_TEXT)
+                    .font(
+                        TextStyle::new(value_size, 500.0)
+                            .lh(value_size * 1.15)
+                            .tracking(-value_size * 0.02),
+                    )
+                    .max_lines(1),
+            );
         }
         inner = inner.child(label(word.as_str(), 12.5, 450.0, HERO_KPI));
         let mut kpi = col()
@@ -28923,12 +28979,31 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             .disabled(!hero.switchable)
             .grow(1.0)
             .min_w(0.0)
-            .px(if page.phone { 10.0 } else { 14.0 })
-            .py(4.0)
+            .pt(2.0)
+            .pb(6.0)
+            .pr(if page.phone { 10.0 } else { 18.0 })
+            .pl(if first {
+                0.0
+            } else if page.phone {
+                10.0
+            } else {
+                18.0
+            })
             .radius(6.0)
             .child(inner);
+        if !first {
+            kpi = kpi.border_sides([0.0, 0.0, 0.0, 1.0], color(HERO_RULE));
+        }
         if pressed {
-            kpi = kpi.border_sides([0.0, 0.0, 2.0, 0.0], color(HERO_ACCENT));
+            let left = if first { 0.0 } else { 18.0 };
+            kpi = kpi.child(
+                el().key(format!("memory-kind-mark-{kind}"))
+                    .w(24.0)
+                    .h(2.0)
+                    .radius(2.0)
+                    .fill(color(HERO_ACCENT))
+                    .pin(Some(left), None, None, Some(-3.0)),
+            );
         }
         if hero.switchable {
             kpi = kpi
@@ -28938,7 +29013,7 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
         kpi_items.push(kpi);
     }
     let kpis = if page.phone {
-        let mut grid = col().key("memory-kpis").w_full().gap(6.0);
+        let mut grid = col().key("memory-kpis").w_full().gap(10.0).pt(14.0);
         let mut items = kpi_items.into_iter();
         for _ in 0..2 {
             let mut line = row().w_full().gap(6.0);
@@ -28961,11 +29036,29 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
     text_col = text_col.child(kpis);
     let (figure_width, figure_height) = page.figure_size(content_width);
     if page.phone {
-        let mut hero_col = col()
+        let hero_col = col()
             .key("memory-hero")
             .w_full()
-            .radius(16.0)
-            .clip_rounded(16.0)
+            .radius(18.0)
+            .clip_rounded(18.0)
+            .fill(color(HERO_FROM))
+            .linear_gradient(
+                100f32.to_radians(),
+                [
+                    (0.0, color(HERO_FROM)),
+                    (0.42, color(HERO_FROM)),
+                    (1.0, color(HERO_TO)),
+                ],
+            )
+            .child(text_col);
+        hero_col
+    } else {
+        let mut hero_row = row()
+            .key("memory-hero")
+            .w_full()
+            .h(page.hero_height())
+            .radius(18.0)
+            .clip_rounded(18.0)
             .fill(color(HERO_FROM))
             .linear_gradient(
                 100f32.to_radians(),
@@ -28977,43 +29070,14 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             )
             .child(text_col);
         if figure_width >= 16.0 && figure_height >= 16.0 {
-            hero_col = hero_col.child(
-                row()
-                    .w_full()
-                    .px(12.0)
-                    .pb(if page.short { 8.0 } else { 10.0 })
-                    .child(memory_figure(
-                        state,
-                        hero.shape,
-                        figure_width,
-                        figure_height,
-                    )),
-            );
-        }
-        hero_col
-    } else {
-        row()
-            .key("memory-hero")
-            .w_full()
-            .h(page.hero_height())
-            .radius(16.0)
-            .clip_rounded(16.0)
-            .fill(color(HERO_FROM))
-            .linear_gradient(
-                100f32.to_radians(),
-                [
-                    (0.0, color(HERO_FROM)),
-                    (0.42, color(HERO_FROM)),
-                    (1.0, color(HERO_TO)),
-                ],
-            )
-            .child(text_col)
-            .child(memory_figure(
+            hero_row = hero_row.child(memory_figure(
                 state,
                 hero.shape,
                 figure_width,
                 figure_height,
-            ))
+            ));
+        }
+        hero_row
     }
 }
 
@@ -29356,9 +29420,11 @@ fn memory_side(state: &State, width: Option<f32>) -> El {
     let items = state.memory_items.as_deref().unwrap_or(&[]);
     let query = state.memory_query.text.trim();
     let loading = state.memory_busy || state.memory_items.is_none();
-    let mut side = col().key("memory-side").min_h(0.0).gap(6.0);
+    let mut side = col().key("memory-side").min_h(0.0).gap(9.0).padding(13.0);
     side = if let Some(width) = width {
-        side.w(width).h_full()
+        side.w(width)
+            .h_full()
+            .border_sides([0.0, 1.0, 0.0, 0.0], color(LINE_SOFT))
     } else {
         side.w_full().grow(1.0)
     };
@@ -29434,7 +29500,7 @@ fn memory_side(state: &State, width: Option<f32>) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .gap(3.0);
+            .gap(1.0);
         if items.is_empty() {
             if loading {
                 let mut wait = col().key("memory-list-wait").w_full().gap(6.0);
@@ -29586,8 +29652,8 @@ fn memory_phone_body(state: &State, items: &[MemoryItem], query: &str) -> El {
 fn memory_page(state: &State, layout: Layout) -> El {
     let usable_width = (layout.width - layout.safe_left - layout.safe_right).max(0.0);
     let page = memory_page_layout(usable_width, layout.visible_height());
-    let padding = page.padding();
-    let content_width = (usable_width - 2.0 * padding).max(0.0);
+    let padding = page.page_padding();
+    let content_width = (usable_width - padding[1] - padding[3]).max(0.0);
     let pane = memory_pane(
         state.memory_stats.as_ref(),
         state.memory_cloud_rejected,
@@ -29599,7 +29665,10 @@ fn memory_page(state: &State, layout: Layout) -> El {
         .key("memory-page")
         .w_full()
         .h_full()
-        .padding(padding)
+        .pt(padding[0])
+        .pr(padding[1])
+        .pb(padding[2])
+        .pl(padding[3])
         .gap(page.gap())
         .fill(color(PAGE));
     let close = icon_button(
@@ -29751,25 +29820,43 @@ fn memory_page(state: &State, layout: Layout) -> El {
         }
         return panel.child(memory_phone_body(state, items, query));
     }
-    let main = if pane == MemoryPane::Switching {
+    let main_content = if pane == MemoryPane::Switching {
         memory_switching_panel()
     } else {
         memory_main(state, items, query)
     };
+    let solo = state.memory_kind == "profile";
+    let main_pad = if page.compact {
+        [17.0, 20.0, 20.0, 20.0]
+    } else if solo {
+        [22.0, 32.0, 22.0, 32.0]
+    } else {
+        [22.0, 28.0, 22.0, 28.0]
+    };
+    let main = col()
+        .key("memory-main")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .pt(main_pad[0])
+        .pr(main_pad[1])
+        .pb(main_pad[2])
+        .pl(main_pad[3])
+        .scroll(ScrollSpec::default())
+        .child(main_content);
     let mut body = row()
+        .key("memory-pane")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(if page.compact { 12.0 } else { 18.0 });
+        .gap(0.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(LINE));
     if state.memory_kind != "profile" {
-        let side_width = if page.compact {
-            (content_width * 0.34).clamp(200.0, 280.0)
-        } else {
-            360.0
-        };
-        body = body
-            .child(memory_side(state, Some(side_width)))
-            .child(el().w(1.0).h_full().fill(color(RULE)));
+        let side_width = (content_width * 0.45).min(372.0);
+        body = body.child(memory_side(state, Some(side_width)));
     }
     panel.child(body.child(main))
 }

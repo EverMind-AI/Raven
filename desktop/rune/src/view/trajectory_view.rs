@@ -946,7 +946,7 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
         .key("trajectory-overview")
         .w_full()
         .min_w(0.0)
-        .gap(18.0);
+        .gap(20.0);
     let type_label = tw("gui.trajectory.details.type_label", "Type");
     let kind_text = words::kind_label(&detail.kind);
     let mut type_value = row().center_y().gap(8.0);
@@ -2267,6 +2267,9 @@ fn tabs_strip(state: &State, detail: &TrajectoryDetail, card_width: f32) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h(34.0)
+        .pt(4.0)
+        .pl(8.0)
+        .pr(8.0)
         .scroll_x()
         .focusable(true)
         .on_key(tabs_key)
@@ -2738,7 +2741,10 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
         .key("trajectory-details-head")
         .w_full()
         .min_h(40.0)
-        .px(10.0)
+        .pt(8.0)
+        .pb(8.0)
+        .pl(14.0)
+        .pr(10.0)
         .gap(8.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT));
@@ -2871,7 +2877,8 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
     if let Some(detail) = detail {
         card = card.child(tabs_strip(state, detail, width));
     }
-    card = card.child(details_pane(state, detail));
+    let pane = details_pane(state, detail);
+    card = card.child(if narrow { pane } else { pane.mb(18.0) });
     Some(card)
 }
 

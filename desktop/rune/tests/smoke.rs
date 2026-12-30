@@ -2220,9 +2220,10 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
             {"t": 0.65, "type": "tap", "key": "trajectory-tab-model"},
             {"t": 1.10, "type": "tap", "key": "trajectory-tab-usage"},
             {"t": 1.55, "type": "tap", "key": "trajectory-tab-timing"},
-            {"t": 2.00, "type": "tap", "key": "trajectory-tab-relations"},
-            {"t": 2.30, "type": "tap", "key": "trajectory-tab-next"},
-            {"t": 2.65, "type": "tap", "key": "trajectory-tab-raw"},
+            {"t": 1.85, "type": "tap", "key": "trajectory-tab-next"},
+            {"t": 2.10, "type": "tap", "key": "trajectory-tab-relations"},
+            {"t": 2.40, "type": "tap", "key": "trajectory-tab-next"},
+            {"t": 2.70, "type": "tap", "key": "trajectory-tab-raw"},
             {"t": 3.10, "type": "tap", "key": "trajectory-tab-messages"}
         ]}"#,
     )
@@ -2234,7 +2235,7 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.55,1.00,1.45,1.90,2.20,3.00,3.50".to_owned(),
+            "0.55,1.00,1.45,1.80,2.25,3.00,3.50".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -3166,7 +3167,7 @@ fn the_work_of_a_conversation_can_be_seen_and_stopped() {
     let script = dir.join("task-rows.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "tasks-view-tasks"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "tasks-view-tasks"}, {"t": 1.20, "type": "tap", "key": "task-open-call-1"}]}"#,
     )
     .expect("write the task rows script");
     App::new(raven_rune::headless_spec())
@@ -3176,26 +3177,40 @@ fn the_work_of_a_conversation_can_be_seen_and_stopped() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.40".to_owned(),
+            "1.00,1.60".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the scripted task rows run must finish");
-    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the task rows tree");
-    let tree: serde_json::Value =
-        serde_json::from_str(&raw).expect("the task rows tree is valid JSON");
-    let keys = tree_keys(&tree);
+    let list: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the task rows tree"),
+    )
+    .expect("the task rows tree is valid JSON");
+    let keys = tree_keys(&list);
     for key in [
         "tasks-view-groups",
         "tasks-view-tasks",
         "task-rows",
-        "task-row-call-1",
-        "task-stop-call-1",
+        "task-group-running",
+        "task-group-settled",
+        "task-open-call-1",
+        "task-open-run-1",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the task rows tree has no {key}: {keys:?}"
+        );
+    }
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the task fork tree"),
+    )
+    .expect("the task fork tree is valid JSON");
+    let keys = tree_keys(&opened);
+    for key in ["task-fork", "task-stop-call-1", "task-fork-meta"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the task fork tree has no {key}: {keys:?}"
         );
     }
     std::fs::remove_dir_all(&dir).ok();
@@ -3659,7 +3674,7 @@ fn a_task_opens_into_the_board_of_its_steps() {
     .expect("the closed tree is valid JSON");
     let closed_keys = tree_keys(&closed);
     assert!(
-        closed_keys.iter().any(|found| found == "task-row-run-1"),
+        closed_keys.iter().any(|found| found == "task-open-run-1"),
         "the list of tasks is back: {closed_keys:?}"
     );
     assert!(
@@ -7392,6 +7407,8 @@ fn read_memory_scene(dir: &std::path::Path, scene: &str) -> serde_json::Value {
         .args([
             "--scene".to_owned(),
             scene.to_owned(),
+            "--size".to_owned(),
+            "1280x900".to_owned(),
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--at".to_owned(),
@@ -7554,6 +7571,13 @@ fn the_memory_figure_animates_and_holds_still_under_reduced_motion() {
         let (moving_early, moving_late) = read_pair(&dir, "moving", false, size);
         let early = figure_rects(&moving_early);
         let late = figure_rects(&moving_late);
+        if size == "390x844" {
+            assert!(
+                early.is_empty() && late.is_empty(),
+                "a narrow page hides the figure"
+            );
+            continue;
+        }
         assert_eq!(early.len(), 140);
         assert_eq!(late.len(), 140);
         assert_ne!(early, late, "the figure should animate between two times");
@@ -8039,10 +8063,12 @@ fn the_way_back_up_to_the_question_above_is_offered() {
         &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the after tree"),
     )
     .expect("the after tree is valid JSON");
-    let home = element_rect(&after, "messages").expect("the transcript has a box");
+    let before_reply = element_rect(&before, "5").expect("the question has a box");
+    let after_reply = element_rect(&after, "5").expect("the question is still mounted");
+    let _ = messages;
     assert!(
-        home[1] > messages[1],
-        "the reader was not taken up to the question above: {home:?} against {messages:?}"
+        after_reply[1] > before_reply[1],
+        "the reader was not taken up to the question above: {after_reply:?} against {before_reply:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -8741,8 +8767,9 @@ fn a_trajectory_relation_block_links_to_a_row_the_list_holds() {
         &script,
         r#"{"events": [
             {"t": 0.30, "type": "tap", "key": "traj-view-btn"},
+            {"t": 0.55, "type": "tap", "key": "trajectory-tab-next"},
             {"t": 0.80, "type": "tap", "key": "trajectory-tab-relations"},
-            {"t": 1.60, "type": "tap", "key": "trajectory-rel-1-0"}
+            {"t": 1.55, "type": "tap", "key": "trajectory-rel-1-0"}
         ]}"#,
     )
     .expect("write the relations trajectory script");
@@ -8753,7 +8780,7 @@ fn a_trajectory_relation_block_links_to_a_row_the_list_holds() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.30,2.30".to_owned(),
+            "1.20,2.30".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -10047,7 +10074,7 @@ fn the_phone_memory_page_fits_its_rows_and_detail() {
         inside(page, side),
         "the list column leaves the page: {side:?}"
     );
-    assert!(side[2] >= 340.0, "the list column is squeezed: {side:?}");
+    assert!(side[2] >= 330.0, "the list column is squeezed: {side:?}");
     assert!(
         inside(side, search),
         "the search leaves the list: {search:?}"
@@ -10148,7 +10175,7 @@ fn the_landscape_memory_page_fits_the_window() {
     let hero = element_rect(&tree, "memory-hero").expect("the hero is laid out");
     assert!(inside(page, hero), "the hero leaves the page: {hero:?}");
     assert!(
-        hero[3] <= 121.0,
+        hero[3] <= 132.5,
         "the short window keeps a small hero: {hero:?}"
     );
     let side = element_rect(&tree, "memory-side").expect("the list column is laid out");

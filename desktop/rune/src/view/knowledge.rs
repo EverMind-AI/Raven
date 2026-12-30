@@ -286,7 +286,7 @@ fn base_card(state: &State, base: &KnowledgeBase) -> El {
         .child(foot)
         .on_press(move |s: &mut State| s.select_knowledge_base(&id));
     if base.pinned {
-        tile = tile.child(
+        tile = tile.pl(17.0).child(
             el().absolute(0., 0.)
                 .w(3.)
                 .h_full()
@@ -788,7 +788,7 @@ fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> E
         page = page.child(label(message, 12., 400., MUTED).wrap_anywhere());
     }
     let tree_width = if state.knowledge_tree_open {
-        if width < 640. { 140. } else { 190. }
+        190.0
     } else {
         24.
     };

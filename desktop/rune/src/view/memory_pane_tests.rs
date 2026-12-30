@@ -190,26 +190,35 @@ fn the_hero_counts_answer_only_while_the_store_is_shown() {
 }
 
 #[test]
-fn a_small_page_compacts_its_hero_and_figure() {
+fn a_small_page_compacts_its_hero_and_hides_the_figure() {
     let phone = memory_page_layout(390.0, 844.0);
     assert!(phone.compact && phone.phone && !phone.short);
-    assert_eq!(phone.padding(), 16.0);
-    assert_eq!(phone.hero_title_size(), 26.0);
+    assert_eq!(phone.page_padding(), [24.0, 26.0, 22.0, 26.0]);
+    assert_eq!(phone.hero_padding(), [24.0, 30.0, 20.0, 30.0]);
+    assert_eq!(phone.hero_title_size(), 30.0);
     assert!(phone.hero_shows_sub());
-    assert_eq!(phone.figure_size(358.0), (334.0, 76.0));
+    assert_eq!(phone.figure_size(358.0), (0.0, 0.0));
 
     let landscape = memory_page_layout(844.0, 390.0);
     assert!(landscape.compact && !landscape.phone && landscape.short);
-    assert_eq!(landscape.hero_height(), 120.0);
+    assert_eq!(landscape.hero_height(), 132.0);
+    assert_eq!(landscape.hero_padding(), [13.0, 26.0, 11.0, 26.0]);
     assert_eq!(landscape.hero_title_size(), 22.0);
     assert!(!landscape.hero_shows_sub());
-    assert_eq!(landscape.figure_size(812.0), (180.0, 120.0));
+    assert_eq!(landscape.figure_size(812.0), (0.0, 0.0));
 
-    let desktop = memory_page_layout(1060.0, 730.0);
+    let desktop = memory_page_layout(1060.0, 900.0);
     assert!(!desktop.compact && !desktop.phone && !desktop.short);
-    assert_eq!(desktop.padding(), 28.0);
-    assert_eq!(desktop.hero_height(), 200.0);
+    assert_eq!(desktop.page_padding(), [24.0, 26.0, 22.0, 26.0]);
+    assert_eq!(desktop.hero_height(), 228.0);
     assert_eq!(desktop.hero_title_size(), 30.0);
     assert!(desktop.hero_shows_sub());
-    assert_eq!(desktop.figure_size(1004.0), (300.0, 200.0));
+    assert_eq!(desktop.figure_size(1004.0), (420.0, 228.0));
+
+    let short_desktop = memory_page_layout(1060.0, 800.0);
+    assert!(short_desktop.short);
+    assert_eq!(short_desktop.hero_height(), 132.0);
+    assert_eq!(short_desktop.hero_title_size(), 22.0);
+    assert!(!short_desktop.hero_shows_sub());
+    assert_eq!(short_desktop.figure_size(1004.0), (420.0, 132.0));
 }

@@ -311,7 +311,7 @@ fn hub_state_box(state: &State) -> El {
                 )),
         )
         .child(plain(title, 14.5, 600.0, TEXT))
-        .child(plain(sub, 13.0, 450.0, MUTED).wrap_anywhere().max_w(420.0));
+        .child(plain(sub, 13.0, 450.0, MUTED).wrap_anywhere().max_w(345.0));
     if error && let Some(detail) = &state.hub_err {
         box_el = box_el.child(st_inline_err("hub-error-detail", detail.as_str()));
     }
@@ -647,7 +647,7 @@ fn hub_shelf(state: &State, width: f32) -> El {
                 "gui.skillsTools.hub.search",
                 "Search Skillhub in one sentence...",
             ),
-            280.0,
+            248.0,
             32.0,
             false,
             |s: &mut State| &mut s.hub_query,
@@ -1437,7 +1437,7 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
                     .fill(color(RAISED))
                     .child(el().w_frac(fraction).h_full().radius(3.5).fill(color(MOSS))),
             )
-            .child(plain_mono(format!("{value}/10"), 12.0, 450.0, MUTED).w(34.0))
+            .child(plain_mono(format!("{value}/10"), 12.0, 450.0, MUTED).w(30.0))
     };
     let subscores = col()
         .w_full()
