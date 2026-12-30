@@ -877,9 +877,9 @@ fn a_turn_nav_mark_brings_its_question_to_the_top() {
         .expect("the scripted nav run must finish");
     let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the nav tree");
     let tree: serde_json::Value = serde_json::from_str(&raw).expect("the nav tree is valid JSON");
-    let conversation = element_rect(&tree, "conversation").expect("the transcript is laid out");
+    let header = element_rect(&tree, "chat-header").expect("the header is laid out");
     let question = element_rect(&tree, "1").expect("the first question is mounted");
-    let offset = question[1] - conversation[1];
+    let offset = question[1] - header[1] - header[3];
     assert!(
         (offset - 16.0).abs() <= 6.0,
         "the mark lands the question near the top of the transcript: offset {offset}"
@@ -2835,7 +2835,7 @@ fn the_rail_is_wider_or_narrower_with_the_readers_drag() {
     )
     .expect("the widened rail tree is valid JSON");
     let rect = element_rect(&widened, "session-rail").expect("the rail has a box");
-    assert!(rect[2] > 246.0, "the rail did not widen: {rect:?}");
+    assert!(rect[2] > 264.0, "the rail did not widen: {rect:?}");
     let narrowed: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the narrowed rail tree"),
     )
@@ -7086,9 +7086,9 @@ fn pressing_a_task_step_opens_the_turn_it_belongs_to() {
         !keys.iter().any(|key| key == "tasks-page") && keys.iter().any(|key| key == "conversation"),
         "the step opens the conversation: {keys:?}"
     );
-    let conversation = element_rect(&opened, "conversation").expect("the transcript is laid out");
+    let header = element_rect(&opened, "chat-header").expect("the header is laid out");
     let reply = element_rect(&opened, "2").expect("the reply the step's turn ended on is mounted");
-    let offset = reply[1] - conversation[1];
+    let offset = reply[1] - header[1] - header[3];
     assert!(
         (offset - 16.0).abs() <= 6.0,
         "the step lands the reply near the top of the transcript: offset {offset}"
@@ -9206,7 +9206,7 @@ fn the_desktop_keeps_its_rail_and_has_no_phone_tab_bar() {
     );
     let rail = element_rect(&tree, "session-rail").expect("the rail is laid out");
     assert!(
-        rail[2] > 180.0 && rail[2] <= 340.0,
+        (rail[2] - 264.0).abs() < 0.5,
         "the desktop rail lost its width: {rail:?}"
     );
     let send = element_rect(&tree, "send").expect("the send button is laid out");
@@ -9703,5 +9703,149 @@ fn clarify_batch_keeps_picks_text_and_skips_across_navigation() {
         tree_value(&read(5), "clarify-answer").as_deref(),
         Some("Ship")
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_phone_bar_folds_on_scroll_and_expands_on_tap_or_reverse_scroll() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-tab-scroll-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tree = dir.join("tree.json");
+    let script = dir.join("scroll.json");
+    std::fs::write(
+        &script,
+        r#"{"events":[
+        {"t":0.10,"type":"wheel","key":"conversation","dy":550},
+        {"t":0.65,"type":"wheel","key":"conversation","dy":-180},
+        {"t":1.25,"type":"tap","key":"phone-tab-chat"},
+        {"t":1.85,"type":"wheel","key":"conversation","dy":-120},
+        {"t":2.45,"type":"wheel","key":"conversation","dy":180}
+    ]}"#,
+    )
+    .unwrap();
+    App::new(raven_rune::headless_spec())
+        .args(
+            [
+                "--scene",
+                "demo",
+                "--size",
+                "390x844",
+                "--script",
+                script.to_str().unwrap(),
+                "--tree-at",
+                "0.50,1.15,1.75,2.35,2.95",
+                "--tree",
+                tree.to_str().unwrap(),
+            ]
+            .map(String::from),
+        )
+        .try_run()
+        .unwrap();
+    for (index, folded) in [false, true, false, true, false].into_iter().enumerate() {
+        let path = dir.join(format!("tree.{index}.json"));
+        let tree: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let tab = element_rect(&tree, "phone-tabs").unwrap();
+        let expected = if folded {
+            [121.0, 792.0, 148.0, 40.0]
+        } else {
+            [12.0, 776.0, 366.0, 56.0]
+        };
+        for (actual, want) in tab.into_iter().zip(expected) {
+            assert!((actual - want).abs() < 1.0, "frame {index} has bar {tab:?}");
+        }
+        assert!(element_rect(&tree, "phone-tab-chat").is_some());
+        assert_eq!(element_rect(&tree, "phone-tab-memory").is_none(), folded);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_wide_chat_shares_a_column_and_repaints_its_messages_in_light_mode() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-theme-column-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("theme.json");
+    let tree = dir.join("tree.json");
+    std::fs::write(
+        &script,
+        r#"{"events":[
+        {"t":0.10,"type":"tap","key":"settings"},
+        {"t":0.50,"type":"tap","key":"theme-dark"},
+        {"t":0.90,"type":"tap","key":"settings-close"},
+        {"t":1.35,"type":"tap","key":"turn-nav-mark-1"},
+        {"t":1.90,"type":"tap","key":"settings"},
+        {"t":2.30,"type":"tap","key":"theme-light"},
+        {"t":2.70,"type":"tap","key":"settings-close"},
+        {"t":3.15,"type":"tap","key":"turn-nav-mark-1"}
+    ]}"#,
+    )
+    .unwrap();
+    App::new(raven_rune::headless_spec())
+        .args(
+            [
+                "--scene",
+                "demo",
+                "--size",
+                "1660x960",
+                "--script",
+                script.to_str().unwrap(),
+                "--tree-at",
+                "1.80,3.65",
+                "--tree",
+                tree.to_str().unwrap(),
+            ]
+            .map(String::from),
+        )
+        .try_run()
+        .unwrap();
+    for (index, button, bubble, composer) in [
+        (0, "#f0b94dff", "#343434ff", "#202020d9"),
+        (1, "#2b2620ff", "#333333ff", "#ffffffcc"),
+    ] {
+        let path = dir.join(format!("tree.{index}.json"));
+        let tree: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let elements = tree["elements"].as_array().unwrap();
+        let element = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e["key"] == key)
+                .unwrap_or_else(|| panic!("missing {key} in frame {index}"))
+        };
+        let header = element_rect(&tree, "chat-header").unwrap();
+        let messages = element_rect(&tree, "messages").unwrap();
+        let panel = element_rect(&tree, "composer-panel").unwrap();
+        let first = element_rect(&tree, "bubble-1").unwrap();
+        assert_eq!(header[0], 264.0);
+        assert_eq!(header[3], 38.0);
+        assert_eq!(messages[2], 1184.0);
+        assert_eq!(panel[2], 1112.0);
+        assert_eq!(panel[0], messages[0] + 36.0);
+        assert!(first[2] <= panel[2] * 0.7 + 0.1);
+        assert!((first[0] + first[2] - panel[0] - panel[2]).abs() < 0.1);
+        assert_eq!(element("new-session")["fill"], button);
+        assert_eq!(element("bubble-1")["fill"], bubble);
+        assert_eq!(element("composer-panel")["fill"], composer);
+        assert_eq!(element("composer-panel")["radius"], 20.0);
+        assert_eq!(element("composer-panel")["backdropBlur"], 50.0);
+        assert!(elements.iter().any(|e| e["text"] == "PINNED"
+            && e["textStyle"]["weight"] == 600.0
+            && e["textStyle"]["size"] == 10.5
+            && e["textStyle"]["tracking"] == 1.47));
+        assert!(elements.iter().any(|e| {
+            e["path"]
+                .as_str()
+                .is_some_and(|p| p.contains("/session-title/"))
+                && e["textStyle"]["size"] == 16.0
+                && e["textStyle"]["weight"] == 500.0
+        }));
+        assert!(elements.iter().any(|e| {
+            e["path"]
+                .as_str()
+                .is_some_and(|path| path.contains("/markdown-2/"))
+                && e["textStyle"]["size"] == 15.0
+                && e["textStyle"]["lineHeight"] == 27.0
+        }));
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

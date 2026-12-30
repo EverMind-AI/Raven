@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "68bbb641ccfa3d4f0539004b57fbacc8cc7c52cd", default-features = false, features = ["accessibility", "cpu-boot", "dx12-backend", "embedded-fonts", "macos-standard-menus", "metal-backend", "partial-damage", "png", "retained-paint", "text-edit", "tooling", "virtual-list", "web-browser", "x11"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "68bbb641ccfa3d4f0539004b57fbacc8cc7c52cd", default-features = false, features = ["accessibility", "cpu-boot", "dx12-backend", "embedded-fonts", "layer-effects", "macos-standard-menus", "metal-backend", "partial-damage", "png", "retained-paint", "text-edit", "tooling", "virtual-list", "web-browser", "x11"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "68bbb641ccfa3d4f0539004b57fbacc8cc7c52cd", default-features = false, features = ["markdown", "menu", "syntax", "zoom-pan"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

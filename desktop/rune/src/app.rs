@@ -8,6 +8,7 @@ mod events;
 pub(crate) mod html;
 pub mod knowledge;
 use knowledge::{ChunkOp, ChunkPanel};
+mod phone_bar;
 mod sessions;
 pub mod trajectory;
 pub use trajectory::{TrajectoryView, trajectory_visible_tabs};
@@ -2007,7 +2008,7 @@ pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 
 /// How far under the transcript's top a message lands when a search hit
 /// opens it.
-pub const JUMP_LEAD: f32 = 16.0;
+pub const JUMP_LEAD: f32 = crate::view::theme::TOPBAR_HEIGHT + 16.0;
 
 /// How many memory rows one page of the memory list carries, the count the
 /// web client's page reads.
@@ -2020,7 +2021,7 @@ const TURN_NEAR_MINUTES: i64 = 5;
 /// The width the session rail stands at, and the bounds a drag of its edge
 /// is held between: a rail too narrow cannot show a session title, and one
 /// too wide leaves no transcript.
-pub const RAIL_WIDTH: f32 = 246.0;
+pub const RAIL_WIDTH: f32 = 264.0;
 pub const RAIL_MIN: f32 = 190.0;
 pub const RAIL_MAX: f32 = 420.0;
 
@@ -6369,6 +6370,8 @@ pub struct State {
     /// Whether the navigation drawer is open on a narrow window, where the
     /// session rail overlays the conversation instead of standing beside it.
     pub nav_drawer_open: bool,
+    pub(crate) phone_bar: phone_bar::PhoneBar,
+    pub(crate) composer_focused: bool,
     pub rail_edit: Option<String>,
     pub rail_edit_text: TextEdit,
     pub rename: TextEdit,
@@ -7141,6 +7144,8 @@ impl Default for State {
             rail_open: true,
             rail_width: RAIL_WIDTH,
             nav_drawer_open: false,
+            phone_bar: Default::default(),
+            composer_focused: false,
             rail_edit_text: TextEdit::new(""),
             rename: TextEdit::new(""),
             confirm_delete: false,
@@ -8625,7 +8630,7 @@ impl State {
 
     pub fn poll_clock(&mut self, seconds: f64) -> bool {
         self.clock_s = seconds;
-        let mut active = false;
+        let mut active = self.phone_bar.poll(seconds);
         if self
             .copied_at
             .is_some_and(|at| seconds - at > COPIED_FLASH_SECONDS)

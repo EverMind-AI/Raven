@@ -1175,6 +1175,7 @@ fn bench_waterfall_1200_scene(state: &mut State) {
 
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
+        families: (view::theme::SANS, view::theme::MONO),
         min_size: Some((700.0, 510.0)),
         scenes: &[
             ("demo", State::demo),
@@ -1273,9 +1274,16 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_native_window_uses_the_embedded_inter_faces() {
+    fn the_window_uses_system_fonts_with_monospace_fallbacks() {
         let spec = crate::spec();
         assert!(spec.fonts.is_empty());
-        assert_eq!(spec.families, ("Inter", "ui-monospace"));
+        assert!(
+            spec.families
+                .0
+                .starts_with("-apple-system, BlinkMacSystemFont")
+        );
+        assert!(spec.families.0.ends_with("sans-serif"));
+        assert!(spec.families.1.starts_with("ui-monospace,"));
+        assert!(spec.families.1.ends_with(", monospace"));
     }
 }

@@ -20,24 +20,12 @@ fn duration(ms: i64) -> String {
     }
 }
 
-fn tone(kind: ActivityKind) -> &'static str {
+fn tone(kind: ActivityKind) -> Tone {
     match kind {
         ActivityKind::Failure => ERROR,
         ActivityKind::Subagent => CTX_FILES,
-        ActivityKind::Model => {
-            if light_mode() {
-                "#7955b6"
-            } else {
-                "#be9df7"
-            }
-        }
-        ActivityKind::Tool => {
-            if light_mode() {
-                "#13796c"
-            } else {
-                "#59c6b6"
-            }
-        }
+        ActivityKind::Model => Tone::pair(0x7955b6, 0xbe9df7),
+        ActivityKind::Tool => Tone::pair(0x13796c, 0x59c6b6),
         ActivityKind::Waiting => FAINT,
         ActivityKind::Input => GOLD,
     }
@@ -52,7 +40,9 @@ fn ruler(axis: &TimeAxis, layout: Layout) -> El {
         }
         track = track
             .child(el().absolute(x, 19.0).size(1.0, 6.0).fill(color(MUTED)))
-            .child(label(duration(tick.time - axis.start), 10.0, 500.0, MUTED).absolute(x, 0.0));
+            .child(
+                mono_label(duration(tick.time - axis.start), 10.0, 500.0, MUTED).absolute(x, 0.0),
+            );
     }
     let mut last_gap = -20.0;
     for gap in &axis.gaps {
@@ -81,7 +71,7 @@ fn ruler(axis: &TimeAxis, layout: Layout) -> El {
 fn track(
     axis: &TimeAxis,
     width: f32,
-    bars: impl IntoIterator<Item = (i64, i64, &'static str)>,
+    bars: impl IntoIterator<Item = (i64, i64, Tone)>,
     height: f32,
 ) -> El {
     let mut shape = rune::Shape::new().stroke(vec![[0.0, 9.0], [width, 9.0]], 1.0, color(RULE));
@@ -102,7 +92,7 @@ fn fold(
     indent: f32,
     layout: Layout,
     time: i64,
-    ink: &str,
+    ink: Tone,
 ) -> El {
     row()
         .key(key)
@@ -136,7 +126,7 @@ fn fold(
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(label(duration(time), 10.0, 500.0, MUTED))
+                .child(mono_label(duration(time), 10.0, 500.0, MUTED))
                 .child(el().w(5.0)),
         )
 }
@@ -268,7 +258,7 @@ fn waterfall_row(state: &State, index: usize, layout: Layout) -> El {
                 .radius(5.0)
                 .hover_fill(color(WASH))
                 .fill(if selected {
-                    color(WASH)
+                    color(SELECTED)
                 } else {
                     Color::TRANSPARENT
                 })
@@ -285,7 +275,12 @@ fn waterfall_row(state: &State, index: usize, layout: Layout) -> El {
                                 .min_w(0.0)
                                 .truncate(),
                         )
-                        .child(label(duration(span.end - span.start), 10.0, 500.0, MUTED))
+                        .child(mono_label(
+                            duration(span.end - span.start),
+                            10.0,
+                            500.0,
+                            MUTED,
+                        ))
                         .child(el().w(5.0)),
                 )
                 .child(track(
@@ -367,7 +362,11 @@ pub(super) fn waterfall(state: &State, width: f32) -> El {
             },
             move |s: &State, i| waterfall_row(s, i, layout),
         )
-        .virtual_rows_version((state.trajectory_waterfall_version, width.to_bits()));
+        .virtual_rows_version((
+            state.trajectory_waterfall_version,
+            width.to_bits(),
+            light_mode(),
+        ));
     col()
         .key("trajectory-waterfall-pane")
         .w(width)

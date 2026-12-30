@@ -1,5 +1,7 @@
 //! Native conversation window, session rail and composer.
 
+mod phone;
+pub mod theme;
 mod waterfall;
 
 use std::borrow::Cow;
@@ -10,7 +12,7 @@ use rune::{
     Color, Cx, El, GrowthSpec, HasPopup, Icon, LoopSpec, Pixels, ScrollSpec, SurfaceFit, TextEdit,
     TextStyle, Transition, col, el, row, text, text_input,
 };
-use rune_kit::{CodeFrame, Kit, Markdown};
+use rune_kit::{CodeFrame, Kit, Markdown, ScrollBar};
 use serde_json::{Map, Value};
 
 use crate::app::ClarifyForm;
@@ -45,34 +47,12 @@ use crate::protocol::{
     UsageTotals,
 };
 
-const BASE: &str = "#1a1713";
-const RAIL: &str = "#15120f";
-const PANEL: &str = "#211d18";
-const RULE: &str = "#3b3329";
-const TEXT: &str = "#f1e9da";
-const MUTED: &str = "#bdb2a0";
-const FAINT: &str = "#8e8374";
-const GOLD: &str = "#f0b94d";
-const WASH: &str = "#332819";
-const GREEN: &str = "#8fc482";
-const ERROR: &str = "#f2ad9d";
-/// The clay the web client paints its failures in: the bar that stands over
-/// the window when the gateway is gone.
-const CLAY: &str = "#b4402f";
-/// The words on the clay.
-const INK_ON_ACCENT: &str = "#ffffff";
-
-/// The colours the window's parts wear: the overhead, the tools, the
-/// conversation, the files riding in it, what this turn recalled, and the
-/// model's own thinking. The two tool parts share the tools colour: the
-/// group is one subject, and the rows tell its parts apart by their names.
-const CTX_SYSTEM: &str = "#cdd6dc";
-const CTX_TOOLS: &str = "#8796a1";
-const CTX_SKILLS: &str = "#9c7a38";
-const CTX_CONVERSATION: &str = "#5e7678";
-const CTX_FILES: &str = "#8fa8c9";
-const CTX_MEMORY: &str = "#e8c870";
-const CTX_REASONING: &str = "#7fbf6a";
+use phone::*;
+use theme::*;
+use theme::{
+    AMBER as GOLD, HOVER as WASH, INK as BASE, LINE as RULE, MARK_PLATE as PLATE, MOSS as GREEN,
+    SIDE_BG as RAIL, SURFACE as PANEL,
+};
 
 /// The ring the web client draws: a 20-unit box, a circle of 7.6 units in
 /// it, and a stroke of 3.4. The fill runs from the top, clockwise, for the
@@ -84,7 +64,7 @@ const RING_STROKE: f64 = 3.4;
 /// The width below which the shell folds to one column, the same fold the web
 /// client uses: the rail becomes a drawer and a bottom tab bar carries the
 /// main views.
-const NARROW_WIDTH: f32 = 640.0;
+const NARROW_WIDTH: f32 = PHONE;
 /// How much of a narrow window the rail drawer may cover at most.
 const NARROW_RAIL_FRACTION: f32 = 0.86;
 /// The phone tab bar's height, its inset from the window edges, and the gap
@@ -124,6 +104,19 @@ impl Layout {
         self.width < NARROW_WIDTH
     }
 
+    fn topbar(self) -> f32 {
+        self.safe_top + TOPBAR_HEIGHT
+    }
+
+    fn chat_width(self, state: &State) -> f32 {
+        let rail = if !self.narrow() && state.rail_open {
+            state.rail_width
+        } else {
+            0.0
+        };
+        (self.width - self.safe_left - self.safe_right - rail).max(0.0)
+    }
+
     fn visible_height(self) -> f32 {
         (self.height - self.keyboard).max(0.0)
     }
@@ -160,33 +153,8 @@ fn rail_drawer_width(rail_width: f32, window_width: f32) -> f32 {
 /// Whether the composer dock folds its chips to marks: on a phone, and beside a
 /// standing rail in a window too small for the full row.
 fn compact_dock(layout: Layout, state: &State) -> bool {
-    if layout.narrow() {
-        return true;
-    }
-    let main = if state.rail_open {
-        layout.width - state.rail_width - 8.0
-    } else {
-        layout.width
-    };
-    main < 700.0
+    layout.narrow() || layout.chat_width(state) < 700.0
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PhoneTab {
-    Chat,
-    Agents,
-    Skills,
-    Memory,
-    Tasks,
-}
-
-const PHONE_TABS: [PhoneTab; 5] = [
-    PhoneTab::Chat,
-    PhoneTab::Agents,
-    PhoneTab::Skills,
-    PhoneTab::Memory,
-    PhoneTab::Tasks,
-];
 
 fn any_page_open(state: &State) -> bool {
     state.export_open
@@ -212,166 +180,6 @@ fn full_page_open(state: &State) -> bool {
     any_page_open(state) || state.lightbox.is_some() || state.preview_page.is_some()
 }
 
-/// The tab the open page lights, or None on a page the strip does not carry.
-fn phone_active_tab(state: &State) -> Option<PhoneTab> {
-    if state.settings_open || state.onboard_open || state.export_open || state.lightbox.is_some() {
-        return None;
-    }
-    if state.browser_open
-        || state.trajectory_open
-        || state.subagents_open
-        || state.knowledge_open
-        || state.dag_open
-        || state.workspace_open
-    {
-        return None;
-    }
-    if state.extagents_open {
-        return Some(PhoneTab::Agents);
-    }
-    if state.skill_detail_open
-        || state.tool_detail_open
-        || state.plugin_detail_open
-        || state.mcp_detail_open
-        || state.skills_open
-    {
-        return Some(PhoneTab::Skills);
-    }
-    if state.memory_open {
-        return Some(PhoneTab::Memory);
-    }
-    if state.tasks_open {
-        return Some(PhoneTab::Tasks);
-    }
-    Some(PhoneTab::Chat)
-}
-
-fn phone_tabs_visible(state: &State) -> bool {
-    !(state.preview_page.is_some()
-        || state.settings_open
-        || state.onboard_open
-        || state.export_open
-        || state.lightbox.is_some()
-        || state.upgrade_card.is_some())
-}
-
-fn phone_tab_parts(tab: PhoneTab) -> (&'static str, &'static str, &'static Icon) {
-    match tab {
-        PhoneTab::Chat => ("phone-tab-chat", "Chat", &icons::BUBBLE_CHAT),
-        PhoneTab::Agents => ("phone-tab-agents", "Agents", &icons::AGENTS_GLYPH),
-        PhoneTab::Skills => ("phone-tab-skills", "Skills & Tools", &icons::TOOLS),
-        PhoneTab::Memory => ("phone-tab-memory", "Memory", &icons::MEMORY),
-        PhoneTab::Tasks => ("phone-tab-tasks", "Tasks", &icons::TASKS),
-    }
-}
-
-fn phone_tabs(state: &State, layout: Layout) -> El {
-    let active = phone_active_tab(state);
-    let mut tabs = row().w_full().h_full().gap(2.0);
-    for tab in PHONE_TABS {
-        let (key, title, icon) = phone_tab_parts(tab);
-        let title = crate::i18n::localize(title.to_owned());
-        let current = active == Some(tab);
-        let ink = if current { GOLD } else { MUTED };
-        let mut control = col()
-            .key(key)
-            .role("button")
-            .label(title.as_str())
-            .focusable(true)
-            .grow(1.0)
-            .h_full()
-            .center()
-            .gap(2.0)
-            .radius(PHONE_TAB_BAR_HEIGHT / 2.0)
-            .fill(if current {
-                color(WASH)
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover_fill(color(WASH))
-            .press_scale(0.97)
-            .cursor(rune::Cursor::Pointer)
-            .child(glyph(icon, 18.0, ink))
-            .child(
-                label(
-                    title.as_str(),
-                    10.5,
-                    if current { 650.0 } else { 500.0 },
-                    ink,
-                )
-                .truncate(),
-            );
-        if current {
-            control = control.current(rune::Current::True);
-        }
-        control = match tab {
-            PhoneTab::Chat => control.on_press(|s: &mut State, tx: &mut rune::Tx| {
-                let already = !any_page_open(s);
-                s.show_conversation();
-                if already {
-                    s.jump_to_latest(tx);
-                }
-            }),
-            PhoneTab::Agents => control.on_press(|s: &mut State| {
-                if !s.extagents_open {
-                    s.open_extagents();
-                }
-            }),
-            PhoneTab::Skills => control.on_press(|s: &mut State| {
-                if !s.skills_open {
-                    s.open_skills();
-                }
-            }),
-            PhoneTab::Memory => control.on_press(|s: &mut State| {
-                if !s.memory_open {
-                    s.open_memory();
-                }
-            }),
-            PhoneTab::Tasks => control.on_press(|s: &mut State| {
-                if !s.tasks_open {
-                    s.open_tasks();
-                }
-            }),
-        };
-        tabs = tabs.child(control);
-    }
-    col()
-        .key("phone-tabs")
-        .role("navigation")
-        .label(crate::i18n::localize("Views".into()))
-        .pin(
-            Some(PHONE_TAB_BAR_MARGIN + layout.safe_left),
-            None,
-            Some(PHONE_TAB_BAR_MARGIN + layout.safe_right),
-            Some(layout.tab_bar_bottom()),
-        )
-        .h(PHONE_TAB_BAR_HEIGHT)
-        .padding(4.0)
-        .radius(PHONE_TAB_BAR_HEIGHT / 2.0)
-        .fill(color(PANEL).alpha(0.96))
-        .border_sides([1.0; 4], color(RULE))
-        .child(tabs)
-}
-
-/// The rail drawer and the shade behind it, on a narrow window whose reader
-/// opened the navigation: the strip covers the page up to the rail's width.
-fn phone_nav_drawer(state: &State, layout: Layout) -> Vec<El> {
-    if !state.nav_drawer_open {
-        return Vec::new();
-    }
-    let width = rail_drawer_width(state.rail_width, layout.width);
-    vec![
-        rune_kit::scrim("phone-nav-scrim", |s: &mut State| s.close_navigation())
-            .fill(color("#000000").alpha(0.5)),
-        col()
-            .key("phone-nav-drawer")
-            .absolute(0.0, 0.0)
-            .w(width)
-            .h_full()
-            .child(rail(state, width, layout, true)),
-    ]
-}
-
 static LIGHT: AtomicBool = AtomicBool::new(false);
 static MOTION: AtomicBool = AtomicBool::new(false);
 
@@ -383,46 +191,7 @@ pub(crate) fn motion_allowed() -> bool {
     MOTION.load(Ordering::Relaxed)
 }
 
-fn color(hex: &str) -> Color {
-    let hex = if light_mode() {
-        light_hex(hex).unwrap_or(hex)
-    } else {
-        hex
-    };
-    rune::color::hex(hex).expect("valid Raven palette")
-}
-
-fn light_hex(hex: &str) -> Option<&'static str> {
-    Some(match hex {
-        "#1a1713" => "#f7f2e9",
-        "#15120f" => "#efe7da",
-        "#211d18" => "#fffaf2",
-        "#3b3329" => "#d9cdbb",
-        "#f1e9da" => "#241f18",
-        "#bdb2a0" => "#6f6556",
-        "#f0b94d" => "#a86900",
-        "#332819" => "#f0e2c6",
-        "#8fc482" => "#2f6b2a",
-        "#f2ad9d" => "#a53a2a",
-        "#b4402f" => "#d96a5b",
-        "#ffcc68" => "#c98a1a",
-        "#332b21" => "#eadfce",
-        "#24201b" => "#ece5d9",
-        "#8e8374" => "#9a9081",
-        "#71542b" => "#b08a55",
-        "#cdd6dc" => "#4f5a63",
-        "#8796a1" => "#c4cace",
-        "#9c7a38" => "#e8c870",
-        "#5e7678" => "#8fa9ab",
-        "#8fa8c9" => "#5f7595",
-        "#e8c870" => "#9c7a38",
-        "#7fbf6a" => "#3f7d2c",
-        "#ecebe7" => "#f2efe8",
-        _ => return None,
-    })
-}
-
-fn label(value: impl Into<String>, size: f32, weight: f32, ink: &str) -> El {
+fn label(value: impl Into<String>, size: f32, weight: f32, ink: Tone) -> El {
     let value = crate::i18n::localize(value.into());
     text(value.clone())
         .font(TextStyle::new(size, weight).lh(size + 6.0))
@@ -456,11 +225,7 @@ fn provider_mark(name: &str, slug: &str, size: f32) -> El {
 fn button_el(key: &str, title: &str, primary: bool, enabled: bool) -> El {
     let title = crate::i18n::localize(title.to_owned());
     let title = title.as_str();
-    let (bg, hover, ink) = match (primary, enabled) {
-        (true, true) => (GOLD, "#ffcc68", BASE),
-        (false, true) => (PANEL, "#332b21", TEXT),
-        _ => ("#24201b", "#24201b", "#8e8374"),
-    };
+    let (bg, hover, ink) = button_colors(primary, enabled);
     row()
         .key(key)
         .role("button")
@@ -470,12 +235,12 @@ fn button_el(key: &str, title: &str, primary: bool, enabled: bool) -> El {
         .h(36.0)
         .px(13.0)
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(bg))
         .hover_fill(color(hover))
-        .press_fill(color(if primary { "#d9a43a" } else { "#332b21" }))
+        .press_fill(color(if primary { GO_PRESS } else { SELECTED }))
         .press_scale(0.97)
-        .child(label(title, 13.0, 600.0, ink))
+        .child(label(title, FS_CTL, 600.0, ink))
 }
 
 fn button(
@@ -529,7 +294,7 @@ fn caption_button(
         .px(6.0)
         .center()
         .radius(5.0)
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(label(title, 10.5, 600.0, MUTED));
     if enabled {
         control.on_press(action)
@@ -551,16 +316,16 @@ fn menu_button(key: &str, title: &str, action: impl Fn(&mut State, &mut rune::Tx
         .px(4.5)
         .center()
         .radius(5.0)
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(label(title, 10.5, 600.0, MUTED))
         .on_press(action)
 }
 
-fn glyph(icon: &'static Icon, size: f32, ink: &str) -> El {
+fn glyph(icon: &'static Icon, size: f32, ink: Tone) -> El {
     rune::icon(icon, size).color(color(ink))
 }
 
-fn spinner(size: f32, ink: &str) -> El {
+fn spinner(size: f32, ink: Tone) -> El {
     rune::icon(&icons::LOADING, size)
         .color(color(ink))
         .looping(LoopSpec::rotation(1.1))
@@ -581,11 +346,7 @@ fn icon_button(
     action: impl Fn(&mut State) + 'static,
 ) -> El {
     let title = crate::i18n::localize(title.to_owned());
-    let (bg, hover, ink) = match (primary, enabled) {
-        (true, true) => (GOLD, "#ffcc68", BASE),
-        (false, true) => (PANEL, "#332b21", TEXT),
-        _ => ("#24201b", "#24201b", "#8e8374"),
-    };
+    let (bg, hover, ink) = button_colors(primary, enabled);
     let control = row()
         .key(key)
         .role("button")
@@ -594,10 +355,10 @@ fn icon_button(
         .disabled(!enabled)
         .size(36.0, 36.0)
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(bg))
         .hover_fill(color(hover))
-        .press_fill(color(if primary { "#d9a43a" } else { "#332b21" }))
+        .press_fill(color(if primary { GO_PRESS } else { SELECTED }))
         .press_scale(0.97)
         .child(glyph(icon, 17.0, ink))
         .help(title.clone());
@@ -634,15 +395,16 @@ fn rail_nav_button_badge(
         .label(title.as_str())
         .focusable(true)
         .h(34.0)
-        .px(9.0)
-        .gap(6.0)
+        .min_w(0.0)
+        .shrink()
+        .px(5.0)
+        .gap(5.0)
         .center()
-        .radius(7.0)
-        .fill(color(PANEL))
-        .hover_fill(color("#332b21"))
+        .radius(CTL_R)
+        .hover_fill(color(RAIL_HOVER))
         .press_scale(0.97)
         .child(glyph(icon, 14.0, TEXT))
-        .child(label(title, 12.5, 600.0, TEXT));
+        .child(label(title, FS_RAIL, 500.0, RAIL_INK).shrink().truncate());
     if let Some(badge) = badge {
         control = control.child(badge);
     }
@@ -666,8 +428,8 @@ fn rail_badge(count: usize) -> Option<El> {
             .min_w(18.0)
             .px(6.0)
             .radius(9.0)
-            .fill(color(GOLD))
-            .child(label(count.to_string(), 11.0, 600.0, BASE)),
+            .fill(color(AMBER))
+            .child(mono_label(count.to_string(), 11.0, 600.0, INK_ON_AMBER)),
     )
 }
 /// A pill button that carries a mark before its caption.
@@ -681,11 +443,7 @@ fn button_with_icon(
 ) -> El {
     let title = crate::i18n::localize(title.to_owned());
     let title = title.as_str();
-    let (bg, hover, ink) = match (primary, enabled) {
-        (true, true) => (GOLD, "#ffcc68", BASE),
-        (false, true) => (PANEL, "#332b21", TEXT),
-        _ => ("#24201b", "#24201b", "#8e8374"),
-    };
+    let (bg, hover, ink) = button_colors(primary, enabled);
     let control = row()
         .key(key)
         .role("button")
@@ -696,13 +454,13 @@ fn button_with_icon(
         .px(13.0)
         .gap(7.0)
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(bg))
         .hover_fill(color(hover))
-        .press_fill(color(if primary { "#d9a43a" } else { "#332b21" }))
+        .press_fill(color(if primary { GO_PRESS } else { SELECTED }))
         .press_scale(0.97)
         .child(glyph(icon, 15.0, ink))
-        .child(label(title, 13.0, 600.0, ink));
+        .child(label(title, FS_CTL, 600.0, ink));
     if enabled {
         control.on_press(action)
     } else {
@@ -734,9 +492,9 @@ fn session_row(state: &State, entry: &Session) -> El {
     } else {
         label(
             entry.label(),
-            13.0,
-            if selected { 600.0 } else { 450.0 },
-            if selected { TEXT } else { MUTED },
+            FS_RAIL,
+            if selected { 500.0 } else { 400.0 },
+            if selected { RAIL_INK_ON } else { RAIL_INK },
         )
         .grow(1.0)
         .shrink()
@@ -752,13 +510,13 @@ fn session_row(state: &State, entry: &Session) -> El {
         .gap(9.0)
         .px(10.0)
         .w_full()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(if selected {
-            color(WASH)
+            color(RAIL_ON)
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(color(WASH))
+        .hover_fill(color(if selected { RAIL_ON } else { RAIL_HOVER }))
         .child(if entry.running {
             el().size(5.0, 5.0)
                 .radius(3.0)
@@ -770,6 +528,9 @@ fn session_row(state: &State, entry: &Session) -> El {
                 .fill(color(if selected { GOLD } else { RULE }))
         })
         .child(title);
+    if selected {
+        item = item.current(rune::Current::True);
+    }
     if pinned {
         item = item.child(glyph(&icons::PIN, 11.0, GOLD));
     }
@@ -845,7 +606,7 @@ fn session_row_menu(entry: &Session) -> El {
         .w_full()
         .gap(5.0)
         .padding(6.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .transition(appear())
@@ -886,7 +647,7 @@ fn session_row_delete(entry: &Session) -> El {
         .w_full()
         .gap(6.0)
         .padding(7.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .transition(appear())
@@ -1004,7 +765,7 @@ fn rail_group_heading(state: &State, group: &str, title: &str, action: Option<El
         .radius(6.0)
         .hover_fill(color(WASH))
         .child(caret)
-        .child(label(title, 11.0, 700.0, MUTED));
+        .child(group_label(&title));
     if let Some(action) = action {
         heading = heading.child(action);
     }
@@ -1066,7 +827,7 @@ fn hit_row(hit: &SearchHit) -> El {
         .px(9.0)
         .py(7.0)
         .gap(3.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(Color::TRANSPARENT)
         .hover_fill(color(WASH))
         .child(words)
@@ -1103,7 +864,7 @@ fn search_session_row(entry: &Session, messages: usize) -> El {
         .px(9.0)
         .py(6.0)
         .gap(3.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(Color::TRANSPARENT)
         .hover_fill(color(WASH))
         .child(head);
@@ -1219,7 +980,7 @@ fn import_row(state: &State) -> Option<El> {
         .child(el().size(6.0, 6.0).radius(3.0).fill(color(GOLD)))
         .child(label(name.as_str(), 11.5, 600.0, ink));
     if !count.is_empty() {
-        main = main.child(label(count.as_str(), 11.0, 500.0, MUTED));
+        main = main.child(mono_label(count.as_str(), 11.0, 500.0, MUTED));
     }
     let main = if entry.clickable {
         main.on_press(State::resume_import).help(action)
@@ -1303,15 +1064,16 @@ fn workdir_tag(state: &State) -> Option<El> {
         row()
             .key("workdir-tag")
             .label(spoken.as_str())
-            .gap(6.0)
+            .gap(5.0)
             .center_y()
-            .px(8.0)
-            .h(24.0)
-            .radius(6.0)
-            .fill(color(PANEL))
-            .border_sides([1.0; 4], color(RULE))
-            .child(glyph(&icons::FOLDER, 12.0, MUTED))
-            .child(label(name.as_str(), 11.0, 600.0, MUTED))
+            .max_w(180.0)
+            .shrink()
+            .child(glyph(&icons::FOLDER, 12.0, FAINT))
+            .child(
+                mono_label(name.as_str(), 11.0, 400.0, FAINT)
+                    .shrink()
+                    .truncate(),
+            )
             .help(title),
     )
 }
@@ -1347,7 +1109,7 @@ fn new_session_menu(state: &State) -> El {
         .w_full()
         .padding(7.0)
         .gap(4.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .child(label("Folder", 10.5, 600.0, MUTED));
@@ -1365,7 +1127,7 @@ fn new_session_menu(state: &State) -> El {
             .h(20.0)
             .px(4.5)
             .radius(5.0)
-            .hover_fill(color("#332b21"))
+            .hover_fill(color(WASH))
             .child(glyph(&icons::FOLDER, 11.0, MUTED))
             .child(label(default, 10.5, 600.0, MUTED))
             .on_press(|s: &mut State| s.new_session_in(None))
@@ -1385,7 +1147,7 @@ fn new_session_menu(state: &State) -> El {
                 .h(20.0)
                 .px(4.5)
                 .radius(5.0)
-                .hover_fill(color("#332b21"))
+                .hover_fill(color(WASH))
                 .child(glyph(&icons::FOLDER, 11.0, MUTED))
                 .child(label("Choose a local folder...", 10.5, 600.0, MUTED))
                 .on_press(State::pick_workdir),
@@ -1406,7 +1168,7 @@ fn new_session_menu(state: &State) -> El {
                 .h(20.0)
                 .px(4.5)
                 .radius(5.0)
-                .hover_fill(color("#332b21"))
+                .hover_fill(color(WASH))
                 .child(glyph(&icons::FOLDER, 11.0, MUTED))
                 .child(label(name.as_str(), 10.5, 600.0, MUTED))
                 .on_press(move |s: &mut State| s.new_session_in(Some(taken.clone())))
@@ -1421,6 +1183,7 @@ fn rail_grip(state: &State) -> El {
     let start = state.rail_width;
     row()
         .key("rail-grip")
+        .absolute(start - 4.0, 0.0)
         .w(8.0)
         .h_full()
         .justify_center()
@@ -1456,7 +1219,7 @@ fn update_note(state: &State) -> Option<El> {
             .center_y()
             .radius(8.0)
             .fill(color(WASH))
-            .hover_fill(color("#3d2f1c"))
+            .hover_fill(color(SELECTED))
             .child(el().size(6.0, 6.0).radius(3.0).fill(color(GOLD)))
             .child(
                 label(text.as_str(), 12.5, 500.0, TEXT)
@@ -1504,7 +1267,7 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
         .w_full()
         .center_y()
         .justify_between()
-        .child(label("Sessions", 13.0, 600.0, MUTED))
+        .child(group_label("Sessions"))
         .child(row().gap(4.0).child(collapse).child(button_with_icon(
             "refresh",
             &icons::RELOAD,
@@ -1513,7 +1276,7 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
             state.can_switch(),
             |s| s.open(Action::Refresh),
         )));
-    let mut search = text_input(&state.search, TextStyle::new(12.5, 450.0))
+    let mut search = text_input(&state.search, TextStyle::new(FS_RAIL, 400.0))
         .key("session-search")
         .label(crate::i18n::localize("Search messages".into()))
         .w_full()
@@ -1587,7 +1350,7 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
                 .w_full()
                 .padding(8.0)
                 .gap(6.0)
-                .radius(7.0)
+                .radius(CTL_R)
                 .fill(color(PANEL))
                 .border_sides([1.0; 4], color(RULE))
                 .child(label("Delete this session?", 12.0, 600.0, TEXT))
@@ -1623,8 +1386,14 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
         .pt(16.0 + layout.safe_top)
         .pb(16.0 + layout.safe_bottom)
         .gap(14.0)
-        .fill(color(RAIL))
-        .child(label("Raven", 26.0, 650.0, TEXT))
+        .fill(color(if drawer { PAPER } else { RAIL }))
+        .child(
+            label("Raven", 26.0, 650.0, TEXT).font(
+                TextStyle::new(26.0, 650.0)
+                    .family(rune::Family::Named(SERIF))
+                    .lh(32.0),
+            ),
+        )
         .child(
             button_with_icon(
                 "new-session",
@@ -1678,7 +1447,7 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
     rail = rail
         .child(search)
         .child(panels)
-        .child(list)
+        .child(list.scroll_bar_styled(overlay_bar()))
         .child(
             row()
                 .w_full()
@@ -1872,12 +1641,12 @@ fn path_pill(url: &str, host_is_local: bool) -> Option<(rune::PillStyle, Option<
     if target.dir && !host_is_local {
         return None;
     }
-    let gold = color(GOLD);
+    let link = color(LINK);
     Some((
         rune::PillStyle::new()
-            .bg(gold.alpha(0.10))
-            .ring(gold.alpha(0.32), 1.0)
-            .radius(7.0)
+            .bg(link.alpha(0.10))
+            .ring(link.alpha(0.32), 1.0)
+            .radius(PATH_R)
             .icon(if target.dir {
                 &icons::FOLDER
             } else {
@@ -1928,7 +1697,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             session.as_deref().unwrap_or_default()
         ),
         (
-            entry.text.len(),
+            (entry.text.len(), light_mode()),
             live,
             copied,
             session.as_deref(),
@@ -1950,7 +1719,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .key(format!("date-{}", entry.id))
                             .w_full()
                             .items_center()
-                            .child(label(&line, 11.0, 450.0, MUTED)),
+                            .child(mono_label(&line, 11.0, 450.0, MUTED)),
                     );
                 }
                 match entry.runtime.as_ref() {
@@ -1966,12 +1735,12 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                     let body = split_attachments(&entry.text).0;
                     let clipped = ask_is_clipped(body.trim());
                     let bubble = col()
-                        .max_w(548.0)
-                        .ml(48.0)
-                        .padding(13.0)
-                        .radius(11.0)
-                        .fill(color(PANEL))
-                        .border_sides([1.0; 4], color(RULE))
+                        .key(format!("bubble-{}", entry.id))
+                        .max_w_frac(BUBBLE_MAX)
+                        .px(12.0)
+                        .py((40.0 - BODY_LINE) / 2.0)
+                        .radius(CARD_R)
+                        .fill(color(BUBBLE_ME))
                         .child(user_content(entry, clipped && !clip, expanded));
                     column = column.child(bubble);
                     if clipped {
@@ -1993,12 +1762,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             } else if entry.role == Role::Fold {
                 fold_entry_card(state, entry)
             } else {
-                let mut kit = Kit::neutral(!light_mode());
-                kit.c.text_base = color(TEXT);
-                kit.c.text_muted = color(MUTED);
-                kit.c.text_accent = color(GOLD);
-                kit.c.bg_base = color(BASE);
-                kit.c.layer_01 = color(PANEL);
+                let kit = raven_kit(light_mode());
                 let answer_id = entry.id;
                 let paths = crate::app::PathIndex::of(state);
                 let code_surface = answer_id.to_string();
@@ -2006,8 +1770,13 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                 let host_local = state.host_is_local;
                 col()
                     .w_full()
-                    .gap(9.0)
-                    .pr(24.0)
+                    .gap(12.0)
+                    .padding(16.0)
+                    .radius(CARD_R)
+                    .fill(color(CARD_GLASS))
+                    .box_shadow(glass_edge())
+                    .box_shadow(glass_rim())
+                    .box_shadow(glass_shadow())
                     .child(label("Raven", 13.0, 650.0, GOLD))
                     .child(
                         Markdown::new(&entry.text)
@@ -2016,7 +1785,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .selectable(true)
                             .wrap_code(true)
                             .input_transform(chip_transform(host_local))
-                            .code_link(color(GOLD), move |code: &str| paths.target(code))
+                            .code_link(color(LINK), move |code: &str| paths.target(code))
                             .code_frame(code_copy_frame(code_surface.clone(), code_copied))
                             .code_frame_key((light_mode(), code_surface, code_copied))
                             .link_pill(move |url| path_pill(url, host_local))
@@ -2027,7 +1796,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
                                 open_prose(s, url, tx)
                             })
-                            .build(&kit),
+                            .render(&prose(&kit)),
                     )
                     .child(reply_foot(
                         entry,
@@ -2116,7 +1885,7 @@ fn reply_foot(
         );
     }
     if let Some(when) = entry.when {
-        acts = acts.child(label(
+        acts = acts.child(mono_label(
             crate::clock::stamp(&when, now).as_str(),
             10.5,
             450.0,
@@ -2153,7 +1922,7 @@ fn ask_foot(entry: &Entry, copied: bool, now: &crate::clock::Moment) -> El {
     let body = split_attachments(&entry.text).0;
     let mut foot = row().gap(8.0);
     if let Some(when) = entry.when {
-        foot = foot.child(label(
+        foot = foot.child(mono_label(
             crate::clock::stamp(&when, now).as_str(),
             10.5,
             450.0,
@@ -2280,7 +2049,7 @@ fn code_copy_frame(
 /// back to the newest message is offered.
 const JUMP_TAIL_GAP: f32 = 24.0;
 
-fn transcript(state: &State, narrow: bool) -> El {
+fn transcript(state: &State, layout: Layout) -> El {
     let mut viewport = col()
         .key("conversation")
         .role("log")
@@ -2320,10 +2089,11 @@ fn transcript(state: &State, narrow: bool) -> El {
             col()
                 .key("messages")
                 .w_full()
-                .max_w(750.0)
-                .px(if narrow { 14.0 } else { 34.0 })
-                .py(if narrow { 14.0 } else { 22.0 })
-                .gap(if narrow { 16.0 } else { 22.0 })
+                .max_w(COLUMN_OUTER)
+                .px(GUTTER)
+                .pt(layout.topbar() + 26.0)
+                .pb(12.0)
+                .gap(12.0)
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     state.entries.len(),
@@ -2331,7 +2101,7 @@ fn transcript(state: &State, narrow: bool) -> El {
                     |s: &State, i| Cow::Owned(s.entries[i].id.to_string()),
                     message,
                 )
-                .virtual_rows_version(state.revision)
+                .virtual_rows_version((state.revision, light_mode()))
                 .on_visible_rows(|s: &mut State, range: std::ops::Range<usize>| {
                     if s.entry_window == range {
                         return false;
@@ -2341,7 +2111,7 @@ fn transcript(state: &State, narrow: bool) -> El {
                 }),
         );
     }
-    viewport
+    page_scroll(viewport, "conversation")
 }
 
 /// The notice that stands over the conversation while the memory backend
@@ -2387,8 +2157,8 @@ fn jump_pill() -> El {
         .radius(16.0)
         .center()
         .fill(color(PANEL))
-        .hover_fill(color("#332b21"))
-        .press_fill(color("#2b251e"))
+        .hover_fill(color(WASH))
+        .press_fill(color(SELECTED))
         .border_sides([1.0; 4], color(RULE))
         .cursor(rune::Cursor::Pointer)
         .help(name)
@@ -2444,8 +2214,8 @@ fn up_pill(state: &State, cx: &Cx<State>) -> Option<El> {
             .radius(16.0)
             .center()
             .fill(color(PANEL))
-            .hover_fill(color("#332b21"))
-            .press_fill(color("#2b251e"))
+            .hover_fill(color(WASH))
+            .press_fill(color(SELECTED))
             .border_sides([1.0; 4], color(RULE))
             .cursor(rune::Cursor::Pointer)
             .help(name)
@@ -2499,7 +2269,7 @@ fn upgrade_shade(state: &State) -> Option<El> {
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
-            .fill(color("#000000").alpha(0.55))
+            .fill(color(Tone::fixed(0x000000)).alpha(0.55))
             .center()
             .child(upgrade_card(state, card)),
     )
@@ -2509,14 +2279,15 @@ fn upgrade_shade(state: &State) -> Option<El> {
 /// that shows the install running, and the command the reader can run by
 /// hand when the upgrade was refused.
 fn upgrade_card(state: &State, card: &UpgradeCard) -> El {
-    let kit = Kit::neutral(!light_mode());
+    let kit = raven_kit(light_mode());
     let mut body = col()
         .key("upgrade-card")
         .w(440.0)
         .padding(18.0)
         .gap(12.0)
-        .radius(12.0)
+        .radius(MODAL_R)
         .fill(color(PANEL))
+        .box_shadows_slice(&kit.elevation.overlay)
         .border_sides([1.0; 4], color(RULE))
         .child(label(card.text.as_str(), 14.0, 600.0, TEXT).wrap_anywhere());
     let Some(failure) = &card.failure else {
@@ -2568,7 +2339,7 @@ fn upgrade_copy_button(command: String, copied: bool) -> El {
         .h(26.0)
         .px(9.0)
         .gap(5.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .hover_fill(color(WASH))
         .child(glyph(
             if copied { &icons::TICK } else { &icons::COPY },
@@ -2598,7 +2369,7 @@ fn upgrade_copy_button(command: String, copied: bool) -> El {
 /// question at or above it is the turn being read.
 const TURN_NAV_READ_LINE: f32 = 0.35;
 /// How far under the transcript's top a mark lands the question it names.
-const TURN_NAV_LEAD: f32 = 16.0;
+const TURN_NAV_LEAD: f32 = crate::app::JUMP_LEAD;
 /// How much of a question a mark's accessible name carries.
 const TURN_NAV_NAME_MAX: usize = 200;
 
@@ -2772,8 +2543,8 @@ fn turn_nav(state: &State, cx: &mut Cx<State>) -> El {
         .key("turn-nav")
         .role("navigation")
         .label(crate::i18n::tr("Turns"))
+        .pin(None, Some(TOPBAR_HEIGHT), Some(0.0), Some(0.0))
         .w(22.0)
-        .h_full()
         .py(12.0)
         .items_end()
         .justify_center()
@@ -2819,7 +2590,7 @@ fn turn_nav_tip_layer(state: &State, light: bool) -> Vec<El> {
                 .wrap_anywhere()
                 .max_lines(3),
         );
-    let mut kit = Kit::neutral(!light);
+    let mut kit = raven_kit(light);
     kit.popover_escape = true;
     rune_kit::Popover::new("turn-nav-tip")
         .anchor_key(format!("turn-nav-mark-{id}"))
@@ -3120,7 +2891,7 @@ fn gate_flag(evidence: &serde_json::Value, key: &str) -> bool {
 }
 
 /// A line of the evidence, in the face the commands wear.
-fn gate_line(line: &str, ink: &str) -> El {
+fn gate_line(line: &str, ink: Tone) -> El {
     text(line)
         .color(color(ink))
         .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
@@ -3167,9 +2938,10 @@ fn approval(state: &State, pending: &Approval) -> El {
         .w_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(9.0)
+        .radius(CARD_R)
         .fill(color(WASH))
-        .border_sides([1.0; 4], color("#71542b"))
+        .box_shadows_slice(&elevation(light_mode()))
+        .border_sides([1.0; 4], color(AMBER_DP))
         .child(label("Approval required", 13.0, 650.0, GOLD))
         .child(
             label(
@@ -3275,9 +3047,10 @@ fn confirm_card(state: &State, request: &ConfirmRequest) -> El {
         .w_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(9.0)
+        .radius(CARD_R)
         .fill(color(WASH))
-        .border_sides([1.0; 4], color("#71542b"))
+        .box_shadows_slice(&elevation(light_mode()))
+        .border_sides([1.0; 4], color(AMBER_DP))
         .child(label("Confirmation required", 13.0, 650.0, GOLD))
         .child(label(request.prompt.as_str(), 13.0, 500.0, TEXT).wrap_anywhere())
         .child(
@@ -3353,7 +3126,7 @@ fn clarify_progress(form: &ClarifyForm) -> El {
             .min_w(28.0)
             .px(7.0)
             .gap(4.0)
-            .radius(7.0)
+            .radius(CTL_R)
             .fill(color(if current { GOLD } else { PANEL }))
             .child(label(title, 12.0, 600.0, ink));
         if current {
@@ -3384,9 +3157,10 @@ fn clarify_card(form: &ClarifyForm) -> El {
         .w_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(9.0)
+        .radius(CARD_R)
         .fill(color(WASH))
-        .border_sides([1.0; 4], color("#71542b"))
+        .box_shadows_slice(&elevation(light_mode()))
+        .border_sides([1.0; 4], color(AMBER_DP))
         .child(label(heading, 13.0, 650.0, GOLD));
     if form.steps.len() > 1 {
         card = card.child(clarify_progress(form));
@@ -3519,11 +3293,7 @@ fn clarify_choice(
     enabled: bool,
 ) -> El {
     let recommended = clarify_recommended(request, choice);
-    let (bg, hover, ink) = match (picked, enabled) {
-        (true, true) => (GOLD, "#ffcc68", BASE),
-        (false, true) => (PANEL, "#332b21", TEXT),
-        _ => ("#24201b", "#24201b", "#8e8374"),
-    };
+    let (bg, hover, ink) = button_colors(picked, enabled);
     let mut control = row()
         .key(&format!("clarify-choice-{index}"))
         .role(if request.multi_select {
@@ -3540,10 +3310,10 @@ fn clarify_choice(
         .px(13.0)
         .gap(8.0)
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(bg))
         .hover_fill(color(hover))
-        .press_fill(color(if picked { "#d9a43a" } else { "#332b21" }))
+        .press_fill(color(if picked { GO_PRESS } else { SELECTED }))
         .press_scale(0.97)
         .child(label(choice, 13.0, 600.0, ink));
     if recommended {
@@ -3587,9 +3357,10 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
         .w_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(9.0)
+        .radius(CARD_R)
         .fill(color(WASH))
-        .border_sides([1.0; 4], color("#71542b"))
+        .box_shadows_slice(&elevation(light_mode()))
+        .border_sides([1.0; 4], color(AMBER_DP))
         .child(label("Credential needed", 13.0, 650.0, GOLD))
         .child(label(request.label.as_str(), 13.0, 600.0, TEXT).wrap_anywhere());
     if !request.note.is_empty() {
@@ -3650,8 +3421,8 @@ fn user_content(entry: &Entry, folded: bool, expanded: bool) -> El {
     }
     if !body.trim().is_empty() {
         let mut body_text = text(body.trim().to_owned())
-            .font(TextStyle::new(14.0, 450.0).lh(20.0))
-            .color(color(TEXT))
+            .font(TextStyle::new(FS_BODY, 400.0).lh(BODY_LINE))
+            .color(color(BUBBLE_ME_FG))
             .wrap_anywhere()
             .selectable(true);
         if folded {
@@ -3736,14 +3507,17 @@ fn attachment_chip(id: u64, index: usize, path: &str) -> El {
         .px(8.0)
         .py(4.0)
         .radius(6.0)
-        .fill(color(WASH))
-        .border_sides([1.0; 4], color(RULE))
-        .hover_fill(color(PANEL))
+        .fill(color(BUBBLE_ATT))
+        .hover_fill(color(BUBBLE_ATT_ON))
         .transition(appear())
-        .child(glyph(&icons::FILE_01, 12.0, MUTED))
-        .child(label(name.as_str(), 12.0, 600.0, TEXT).shrink().truncate())
+        .child(glyph(&icons::FILE_01, 12.0, BUBBLE_ATT_INK))
         .child(
-            label(path, 10.5, 450.0, MUTED)
+            label(name.as_str(), 12.0, 600.0, BUBBLE_ATT_INK)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            mono_label(path, 10.5, 450.0, BUBBLE_ATT_INK)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -3765,9 +3539,9 @@ fn ask_files_button(id: u64, count: usize) -> El {
         .px(7.0)
         .gap(5.0)
         .radius(6.0)
-        .hover_fill(color(WASH))
-        .child(glyph(&icons::FILE_01, 12.0, MUTED))
-        .child(label(text.as_str(), 12.0, 550.0, MUTED))
+        .hover_fill(color(BUBBLE_ATT))
+        .child(glyph(&icons::FILE_01, 12.0, BUBBLE_ATT_INK))
+        .child(label(text.as_str(), 12.0, 550.0, BUBBLE_ATT_INK))
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
             s.toggle_ask_files(id);
         })
@@ -4059,7 +3833,6 @@ const ORB_OVERLAP: f32 = 9.0;
 const ORB_STEP: f32 = 21.0;
 const ORB_CHIP: f32 = 37.5;
 const ORB_ROOM: f32 = 459.0;
-const PLATE: &str = "#ecebe7";
 
 pub fn orbs_that_fit(total: usize, room: f32) -> usize {
     let total_f = total as f32;
@@ -4098,10 +3871,15 @@ fn orb_ball(name: &str, own: bool, left: f32, key: String) -> El {
         .size(ORB_D, ORB_D)
         .radius(ORB_D / 2.0)
         .fill(color(PLATE))
-        .border_sides([1.5; 4], color(if own { GOLD } else { "#71542b" }))
+        .border_sides([1.5; 4], color(if own { GOLD } else { AMBER_DP }))
         .center()
         .a11y_hidden()
-        .child(label(orb_monogram(name), 10.5, 650.0, "#2b2620"))
+        .child(label(
+            orb_monogram(name),
+            10.5,
+            650.0,
+            Tone::fixed(0x2b2620),
+        ))
 }
 
 fn subagent_orbs(orbs: &[SubagentOrb]) -> Option<El> {
@@ -4168,8 +3946,8 @@ fn live_meter(state: &State, narrow: bool) -> El {
     };
     let mut line = row()
         .w_full()
-        .max_w(750.0)
-        .px(if narrow { 14.0 } else { 34.0 })
+        .max_w(COLUMN_OUTER)
+        .px(GUTTER)
         .pb(4.0)
         .center_y()
         .gap(8.0)
@@ -4180,7 +3958,7 @@ fn live_meter(state: &State, narrow: bool) -> El {
                 .looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0)),
         )
         .child(
-            label(text, 12.0, 500.0, MUTED)
+            mono_label(text, 12.0, 500.0, MUTED)
                 .w(if retry.is_some() {
                     if narrow { 220.0 } else { 300.0 }
                 } else {
@@ -4203,13 +3981,13 @@ fn live_meter(state: &State, narrow: bool) -> El {
 /// The assistant's thought, as the transcript shows it: a quiet card above the
 /// reply it belongs to.
 fn thinking_entry_card(entry: &crate::app::Entry) -> El {
-    col().w_full().gap(6.0).pr(24.0).child(
+    col().w_full().gap(6.0).child(
         col()
             .w_full()
-            .max_w(670.0)
+            .max_w(COLUMN)
             .padding(10.0)
             .radius(8.0)
-            .fill(color("#24201b"))
+            .fill(color(RAISED))
             .border_sides([1.0; 4], color(RULE))
             .child(label("Thinking", 11.0, 600.0, MUTED))
             .child(
@@ -4233,7 +4011,7 @@ fn exit_chip(id: u64, code: i64) -> El {
         .px(6.0)
         .center()
         .radius(8.0)
-        .fill(color(if code == 0 { "#24301f" } else { "#2a2620" }))
+        .fill(color(if code == 0 { SUCCESS_BG } else { RAISED }))
         .child(label(text, 10.5, 600.0, ink))
 }
 
@@ -4270,9 +4048,9 @@ fn link_chip(id: u64, url: &str) -> El {
         .h(18.0)
         .px(6.0)
         .center()
-        .radius(8.0)
-        .fill(color("#24301f"))
-        .child(label(shown.as_str(), 10.5, 600.0, GOLD))
+        .radius(PATH_R)
+        .fill(color(LINK).alpha(0.10))
+        .child(label(shown.as_str(), 10.5, 600.0, LINK))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_page(&address, tx))
 }
 
@@ -4293,9 +4071,9 @@ fn url_chips(id: u64, urls: &[String]) -> El {
                 .h(18.0)
                 .px(6.0)
                 .center()
-                .radius(8.0)
-                .fill(color("#24301f"))
-                .child(label(shown.as_str(), 10.5, 600.0, GOLD))
+                .radius(PATH_R)
+                .fill(color(LINK).alpha(0.10))
+                .child(label(shown.as_str(), 10.5, 600.0, LINK))
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_page(&address, tx)),
         );
     }
@@ -4325,9 +4103,9 @@ fn citation_chips(id: u64, citations: &[crate::app::Citation]) -> El {
                 .h(18.0)
                 .px(6.0)
                 .center()
-                .radius(8.0)
-                .fill(color("#24301f"))
-                .child(label(said.as_str(), 10.5, 600.0, GOLD))
+                .radius(PATH_R)
+                .fill(color(LINK).alpha(0.10))
+                .child(label(said.as_str(), 10.5, 600.0, LINK))
                 .on_press(move |s: &mut State| s.open_citation(&cite)),
         );
     }
@@ -4351,9 +4129,9 @@ fn file_chips(id: u64, paths: &[String]) -> El {
                 .h(18.0)
                 .px(6.0)
                 .center()
-                .radius(8.0)
-                .fill(color("#24301f"))
-                .child(label(shown.as_str(), 10.5, 600.0, GOLD))
+                .radius(PATH_R)
+                .fill(color(LINK).alpha(0.10))
+                .child(label(shown.as_str(), 10.5, 600.0, LINK))
                 .on_press(move |s: &mut State| s.desk_open_path(&target)),
         );
     }
@@ -4395,7 +4173,7 @@ fn tool_picture(state: &State, id: u64, path: &str, width: Option<f32>) -> El {
             .h(28.0)
             .px(10.0)
             .center()
-            .radius(6.0)
+            .radius(IMAGE_R)
             .fill(color(BASE))
             .child(label(name.as_str(), 11.5, 500.0, MUTED)),
     }
@@ -4418,26 +4196,39 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
     head = head.child(glyph(tool_call_icon(&call.name, call.ok), 13.0, GOLD));
     // A call says what it did, the way the shared catalogue words it.
     if let Some(verb) = crate::app::tool_verb(&call.name) {
-        head = head.child(label(verb.as_str(), 12.5, 600.0, GOLD));
+        head = head.child(label(verb.as_str(), 12.5, 600.0, GOLD).shrink().truncate());
     } else {
         // A call that came through a server says which one: the wire carries
         // `mcp_acme_search`, and the reader wants "[acme] search".
         let (server, bare) = crate::app::split_mcp_name(&call.name);
         if let Some(server) = server {
-            head = head.child(label(format!("[{server}]"), 11.5, 600.0, MUTED));
+            head = head.child(
+                mono_label(format!("[{server}]"), 11.5, 600.0, MUTED)
+                    .shrink()
+                    .truncate(),
+            );
         }
         if !bare.is_empty() {
             // A tool name reads as words, the way the web client reads it:
             // "knowledge_search" is a name a reader can say.
-            head = head.child(label(bare.replace('_', " ").as_str(), 12.5, 600.0, GOLD));
+            head = head.child(
+                label(bare.replace('_', " ").as_str(), 12.5, 600.0, GOLD)
+                    .shrink()
+                    .truncate(),
+            );
         }
     }
     // The name of the file a call was about opens it, the way the web
     // client opens the document a path names.
-    let label_text = label(call.label.as_str(), 12.0, 450.0, MUTED)
-        .grow(1.0)
-        .shrink()
-        .truncate();
+    let label_text = label(
+        call.label.as_str(),
+        12.0,
+        450.0,
+        if call.path.is_some() { LINK } else { MUTED },
+    )
+    .grow(1.0)
+    .shrink()
+    .truncate();
     head = head.child(match &call.path {
         Some(path) => {
             let open = path.clone();
@@ -4607,12 +4398,12 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
             body = body.child(exit_chip(entry.id, code));
         }
     }
-    col().w_full().gap(6.0).pr(24.0).child(
+    col().w_full().gap(6.0).child(
         col()
             .w_full()
-            .max_w(670.0)
+            .max_w(COLUMN)
             .padding(10.0)
-            .radius(8.0)
+            .radius(CARD_R)
             .fill(color(PANEL))
             .border_sides([1.0; 4], color(RULE))
             .child(body),
@@ -4792,10 +4583,10 @@ fn tool_text_card(body_text: &str) -> El {
                 .selectable(true),
         );
     }
-    col().w_full().gap(6.0).pr(24.0).child(
+    col().w_full().gap(6.0).child(
         col()
             .w_full()
-            .max_w(670.0)
+            .max_w(COLUMN)
             .padding(10.0)
             .radius(8.0)
             .fill(color(PANEL))
@@ -4812,18 +4603,18 @@ fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
         let rest: Vec<&str> = lines.collect();
         let mut card = col()
             .w_full()
-            .max_w(670.0)
+            .max_w(COLUMN)
             .padding(10.0)
             .gap(4.0)
             .radius(8.0)
             .fill(color(PANEL))
-            .border_sides([1.0; 4], color("#71542b"))
+            .border_sides([1.0; 4], color(AMBER_DP))
             .child(label("Deliverables", 11.0, 600.0, GOLD))
             .child(label(headline, 12.5, 600.0, TEXT).wrap_anywhere());
         for line in rest {
             card = card.child(label(line, 11.5, 450.0, MUTED).wrap_anywhere());
         }
-        return col().w_full().gap(6.0).pr(24.0).child(card);
+        return col().w_full().gap(6.0).child(card);
     };
     let title = file
         .title
@@ -4838,12 +4629,13 @@ fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
         .center();
     let letters: String = extension.chars().take(4).collect::<String>().to_uppercase();
     if !letters.is_empty() {
-        mark = mark.child(label(letters.as_str(), 9.0, 700.0, "#f5efe4"));
+        mark = mark.child(label(letters.as_str(), 9.0, 700.0, Tone::fixed(0xf5efe4)));
     }
     let mut caption = col()
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .gap(3.0)
-        .child(label(title, 12.5, 600.0, TEXT).wrap_anywhere());
+        .child(label(title, 12.5, 600.0, CHAT_FILE_INK).wrap_anywhere());
     if let Some(description) = file
         .description
         .as_deref()
@@ -4890,14 +4682,14 @@ fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
             },
         ));
     }
-    col().w_full().gap(6.0).pr(24.0).child(
+    col().w_full().gap(6.0).child(
         col()
             .w_full()
-            .max_w(670.0)
+            .max_w(COLUMN)
             .padding(10.0)
             .radius(8.0)
             .fill(color(PANEL))
-            .border_sides([1.0; 4], color("#71542b"))
+            .border_sides([1.0; 4], color(AMBER_DP))
             .gap(8.0)
             .child(row().w_full().gap(8.0).center_y().child(tile).child(acts)),
     )
@@ -4914,12 +4706,12 @@ fn file_extension(name: &str) -> String {
 
 /// The colour a file's mark wears: the one its type carries, the way the React
 /// transcript tells a deck from a sheet.
-fn file_mark_tone(extension: &str) -> &'static str {
+fn file_mark_tone(extension: &str) -> Tone {
     match extension {
-        "ppt" | "pptx" | "key" | "pdf" => "#c93f3f",
-        "html" | "htm" | "doc" | "docx" => "#497ce0",
-        "xls" | "xlsx" | "csv" => "#23904e",
-        _ => "#677692",
+        "ppt" | "pptx" | "key" | "pdf" => Tone::fixed(0xc93f3f),
+        "html" | "htm" | "doc" | "docx" => Tone::fixed(0x497ce0),
+        "xls" | "xlsx" | "csv" => Tone::fixed(0x23904e),
+        _ => Tone::fixed(0x677692),
     }
 }
 
@@ -5106,12 +4898,11 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
     };
     let mut card = col()
         .w_full()
-        .max_w(548.0)
-        .ml(48.0)
+        .max_w_frac(BUBBLE_MAX)
         .padding(12.0)
         .gap(7.0)
         .items_start()
-        .radius(11.0)
+        .radius(CARD_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .child(
@@ -5125,6 +4916,8 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
     // The row that says how it went: the word, and for a graph the cells of
     // its nodes and the words that count them.
     let mut verdict_row = row()
+        .w_full()
+        .flex_wrap()
         .gap(7.0)
         .center_y()
         .child(col().size(7.0, 7.0).radius(3.5).fill(color(ink)))
@@ -5204,7 +4997,7 @@ fn notice_entry_card(entry: &crate::app::Entry) -> El {
         .unwrap_or_default();
     let mut card = col()
         .w_full()
-        .max_w(670.0)
+        .max_w(COLUMN)
         .padding(10.0)
         .gap(6.0)
         .radius(8.0)
@@ -5226,16 +5019,11 @@ fn notice_entry_card(entry: &crate::app::Entry) -> El {
         card = card.child(label(detail, 11.5, 450.0, MUTED).wrap_anywhere());
     }
     let id = entry.id;
-    col()
-        .w_full()
-        .gap(6.0)
-        .pr(24.0)
-        .child(card)
-        .on_secondary_press(
-            move |s: &mut State, point: rune::PointerPress, _tx: &mut rune::Tx| {
-                s.open_ctx_menu(id, point.x, point.y);
-            },
-        )
+    col().w_full().gap(6.0).child(card).on_secondary_press(
+        move |s: &mut State, point: rune::PointerPress, _tx: &mut rune::Tx| {
+            s.open_ctx_menu(id, point.x, point.y);
+        },
+    )
 }
 
 /// The chip over a turn the runtime opened: what opened it, and for a
@@ -5329,8 +5117,9 @@ fn model_picker(state: &State) -> El {
         .w_full()
         .padding(10.0)
         .gap(8.0)
-        .radius(9.0)
-        .fill(color(BASE))
+        .radius(POPOVER_R)
+        .fill(color(PAPER))
+        .box_shadow(popover_shadow(light_mode()))
         .border_sides([1.0; 4], color(RULE))
         .transition(appear())
         .child(search);
@@ -5433,7 +5222,7 @@ fn model_picker(state: &State) -> El {
         }
     }
     if any {
-        panel = panel.child(list);
+        panel = panel.child(list.scroll_bar_styled(overlay_bar()));
     } else if state.model_busy {
         panel = panel.child(label("Loading models...", 12.0, 500.0, MUTED));
     } else {
@@ -5567,8 +5356,9 @@ fn knowledge_menu(state: &State) -> El {
         .w_full()
         .padding(10.0)
         .gap(7.0)
-        .radius(9.0)
-        .fill(color(BASE))
+        .radius(POPOVER_R)
+        .fill(color(PAPER))
+        .box_shadow(popover_shadow(light_mode()))
         .border_sides([1.0; 4], color(RULE))
         .transition(appear());
     let Some(bases) = state.knowledge_bases.as_ref() else {
@@ -5635,8 +5425,9 @@ fn permission_menu(state: &State) -> El {
         .w_full()
         .padding(10.0)
         .gap(6.0)
-        .radius(9.0)
-        .fill(color(BASE))
+        .radius(POPOVER_R)
+        .fill(color(PAPER))
+        .box_shadow(popover_shadow(light_mode()))
         .border_sides([1.0; 4], color(RULE))
         .transition(appear())
         .child(label(crate::i18n::tr("Permission"), 12.5, 600.0, MUTED));
@@ -5705,10 +5496,10 @@ fn permission_chip(state: &State, compact: bool) -> El {
         .px(if compact { 10.0 } else { 13.0 })
         .gap(7.0)
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
-        .hover_fill(color("#332b21"))
-        .press_fill(color("#332b21"))
+        .hover_fill(color(WASH))
+        .press_fill(color(SELECTED))
         .press_scale(0.97)
         .child(glyph(perm_icon(tier.id), 15.0, ink));
     if !compact {
@@ -5726,9 +5517,9 @@ fn model_chip(state: &State, compact: bool) -> El {
     let title = model_chip_label(state);
     let open = state.model_picker_open;
     let (bg, hover, ink) = if open {
-        (GOLD, "#ffcc68", BASE)
+        (GO, GO_HOVER, GO_INK)
     } else {
-        (PANEL, "#332b21", TEXT)
+        (PANEL, WASH, TEXT)
     };
     let mut control = row()
         .key("model-chip")
@@ -5738,10 +5529,10 @@ fn model_chip(state: &State, compact: bool) -> El {
         .h(36.0)
         .px(if compact { 10.0 } else { 13.0 })
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(bg))
         .hover_fill(color(hover))
-        .press_fill(color(if open { "#d9a43a" } else { "#332b21" }))
+        .press_fill(color(if open { GO_PRESS } else { SELECTED }))
         .press_scale(0.97)
         .shrink()
         .min_w(0.0)
@@ -5758,7 +5549,7 @@ fn model_chip(state: &State, compact: bool) -> El {
 
 /// The colour the ring and its number take: quiet while the window has
 /// room, gold while it is filling, clay when it is nearly out.
-fn context_ink(pct: u32) -> &'static str {
+fn context_ink(pct: u32) -> Tone {
     if pct >= 90 {
         ERROR
     } else if pct >= 70 {
@@ -6357,7 +6148,7 @@ const CTX_PARTS: [&str; 8] = [
 ];
 
 /// The colour a part wears. The two tool parts share the tools colour.
-fn ctx_part_ink(part: &str) -> &'static str {
+fn ctx_part_ink(part: &str) -> Tone {
     match part {
         "system" => CTX_SYSTEM,
         "tools" | "tool_calls" => CTX_TOOLS,
@@ -6510,8 +6301,8 @@ fn context_card(state: &State) -> Option<El> {
         .w_full()
         .px(16.0)
         .py(13.0)
-        .radius(14.0)
-        .fill(color(BASE))
+        .radius(POPOVER_R)
+        .fill(color(PAPER))
         .border_sides([1.0; 4], color(RULE));
     card = card.child(
         row()
@@ -6530,7 +6321,7 @@ fn context_card(state: &State) -> Option<El> {
                     .key("context-model")
                     .px(8.0)
                     .py(3.0)
-                    .radius(7.0)
+                    .radius(CTL_R)
                     .max_w(150.0)
                     .fill(color(PANEL))
                     .child(label(model_chip_label(state).as_str(), 10.5, 500.0, MUTED).truncate()),
@@ -6555,7 +6346,7 @@ fn context_card(state: &State) -> Option<El> {
                     .key("context-pct")
                     .px(8.0)
                     .py(3.0)
-                    .radius(7.0)
+                    .radius(CTL_R)
                     .fill(color(ink).alpha(0.12))
                     .child(label(format!("{pct}%").as_str(), 11.5, 600.0, ink)),
             ),
@@ -6694,7 +6485,7 @@ fn context_card_layer(state: &State, light: bool) -> Vec<El> {
     let Some(card) = context_card(state) else {
         return layer;
     };
-    let mut kit = Kit::neutral(!light);
+    let mut kit = raven_kit(light);
     kit.popover_escape = true;
     rune_kit::Popover::new("context-card")
         .anchor_key("context-chip")
@@ -6790,19 +6581,15 @@ fn composer_working(state: &State, pending: usize) -> bool {
 fn composer(state: &State, limit: f32, layout: Layout) -> El {
     let narrow = layout.narrow();
     let compact = compact_dock(layout, state);
+    let dock_width = layout.chat_width(state) - GUTTER * 2.0;
     let typing = layout.keyboard > 0.5;
     let mut footer = col()
         .key("composer-area")
         .w_full()
-        .max_w(750.0)
-        .px(if narrow { 10.0 } else { 34.0 })
-        .py(if typing {
-            6.0
-        } else if narrow {
-            10.0
-        } else {
-            16.0
-        })
+        .max_w(COLUMN_OUTER)
+        .px(GUTTER)
+        .pt(if typing { 6.0 } else { 10.0 })
+        .pb(if typing { 6.0 } else { 22.0 })
         .gap(if narrow { 6.0 } else { 9.0 });
     if let Some(held) = state.move_on_for() {
         footer = footer.child(move_on_bar(held));
@@ -6894,7 +6681,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
                 .gap(8.0)
                 .radius(9.0)
                 .fill(color(WASH))
-                .border_sides([1.0; 4], color("#71542b"))
+                .border_sides([1.0; 4], color(AMBER_DP))
                 .transition(appear())
                 .child(label("Clear this conversation?", 13.0, 650.0, GOLD))
                 .child(
@@ -6935,15 +6722,19 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
                 .wrap_anywhere(),
         );
     }
-    let mut editor = text_input(&state.composer, TextStyle::new(14.0, 450.0).lh(21.0))
+    let mut editor = text_input(&state.composer, TextStyle::new(FS_BODY, 400.0).lh(22.0))
         .key("composer")
+        .on_focus_change(|s: &mut State, focused, _| s.composer_focused = focused)
         .label(crate::i18n::localize("Message to Raven".into()))
         .w_full()
         .min_h(state.composer_height.min(limit))
         .px(10.0)
         .py(7.0)
-        .color(color(TEXT))
-        .placeholder(crate::i18n::localize("Message Raven".into()), color(MUTED))
+        .color(color(COMPOSER_INK))
+        .placeholder(
+            crate::i18n::localize("Message Raven".into()),
+            color(COMPOSER_PH),
+        )
         .reveal_caret_on_focus(true);
     if state.connection == Connection::Online {
         editor = editor
@@ -7022,9 +6813,30 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         .w_full()
         .padding(8.0)
         .gap(5.0)
-        .radius(11.0)
-        .fill(color(if state.drop_active { WASH } else { PANEL }))
-        .border_sides([1.0; 4], color(if state.drop_active { GOLD } else { RULE }));
+        .radius(COMPOSER_R)
+        .backdrop_blur(50.0)
+        .fill(color(if state.drop_active {
+            SET_ACCENT_WASH
+        } else {
+            COMPOSER_BG
+        }))
+        .shadow(
+            0.0,
+            if state.composer_focused { 24.0 } else { 20.0 },
+            color(COMPOSER_SH),
+        )
+        .border_sides(
+            if state.drop_active {
+                [1.0; 4]
+            } else {
+                [0.5; 4]
+            },
+            color(if state.drop_active {
+                AMBER
+            } else {
+                COMPOSER_LINE
+            }),
+        );
     panel = panel.child(composer_grip(state));
     if state.drop_active {
         panel = panel.child(label("Drop files to attach", 12.0, 600.0, GOLD));
@@ -7208,7 +7020,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         .child({
             let left_actions = row()
                 .center_y()
-                .gap(8.0)
+                .gap(if dock_width <= SMALL { 4.0 } else { 8.0 })
                 .min_w(0.0)
                 .child(
                     button(
@@ -7274,7 +7086,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
                 } else {
                     note_el
                 });
-            if narrow {
+            if narrow || dock_width <= SMALL {
                 let chips = row()
                     .center_y()
                     .gap(6.0)
@@ -7291,7 +7103,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
                     .w_full()
                     .gap(8.0)
                     .px(3.0)
-                    .child(left_actions.w_full())
+                    .child(left_actions.w_full().flex_wrap())
                     .child(
                         row()
                             .w_full()
@@ -7366,7 +7178,7 @@ fn export_step_strip(state: &State, steps: &[(&'static str, &'static str)]) -> E
                 .gap(6.0)
                 .child(
                     el().size(22.0, 22.0)
-                        .radius(11.0)
+                        .radius(CARD_R)
                         .center()
                         .fill(color(fill))
                         .child(label(mark, 10.5, 650.0, ink)),
@@ -7391,8 +7203,8 @@ fn export_turn_row(state: &State, turn: &TrajectoryTurn) -> El {
         .gap(8.0)
         .px(10.0)
         .py(7.0)
-        .radius(7.0)
-        .fill(color(if selected { WASH } else { PANEL }))
+        .radius(CTL_R)
+        .fill(color(if selected { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
         .child(label(
             crate::i18n::fill("Turn {number}", &[("number", &turn.number.to_string())]),
@@ -7840,7 +7652,7 @@ fn export_problem_step(state: &State) -> El {
                     .gap(6.0)
                     .radius(8.0)
                     .fill(color(WASH))
-                    .border_sides([1.0; 4], color("#71542b"))
+                    .border_sides([1.0; 4], color(AMBER_DP))
                     .child(label(
                         "The report receiver did not answer.",
                         12.5,
@@ -8111,7 +7923,7 @@ fn export_decide_step(state: &State) -> El {
             .px(8.0)
             .py(6.0)
             .radius(6.0)
-            .fill(color(if selected { WASH } else { PANEL }))
+            .fill(color(if selected { SELECTED } else { PANEL }))
             .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
             .child(
                 col()
@@ -8334,7 +8146,7 @@ fn export_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(12.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     panel = panel.child(
         row()
             .w_full()
@@ -8344,7 +8156,7 @@ fn export_page(state: &State) -> El {
                 row()
                     .center_y()
                     .gap(18.0)
-                    .child(label("Export", 24.0, 650.0, TEXT))
+                    .child(label("Export", FS_PAGE, 600.0, TEXT))
                     .child(export_step_strip(state, &steps)),
             )
             .child(icon_button(
@@ -8373,7 +8185,7 @@ fn export_page(state: &State) -> El {
         "upload" => body.child(export_upload_step(state)),
         _ => body.child(export_turns_step(state)),
     };
-    panel = panel.child(body);
+    panel = panel.child(body.scroll_bar_styled(overlay_bar()));
 
     let mut footer = row().w_full().center_y().gap(8.0);
     if state.export_step == "export" || state.export_step == "problem" {
@@ -8520,7 +8332,7 @@ fn onboard_step_mark(state: &State, index: u8) -> El {
         (PANEL, MUTED, (index + 1).to_string())
     };
     el().size(22.0, 22.0)
-        .radius(11.0)
+        .radius(CARD_R)
         .center()
         .fill(color(fill))
         .child(label(mark, 10.5, 650.0, ink))
@@ -8746,7 +8558,7 @@ fn onboard_page(state: &State) -> (El, Vec<El>) {
         .h_full()
         .padding(28.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     panel = panel.child(
         row()
             .w_full()
@@ -8756,7 +8568,13 @@ fn onboard_page(state: &State) -> (El, Vec<El>) {
                 row()
                     .center_y()
                     .gap(18.0)
-                    .child(label("Raven", 26.0, 650.0, TEXT))
+                    .child(
+                        label("Raven", 26.0, 650.0, TEXT).font(
+                            TextStyle::new(26.0, 650.0)
+                                .family(rune::Family::Named(SERIF))
+                                .lh(32.0),
+                        ),
+                    )
                     .child(
                         row()
                             .center_y()
@@ -8846,7 +8664,7 @@ fn onboard_page(state: &State) -> (El, Vec<El>) {
 /// The onboarding page's language: the trigger names the language in use, the
 /// menu the two there are, the way the React onboarding page offers it.
 fn onboard_lang(state: &State) -> (El, Vec<El>) {
-    let kit = Kit::neutral(!light_mode());
+    let kit = raven_kit(light_mode());
     let mut layer = Vec::new();
     let title = if state.language == "zh" {
         crate::i18n::constant("Chinese")
@@ -8861,7 +8679,7 @@ fn onboard_lang(state: &State) -> (El, Vec<El>) {
         .h(30.0)
         .px(10.0)
         .gap(6.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .hover_fill(color(WASH))
         .child(label(title.as_str(), 12.5, 600.0, TEXT))
         .child(glyph(&icons::CHEVRON_DOWN, 11.0, MUTED))
@@ -9024,7 +8842,7 @@ fn desk_palette(state: &State) -> El {
         .gap(8.0)
         .radius(12.0)
         .fill(color(PANEL))
-        .border_sides([1.0; 4], color("#71542b"));
+        .border_sides([1.0; 4], color(AMBER_DP));
     panel = panel.child(
         row()
             .w_full()
@@ -9173,7 +8991,7 @@ fn desk_palette(state: &State) -> El {
             }
         },
     }
-    panel.child(list)
+    panel.child(list.scroll_bar_styled(overlay_bar()))
 }
 
 fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
@@ -9231,7 +9049,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
         grip = grip.child(label(meta.as_str(), 11.0, 500.0, MUTED));
         if let Some(clock) = instance.as_ref().and_then(instance_turn_clock) {
             grip = grip.child(
-                label(clock.as_str(), 11.0, 600.0, GOLD).key(format!("desk-pane-{id}-clock")),
+                mono_label(clock.as_str(), 11.0, 600.0, GOLD).key(format!("desk-pane-{id}-clock")),
             );
         }
     }
@@ -9342,7 +9160,11 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
         col()
             .w_full()
             .gap(6.0)
-            .child(label(path.as_str(), 11.0, 450.0, MUTED).w_full().truncate())
+            .child(
+                mono_label(path.as_str(), 11.0, 450.0, MUTED)
+                    .w_full()
+                    .truncate(),
+            )
             .child(
                 row()
                     .w_full()
@@ -9398,7 +9220,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
                     .gap(8.0)
                     .center_y()
                     .child(
-                        label(path.as_str(), 11.0, 450.0, MUTED)
+                        mono_label(path.as_str(), 11.0, 450.0, MUTED)
                             .grow(1.0)
                             .truncate(),
                     )
@@ -9659,6 +9481,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     let layout = Layout::new(width, height, safe_area, cx.keyboard_inset());
     let light = crate::app::theme_is_light(state.theme, cx.system_dark());
     LIGHT.store(light, Ordering::Relaxed);
+    cx.focus_ring(2.0, 1.0, color(FOCUS_WARM));
     MOTION.store(!cx.is_reduced_motion(), Ordering::Relaxed);
     let mut layer = notice_layer(state, light);
     // The upgrade stands over the page: the shade is the window's own.
@@ -9713,9 +9536,9 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.mcp_detail_open {
         mcp_detail_page(state)
     } else if state.skills_open {
-        skills_page(state)
+        skills_page(state, layout)
     } else if state.settings_open {
-        settings_page(state)
+        settings_page(state, layout)
     } else {
         // The answer's own menu hangs over the window it belongs to.
         layer.extend(ctx_menu_layer(state, light));
@@ -9768,7 +9591,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
 /// The conversation's menu at the end of the header: the button that
 /// opens it, and the anchor the menu hangs from.
 fn conversation_menu(state: &State) -> El {
-    let kit = Kit::neutral(!light_mode());
+    let kit = raven_kit(light_mode());
     let button = icon_button(
         "conversation-menu",
         &icons::MORE_VERTICAL,
@@ -9791,7 +9614,7 @@ fn conversation_menu_layer(state: &State, light: bool) -> Vec<El> {
     if !state.export_menu_open {
         return layer;
     }
-    let kit = Kit::neutral(!light);
+    let kit = raven_kit(light);
     let menu = rune_kit::Menu::new("conversation-menu")
         .label(crate::i18n::localize("Conversation menu".into()))
         .item(
@@ -9821,10 +9644,17 @@ fn session_title(state: &State, title: &str) -> El {
     let editable = state.selected.is_some() && state.can_rename();
     let control = el()
         .key("session-title")
+        .shrink()
+        .min_w(0.0)
         .role("button")
         .label(title)
         .focusable(editable)
-        .child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
+        .child(
+            label(title, FS_TITLE, 500.0, TEXT)
+                .text_shadow(0.0, 0.0, 9.0, color(TOPBAR_HALO))
+                .shrink()
+                .truncate(),
+        );
     if editable {
         control
             .cursor(rune::Cursor::Pointer)
@@ -9846,9 +9676,9 @@ fn desk_button(state: &State, compact: bool) -> El {
     let name = state.desk_button_name();
     let unseen = state.desk_unread_count();
     let (bg, hover, ink) = if state.desk_open {
-        (GOLD, "#ffcc68", BASE)
+        (GO, GO_HOVER, GO_INK)
     } else {
-        (PANEL, "#332b21", TEXT)
+        (PANEL, WASH, TEXT)
     };
     let mut control = row()
         .key("desk-toggle")
@@ -9859,14 +9689,10 @@ fn desk_button(state: &State, compact: bool) -> El {
         .px(if compact { 10.0 } else { 13.0 })
         .gap(if compact { 4.0 } else { 7.0 })
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(bg))
         .hover_fill(color(hover))
-        .press_fill(color(if state.desk_open {
-            "#d9a43a"
-        } else {
-            "#332b21"
-        }))
+        .press_fill(color(if state.desk_open { GO_PRESS } else { SELECTED }))
         .press_scale(0.97)
         .child(glyph(&icons::DESK, 15.0, ink));
     if !compact {
@@ -9882,7 +9708,7 @@ fn desk_button(state: &State, compact: bool) -> El {
                 .center()
                 .radius(9.0)
                 .fill(color(GOLD))
-                .child(label(count.as_str(), 10.5, 700.0, BASE)),
+                .child(mono_label(count.as_str(), 10.5, 700.0, BASE)),
         );
     }
     control.help(name).on_press(State::toggle_desk)
@@ -9894,9 +9720,10 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     let title = match (&state.selected, &state.draft) {
         (Some(session), _) => session.label().to_owned(),
         (None, Some(_)) => crate::i18n::localize("New session".into()),
-        (None, None) => "Sessions".to_owned(),
+        (None, None) => "Raven".to_owned(),
     };
     let mut heading = row()
+        .shrink()
         .gap(if narrow { 6.0 } else { 10.0 })
         .center_y()
         .min_w(0.0);
@@ -9925,7 +9752,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
             })
             .h(36.0)
             .px(9.0)
-            .radius(7.0)
+            .radius(CTL_R)
             .color(color(TEXT))
             .border_sides([1.0; 4], color(GOLD))
             .on_edit(|s: &mut State| &mut s.rename)
@@ -9947,26 +9774,31 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     }
     let mut header = row()
         .key("chat-header")
-        .w_full()
-        .h(if layout.keyboard > 0.5 {
-            48.0
-        } else if narrow {
-            56.0
-        } else {
-            63.0
-        } + layout.safe_top)
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .h(layout.topbar())
         .center_y()
         .justify_between()
-        .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
+        .pl(20.0 + layout.safe_left)
+        .pr(16.0 + layout.safe_right)
+        .pt(layout.safe_top)
+        .child(header_glass())
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .fill(color(TOPBAR_TINT))
+                .mask_linear(
+                    std::f32::consts::PI,
+                    [
+                        (0.0, 1.0),
+                        (0.34, 0.82),
+                        (0.62, 0.5),
+                        (0.84, 0.2),
+                        (1.0, 0.0),
+                    ],
+                ),
+        )
         .child(heading);
-    header = if narrow {
-        header
-            .pl(12.0 + layout.safe_left)
-            .pr(12.0 + layout.safe_right)
-            .pt(layout.safe_top)
-    } else {
-        header.px(24.0)
-    };
     let mut header_actions = row()
         .gap(if narrow { 6.0 } else { 8.0 })
         .child(desk_button(state, narrow));
@@ -9996,38 +9828,34 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
         ));
     }
     header = header.child(header_actions);
-    let mut conversation = row().w_full().grow(1.0).min_h(0.0);
-    if turn_marks(&state.entries).len() >= 2 {
-        conversation = conversation.child(el().w(22.0));
-    }
+    let conversation = row().w_full().grow(1.0).min_h(0.0);
     let mut main = col()
         .role("main")
         .h(layout.height)
         .grow(1.0)
         .min_w(0.0)
         .items_center()
-        .child(header)
         .child(
             conversation
-                .child(transcript(state, narrow))
+                .child(transcript(state, layout))
                 .child(turn_nav(state, cx)),
-        );
+        )
+        .child(header);
     if (state.running || state.waiting_for_subagents()) && layout.keyboard <= 0.5 {
         main = main.child(live_meter(state, narrow));
     }
     main = main.child(composer(state, composer_limit, layout));
-    if layout.bottom_inset() > 0.0 {
-        main = main.pb(layout.bottom_inset());
-    }
+    main = main
+        .pl(layout.safe_left)
+        .pr(layout.safe_right)
+        .pb(layout.bottom_inset());
     let mut root = row()
         .key("raven-window")
         .w_full()
         .h_full()
-        .fill(color(BASE));
+        .child(wash(layout));
     if !narrow && state.rail_open {
-        root = root
-            .child(rail(state, state.rail_width, layout, false))
-            .child(rail_grip(state));
+        root = root.child(rail(state, state.rail_width, layout, false));
     }
     root = root
         .child(main)
@@ -10039,6 +9867,9 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
             },
         )
         .on_drop_hover(|s: &mut State, over, _tx: &mut rune::Tx| s.drop_active = over);
+    if !narrow && state.rail_open {
+        root = root.child(rail_grip(state));
+    }
     if state.desk_open {
         if state.desk_solo.is_none() {
             root = root.child(desk_palette(state));
@@ -10051,7 +9882,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
 /// The picture opened on its own: it fills the window, and the shade
 /// around it puts it away.
 fn lightbox_preview(state: &State, lightbox: &Lightbox, cx: &mut Cx<State>) -> El {
-    let kit = Kit::neutral(!light_mode());
+    let kit = raven_kit(light_mode());
     let (width, height) = cx.window_size();
     let (natural_width, natural_height) = lightbox.pixels.size();
     let name = lightbox.name.clone();
@@ -10086,7 +9917,7 @@ fn notice_layer(state: &State, light: bool) -> Vec<El> {
     if state.notices.is_empty() {
         return layer;
     }
-    let kit = Kit::neutral(!light);
+    let kit = raven_kit(light);
     let mut region = rune_kit::ToastRegion::new();
     for notice in &state.notices {
         region = region.toast(
@@ -10120,7 +9951,7 @@ fn ctx_menu_layer(state: &State, light: bool) -> Vec<El> {
         Role::Notice => (notice_copy_text(entry), "Notice", false),
         _ => return layer,
     };
-    let kit = Kit::neutral(!light);
+    let kit = raven_kit(light);
     let copy = rune_kit::MenuItem::new(crate::i18n::localize("Copy".into()))
         .key("ctx-menu-copy")
         .icon(&icons::COPY)
@@ -10301,7 +10132,7 @@ fn role_badge(text: &str, dim: bool) -> El {
         .px(12.0)
         .gap(6.0)
         .fill(color(if dim { BASE } else { WASH }))
-        .border_sides([1.0; 4], color(if dim { RULE } else { "#71542b" }))
+        .border_sides([1.0; 4], color(if dim { RULE } else { AMBER_DP }))
         .child(label(text, 12.5, 550.0, if dim { MUTED } else { TEXT }).truncate())
 }
 
@@ -10807,9 +10638,10 @@ fn role_picker(state: &State, role: &str) -> El {
         .w_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(9.0)
+        .radius(CARD_R)
         .fill(color(PANEL))
-        .border_sides([1.0; 4], color("#71542b"))
+        .box_shadows_slice(&elevation(light_mode()))
+        .border_sides([1.0; 4], color(AMBER_DP))
         .child(
             row()
                 .w_full()
@@ -10938,7 +10770,7 @@ fn role_picker(state: &State, role: &str) -> El {
         list = list.child(group);
     }
     if any {
-        panel = panel.child(list);
+        panel = panel.child(list.scroll_bar_styled(overlay_bar()));
     } else if state.model_busy {
         panel = panel.child(label("Loading models...", 12.0, 500.0, MUTED));
     } else {
@@ -10976,9 +10808,9 @@ fn role_picker(state: &State, role: &str) -> El {
                     .center_y()
                     .w_full()
                     .px(10.0)
-                    .radius(7.0)
+                    .radius(CTL_R)
                     .fill(color(WASH))
-                    .hover_fill(color("#3f3322"))
+                    .hover_fill(color(SELECTED))
                     .child(label(use_label, 12.5, 550.0, GOLD).truncate())
                     .on_press(move |s: &mut State| s.pick_role(&model, &slug, true)),
             );
@@ -11004,9 +10836,9 @@ fn provider_row(state: &State, provider: &ProviderModels) -> El {
         .gap(8.0)
         .px(9.0)
         .w_full()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -11107,7 +10939,7 @@ fn provider_candidate_row(state: &State, candidate: &ModelCandidate) -> El {
         .h(34.0)
         .radius(6.0)
         .fill(if picked {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -11349,9 +11181,9 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                     .h(36.0)
                     .px(13.0)
                     .center()
-                    .radius(7.0)
+                    .radius(CTL_R)
                     .fill(color(PANEL))
-                    .hover_fill(color("#332b21"))
+                    .hover_fill(color(WASH))
                     .child(label("Open sign-in page", 13.0, 600.0, TEXT))
                     .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_provider_oauth_uri(tx)),
             );
@@ -11832,7 +11664,7 @@ fn providers_page(state: &State) -> El {
             .grow(1.0)
             .min_h(0.0)
             .gap(18.0)
-            .child(list)
+            .child(list.scroll_bar_styled(overlay_bar()))
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(detail),
     )
@@ -11922,8 +11754,12 @@ fn settings_nav_row(state: &State, section: &SettingsSection) -> El {
         .px(9.0)
         .gap(9.0)
         .center_y()
-        .radius(7.0)
-        .fill(if active { color(WASH) } else { color(RAIL) })
+        .radius(CTL_R)
+        .fill(if active {
+            color(SETTINGS_NAV_ON)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover_fill(color(PANEL))
         .child(glyph(section.icon, 16.0, if active { GOLD } else { MUTED }))
         .child(label(
@@ -11949,7 +11785,7 @@ fn settings_nav_group(state: &State, title: &str, sections: &[SettingsSection]) 
         col()
             .w_full()
             .gap(2.0)
-            .child(label(title, 11.0, 600.0, MUTED).px(9.0))
+            .child(group_label(title).px(9.0))
             .children(shown.iter().map(|section| settings_nav_row(state, section))),
     )
 }
@@ -11988,7 +11824,7 @@ fn settings_search(state: &State) -> El {
         .on_edit(|s: &mut State| &mut s.settings_query);
     col()
         .w_full()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .child(field)
@@ -11997,12 +11833,12 @@ fn settings_search(state: &State) -> El {
 fn settings_nav(state: &State) -> El {
     let mut nav = col()
         .key("settings-nav")
-        .w(216.0)
+        .w(236.0)
         .h_full()
         .padding(20.0)
         .gap(14.0)
-        .fill(color(RAIL))
-        .child(label("Settings", 22.0, 650.0, TEXT))
+        .fill(color(SNAV_BG))
+        .child(label("Settings", 20.0, 600.0, TEXT))
         .child(settings_search(state));
     let mut groups = 0;
     for (title, sections) in [
@@ -12033,7 +11869,7 @@ fn settings_nav(state: &State) -> El {
     ))
 }
 
-fn settings_page(state: &State) -> El {
+fn settings_page(state: &State, layout: Layout) -> El {
     let content = match state.settings_tab {
         SettingsTab::General => general_page(state),
         SettingsTab::Usage => usage_page(state),
@@ -12045,17 +11881,44 @@ fn settings_page(state: &State) -> El {
         SettingsTab::ImportExport => import_export_page(state),
         SettingsTab::About => about_page(state),
     };
-    row()
+    let compact = layout.width <= SETTINGS_COMPACT;
+    let (width, height) = if compact {
+        (layout.width * 0.96, layout.visible_height() * 0.92)
+    } else {
+        (
+            (layout.width * 0.92).min(1240.0),
+            (layout.visible_height() * 0.90).min(820.0),
+        )
+    };
+    let sheet = row()
         .key("settings-shell")
+        .size(width, height)
+        .max_w_full()
+        .max_h_full()
+        .radius(MODAL_R)
+        .clip_rounded(MODAL_R)
+        .fill(color(SET_PAPER))
+        .box_shadows_slice(&modal_shadow(light_mode()))
+        .border_sides([1.0; 4], color(SET_RULE))
+        .child(
+            settings_nav(state)
+                .scroll(ScrollSpec::default())
+                .scroll_bar_styled(overlay_bar()),
+        )
+        .child(el().w(1.0).h_full().fill(color(SET_RULE)))
+        .child(content);
+    col()
         .w_full()
         .h_full()
-        .fill(color(BASE))
-        .child(settings_nav(state))
-        .child(el().w(1.0).h_full().fill(color(RULE)))
-        .child(content)
-}
-fn shot_color(hex: &str) -> Color {
-    rune::color::hex(hex).expect("valid preview palette")
+        .center()
+        .child(wash(layout))
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .fill(color(SCRIM_DETAIL)),
+        )
+        .child(sheet)
 }
 
 #[cfg(test)]
@@ -12110,21 +11973,21 @@ mod settings_search_tests {
     }
 }
 
-fn theme_preview_window(bg: &str, panel: &str, rule: &str, ink: &str) -> El {
+fn theme_preview_window(light: bool) -> El {
     row()
         .grow(1.0)
         .h_full()
         .radius(5.0)
-        .fill(shot_color(bg))
+        .fill(BASE.resolve(light))
         .child(
             col()
                 .w(26.0)
                 .h_full()
                 .padding(4.0)
                 .gap(3.0)
-                .fill(shot_color(panel))
-                .child(el().w_full().h(3.0).radius(1.5).fill(shot_color(rule)))
-                .child(el().w(12.0).h(3.0).radius(1.5).fill(shot_color(ink))),
+                .fill(PANEL.resolve(light))
+                .child(el().w_full().h(3.0).radius(1.5).fill(RULE.resolve(light)))
+                .child(el().w(12.0).h(3.0).radius(1.5).fill(FAINT.resolve(light))),
         )
         .child(
             col()
@@ -12133,14 +11996,14 @@ fn theme_preview_window(bg: &str, panel: &str, rule: &str, ink: &str) -> El {
                 .h_full()
                 .padding(5.0)
                 .gap(4.0)
-                .child(el().w(22.0).h(3.0).radius(1.5).fill(shot_color(ink)))
-                .child(el().w_full().h(16.0).radius(3.0).fill(shot_color(panel))),
+                .child(el().w(22.0).h(3.0).radius(1.5).fill(FAINT.resolve(light)))
+                .child(el().w_full().h(16.0).radius(3.0).fill(PANEL.resolve(light))),
         )
 }
 
 fn theme_preview(theme: Theme) -> El {
-    let light = || theme_preview_window("#f4f1ea", "#fffdf8", "#d9d2c3", "#a69c8b");
-    let dark = || theme_preview_window("#1b1814", "#28231d", "#3b3329", "#6b6152");
+    let light = || theme_preview_window(true);
+    let dark = || theme_preview_window(false);
     let mut shot = row().w_full().h(76.0).gap(2.0);
     shot = match theme {
         Theme::Light => shot.child(light()),
@@ -12168,9 +12031,9 @@ fn theme_card(
         .padding(10.0)
         .gap(8.0)
         .radius(10.0)
-        .fill(color(if selected { WASH } else { PANEL }))
+        .fill(color(if selected { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .press_scale(0.98)
         .child(theme_preview(theme))
         .child(
@@ -12639,9 +12502,9 @@ fn cron_chip(key: &str, text: &str, selected: bool, action: impl Fn(&mut State) 
         .px(9.0)
         .center()
         .radius(14.0)
-        .fill(color(if selected { WASH } else { PANEL }))
+        .fill(color(if selected { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(label(
             text.as_str(),
             11.5,
@@ -12689,10 +12552,10 @@ fn cron_side(state: &State, jobs: &[CronJob]) -> El {
         .px(11.0)
         .gap(6.0)
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(glyph(&icons::PLUS, 12.0, TEXT))
         .child(label(crate::i18n::tr("New schedule"), 12.5, 600.0, TEXT))
         .on_press(|s: &mut State| s.open_cron_new());
@@ -12760,9 +12623,9 @@ fn cron_row(state: &State, job: &CronJob) -> El {
         .gap(8.0)
         .px(9.0)
         .w_full()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -13175,7 +13038,7 @@ fn cron_editor(state: &State, edit: &CronEdit, job: Option<&CronJob>) -> El {
                 .w_full()
                 .padding(8.0)
                 .gap(6.0)
-                .radius(7.0)
+                .radius(CTL_R)
                 .fill(color(PANEL))
                 .border_sides([1.0; 4], color(RULE))
                 .child(label("Delete this job?", 12.0, 600.0, TEXT))
@@ -13351,7 +13214,7 @@ fn archive_page(state: &State) -> El {
             }
         }
     }
-    panel = panel.child(list);
+    panel = panel.child(list.scroll_bar_styled(overlay_bar()));
     if let Some(id) = &state.archive_confirm {
         panel = panel.child(
             col()
@@ -13528,16 +13391,16 @@ fn channel_tab_chip(
         .gap(6.0)
         .center()
         .radius(14.0)
-        .fill(color(if selected { WASH } else { PANEL }))
+        .fill(color(if selected { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(label(
             title.as_str(),
             11.5,
             600.0,
             if selected { TEXT } else { MUTED },
         ))
-        .child(label(count.to_string(), 11.0, 500.0, MUTED))
+        .child(mono_label(count.to_string(), 11.0, 500.0, MUTED))
         .on_press(action)
 }
 
@@ -13785,7 +13648,7 @@ fn connections_page(state: &State) -> El {
         }
         list = list.child(entry);
     }
-    panel.child(list)
+    panel.child(list.scroll_bar_styled(overlay_bar()))
 }
 
 fn browser_tab_row(state: &State, tab: &BrowserTab, total: usize) -> El {
@@ -13804,7 +13667,7 @@ fn browser_tab_row(state: &State, tab: &BrowserTab, total: usize) -> El {
         .px(8.0)
         .py(5.0)
         .radius(6.0)
-        .fill(color(if tab.active { WASH } else { PANEL }))
+        .fill(color(if tab.active { SELECTED } else { PANEL }))
         .child(
             label(format!("{title}  {}", tab.url), 11.5, 450.0, MUTED)
                 .grow(1.0)
@@ -13910,13 +13773,14 @@ fn browser_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(12.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     panel = panel.child(
         row()
             .w_full()
+            .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label("Browser", 24.0, 650.0, TEXT))
+            .child(label("Browser", FS_PAGE, 600.0, TEXT))
             .child(
                 row()
                     .gap(8.0)
@@ -14629,7 +14493,7 @@ fn import_export_page(state: &State) -> El {
                                 .min_w(0.0)
                                 .gap(2.0)
                                 .child(label(entry.platform.clone(), 13.0, 600.0, TEXT))
-                                .child(label(counts, 11.5, 450.0, MUTED).truncate()),
+                                .child(mono_label(counts, 11.5, 450.0, MUTED).truncate()),
                         );
                     row_el = row_el.child(button(
                         &format!("import-platform-{name}"),
@@ -14681,7 +14545,7 @@ fn import_export_page(state: &State) -> El {
         import = import.child(label(notice.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
     }
     body = body.child(import);
-    panel.child(body)
+    panel.child(body.scroll_bar_styled(overlay_bar()))
 }
 
 fn about_page(state: &State) -> El {
@@ -14770,7 +14634,7 @@ fn about_page(state: &State) -> El {
                 .gap(8.0)
                 .radius(9.0)
                 .fill(color(WASH))
-                .border_sides([1.0; 4], color("#71542b"))
+                .border_sides([1.0; 4], color(AMBER_DP))
                 .child(label("Upgrade Raven now?", 13.0, 650.0, GOLD))
                 .child(
                     label(
@@ -14900,7 +14764,7 @@ fn switch_control(
     } else {
         track.justify_start()
     };
-    track = track.child(el().w(14.0).h(14.0).radius(7.0).fill(color(BASE)));
+    track = track.child(el().w(14.0).h(14.0).radius(CTL_R).fill(color(BASE)));
     if enabled {
         track.on_press(action)
     } else {
@@ -14935,7 +14799,7 @@ fn skill_list_count(skills: &[&ExtSkill]) -> String {
 
 /// The colour a scope wears: gold for what Raven ships, green for what the
 /// reader added, dusty blue for what a project folder holds.
-fn skill_scope_ink(scope: &str) -> &'static str {
+fn skill_scope_ink(scope: &str) -> Tone {
     match scope {
         "builtin" => GOLD,
         "project" => CTX_FILES,
@@ -14949,7 +14813,7 @@ fn skill_scope_dot(scope: &str) -> El {
         .fill(color(skill_scope_ink(scope)))
 }
 
-fn skill_tag(text_val: &str, ink: &str) -> El {
+fn skill_tag(text_val: &str, ink: Tone) -> El {
     row()
         .px(6.0)
         .py(1.0)
@@ -14976,9 +14840,9 @@ fn skill_filter_pill(
         .gap(6.0)
         .center()
         .radius(15.0)
-        .fill(color(if selected { WASH } else { PANEL }))
+        .fill(color(if selected { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(label(
             name.as_str(),
             12.0,
@@ -15092,7 +14956,7 @@ fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El 
                     col()
                         .size(26.0, 26.0)
                         .center()
-                        .radius(7.0)
+                        .radius(CTL_R)
                         .fill(color(skill_scope_ink(scope)).alpha(0.14))
                         .child(glyph(&icons::AI_CONTENT, 14.0, skill_scope_ink(scope))),
                 )
@@ -15116,7 +14980,7 @@ fn skill_section(
             .gap(8.0)
             .child(skill_scope_dot(scope))
             .child(label(crate::i18n::tr(title_text), 13.0, 600.0, TEXT))
-            .child(label(count, 11.5, 500.0, MUTED))
+            .child(mono_label(count, 11.5, 500.0, MUTED))
             .child(label(crate::i18n::tr(sub_text), 11.0, 450.0, MUTED)),
     );
     for child in children {
@@ -15322,7 +15186,7 @@ fn skill_detail_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(12.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     let info = state.skill_detail.as_ref().map(|detail| &detail.info);
     let name = info
         .map(|info| info.name.as_str())
@@ -15370,7 +15234,7 @@ fn skill_detail_page(state: &State) -> El {
         .gap(5.0)
         .min_w(0.0)
         .child(
-            label(display_name.to_owned(), 24.0, 650.0, TEXT)
+            label(display_name.to_owned(), FS_PAGE, 600.0, TEXT)
                 .key("skill-detail-name")
                 .truncate(),
         )
@@ -15462,12 +15326,7 @@ fn skill_detail_page(state: &State) -> El {
         if let Some(line) = skill_install_line(info) {
             body = body.child(label(line.as_str(), 11.5, 450.0, MUTED));
         }
-        let mut kit = Kit::neutral(!light_mode());
-        kit.c.text_base = color(TEXT);
-        kit.c.text_muted = color(MUTED);
-        kit.c.text_accent = color(GOLD);
-        kit.c.bg_base = color(BASE);
-        kit.c.layer_01 = color(PANEL);
+        let kit = raven_kit(light_mode());
         let code_surface = "skill-detail".to_owned();
         let code_copied = state.code_copied_block(&code_surface);
         body = body.child(
@@ -15477,7 +15336,7 @@ fn skill_detail_page(state: &State) -> El {
                 .wrap_code(true)
                 .code_frame(code_copy_frame(code_surface.clone(), code_copied))
                 .code_frame_key((light_mode(), code_surface, code_copied))
-                .build(&kit),
+                .render(&prose(&kit)),
         );
     } else {
         body = body.child(label(
@@ -15490,7 +15349,10 @@ fn skill_detail_page(state: &State) -> El {
     if let Some(status) = &state.ext_status {
         body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
     }
-    panel = panel.child(body.scroll(ScrollSpec::default()));
+    panel = panel.child(
+        body.scroll(ScrollSpec::default())
+            .scroll_bar_styled(overlay_bar()),
+    );
     let mut footer = row().w_full().center_y().gap(8.0).pt(4.0);
     if project_dir.is_some() {
         footer = footer.child(label(
@@ -15550,30 +15412,34 @@ fn skill_detail_page(state: &State) -> El {
     panel.child(footer)
 }
 
-fn skills_page(state: &State) -> El {
+fn skills_page(state: &State, layout: Layout) -> El {
     let mut panel = col()
         .key("skills-page")
         .w_full()
         .h_full()
         .padding(28.0)
         .gap(14.0)
-        .fill(color(BASE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(label("Skills & Tools", 24.0, 650.0, TEXT))
-            .child(icon_button(
-                "skills-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_skills,
-            )),
+        .fill(color(PAGE));
+    let mut bar = row().w_full().min_h(33.0).center_y().gap(12.0).child(
+        label("Skills & Tools", FS_PAGE, 600.0, TEXT)
+            .grow(1.0)
+            .shrink()
+            .truncate(),
     );
-    panel = panel.child(skills_tab_row(state));
+    if layout.width > COMPACT {
+        bar = bar.child(skills_tab_row(state));
+    }
+    panel = panel.child(bar.child(icon_button(
+        "skills-close",
+        &icons::CLOSE,
+        "Close",
+        false,
+        true,
+        State::close_skills,
+    )));
+    if layout.width <= COMPACT {
+        panel = panel.child(skills_tab_row(state));
+    }
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -15589,12 +15455,37 @@ fn skills_page(state: &State) -> El {
     panel
 }
 
+fn page_tab(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    active: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let mut tab = icon_button(key, icon, title, false, enabled, action)
+        .size(30.0, 30.0)
+        .fill(if active {
+            color(SEG_ON)
+        } else {
+            Color::TRANSPARENT
+        });
+    if active {
+        tab = tab
+            .current(rune::Current::True)
+            .shadow(1.0, 2.0, color(RING_2));
+    }
+    tab
+}
+
 fn skills_tab_row(state: &State) -> El {
     row()
         .key("skills-tabs")
-        .w_full()
-        .gap(8.0)
-        .child(button_with_icon(
+        .gap(2.0)
+        .padding(3.0)
+        .radius(CARD_R)
+        .fill(color(RAISED))
+        .child(page_tab(
             "skills-tab-skills",
             &icons::AI_CONTENT,
             "Skills",
@@ -15602,7 +15493,7 @@ fn skills_tab_row(state: &State) -> El {
             true,
             |s: &mut State| s.set_skills_tab(SkillsTab::Skills),
         ))
-        .child(button_with_icon(
+        .child(page_tab(
             "skills-tab-tools",
             &icons::TOOLS,
             "Tools",
@@ -15610,7 +15501,7 @@ fn skills_tab_row(state: &State) -> El {
             true,
             |s: &mut State| s.set_skills_tab(SkillsTab::Tools),
         ))
-        .child(button_with_icon(
+        .child(page_tab(
             "skills-tab-mcp",
             &icons::PLUG,
             "MCP",
@@ -15618,7 +15509,7 @@ fn skills_tab_row(state: &State) -> El {
             true,
             |s: &mut State| s.set_skills_tab(SkillsTab::Mcp),
         ))
-        .child(button_with_icon(
+        .child(page_tab(
             "skills-tab-plugins",
             &icons::PLUGINS,
             "Plugins",
@@ -16121,10 +16012,10 @@ fn skills_list(state: &State) -> El {
         .px(11.0)
         .gap(6.0)
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(glyph(&icons::PLUS, 12.0, TEXT))
         .child(label(crate::i18n::tr("Add skill"), 12.5, 600.0, TEXT))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -16216,7 +16107,7 @@ fn skills_list(state: &State) -> El {
                 .child(label("No matching skill", 13.0, 500.0, MUTED)),
         );
     }
-    page
+    page_scroll(page, "skills-list")
 }
 
 const TOOL_GROUPS: [(&str, &[&str]); 9] = [
@@ -16352,9 +16243,9 @@ fn tool_group_chip(key: &str, label_text: &str, count: &str, selected: bool, gro
         .gap(5.0)
         .center()
         .radius(14.0)
-        .fill(color(if selected { WASH } else { PANEL }))
+        .fill(color(if selected { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(label(
             name.as_str(),
             11.5,
@@ -16372,7 +16263,7 @@ fn tool_group_chip(key: &str, label_text: &str, count: &str, selected: bool, gro
 
 /// A configurable tool's one-line state: what it runs on and whether that is
 /// ready, or the missing key or model that holds it back.
-fn tool_summary(state: &State, tool: &ExtTool) -> (String, &'static str, bool) {
+fn tool_summary(state: &State, tool: &ExtTool) -> (String, Tone, bool) {
     let on = state.tool_enabled(tool);
     if !on {
         return (crate::i18n::tr("Off"), MUTED, false);
@@ -16449,7 +16340,7 @@ fn configurable_tool_card(state: &State, tool: &ExtTool) -> El {
             col()
                 .size(26.0, 26.0)
                 .center()
-                .radius(7.0)
+                .radius(CTL_R)
                 .fill(color(GOLD).alpha(0.14))
                 .child(glyph(tool_icon(&name), 14.0, GOLD)),
         )
@@ -16638,7 +16529,7 @@ fn tools_list(state: &State) -> El {
                                 MUTED,
                             )),
                     )
-                    .child(label(counter.as_str(), 11.5, 500.0, MUTED)),
+                    .child(mono_label(counter.as_str(), 11.5, 500.0, MUTED)),
             );
         for chunk in featured.chunks(3) {
             let mut cards = row().w_full().gap(10.0);
@@ -16731,7 +16622,7 @@ fn tools_list(state: &State) -> El {
                         )),
                 )
                 .child(if featured.is_empty() {
-                    label(counter.as_str(), 11.5, 500.0, MUTED)
+                    mono_label(counter.as_str(), 11.5, 500.0, MUTED)
                 } else {
                     el()
                 }),
@@ -16752,7 +16643,7 @@ fn tools_list(state: &State) -> El {
             matrix = matrix.child(standard_tool_row(state, tool));
         }
     }
-    page.child(matrix)
+    page_scroll(page.child(matrix), "tools-list")
 }
 
 fn tool_picture_callout(state: &State, vendor: &str) -> Option<El> {
@@ -16864,7 +16755,7 @@ fn tool_web_fields(state: &State, tool_name: &str) -> El {
         row()
             .gap(8.0)
             .center_y()
-            .child(label(key_label.as_str(), 12.0, 600.0, TEXT));
+            .child(mono_label(key_label.as_str(), 12.0, 600.0, TEXT));
     if let Some(url) = web_vendor_url(&vendor).map(str::to_owned) {
         key_head = key_head.child(
             row()
@@ -16948,7 +16839,7 @@ fn tool_detail_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(12.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     let tool = state.ext_tools.iter().find(|tool| tool.name == name);
     let on = tool.is_some_and(|tool| state.tool_enabled(tool));
     let blocker = if on { tool_blocker(state, &name) } else { "" };
@@ -16983,7 +16874,7 @@ fn tool_detail_page(state: &State) -> El {
         .gap(5.0)
         .min_w(0.0)
         .child(
-            label(name.as_str(), 24.0, 650.0, TEXT)
+            label(name.as_str(), FS_PAGE, 600.0, TEXT)
                 .key("tool-detail-name")
                 .truncate(),
         )
@@ -17053,7 +16944,10 @@ fn tool_detail_page(state: &State) -> El {
     } else {
         body = body.child(label("This tool is not configured.", 13.0, 500.0, MUTED));
     }
-    panel = panel.child(body.scroll(ScrollSpec::default()));
+    panel = panel.child(
+        body.scroll(ScrollSpec::default())
+            .scroll_bar_styled(overlay_bar()),
+    );
     panel.child(
         row()
             .w_full()
@@ -17089,13 +16983,13 @@ fn prompt_button(key: &str, title: &'static str, prompt: &'static str) -> El {
         .px(11.0)
         .gap(6.0)
         .center()
-        .radius(7.0)
-        .fill(color(GOLD))
-        .hover_fill(color("#ffcc68"))
-        .press_fill(color("#d9a43a"))
+        .radius(CTL_R)
+        .fill(color(GO))
+        .hover_fill(color(GO_HOVER))
+        .press_fill(color(GO_PRESS))
         .press_scale(0.97)
-        .child(glyph(&icons::PLUS, 12.0, BASE))
-        .child(label(title_local.as_str(), 12.5, 600.0, BASE))
+        .child(glyph(&icons::PLUS, 12.0, GO_INK))
+        .child(label(title_local.as_str(), 12.5, 600.0, GO_INK))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             let text = crate::i18n::tr(prompt);
             s.add_chat_prompt(&text);
@@ -17190,10 +17084,10 @@ fn mcp_list(state: &State) -> El {
     for server in &state.ext_mcp {
         list = list.child(mcp_row(state, server));
     }
-    list
+    page_scroll(list, "mcp-list")
 }
 
-fn mcp_status(server: &McpServer) -> (&'static str, &'static str) {
+fn mcp_status(server: &McpServer) -> (&'static str, Tone) {
     if !server.enabled {
         ("Off", MUTED)
     } else if server.state == "connecting" {
@@ -17237,9 +17131,9 @@ fn mcp_sign_in_button(state: &State, server: &McpServer, key: &str) -> El {
         .h(32.0)
         .px(11.0)
         .center()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(WASH))
-        .hover_fill(color("#3d2f1b"))
+        .hover_fill(color(SELECTED))
         .child(label(localized.as_str(), 12.0, 600.0, GOLD))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.open_mcp_auth(&auth_name, tx);
@@ -17326,7 +17220,7 @@ fn mcp_row(state: &State, server: &McpServer) -> El {
             col()
                 .size(26.0, 26.0)
                 .center()
-                .radius(7.0)
+                .radius(CTL_R)
                 .fill(color(GOLD).alpha(0.14))
                 .child(glyph(&icons::PLUG, 14.0, GOLD)),
         )
@@ -17425,7 +17319,7 @@ fn mcp_detail_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(12.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     let (word, ink) = server.as_ref().map(mcp_status).unwrap_or(("Off", MUTED));
     let status_word = crate::i18n::tr(word);
     let mut tags = row().key("mcp-detail-tags").gap(6.0).center_y().child(
@@ -17449,7 +17343,7 @@ fn mcp_detail_page(state: &State) -> El {
         .gap(5.0)
         .min_w(0.0)
         .child(
-            label(name.as_str(), 24.0, 650.0, TEXT)
+            label(name.as_str(), FS_PAGE, 600.0, TEXT)
                 .key("mcp-detail-name")
                 .truncate(),
         )
@@ -17630,7 +17524,10 @@ fn mcp_detail_page(state: &State) -> El {
     if let Some(status) = &state.ext_status {
         body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
     }
-    panel = panel.child(body.scroll(ScrollSpec::default()));
+    panel = panel.child(
+        body.scroll(ScrollSpec::default())
+            .scroll_bar_styled(overlay_bar()),
+    );
     panel.child(
         row()
             .w_full()
@@ -17648,7 +17545,7 @@ fn mcp_detail_page(state: &State) -> El {
 }
 
 /// What a package's own state says about it: the word its row carries.
-fn package_chip(package: &AgentPluginRow) -> (&'static str, &str) {
+fn package_chip(package: &AgentPluginRow) -> (&'static str, Tone) {
     if package.mcp.allowed != package.mcp.live {
         return ("needs restart", GOLD);
     }
@@ -17662,7 +17559,7 @@ fn package_chip(package: &AgentPluginRow) -> (&'static str, &str) {
 }
 
 /// What one of a package's servers is doing.
-fn package_server_state(server: &AgentPluginServer) -> (&'static str, &str) {
+fn package_server_state(server: &AgentPluginServer) -> (&'static str, Tone) {
     match server.state.as_str() {
         "connected" => ("connected", GREEN),
         "connecting" => ("connecting", GOLD),
@@ -17788,7 +17685,7 @@ fn plugins_list(state: &State) -> El {
             );
         }
     }
-    list
+    page_scroll(list, "plugins-list")
 }
 
 fn plugin_row(state: &State, package: &AgentPluginRow) -> El {
@@ -17916,7 +17813,7 @@ fn plugin_row(state: &State, package: &AgentPluginRow) -> El {
             col()
                 .size(26.0, 26.0)
                 .center()
-                .radius(7.0)
+                .radius(CTL_R)
                 .fill(color(GOLD).alpha(0.14))
                 .child(glyph(&icons::PLUGINS, 14.0, GOLD)),
         )
@@ -17924,7 +17821,7 @@ fn plugin_row(state: &State, package: &AgentPluginRow) -> El {
         .child(actions)
 }
 
-fn plugin_detail_note(key: &str, text: &str, ink: &str) -> El {
+fn plugin_detail_note(key: &str, text: &str, ink: Tone) -> El {
     row()
         .key(key)
         .w_full()
@@ -17954,7 +17851,7 @@ fn plugin_detail_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(12.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     let (chip, chip_ink) = package.map(package_chip).unwrap_or(("Ready", GREEN));
     let mut tags = row().key("plugin-detail-tags").gap(6.0).center_y();
     if let Some(package) = package {
@@ -17967,7 +17864,7 @@ fn plugin_detail_page(state: &State) -> El {
         .gap(5.0)
         .min_w(0.0)
         .child(
-            label(name.as_str(), 24.0, 650.0, TEXT)
+            label(name.as_str(), FS_PAGE, 600.0, TEXT)
                 .key("plugin-detail-name")
                 .truncate(),
         )
@@ -18158,7 +18055,7 @@ fn plugin_detail_page(state: &State) -> El {
                                     .py(2.0)
                                     .radius(5.0)
                                     .fill(color(WASH))
-                                    .hover_fill(color("#3d2f1b"))
+                                    .hover_fill(color(SELECTED))
                                     .child(label(crate::i18n::tr("Copy"), 11.0, 600.0, GOLD))
                                     .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
                                         let text = copy_command.clone();
@@ -18179,7 +18076,10 @@ fn plugin_detail_page(state: &State) -> El {
     if let Some(status) = &state.ext_status {
         body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
     }
-    panel = panel.child(body.scroll(ScrollSpec::default()));
+    panel = panel.child(
+        body.scroll(ScrollSpec::default())
+            .scroll_bar_styled(overlay_bar()),
+    );
     panel.child(
         row()
             .w_full()
@@ -18222,7 +18122,7 @@ fn open_with_menu(state: &State, path: &str, apps: &[&str]) -> El {
         .w(220.0)
         .padding(7.0)
         .gap(4.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE));
     for app in apps {
@@ -18244,7 +18144,7 @@ fn open_with_menu(state: &State, path: &str, apps: &[&str]) -> El {
                 .h(20.0)
                 .px(4.5)
                 .radius(5.0)
-                .hover_fill(color("#332b21"))
+                .hover_fill(color(WASH))
                 .child(label(name.as_str(), 10.5, 600.0, MUTED))
                 .child(if chosen {
                     label("Current", 10.0, 500.0, GOLD)
@@ -18452,7 +18352,7 @@ fn json_key_text(key: &JsonKey) -> String {
     }
 }
 
-fn json_leaf_color(kind: JsonLeafKind) -> &'static str {
+fn json_leaf_color(kind: JsonLeafKind) -> Tone {
     match kind {
         JsonLeafKind::Str => GREEN,
         JsonLeafKind::Number => GOLD,
@@ -18460,7 +18360,7 @@ fn json_leaf_color(kind: JsonLeafKind) -> &'static str {
     }
 }
 
-fn push_styled(content: &mut String, spans: &mut Vec<rune::Span>, part: &str, ink: &str) {
+fn push_styled(content: &mut String, spans: &mut Vec<rune::Span>, part: &str, ink: Tone) {
     let start = content.len();
     content.push_str(part);
     let end = content.len();
@@ -18712,12 +18612,7 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
         return tree;
     }
     if !source && is_markdown(path) {
-        let mut kit = Kit::neutral(!light_mode());
-        kit.c.text_base = color(TEXT);
-        kit.c.text_muted = color(MUTED);
-        kit.c.text_accent = color(GOLD);
-        kit.c.bg_base = color(BASE);
-        kit.c.layer_01 = color(PANEL);
+        let kit = raven_kit(light_mode());
         let host_local = state.host_is_local;
         let (body, footnotes) = crate::app::split_footnotes(content);
         let headings = crate::app::markdown_headings(&body);
@@ -18744,7 +18639,7 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
                 .selectable(true)
                 .wrap_code(true)
                 .input_transform(chip_transform(host_local))
-                .code_link(color(GOLD), move |code: &str| paths.target(code))
+                .code_link(color(LINK), move |code: &str| paths.target(code))
                 .code_frame(code_copy_frame(code_surface.clone(), code_copied))
                 .code_frame_key((light_mode(), code_surface, code_copied))
                 .link_pill(move |url| path_pill(url, host_local))
@@ -18764,7 +18659,7 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
                         open_prose(s, url, tx)
                     }
                 })
-                .build(&kit),
+                .render(&prose(&kit)),
         );
         if !footnotes.is_empty() {
             document = document.child(footnote_notes(state, &footnotes, &kit, path));
@@ -19135,7 +19030,7 @@ fn preview_header(state: &State, path: &str) -> El {
     col()
         .w_full()
         .gap(6.0)
-        .child(label(path, 12.5, 600.0, TEXT).w_full().truncate())
+        .child(mono_label(path, 12.5, 600.0, TEXT).w_full().truncate())
         .child(
             row()
                 .w_full()
@@ -19437,7 +19332,7 @@ fn workspace_preview(state: &State) -> El {
             .grow(1.0)
             .min_w(0.0)
             .gap(8.0)
-            .child(label(path, 12.5, 600.0, TEXT).w_full().truncate());
+            .child(mono_label(path, 12.5, 600.0, TEXT).w_full().truncate());
         if state.workspace_busy {
             return pane.child(label("Reading...", 13.0, 500.0, MUTED).key("workspace-reading"));
         }
@@ -19548,7 +19443,7 @@ fn footnote_notes(state: &State, footnotes: &[crate::app::Footnote], kit: &Kit, 
                         .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
                             open_prose(s, url, tx)
                         })
-                        .build(kit),
+                        .render(&prose(kit)),
                 ),
         );
     }
@@ -19664,7 +19559,7 @@ fn workspace_file_list(state: &State) -> El {
             .w_full()
             .radius(6.0)
             .fill(if selected {
-                color(WASH)
+                color(SELECTED)
             } else {
                 Color::TRANSPARENT
             })
@@ -19769,7 +19664,7 @@ fn workspace_change_row(change: &DeskChange, state: &State) -> El {
         .py(6.0)
         .radius(6.0)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -19779,7 +19674,11 @@ fn workspace_change_row(change: &DeskChange, state: &State) -> El {
                 crate::i18n::localize(change_mark(change.kind.as_str()).1.into()),
             ),
         )
-        .child(label(path.as_str(), 12.0, 500.0, TEXT).grow(1.0).truncate())
+        .child(
+            mono_label(path.as_str(), 12.0, 500.0, TEXT)
+                .grow(1.0)
+                .truncate(),
+        )
         .child(label(
             format!("+{} -{}", change.added, change.deleted),
             11.0,
@@ -19854,7 +19753,7 @@ fn change_header(state: &State, path: &str) -> El {
     col()
         .w_full()
         .gap(6.0)
-        .child(label(path, 12.5, 600.0, TEXT).w_full().truncate())
+        .child(mono_label(path, 12.5, 600.0, TEXT).w_full().truncate())
         .child(
             row()
                 .w_full()
@@ -19908,13 +19807,14 @@ fn workspace_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     panel = panel.child(
         row()
             .w_full()
+            .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label("Workspace", 24.0, 650.0, TEXT))
+            .child(label("Workspace", FS_PAGE, 600.0, TEXT))
             .child(icon_button(
                 "workspace-close",
                 &icons::CLOSE,
@@ -19971,7 +19871,7 @@ fn workspace_page(state: &State) -> El {
                     State::up_dir,
                 ))
                 .child(
-                    label(path_label.as_str(), 12.5, 500.0, MUTED)
+                    mono_label(path_label.as_str(), 12.5, 500.0, MUTED)
                         .grow(1.0)
                         .truncate(),
                 ),
@@ -20048,7 +19948,7 @@ fn tasks_since(at_ms: i64, now_ms: i64) -> String {
 
 /// A card's state and how long it has held: needs you 2m ago, running 1m 5s,
 /// completed in 4m 0s, idle 3h ago.
-fn task_words(card: &TaskBoardCard, now_ms: i64) -> (String, &'static str) {
+fn task_words(card: &TaskBoardCard, now_ms: i64) -> (String, Tone) {
     match card.category.as_str() {
         "needs_you" => (
             crate::i18n::shared_fill(
@@ -20140,7 +20040,7 @@ fn task_card_label(card: &TaskBoardCard) -> String {
 
 /// A card's type as its mark: amber needs the owner, moss still runs or is
 /// idle, grey is done.
-fn task_mark(card: &TaskBoardCard) -> (El, &'static str) {
+fn task_mark(card: &TaskBoardCard) -> (El, Tone) {
     let ink = match card.category.as_str() {
         "needs_you" => GOLD,
         "running" => GREEN,
@@ -20293,7 +20193,7 @@ fn task_action_button(
         .radius(6.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .hover_fill(color("#332b21"));
+        .hover_fill(color(WASH));
     if let Some(icon) = icon {
         control = control.child(glyph(icon, 12.0, MUTED));
     }
@@ -20665,7 +20565,7 @@ fn task_row_card(row: &TaskRow) -> El {
         .w_full()
         .gap(4.0)
         .padding(10.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .child(head);
@@ -20702,7 +20602,7 @@ fn task_rows_list(state: &State) -> El {
     for row in &state.task_rows {
         list = list.child(task_row_card(row));
     }
-    list
+    page_scroll(list, "task-rows")
 }
 
 const FORK_NODE_W: f32 = 196.0;
@@ -20892,7 +20792,7 @@ fn task_fork_card(task: &TaskRow, node: &TaskNode) -> El {
         .h(FORK_NODE_H)
         .px(9.0)
         .gap(4.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .on_press(move |s: &mut State| {
@@ -20920,7 +20820,7 @@ fn task_fork_card(task: &TaskRow, node: &TaskNode) -> El {
                 .w_full()
                 .gap(6.0)
                 .child(label(who.as_str(), 10.5, 450.0, MUTED).grow(1.0).truncate())
-                .child(label(duration.as_str(), 10.0, 450.0, MUTED)),
+                .child(mono_label(duration.as_str(), 10.0, 450.0, MUTED)),
         )
 }
 
@@ -20998,9 +20898,9 @@ fn task_seg_button(
         .px(10.0)
         .gap(5.0)
         .center_y()
-        .radius(7.0)
-        .fill(color(if selected { WASH } else { PANEL }))
-        .hover_fill(color("#332b21"))
+        .radius(CTL_R)
+        .fill(color(if selected { SELECTED } else { PANEL }))
+        .hover_fill(color(WASH))
         .child(glyph(icon, 14.0, ink))
         .child(label(word.as_str(), 12.5, 600.0, ink))
         .on_press(move |s: &mut State| s.set_task_board_view(view))
@@ -21098,10 +20998,10 @@ fn task_session_picker(state: &State, sessions: &[(String, String)]) -> El {
         .px(9.0)
         .gap(6.0)
         .center_y()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(
             label(current_label.as_str(), 12.5, 600.0, TEXT)
                 .grow(1.0)
@@ -21162,7 +21062,7 @@ fn task_board_column(state: &State, category: &str, cards: &[&TaskBoardCard]) ->
         .padding(10.0)
         .gap(8.0)
         .radius(12.0)
-        .fill(color("#24201b"))
+        .fill(color(RAISED))
         .child(
             row()
                 .key(format!("task-col-head-{category}"))
@@ -21172,7 +21072,7 @@ fn task_board_column(state: &State, category: &str, cards: &[&TaskBoardCard]) ->
                 .label(head_name.as_str())
                 .child(glyph(&icons::SPARKLES, 15.0, ink))
                 .child(label(word.as_str(), 12.0, 650.0, MUTED).grow(1.0))
-                .child(label(count.to_string().as_str(), 12.0, 600.0, MUTED)),
+                .child(mono_label(count.to_string().as_str(), 12.0, 600.0, MUTED)),
         );
     if in_col.is_empty() {
         let empty = crate::i18n::shared("gui.tasks.page.empty_col").unwrap_or_default();
@@ -21222,16 +21122,16 @@ fn task_list_chips(state: &State, counts: &TaskCounts) -> El {
                 .px(10.0)
                 .gap(5.0)
                 .center_y()
-                .radius(7.0)
-                .fill(color(if selected { WASH } else { PANEL }))
-                .hover_fill(color("#332b21"))
+                .radius(CTL_R)
+                .fill(color(if selected { SELECTED } else { PANEL }))
+                .hover_fill(color(WASH))
                 .child(label(
                     word.as_str(),
                     12.5,
                     600.0,
                     if selected { TEXT } else { MUTED },
                 ))
-                .child(label(count.to_string().as_str(), 12.0, 600.0, MUTED))
+                .child(mono_label(count.to_string().as_str(), 12.0, 600.0, MUTED))
                 .on_press(move |s: &mut State| s.set_tasks_filter(&filter_owned)),
         );
     }
@@ -21258,7 +21158,7 @@ fn task_list_section(state: &State, category: &str, cards: &[&TaskBoardCard]) ->
                 .gap(8.0)
                 .center_y()
                 .child(label(word.as_str(), 12.5, 600.0, TEXT))
-                .child(label(count.to_string().as_str(), 12.0, 600.0, MUTED)),
+                .child(mono_label(count.to_string().as_str(), 12.0, 600.0, MUTED)),
         )
         .child(rows)
 }
@@ -21288,7 +21188,7 @@ fn task_completed_fold(state: &State, cards: &[&TaskBoardCard], count: usize) ->
                 },
             ))
             .child(label(word.as_str(), 12.5, 600.0, TEXT))
-            .child(label(count.to_string().as_str(), 12.5, 600.0, MUTED))
+            .child(mono_label(count.to_string().as_str(), 12.5, 600.0, MUTED))
             .on_press(State::toggle_tasks_completed),
     );
     if state.tasks_completed_open {
@@ -21319,18 +21219,19 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .padding(28.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     let title = crate::i18n::shared("gui.tasks.page.title").unwrap_or_else(|| "Tasks".into());
     panel = panel.child(
         row()
             .w_full()
+            .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label(title.as_str(), 24.0, 650.0, TEXT))
+            .child(label(title.as_str(), FS_PAGE, 600.0, TEXT))
             .child(
                 row()
                     .gap(8.0)
-                    .child(button_with_icon(
+                    .child(page_tab(
                         "tasks-view-groups",
                         &icons::TASKS,
                         "Groups",
@@ -21338,7 +21239,7 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
                         true,
                         |s| s.set_tasks_view(TasksView::Groups),
                     ))
-                    .child(button_with_icon(
+                    .child(page_tab(
                         "tasks-view-tasks",
                         &icons::LIST_VIEW,
                         "Tasks",
@@ -21466,7 +21367,14 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         .gap(8.0);
     match state.task_board_view {
         TaskBoardView::Board => {
-            let mut board = row().key("task-board").w_full().gap(14.0);
+            let mut board = if cx.window_size().0 <= BOARD_COMPACT {
+                col()
+            } else {
+                row()
+            }
+            .key("task-board")
+            .w_full()
+            .gap(14.0);
             for category in task_board_columns(state.tasks_show_completed) {
                 board = board.child(task_board_column(state, category, &visible));
             }
@@ -21499,7 +21407,7 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
             }
         }
     }
-    panel = panel.child(body);
+    panel = panel.child(page_scroll(body, "task-cards"));
     if let Some(status) = &state.boards_status {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
     }
@@ -21508,7 +21416,7 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
 
 /// The colour a node's state wears: the ones that finished are green, the
 /// ones that broke are red, and the rest are dim.
-fn dag_state_ink(status: &str) -> &'static str {
+fn dag_state_ink(status: &str) -> Tone {
     match status {
         "completed" => GREEN,
         "running" => GOLD,
@@ -21596,7 +21504,7 @@ fn dag_graph_card(run_id: &str, node: &DagSnapshotNode) -> El {
         .h(DAG_NODE_H)
         .px(9.0)
         .gap(8.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .on_press(move |s: &mut State| s.open_dag_node(&run, &name))
@@ -21646,8 +21554,8 @@ fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
         .w_full()
         .padding(9.0)
         .gap(3.0)
-        .radius(7.0)
-        .fill(color(if opened { WASH } else { PANEL }))
+        .radius(CTL_R)
+        .fill(color(if opened { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(RULE))
         .child(
             row()
@@ -21708,9 +21616,9 @@ fn dag_run_row(state: &State, run: &DagRunRow) -> El {
         .gap(8.0)
         .px(9.0)
         .w_full()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -21746,7 +21654,7 @@ fn dag_node_detail_view(state: &State) -> El {
         .min_h(0.0)
         .gap(6.0)
         .padding(10.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE));
     let Some(node) = &state.dag_node else {
@@ -21879,7 +21787,7 @@ fn dag_run_state(finalized: bool, status: Option<&str>) -> (&'static str, bool) 
 
 fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
-    let stacked = width < 920.0;
+    let stacked = width <= SPLIT_COMPACT;
     let compact = stacked || height < 620.0;
     let rail_width = (width * 0.25).clamp(180.0, 340.0);
     let mut panel = col()
@@ -21888,13 +21796,14 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .padding(if compact { 16.0 } else { 28.0 })
         .gap(if compact { 8.0 } else { 14.0 })
-        .fill(color(BASE));
+        .fill(color(PAGE));
     panel = panel.child(
         row()
             .w_full()
+            .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label("DAG", 24.0, 650.0, TEXT))
+            .child(label("DAG", FS_PAGE, 600.0, TEXT))
             .child(icon_button(
                 "dag-close",
                 &icons::CLOSE,
@@ -22136,9 +22045,9 @@ fn memory_row(state: &State, item: &MemoryItem) -> El {
         .gap(8.0)
         .px(9.0)
         .w_full()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -22151,7 +22060,7 @@ fn memory_row(state: &State, item: &MemoryItem) -> El {
                 .child(label(subject, 12.5, 550.0, if selected { TEXT } else { MUTED }).truncate())
                 .child(label(sub, 11.0, 450.0, MUTED).truncate()),
         )
-        .child(label(when.as_str(), 10.5, 450.0, MUTED));
+        .child(mono_label(when.as_str(), 10.5, 450.0, MUTED));
     row = row.on_press(move |s: &mut State| s.select_memory(&id));
     row
 }
@@ -22254,12 +22163,7 @@ fn memory_detail(item: &MemoryItem) -> El {
         }
     }
     if !sections.is_empty() {
-        let mut kit = Kit::neutral(!light_mode());
-        kit.c.text_base = color(TEXT);
-        kit.c.text_muted = color(MUTED);
-        kit.c.text_accent = color(GOLD);
-        kit.c.bg_base = color(BASE);
-        kit.c.layer_01 = color(PANEL);
+        let kit = raven_kit(light_mode());
         let mut body = col()
             .w_full()
             .grow(1.0)
@@ -22276,11 +22180,11 @@ fn memory_detail(item: &MemoryItem) -> El {
                         Markdown::new(text)
                             .selectable(true)
                             .wrap_code(true)
-                            .build(&kit),
+                            .render(&prose(&kit)),
                     ),
             );
         }
-        detail = detail.child(body);
+        detail = detail.child(page_scroll(body, "memory-body"));
     }
     detail
 }
@@ -22294,7 +22198,7 @@ fn memory_score(caption: &str, value: f64) -> El {
     col()
         .gap(1.0)
         .child(label(caption, 10.5, 600.0, MUTED))
-        .child(label(pct.as_str(), 16.0, 650.0, TEXT))
+        .child(mono_label(pct.as_str(), 16.0, 650.0, TEXT))
         .child(label(band, 10.5, 550.0, ink))
 }
 
@@ -22304,7 +22208,7 @@ fn score_share(value: f64) -> f64 {
 }
 
 /// The word a share is banded in, and the ink it wears.
-fn score_band(share: f64) -> (&'static str, &'static str) {
+fn score_band(share: f64) -> (&'static str, Tone) {
     if share >= 0.8 {
         ("High", GREEN)
     } else if share >= 0.5 {
@@ -22391,7 +22295,7 @@ fn memory_source_switch(state: &State) -> Option<El> {
         } else if enabled {
             (PANEL, TEXT)
         } else {
-            ("#24201b", "#8e8374")
+            (RAISED, FAINT)
         };
         let mut control = row()
             .key(format!("memory-backend-{name}"))
@@ -22403,7 +22307,7 @@ fn memory_source_switch(state: &State) -> Option<El> {
             .h(30.0)
             .px(10.0)
             .center()
-            .radius(7.0)
+            .radius(CTL_R)
             .fill(color(bg))
             .child(label(title, 12.0, 600.0, ink));
         if enabled {
@@ -22411,7 +22315,7 @@ fn memory_source_switch(state: &State) -> Option<El> {
                 s.switch_memory_backend(name);
             });
             if !selected {
-                control = control.hover_fill(color("#332b21"));
+                control = control.hover_fill(color(WASH));
             }
         }
         if !available {
@@ -22490,8 +22394,15 @@ fn memory_backend_label(backend: Option<&str>) -> Option<&'static str> {
     }
 }
 
+const HERO_TEXT: Tone = Tone::fixed(0xfffdf5);
+const HERO_KPI: Tone = Tone::rgba(0xfffdf5, 0.88, 0xfffdf5, 0.88);
+const HERO_ACCENT: Tone = Tone::fixed(0xffe9a6);
+const HERO_FROM: Tone = Tone::fixed(0x7e6328);
+const HERO_TO: Tone = Tone::fixed(0xa3884a);
+const HERO_HOVER: Tone = Tone::rgba(0xfffdf5, 0.12, 0xfffdf5, 0.12);
+
 const MEMORY_COMPACT_WIDTH: f32 = 920.0;
-const MEMORY_PHONE_WIDTH: f32 = 640.0;
+const MEMORY_PHONE_WIDTH: f32 = PHONE;
 const MEMORY_SHORT_HEIGHT: f32 = 620.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22658,10 +22569,10 @@ fn memory_figure(state: &State, shape: &str, width: f32, height: f32) -> El {
     let dy = (height - FIGURE_HEIGHT * scale) * 0.5;
     for letter in letters {
         let tone = match letter.tone {
-            1 => "#FFE9A6",
-            2 => "#A8E6CF",
-            3 => "#F4C4DE",
-            _ => "#FCF8EB",
+            1 => HERO_ACCENT,
+            2 => Tone::fixed(0xa8e6cf),
+            3 => Tone::fixed(0xf4c4ce),
+            _ => Tone::fixed(0xfcf8eb),
         };
         figure = figure.child(
             text(letter.glyph.to_string())
@@ -22708,7 +22619,7 @@ fn memory_title(size: f32, wrap: bool) -> El {
     let title = title
         .key("memory-hero-title")
         .font(TextStyle::new(size, 500.0).lh(size + 4.0))
-        .color(color("#FFFDF5"));
+        .color(color(HERO_TEXT));
     if wrap { title.wrap() } else { title }
 }
 
@@ -22731,12 +22642,12 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
         } else {
             "EverMe"
         };
-        text_col = text_col.child(
-            row()
-                .key("memory-hero-eyebrow")
-                .role("status")
-                .child(label(said, 12.0, 500.0, "#FFE9A6")),
-        );
+        text_col = text_col.child(row().key("memory-hero-eyebrow").role("status").child(label(
+            said,
+            12.0,
+            500.0,
+            HERO_ACCENT,
+        )));
     } else if let Some(source) = hero.source {
         let source = crate::i18n::localize(source.to_owned());
         let said = crate::i18n::fill("[ Kept by {source} ]", &[("source", &source)]);
@@ -22744,7 +22655,7 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             said.as_str(),
             12.0,
             500.0,
-            "#FFE9A6",
+            HERO_ACCENT,
         )));
     }
     text_col = text_col.child(memory_title(page.hero_title_size(), page.compact));
@@ -22755,7 +22666,7 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them."
         };
         text_col = text_col.child(
-            label(sub, 13.0, 450.0, "#FFFDF5")
+            label(sub, 13.0, 450.0, HERO_TEXT)
                 .max_w(520.0)
                 .wrap_anywhere(),
         );
@@ -22780,9 +22691,9 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             } else {
                 "\u{2014}".to_owned()
             };
-            inner = inner.child(label(value.as_str(), 20.0, 500.0, "#FFFDF5"));
+            inner = inner.child(label(value.as_str(), 20.0, 500.0, HERO_TEXT));
         }
-        inner = inner.child(label(word.as_str(), 12.5, 450.0, "#F5EBD4"));
+        inner = inner.child(label(word.as_str(), 12.5, 450.0, HERO_KPI));
         let mut kpi = col()
             .key(format!("memory-kind-{kind}"))
             .role("button")
@@ -22797,11 +22708,11 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             .radius(6.0)
             .child(inner);
         if pressed {
-            kpi = kpi.border_sides([0.0, 0.0, 2.0, 0.0], color("#FFE9A6"));
+            kpi = kpi.border_sides([0.0, 0.0, 2.0, 0.0], color(HERO_ACCENT));
         }
         if hero.switchable {
             kpi = kpi
-                .hover_fill(color("#9a7b36"))
+                .hover_fill(color(HERO_HOVER))
                 .on_press(move |s: &mut State| s.set_memory_kind(kind));
         }
         kpi_items.push(kpi);
@@ -22835,13 +22746,13 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             .w_full()
             .radius(16.0)
             .clip_rounded(16.0)
-            .fill(color("#7E6328"))
+            .fill(color(HERO_FROM))
             .linear_gradient(
                 100f32.to_radians(),
                 [
-                    (0.0, color("#7E6328")),
-                    (0.42, color("#7E6328")),
-                    (1.0, color("#A3884A")),
+                    (0.0, color(HERO_FROM)),
+                    (0.42, color(HERO_FROM)),
+                    (1.0, color(HERO_TO)),
                 ],
             )
             .child(text_col);
@@ -22867,13 +22778,13 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             .h(page.hero_height())
             .radius(16.0)
             .clip_rounded(16.0)
-            .fill(color("#7E6328"))
+            .fill(color(HERO_FROM))
             .linear_gradient(
                 100f32.to_radians(),
                 [
-                    (0.0, color("#7E6328")),
-                    (0.42, color("#7E6328")),
-                    (1.0, color("#A3884A")),
+                    (0.0, color(HERO_FROM)),
+                    (0.42, color(HERO_FROM)),
+                    (1.0, color(HERO_TO)),
                 ],
             )
             .child(text_col)
@@ -22904,7 +22815,7 @@ fn memory_pane_shell(
         .radius(12.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .child(label(title, 16.0, 620.0, TEXT))
+        .child(label(title, FS_TITLE, 500.0, TEXT))
         .child(label(detail, 12.0, 450.0, MUTED).wrap_anywhere());
     if let Some((key, title, action)) = action {
         inner = inner.child(button(key, title, false, true, action));
@@ -23021,7 +22932,7 @@ fn memory_cloud_panel(state: &State, compact: bool) -> El {
         .radius(12.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .child(label(title, 16.0, 620.0, TEXT))
+        .child(label(title, FS_TITLE, 500.0, TEXT))
         .child(label(sub, 12.0, 450.0, MUTED).wrap_anywhere())
         .child(
             row()
@@ -23312,7 +23223,7 @@ fn memory_side(state: &State, width: Option<f32>) -> El {
         for item in items {
             list = list.child(memory_row(state, item));
         }
-        side = side.child(list);
+        side = side.child(page_scroll(list, "memory-list"));
         if let Some(pager) = memory_pager(state) {
             side = side.child(pager);
         }
@@ -23370,13 +23281,16 @@ fn memory_empty_none(state: &State) -> El {
 
 fn memory_profile_pane(item: &MemoryItem) -> El {
     let data = item.profile_data.clone().unwrap_or_default();
-    col()
-        .key("memory-profile-pane")
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .scroll(ScrollSpec::default())
-        .child(memory_profile_card(&data))
+    page_scroll(
+        col()
+            .key("memory-profile-pane")
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .scroll(ScrollSpec::default())
+            .child(memory_profile_card(&data)),
+        "memory-profile-pane",
+    )
 }
 
 fn memory_main(state: &State, items: &[MemoryItem], query: &str) -> El {
@@ -23453,7 +23367,7 @@ fn memory_page(state: &State, layout: Layout) -> El {
         .h_full()
         .padding(padding)
         .gap(page.gap())
-        .fill(color(BASE));
+        .fill(color(PAGE));
     let close = icon_button(
         "memory-close",
         &icons::CLOSE,
@@ -23466,9 +23380,10 @@ fn memory_page(state: &State, layout: Layout) -> El {
         let mut header = col().w_full().gap(6.0).child(
             row()
                 .w_full()
+                .min_h(33.0)
                 .center_y()
                 .justify_between()
-                .child(label("Memory", 24.0, 650.0, TEXT))
+                .child(label("Memory", FS_PAGE, 600.0, TEXT))
                 .child(close),
         );
         if let Some(switch) = memory_source_switch(state) {
@@ -23478,9 +23393,10 @@ fn memory_page(state: &State, layout: Layout) -> El {
     } else {
         let mut header = row()
             .w_full()
+            .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label("Memory", 24.0, 650.0, TEXT));
+            .child(label("Memory", FS_PAGE, 600.0, TEXT));
         let mut end = row().center_y().gap(10.0);
         if let Some(switch) = memory_source_switch(state) {
             end = end.child(switch);
@@ -23632,9 +23548,9 @@ fn knowledge_base_row(state: &State, base: &KnowledgeBase) -> El {
         .gap(8.0)
         .px(9.0)
         .w_full()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -23698,7 +23614,7 @@ fn knowledge_doc_row(state: &State, doc: &KnowledgeDocument) -> El {
         .w_full()
         .padding(9.0)
         .gap(2.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .child(
@@ -24185,7 +24101,7 @@ fn knowledge_folder_row(state: &State, id: &str, name: &str, count: u64, selecte
                 .grow(1.0)
                 .truncate(),
         )
-        .child(label(count.to_string(), 10.5, 500.0, MUTED))
+        .child(mono_label(count.to_string(), 10.5, 500.0, MUTED))
         .on_press(move |s: &mut State| s.select_knowledge_folder(&target));
     let mut item = row()
         .key(key)
@@ -24194,7 +24110,7 @@ fn knowledge_folder_row(state: &State, id: &str, name: &str, count: u64, selecte
         .gap(2.0)
         .radius(6.0)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -24310,7 +24226,7 @@ fn knowledge_move_option(state: &State, id: &str, name: &str, current: bool) -> 
         .gap(6.0)
         .radius(5.0)
         .fill(if current {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -24431,7 +24347,7 @@ fn knowledge_hit_row(hit: &KnowledgeHit) -> El {
         .w_full()
         .padding(9.0)
         .gap(3.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .child(
@@ -24461,13 +24377,14 @@ fn knowledge_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     panel = panel.child(
         row()
             .w_full()
+            .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label("Knowledge", 24.0, 650.0, TEXT))
+            .child(label("Knowledge", FS_PAGE, 600.0, TEXT))
             .child(
                 row()
                     .gap(8.0)
@@ -24834,9 +24751,9 @@ fn subagent_row(state: &State, call: &SubagentCall) -> El {
         .gap(8.0)
         .px(9.0)
         .w_full()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -24894,13 +24811,14 @@ fn subagents_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     panel = panel.child(
         row()
             .w_full()
+            .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label("Subagents", 24.0, 650.0, TEXT))
+            .child(label("Subagents", FS_PAGE, 600.0, TEXT))
             .child(icon_button(
                 "subagents-close",
                 &icons::CLOSE,
@@ -25111,9 +25029,9 @@ fn subagents_tab_chip(
         .px(12.0)
         .center()
         .radius(14.0)
-        .fill(color(if selected { WASH } else { PANEL }))
+        .fill(color(if selected { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(label(
             title.as_str(),
             11.5,
@@ -25278,7 +25196,7 @@ fn instance_turn_clock(instance: &InstanceRow) -> Option<String> {
 }
 
 /// The ink a status wears, the same ladder the delegated calls use.
-fn instance_status_ink(status: &str) -> &'static str {
+fn instance_status_ink(status: &str) -> Tone {
     match status {
         "run" | "running" | "pending" => GOLD,
         "ok" | "done" | "completed" => GREEN,
@@ -25309,9 +25227,9 @@ fn instance_row(state: &State, instance: &InstanceRow) -> El {
         .center_y()
         .gap(8.0)
         .px(9.0)
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -25342,7 +25260,7 @@ fn instance_row(state: &State, instance: &InstanceRow) -> El {
         item = item.child(label("resumable", 10.0, 500.0, GREEN));
     }
     if let Some(clock) = instance_turn_clock(instance) {
-        item = item.child(label(clock.as_str(), 10.5, 500.0, GOLD).key(format!(
+        item = item.child(mono_label(clock.as_str(), 10.5, 500.0, GOLD).key(format!(
             "instance-clock-{}-{}",
             instance.agent, instance.handle
         )));
@@ -25392,7 +25310,7 @@ fn instance_detail_view(state: &State) -> El {
                 )),
         );
     if let Some(clock) = instance.as_ref().and_then(instance_turn_clock) {
-        panel = panel.child(label(clock.as_str(), 11.0, 600.0, GOLD));
+        panel = panel.child(mono_label(clock.as_str(), 11.0, 600.0, GOLD));
     }
     if let Some(run_title) = instance.as_ref().and_then(|row| row.run_title.clone()) {
         panel = panel.child(label(run_title.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
@@ -25755,7 +25673,7 @@ fn instance_attach_view(state: &State, agent: &str, handle: &str, key: &str) -> 
                     .center_y()
                     .gap(6.0)
                     .child(
-                        label(path.as_str(), 11.5, 450.0, MUTED)
+                        mono_label(path.as_str(), 11.5, 450.0, MUTED)
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate(),
@@ -25918,16 +25836,16 @@ fn agent_filter_chip(
         .center()
         .gap(6.0)
         .radius(14.0)
-        .fill(color(if selected { WASH } else { PANEL }))
+        .fill(color(if selected { SELECTED } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color("#332b21"))
+        .hover_fill(color(WASH))
         .child(label(
             title.as_str(),
             11.5,
             600.0,
             if selected { TEXT } else { MUTED },
         ))
-        .child(label(count.to_string(), 11.0, 600.0, MUTED))
+        .child(mono_label(count.to_string(), 11.0, 600.0, MUTED))
         .on_press(action)
 }
 
@@ -26099,7 +26017,11 @@ fn agent_family_row(
         .padding(12.0)
         .gap(4.0)
         .radius(8.0)
-        .fill(if selected { color(WASH) } else { color(PANEL) })
+        .fill(if selected {
+            color(SELECTED)
+        } else {
+            color(PANEL)
+        })
         .hover_fill(color(WASH))
         .border_sides([1.0; 4], color(RULE))
         .child(
@@ -26112,7 +26034,7 @@ fn agent_family_row(
                         .grow(1.0)
                         .truncate(),
                 )
-                .child(label(count.as_str(), 10.5, 600.0, GOLD)),
+                .child(mono_label(count.as_str(), 10.5, 600.0, GOLD)),
         )
         .child(label(about.as_str(), 12.0, 450.0, MUTED).wrap_anywhere())
         .child(label(pick.as_str(), 11.0, 500.0, GOLD))
@@ -26141,7 +26063,7 @@ fn agent_family_view(state: &State) -> El {
         .gap(10.0)
         .child(label(title.as_str(), 16.0, 650.0, TEXT))
         .child(label(lead.as_str(), 12.0, 450.0, MUTED).wrap_anywhere())
-        .child(label(count.as_str(), 11.0, 500.0, MUTED));
+        .child(mono_label(count.as_str(), 11.0, 500.0, MUTED));
     for member in &members {
         let name = member.name.clone();
         let stage = crate::app::agent_stage(member);
@@ -26273,7 +26195,11 @@ fn agent_row(state: &State, agent: &ExtAgentRow) -> El {
         .padding(12.0)
         .gap(4.0)
         .radius(8.0)
-        .fill(if selected { color(WASH) } else { color(PANEL) })
+        .fill(if selected {
+            color(SELECTED)
+        } else {
+            color(PANEL)
+        })
         .hover_fill(color(WASH))
         .border_sides([1.0; 4], color(RULE))
         .child(
@@ -27877,7 +27803,7 @@ fn machines_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     if let Some(error) = &state.machines_error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -27889,7 +27815,6 @@ fn machines_page(state: &State) -> El {
         State::open_machine_form,
     );
     let mut list = col()
-        .key("machines-list-scroll")
         .w(300.0)
         .grow(1.0)
         .min_h(0.0)
@@ -27913,7 +27838,7 @@ fn machines_page(state: &State) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .gap(18.0)
-                .child(list)
+                .child(page_scroll(list, "machines-list-scroll"))
                 .child(el().w(1.0).h_full().fill(color(RULE)))
                 .child(col().grow(1.0).center().child(label(
                     "Select a machine",
@@ -27955,7 +27880,7 @@ fn machines_page(state: &State) -> El {
             .grow(1.0)
             .min_h(0.0)
             .gap(18.0)
-            .child(list)
+            .child(page_scroll(list, "machines-list-scroll"))
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(detail),
     )
@@ -27968,13 +27893,14 @@ fn extagents_page(state: &State) -> El {
         .h_full()
         .padding(28.0)
         .gap(14.0)
-        .fill(color(BASE));
+        .fill(color(PAGE));
     panel = panel.child(
         row()
             .w_full()
+            .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label("Agents", 24.0, 650.0, TEXT))
+            .child(label("Agents", FS_PAGE, 600.0, TEXT))
             .child(
                 row()
                     .gap(8.0)
@@ -28053,7 +27979,6 @@ fn extagents_page(state: &State) -> El {
         panel = panel.child(label("No agent answers this question.", 12.5, 450.0, MUTED));
     }
     let mut list = col()
-        .key("extagents-list")
         .w(320.0)
         .grow(1.0)
         .min_h(0.0)
@@ -28094,7 +28019,7 @@ fn extagents_page(state: &State) -> El {
             .grow(1.0)
             .min_h(0.0)
             .gap(18.0)
-            .child(list)
+            .child(page_scroll(list, "extagents-list"))
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(if state.agent_family_selected.is_some() {
                 agent_family_view(state)
@@ -28134,9 +28059,9 @@ fn trajectory_entry_row(state: &State, entry: &TrajectoryEntry) -> El {
         .gap(8.0)
         .px(9.0)
         .w_full()
-        .radius(7.0)
+        .radius(CTL_R)
         .fill(if selected {
-            color(WASH)
+            color(SELECTED)
         } else {
             Color::TRANSPARENT
         })
@@ -28794,7 +28719,7 @@ fn trajectory_kv_row(
             ),
             Value::Bool(flag) => line.child(label(flag.to_string().as_str(), 11.5, 450.0, TEXT)),
             Value::Number(number) => {
-                line.child(label(number.to_string().as_str(), 11.5, 450.0, TEXT))
+                line.child(mono_label(number.to_string().as_str(), 11.5, 450.0, TEXT))
             }
             Value::Array(_) | Value::Object(_) => line.child(
                 trajectory_json_tree(
@@ -29126,7 +29051,7 @@ fn trajectory_tabs(state: &State, detail: &crate::protocol::TrajectoryDetail) ->
                             .center()
                             .radius(6.0)
                             .fill(if selected {
-                                color(WASH)
+                                color(SELECTED)
                             } else {
                                 Color::TRANSPARENT
                             })
@@ -29153,6 +29078,7 @@ fn trajectory_tabs(state: &State, detail: &crate::protocol::TrajectoryDetail) ->
                     },
                 )
                 .virtual_rows_version((
+                    light_mode(),
                     state.trajectory_detail_version,
                     detail.entry_id.clone(),
                     detail.entry_revision,
@@ -29218,7 +29144,7 @@ fn trajectory_tabs(state: &State, detail: &crate::protocol::TrajectoryDetail) ->
 }
 
 fn trajectory_page(state: &State, width: f32) -> El {
-    let compact = width < 920.0;
+    let compact = width <= SPLIT_COMPACT;
     let padding = if compact { 14.0 } else { 28.0 };
     let left = ((width - 2.0 * padding - 19.0) * 0.5).max(276.0);
     let mut panel = col()
@@ -29227,13 +29153,14 @@ fn trajectory_page(state: &State, width: f32) -> El {
         .h_full()
         .padding(padding)
         .gap(if compact { 7.0 } else { 12.0 })
-        .fill(color(BASE));
+        .fill(color(PAGE));
     panel = panel.child(
         row()
             .w_full()
+            .min_h(33.0)
             .center_y()
             .justify_between()
-            .child(label("Trajectory", 24.0, 650.0, TEXT))
+            .child(label("Trajectory", FS_PAGE, 600.0, TEXT))
             .child(
                 row()
                     .gap(8.0)
@@ -29378,7 +29305,7 @@ fn trajectory_page(state: &State, width: f32) -> El {
                                 .unwrap_or_else(|| el())
                         },
                     )
-                    .virtual_rows_version(version),
+                    .virtual_rows_version((version, light_mode())),
             );
         }
         col()
@@ -29488,7 +29415,7 @@ fn trajectory_page(state: &State, width: f32) -> El {
                                     .unwrap_or_else(|| el())
                             },
                         )
-                        .virtual_rows_version(version),
+                        .virtual_rows_version((version, light_mode())),
                 );
             }
             detail_view = detail_view.child(blocks);
@@ -29918,9 +29845,9 @@ fn channel_guide_row(name: &str) -> Option<El> {
                     .h(30.0)
                     .px(11.0)
                     .center()
-                    .radius(7.0)
+                    .radius(CTL_R)
                     .fill(color(PANEL))
-                    .hover_fill(color("#332b21"))
+                    .hover_fill(color(WASH))
                     .child(label(open.clone(), 12.0, 600.0, GOLD))
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(url, tx)),
             ),
