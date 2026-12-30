@@ -541,3 +541,72 @@ fn the_archive_page_names_rows_and_empty_state_like_the_web() {
     assert_eq!(wait.role, "status");
     assert_eq!(wait.label.as_deref(), Some("Loading"));
 }
+
+#[test]
+fn the_about_page_lists_the_web_rows_and_labels_its_actions() {
+    let mut state = State::default();
+    state.demo();
+    state.settings_open = true;
+    state.settings_tab = crate::app::SettingsTab::About;
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let names = archive_names(&rt);
+    for wanted in [
+        "Version",
+        "1.5.0",
+        "Update",
+        "Check for updates",
+        "GitHub",
+        "https://github.com/EverMind-AI/Raven",
+        "Config file",
+        "~/.raven/config.json",
+        "Storage location",
+        "~/.raven/workspace",
+        "Reveal in Finder",
+    ] {
+        assert!(
+            names.iter().any(|name| name == wanted),
+            "the about page lacks {wanted:?}: {names:?}"
+        );
+    }
+    for unwanted in ["Server", "RPC schema", "Repository"] {
+        assert!(
+            !names.iter().any(|name| name == unwanted),
+            "the about page still carries {unwanted:?}: {names:?}"
+        );
+    }
+    let version = rect(&rt, "about-version-row");
+    let update = rect(&rt, "about-update-row");
+    let github = rect(&rt, "about-github-row");
+    let config = rect(&rt, "about-config-row");
+    let storage = rect(&rt, "about-storage-row");
+    assert!(version[1] < update[1]);
+    assert!(update[1] < github[1]);
+    assert!(github[1] < config[1]);
+    assert!(config[1] < storage[1]);
+
+    let mut state = State::default();
+    state.demo();
+    state.settings_open = true;
+    state.settings_tab = crate::app::SettingsTab::About;
+    state.host_is_local = false;
+    state.update_check_note = Some("latest");
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let names = archive_names(&rt);
+    assert!(names.iter().any(|name| name == "Copy path"));
+    assert!(names.iter().any(|name| name == "Up to date"));
+    assert!(!names.iter().any(|name| name == "Reveal in Finder"));
+
+    let mut state = State::default();
+    state.demo();
+    state.settings_open = true;
+    state.settings_tab = crate::app::SettingsTab::About;
+    state.checking_update = true;
+    state.latest_version = Some("2.0".into());
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let names = archive_names(&rt);
+    assert!(names.iter().any(|name| name == "Checking"));
+    assert!(names.iter().any(|name| name == "Upgrade to 2.0"));
+}

@@ -2029,3 +2029,45 @@ fn a_live_thought_clocks_and_keeps_its_span_when_the_answer_starts() {
     assert!(!thought.think_live);
     assert_eq!(thought.think_ms, Some(2000));
 }
+
+#[test]
+fn an_update_check_says_up_to_date_and_failure() {
+    let mut state = online_state();
+    state.running = false;
+    state.turn = None;
+    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(sender);
+    state.check_update();
+    assert!(state.checking_update);
+    assert!(matches!(actions.try_recv(), Ok(Action::CheckUpdate)));
+    state.apply(
+        Update::UpdateInfo {
+            latest_version: None,
+        },
+        &mut Tx::default(),
+    );
+    assert!(!state.checking_update);
+    assert_eq!(state.update_check_note, Some("latest"));
+    assert!(state.update_check_note_until > 0.0);
+    assert!(state.poll_clock(2.3));
+    assert_eq!(state.update_check_note, None);
+
+    state.check_update();
+    assert!(matches!(actions.try_recv(), Ok(Action::CheckUpdate)));
+    state.apply(Update::Failed("offline".into()), &mut Tx::default());
+    assert!(!state.checking_update);
+    assert_eq!(state.update_check_note, Some("failed"));
+    assert!(state.poll_clock(5.0));
+    assert_eq!(state.update_check_note, None);
+
+    state.check_update();
+    assert!(matches!(actions.try_recv(), Ok(Action::CheckUpdate)));
+    state.apply(
+        Update::UpdateInfo {
+            latest_version: Some("2.0".into()),
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(state.latest_version.as_deref(), Some("2.0"));
+    assert_eq!(state.update_check_note, None);
+}

@@ -15412,71 +15412,149 @@ fn about_page(state: &State) -> El {
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
-    panel = panel.child(label("About", 15.0, 600.0, MUTED));
-    let Some((raven, server, schema)) = &state.version else {
-        return panel.child(label(
-            if state.version_busy {
-                "Loading version..."
-            } else {
-                "Version unavailable."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
-    };
-    let line = |name: &str, value: &str| {
+    let version_title = shared_word("gui.settings.about.version", "Version");
+    let version = state
+        .version
+        .as_ref()
+        .map(|(raven, _, _)| raven.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| shared_word("gui.settings.about.version_unknown", "Unknown"));
+    panel = panel.child(
         row()
+            .key("about-version-row")
             .w_full()
+            .center_y()
             .gap(10.0)
-            .child(label(name, 13.0, 600.0, TEXT))
-            .child(label(value, 13.0, 450.0, MUTED).wrap_anywhere())
+            .child(label(version_title.as_str(), 13.0, 600.0, TEXT))
+            .child(
+                label(version.as_str(), 13.0, 450.0, MUTED)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            ),
+    );
+
+    let update_title = shared_word("gui.settings.about.update", "Update");
+    let check_label = if state.checking_update {
+        shared_word("gui.settings.about.checking", "Checking")
+    } else if state.update_check_note == Some("latest") {
+        shared_word("gui.settings.about.latest", "Up to date")
+    } else if state.update_check_note == Some("failed") {
+        shared_word("gui.settings.about.check_fail", "Check failed")
+    } else {
+        shared_word("gui.settings.about.check", "Check for updates")
     };
-    panel = panel
-        .child(line("Raven", raven.as_str()))
-        .child(line("Server", server.as_str()))
-        .child(line("RPC schema", schema.as_str()));
-    let mut update = row()
-        .w_full()
-        .center_y()
-        .gap(10.0)
-        .child(label("Update", 13.0, 600.0, TEXT))
-        .child(
-            label(
-                if state.checking_update {
-                    "Checking for updates...".to_owned()
-                } else if let Some(latest) = &state.latest_version {
-                    crate::i18n::fill("v{version} is available", &[("version", &latest)])
-                } else {
-                    "No newer release found".to_owned()
-                },
-                13.0,
-                450.0,
-                if state.latest_version.is_some() {
-                    GOLD
-                } else {
-                    MUTED
-                },
-            )
-            .grow(1.0),
-        )
-        .child(button(
-            "about-check-update",
-            "Check for updates",
-            false,
-            !state.checking_update,
-            State::check_update,
-        ));
+    let mut update_controls = row().gap(8.0).center_y().child(button(
+        "about-check-update",
+        check_label.as_str(),
+        false,
+        !state.checking_update,
+        State::check_update,
+    ));
     if let Some(latest) = &state.latest_version {
-        update = update.child(button(
+        let upgrade_title = format!(
+            "{} {}",
+            shared_word("gui.settings.about.upgrade", "Upgrade to"),
+            latest
+        );
+        update_controls = update_controls.child(button(
             "about-upgrade",
-            &crate::i18n::fill("Upgrade to v{version}", &[("version", &latest)]),
+            upgrade_title.as_str(),
             true,
             !state.upgrade_busy,
             State::ask_upgrade,
         ));
     }
-    panel = panel.child(update);
+    panel = panel.child(
+        row()
+            .key("about-update-row")
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(10.0)
+            .child(label(update_title.as_str(), 13.0, 600.0, TEXT))
+            .child(update_controls),
+    );
+
+    let repo = "https://github.com/EverMind-AI/Raven";
+    let github_title = shared_word("gui.settings.about.github", "GitHub");
+    panel = panel.child(
+        row()
+            .key("about-github-row")
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(label(github_title.as_str(), 13.0, 600.0, TEXT))
+            .child(
+                row()
+                    .key("about-open-repo")
+                    .role("button")
+                    .label(repo)
+                    .focusable(true)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(label(repo, 13.0, 450.0, GOLD).wrap_anywhere())
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(repo, tx)),
+            ),
+    );
+
+    let go_label = if !state.host_is_local {
+        shared_word("gui.settings.copy_path", "Copy path")
+    } else {
+        match state.host_platform.as_str() {
+            "mac" => shared_word("gui.ws.reveal_finder", "Reveal in Finder"),
+            "windows" => shared_word("gui.ws.reveal_explorer", "Show in File Explorer"),
+            _ => shared_word("gui.ws.reveal_folder", "Show in file manager"),
+        }
+    };
+    let local = state.host_is_local;
+    let path_row = |key: &str, button_key: &str, title: &str, path: &str, place: &'static str| {
+        let path_owned = path.to_owned();
+        let go = go_label.clone();
+        row()
+            .key(key)
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(label(title, 13.0, 600.0, TEXT))
+            .child(
+                label(path, 13.0, 450.0, MUTED)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            )
+            .child(button_tx(
+                button_key,
+                go.as_str(),
+                false,
+                true,
+                move |s: &mut State, tx: &mut rune::Tx| {
+                    if local {
+                        s.reveal_place(place);
+                    } else {
+                        s.copy_path(&path_owned, tx);
+                    }
+                },
+            ))
+    };
+    let config_title = shared_word("gui.settings.about.config", "Config file");
+    panel = panel.child(path_row(
+        "about-config-row",
+        "about-reveal-config",
+        config_title.as_str(),
+        state.about_config_path.as_deref().unwrap_or(""),
+        "config",
+    ));
+    let storage_title = shared_word("gui.settings.about.storage", "Storage location");
+    panel = panel.child(path_row(
+        "about-storage-row",
+        "about-reveal-workspace",
+        storage_title.as_str(),
+        state.about_workspace.as_deref().unwrap_or(""),
+        "workspace",
+    ));
+
     if state.confirm_upgrade {
         panel = panel.child(
             col()
@@ -15522,70 +15600,7 @@ fn about_page(state: &State) -> El {
     if let Some(status) = &state.upgrade_status {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
     }
-    panel = panel.child(row().w_full().h(1.0).fill(color(RULE)));
-    if let Some(config) = &state.about_config_path {
-        panel = panel.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(label("Config", 13.0, 600.0, TEXT))
-                .child(
-                    label(config.as_str(), 13.0, 450.0, MUTED)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                )
-                .child(button(
-                    "about-reveal-config",
-                    "Show in file manager",
-                    false,
-                    true,
-                    |s: &mut State| s.reveal_place("config"),
-                )),
-        );
-    }
-    if let Some(workspace) = &state.about_workspace {
-        panel = panel.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(label("Storage", 13.0, 600.0, TEXT))
-                .child(
-                    label(workspace.as_str(), 13.0, 450.0, MUTED)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                )
-                .child(button(
-                    "about-reveal-workspace",
-                    "Show in file manager",
-                    false,
-                    true,
-                    |s: &mut State| s.reveal_place("workspace"),
-                )),
-        );
-    }
-    let repo = "https://github.com/EverMind-AI/Raven";
-    panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(10.0)
-            .child(label("Repository", 13.0, 600.0, TEXT))
-            .child(
-                row()
-                    .key("about-open-repo")
-                    .role("button")
-                    .label(repo)
-                    .focusable(true)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .child(label(repo, 13.0, 450.0, GOLD).wrap_anywhere())
-                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(repo, tx)),
-            ),
-    )
+    panel
 }
 
 /// A small switch, as the skill cards wear: a gold track when on, a quiet

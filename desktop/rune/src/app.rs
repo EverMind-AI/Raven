@@ -7442,6 +7442,8 @@ pub struct State {
     pub about_workspace: Option<String>,
     pub latest_version: Option<String>,
     pub checking_update: bool,
+    pub update_check_note: Option<&'static str>,
+    pub update_check_note_until: f64,
     pub confirm_upgrade: bool,
     pub upgrade_busy: bool,
     pub upgrade_status: Option<String>,
@@ -8377,6 +8379,8 @@ impl Default for State {
             about_workspace: None,
             latest_version: None,
             checking_update: false,
+            update_check_note: None,
+            update_check_note_until: 0.0,
             confirm_upgrade: false,
             upgrade_busy: false,
             upgrade_status: None,
@@ -9992,6 +9996,13 @@ impl State {
     pub fn poll_clock(&mut self, seconds: f64) -> bool {
         self.clock_s = seconds;
         let mut active = self.phone_bar.poll(seconds);
+        if self.update_check_note.is_some() {
+            active = true;
+            if seconds >= self.update_check_note_until {
+                self.update_check_note = None;
+                self.update_check_note_until = 0.0;
+            }
+        }
         if self
             .copied_at
             .is_some_and(|at| seconds - at > COPIED_FLASH_SECONDS)
@@ -11881,6 +11892,8 @@ impl State {
             return;
         }
         self.upgrade_status = None;
+        self.update_check_note = None;
+        self.update_check_note_until = 0.0;
         if self.connection == Connection::Demo {
             // The preview has no server to ask, so it answers with the
             // release it would have found.
@@ -18295,6 +18308,12 @@ impl State {
                 self.checking_update = false;
             }
             Update::Failed(message) => {
+                let was_checking_update = self.checking_update;
+                if was_checking_update {
+                    self.update_check_note = Some("failed");
+                    self.update_check_note_until = self.clock_s + 2.6;
+                    tx.wake_after(std::time::Duration::from_secs_f64(2.6));
+                }
                 if let Some((session, pinned)) = self.pin_pending.take() {
                     self.set_session_pinned(&session, !pinned);
                     self.notify(&shared_fill(
@@ -19227,9 +19246,15 @@ impl State {
                 self.version_busy = false;
             }
             Update::UpdateInfo { latest_version } => {
+                let was_checking = self.checking_update;
                 self.latest_version = latest_version;
                 self.checking_update = false;
                 self.version_busy = false;
+                if was_checking && self.latest_version.is_none() {
+                    self.update_check_note = Some("latest");
+                    self.update_check_note_until = self.clock_s + 2.2;
+                    tx.wake_after(std::time::Duration::from_secs_f64(2.2));
+                }
             }
             Update::AboutSettings {
                 config_path,
