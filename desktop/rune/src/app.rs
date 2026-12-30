@@ -7288,6 +7288,8 @@ pub struct State {
     pub find_open: bool,
     pub find_active: usize,
     pub find_focus: bool,
+    pub find_opener: Option<String>,
+    pub find_restore: Option<String>,
     pub find_search_due: Option<f64>,
     pub rail_more_open: bool,
     /// Whether the menu that says where a new conversation runs is open.
@@ -8251,6 +8253,8 @@ impl Default for State {
             find_open: false,
             find_active: 0,
             find_focus: false,
+            find_opener: None,
+            find_restore: None,
             find_search_due: None,
             rail_more_open: false,
             new_session_menu_open: false,
@@ -8927,6 +8931,7 @@ impl Default for State {
 pub struct SearchMatch<'a> {
     pub session: &'a Session,
     pub hits: Vec<&'a SearchHit>,
+    pub local: bool,
 }
 
 pub enum SearchResultItem {
@@ -17455,7 +17460,7 @@ impl State {
             tx.wake_after(std::time::Duration::from_millis(16));
             return;
         }
-        self.open_find();
+        self.open_find(tx.focused().map(str::to_owned));
         tx.wake_after(std::time::Duration::from_millis(16));
     }
 

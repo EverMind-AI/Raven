@@ -376,3 +376,102 @@ fn pressing_the_trajectory_head_focuses_details_for_escape() {
     assert!(rt.state.trajectory_open);
     assert!(focused(&rt, "trajectory-waterfall"));
 }
+
+#[test]
+fn the_session_row_menu_anchors_to_its_button() {
+    let mut state = State::default();
+    state.demo();
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let [x, y, w, h] = rect(&rt, "session-menu-demo:plan");
+    rt.pointer_down(x + w * 0.5, y + h * 0.5);
+    rt.pointer_up(x + w * 0.5, y + h * 0.5);
+    settle(&mut rt);
+    let panel = rect(&rt, "session-menu-panel-demo:plan");
+    assert!(
+        panel[1] >= y + h - 1.0,
+        "the menu hangs below its button: panel {panel:?}, button {x},{y},{w},{h}"
+    );
+    let names: Vec<String> = rt
+        .elements()
+        .iter()
+        .filter_map(|element| element.accessible_name.clone())
+        .collect();
+    for wanted in ["Rename", "Unpin", "Archive", "Delete"] {
+        assert!(
+            names.iter().any(|name| name == wanted),
+            "the menu lacks {wanted}: {names:?}"
+        );
+    }
+    let [px, py] = {
+        let [mx, my, mw, mh] = rect(&rt, "session-menu-pin-demo:plan");
+        [mx + mw * 0.5, my + mh * 0.5]
+    };
+    rt.pointer_down(px, py);
+    rt.pointer_up(px, py);
+    settle(&mut rt);
+    assert!(rt.state.rail_menu.is_none());
+    assert!(
+        rt.state
+            .sessions
+            .iter()
+            .find(|session| session.id == "demo:plan")
+            .is_some_and(|session| !session.pinned)
+    );
+    assert_eq!(
+        rt.state.notices.last().map(|notice| notice.text.as_str()),
+        Some("Unpinned")
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .all(|element| element.key.as_deref() != Some("session-menu-panel-demo:plan"))
+    );
+}
+
+#[test]
+fn closing_the_search_dialog_returns_focus_to_its_opener() {
+    let mut state = State::default();
+    state.demo();
+    let mut rt = runtime(state);
+    settle(&mut rt);
+    let [x, y, w, h] = rect(&rt, "rail-search");
+    rt.pointer_down(x + w * 0.5, y + h * 0.5);
+    rt.pointer_up(x + w * 0.5, y + h * 0.5);
+    settle(&mut rt);
+    assert!(rt.state.find_open);
+    assert!(focused(&rt, "sfind"));
+    let field = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("sfind"))
+        .expect("the search field");
+    assert_eq!(field.label.as_deref(), Some("Search sessions"));
+    assert!(
+        field
+            .accessible_name
+            .as_deref()
+            .is_some_and(|name| name == "Search sessions")
+    );
+    rt.key(key(Key::Escape));
+    settle(&mut rt);
+    assert!(!rt.state.find_open);
+    assert!(focused(&rt, "rail-search"));
+
+    rt.update(|_, tx| tx.focus("composer", true));
+    settle(&mut rt);
+    let command = KeyEvent {
+        key: Key::Command('k'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    rt.key(command);
+    settle(&mut rt);
+    assert!(rt.state.find_open);
+    rt.key(key(Key::Escape));
+    settle(&mut rt);
+    assert!(!rt.state.find_open);
+    assert!(focused(&rt, "composer"));
+}

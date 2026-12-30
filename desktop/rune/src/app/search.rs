@@ -3,7 +3,10 @@
 use super::*;
 
 impl State {
-    pub fn open_find(&mut self) {
+    pub fn open_find(&mut self, opener: Option<String>) {
+        if !self.find_open {
+            self.find_opener = opener;
+        }
         self.find_open = true;
         self.find_active = 0;
         self.find_focus = true;
@@ -16,13 +19,16 @@ impl State {
         self.find_focus = false;
         self.find_search_due = None;
         self.clear_search();
+        if let Some(opener) = self.find_opener.take() {
+            self.find_restore = Some(opener);
+        }
     }
 
     pub fn toggle_find(&mut self, tx: &mut Tx) {
         if self.find_open {
             self.close_find();
         } else {
-            self.open_find();
+            self.open_find(Some("rail-search".to_owned()));
             tx.wake_after(std::time::Duration::from_millis(16));
         }
     }
@@ -170,6 +176,12 @@ impl State {
 
     pub fn poll_find(&mut self, seconds: f64, tx: &mut Tx) -> bool {
         let mut active = false;
+        if let Some(opener) = self.find_restore.take() {
+            if !self.find_open {
+                tx.focus(opener, false);
+            }
+            active = true;
+        }
         if self.find_focus {
             if self.find_open {
                 tx.focus("sfind", true);
@@ -263,6 +275,7 @@ impl State {
             found.push(SearchMatch {
                 session: entry,
                 hits,
+                local: named,
             });
         }
         found

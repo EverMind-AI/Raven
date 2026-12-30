@@ -1087,7 +1087,10 @@ where
         .radius(8.0)
         .hover_fill(color(WASH))
         .child(label(title.to_owned(), 13.0, 450.0, ink))
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| action(s, tx))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.close_rail_menu();
+            action(s, tx);
+        })
 }
 
 /// A row's own menu: what the reader can do to that conversation, hung from
@@ -1334,31 +1337,77 @@ fn rail_group_more(group: &str, hidden: usize, expanded: bool) -> El {
     )
 }
 
+/// The byte ranges a term hits in a result, ignoring case.
+fn search_marks(value: &str, term: &str) -> Vec<(usize, usize)> {
+    let needle = term.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut marks = Vec::new();
+    let mut at = 0usize;
+    while at < value.len() {
+        let rest = &value[at..];
+        let mut lowered = String::new();
+        let mut end = at;
+        for (offset, ch) in rest.char_indices() {
+            lowered.extend(ch.to_lowercase());
+            end = at + offset + ch.len_utf8();
+            if lowered.len() >= needle.len() {
+                break;
+            }
+        }
+        if lowered.starts_with(&needle) {
+            marks.push((at, end));
+            at = end;
+            continue;
+        }
+        let step = rest.chars().next().map(char::len_utf8).unwrap_or(1);
+        at += step;
+    }
+    marks
+}
+
+fn search_spans(value: &str, term: &str) -> Vec<rune::Span> {
+    let ink = color(WARM).alpha(0.30);
+    search_marks(value, term)
+        .into_iter()
+        .map(|(start, end)| rune::Span::new(start, end).bg(ink, 1.0))
+        .collect()
+}
+
+fn search_marked_text(value: &str, term: &str, size: f32, weight: f32, ink: Tone) -> El {
+    let spans = search_spans(value, term);
+    let mut out = text(value.to_owned())
+        .font(TextStyle::new(size, weight).lh(size + 6.0))
+        .color(color(ink))
+        .help_when_truncated(value.to_owned());
+    if !spans.is_empty() {
+        out = out.spans(spans).span_radius(3.0);
+    }
+    out
+}
+
 /// One message a term found: who said it and what they said. The
 /// conversation it belongs to is the heading above it.
-fn hit_row(hit: &SearchHit, selected: bool) -> El {
-    let snippet: String = hit.text.chars().take(160).collect();
-    let who = match hit.role.as_deref() {
-        Some("user") => shared_word("gui.find.role_user", "You"),
-        Some("assistant") => shared_word("gui.find.role_assistant", "Raven"),
-        _ => String::new(),
+fn hit_row(hit: &SearchHit, selected: bool, term: &str) -> El {
+    let who = if hit.role.as_deref() == Some("user") {
+        shared_word("gui.find.role_user", "You")
+    } else {
+        shared_word("gui.find.role_assistant", "Raven")
     };
     let found = hit.clone();
-    let name = if who.is_empty() {
-        snippet.clone()
-    } else {
-        coloned(&who, &snippet)
-    };
-    let mut words = row().w_full().gap(8.0).center_y();
-    if !who.is_empty() {
-        words = words.child(label(who.as_str(), 11.0, 500.0, FAINT));
-    }
-    words = words.child(
-        label(snippet.as_str(), 12.0, 450.0, MUTED)
-            .grow(1.0)
-            .min_w(0.0)
-            .wrap_anywhere(),
-    );
+    let name = coloned(&who, &hit.text);
+    let words = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(label(who.as_str(), 11.0, 500.0, FAINT))
+        .child(
+            search_marked_text(hit.text.as_str(), term, 12.0, 450.0, MUTED)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
     let mut row = col()
         .key(format!(
             "hit-{}-{}",
@@ -1392,24 +1441,18 @@ fn hit_row(hit: &SearchHit, selected: bool) -> El {
 /// One conversation in the search results: its name, how many of its
 /// messages matched, and the last words it carries. Clicking it opens the
 /// conversation, the way the web client's does.
-fn search_session_row(entry: &Session, messages: usize, selected: bool) -> El {
-    let title = entry.label();
-    let mut head = row().w_full().gap(8.0).center_y();
-    head = head.child(
-        label(title, 13.5, if selected { 500.0 } else { 450.0 }, TEXT)
-            .grow(1.0)
-            .min_w(0.0)
-            .truncate(),
-    );
-    if messages > 0 {
-        let count = messages.to_string();
-        let text = shared_fill("gui.find.hits", "{n} messages", &[("n", &count)]);
-        head = head.child(label(text.as_str(), 11.0, 500.0, FAINT));
-    }
+fn search_session_row(
+    entry: &Session,
+    messages: usize,
+    local: bool,
+    selected: bool,
+    term: &str,
+) -> El {
+    let title = entry.label().to_owned();
     let mut block = col()
         .key(format!("search-session-{}", entry.id))
         .role("option")
-        .label(title)
+        .label(title.clone())
         .checked(selected)
         .focusable(true)
         .w_full()
@@ -1423,9 +1466,28 @@ fn search_session_row(entry: &Session, messages: usize, selected: bool) -> El {
             Color::TRANSPARENT
         })
         .hover_fill(color(WASH))
-        .child(head);
-    if !entry.preview.trim().is_empty() {
-        block = block.child(label(entry.preview.as_str(), 12.0, 450.0, MUTED).truncate());
+        .child(
+            search_marked_text(
+                &title,
+                term,
+                13.5,
+                if selected { 500.0 } else { 450.0 },
+                TEXT,
+            )
+            .w_full()
+            .truncate(),
+        );
+    if local && !entry.preview.trim().is_empty() {
+        block = block.child(
+            search_marked_text(entry.preview.as_str(), term, 12.0, 450.0, MUTED)
+                .w_full()
+                .truncate(),
+        );
+    }
+    if messages > 0 {
+        let count = messages.to_string();
+        let count_text = shared_fill("gui.find.hits", "{n} messages", &[("n", &count)]);
+        block = block.child(label(count_text.as_str(), 11.0, 500.0, FAINT));
     }
     let opened = entry.clone();
     block.on_press(move |s: &mut State| {
@@ -1433,14 +1495,9 @@ fn search_session_row(entry: &Session, messages: usize, selected: bool) -> El {
     })
 }
 
-/// What the search says when it found nothing: the emptiness of the term,
-/// or the hint that the search has not run yet.
-fn search_empty_text(state: &State) -> String {
-    if state.search_term_is_current() {
-        shared_word("gui.find.empty", "No conversation matches that.")
-    } else {
-        "Return to search".to_owned()
-    }
+/// What the search says when it found nothing.
+fn search_empty_text(_state: &State) -> String {
+    shared_word("gui.find.empty", "No conversation matches that.")
 }
 
 /// The line that says what the search found: how many conversations carry the
@@ -1494,7 +1551,9 @@ fn search_dialog(state: &State, layout: Layout) -> El {
         items.push(search_session_row(
             entry.session,
             entry.hits.len(),
+            entry.local,
             index == at,
+            &query,
         ));
         index += 1;
         for hit in &entry.hits {
@@ -1506,7 +1565,7 @@ fn search_dialog(state: &State, layout: Layout) -> El {
             if index == at {
                 active_key = key;
             }
-            items.push(hit_row(hit, index == at));
+            items.push(hit_row(hit, index == at, &query));
             index += 1;
         }
     }
@@ -1518,7 +1577,6 @@ fn search_dialog(state: &State, layout: Layout) -> El {
         .has_popup(rune::HasPopup::Listbox)
         .auto_complete(rune::AutoComplete::List)
         .expanded(showing)
-        .controls("find-list")
         .grow(1.0)
         .min_w(0.0)
         .h(44.0)
@@ -1529,8 +1587,11 @@ fn search_dialog(state: &State, layout: Layout) -> El {
         .on_input_key(|s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx| {
             s.search_key(event, tx)
         });
-    if showing && !active_key.is_empty() {
-        field = field.active_descendant(active_key);
+    if showing {
+        field = field.controls("find-list");
+        if !active_key.is_empty() {
+            field = field.active_descendant(active_key);
+        }
     }
     let clear_title = shared_word("gui.clear_search", "Clear search");
     let clear = row()
@@ -7565,8 +7626,9 @@ mod clarify_tests {
 
 #[cfg(test)]
 mod search_tests {
-    use super::{search_count_text, search_empty_text};
+    use super::{search_count_text, search_empty_text, search_marks};
     use crate::app::State;
+    use crate::protocol::{SearchHit, Session};
     use rune::TextEdit;
 
     fn searching(term: &str) -> State {
@@ -7600,6 +7662,33 @@ mod search_tests {
         let mut state = searching("zzz");
         state.search_sessions();
         assert_eq!(search_empty_text(&state), "No conversation matches that.");
+        let pending = searching("zzz");
+        assert_eq!(search_empty_text(&pending), "No conversation matches that.");
+    }
+
+    #[test]
+    fn search_marks_find_every_case_insensitive_hit() {
+        assert_eq!(search_marks("Plan the plan", "PLAN"), vec![(0, 4), (9, 13)]);
+        assert!(search_marks("Plan", "").is_empty());
+        assert!(search_marks("Plan", "zzz").is_empty());
+    }
+
+    #[test]
+    fn a_row_found_only_by_a_message_carries_no_excerpt() {
+        let mut state = State::default();
+        state.sessions = vec![Session::new("s1".into(), "Alpha")];
+        state.searched_term = "zzz".into();
+        state.search = TextEdit::new("zzz");
+        state.hits = vec![SearchHit {
+            session_id: "s1".into(),
+            text: "the zzz word".into(),
+            message_index: Some(0),
+            role: Some("user".into()),
+        }];
+        let matches = state.search_matches();
+        assert_eq!(matches.len(), 1);
+        assert!(!matches[0].local);
+        assert_eq!(matches[0].hits.len(), 1);
     }
 }
 
