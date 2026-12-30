@@ -1575,3 +1575,27 @@ fn escape_ignores_hidden_skill_controls_and_closes_a_connector_drawer_first() {
     assert!(state.escape(&mut tx));
     assert!(!state.extagents_open);
 }
+
+#[test]
+fn desk_magnet_applies_only_on_release_inside_both_34_point_bounds() {
+    let window = [1200.0, 900.0];
+    let start = desk_display_geometry(
+        DeskGeometry {
+            fill: false,
+            ..Default::default()
+        },
+        window,
+        800.0,
+        43.0,
+    );
+    for (dx, dy, snaps) in [(-34.0, 34.0, true), (-34.1, 0.0, false), (0.0, 34.1, false)] {
+        let mut state = State::default();
+        state.desk_begin_palette_drag(start);
+        state.desk_move_palette(dx, dy, window, 800.0, 43.0);
+        assert!(state.desk_palette_detached);
+        assert_eq!(state.desk_palette_x, start.x + dx);
+        state.desk_finish_palette_drag(window, 800.0, 43.0);
+        assert_eq!(state.desk_geometry() == start, snaps);
+        assert_eq!(state.desk_palette_detached, !snaps);
+    }
+}

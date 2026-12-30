@@ -1,5 +1,6 @@
 //! Native conversation window, session rail and composer.
 
+mod desk;
 mod export;
 mod hub;
 mod hub_machines;
@@ -134,7 +135,7 @@ impl Layout {
     }
 
     fn chat_width(self, state: &State) -> f32 {
-        let width = self.main_width(state);
+        let width = self.main_width(state) - desk::reserve(state, self);
         if workspace_pane_open(state) {
             (width - self.workspace_width(state)).max(0.0)
         } else {
@@ -9237,9 +9238,12 @@ fn desk_bottom_limit(state: &State, layout: Layout, composer_h: f32) -> f32 {
 }
 
 fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
-    let window = [layout.width, layout.height];
+    let mut window = [layout.width - layout.safe_right, layout.height];
+    if layout.width > 840.0 {
+        window[0] -= desk::width(state, layout);
+    }
     let limit = desk_bottom_limit(state, layout, composer_h);
-    let topbar = layout.topbar();
+    let topbar = layout.safe_top + (TOPBAR_HEIGHT + 34.0) * 0.5;
     let geom = crate::app::desk_display_geometry(state.desk_geometry(), window, limit, topbar);
     let body_fill = state.desk_tab == "tasks";
     let mut panel = col()
@@ -9253,8 +9257,44 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
         .fill(color(DESK_GLASS))
         .backdrop_blur(rune::BackdropBlur::new(26.0).saturate(1.3))
         .border_sides([1.0; 4], color(DESK_EDGE))
-        .box_shadow(popover_shadow(light_mode()))
+        .box_shadow(rune::Shadow {
+            inset: true,
+            ..shadow(
+                1.0,
+                0.0,
+                0.0,
+                color(Tone::rgba(0xffffff, 0.7, 0xffebc8, 0.05)),
+            )
+        })
+        .box_shadow(if light_mode() {
+            shadow(30.0, 70.0, -34.0, Color::srgb_u8(60, 45, 20).alpha(0.45))
+        } else {
+            shadow(40.0, 90.0, -36.0, Color::BLACK.alpha(0.9))
+        })
+        .box_shadow(if light_mode() {
+            shadow(2.0, 6.0, 0.0, Color::srgb_u8(60, 45, 20).alpha(0.06))
+        } else {
+            shadow(0.0, 90.0, -30.0, Color::srgb_u8(233, 180, 76).alpha(0.12))
+        })
         .clip_rounded(14.0);
+    let enter = Easing::cubic(0.16, 1.0, 0.3, 1.0);
+    if motion_allowed() {
+        let at = rune::Vec2::new(1.0, 0.0);
+        panel = panel
+            .transition(Transition::asymmetric(
+                Transition::scale_anchor(0.965, at).combined(Transition::offset(0.0, -6.0)),
+                Transition::scale_anchor(0.985, at).combined(Transition::offset(0.0, -4.0)),
+            ))
+            .transition_motion(
+                Curve::tween(0.19, enter),
+                Curve::tween(0.13, Easing::cubic(0.33, 0.0, 0.68, 0.0)),
+            )
+            .frame_motion(desk::settle());
+    } else {
+        panel = panel
+            .transition(Transition::none())
+            .frame_motion(Anim::INSTANT);
+    }
     let tabs_def: [(&'static str, &'static str, &str, &'static Icon); 3] = [
         (
             "deliverables",
@@ -9343,12 +9383,13 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
         .cursor(rune::Cursor::Grab)
         .hit()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
-        .on_drag(move |s: &mut State, d: &mut rune::Drag, _| match d.phase {
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, tx| match d.phase {
             rune::Phase::Down => {
                 s.desk_drag_active = false;
             }
             rune::Phase::Move => {
-                if d.dx.abs() + d.dy.abs() >= crate::app::DESK_DRAG_THRESHOLD {
+                if s.desk_drag_active || d.dx.abs() + d.dy.abs() >= crate::app::DESK_DRAG_THRESHOLD
+                {
                     if !s.desk_drag_active {
                         s.desk_begin_palette_drag(geom);
                     }
@@ -9358,6 +9399,10 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
             rune::Phase::Up => {
                 if s.desk_drag_active {
                     s.desk_finish_palette_drag(window, limit, topbar);
+                    if motion_allowed() && !s.desk_palette_detached {
+                        tx.animated();
+                        tx.motion_curve(desk::settle());
+                    }
                 }
             }
         })
@@ -9372,6 +9417,15 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
         .py(5.0)
         .corners([0.0, 0.0, 13.0, 13.0])
         .scroll(ScrollSpec::default());
+    if motion_allowed() {
+        body = body
+            .transition(Transition::asymmetric(
+                Transition::offset(0.0, 5.0).combined(Transition::opacity()),
+                Transition::none(),
+            ))
+            .transition_motion(Curve::tween(0.26, enter), Anim::INSTANT)
+            .enter_delay(0.05);
+    }
     if body_fill {
         body = body.fill(color(DESK_BOARD));
     }
@@ -9474,7 +9528,13 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
     panel.child(handle)
 }
 
-fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) -> El {
+fn desk_pane_view(
+    state: &State,
+    pane: &DeskPane,
+    solo: bool,
+    slot: [f32; 4],
+    grid: desk::Grid,
+) -> El {
     let id = pane.id;
     let drag_start = slot;
     let kind = match pane.kind {
@@ -9537,22 +9597,12 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
             );
         }
     }
-    if !solo {
+    if grid.draggable() {
         grip = grip
             .hit()
             .cursor(rune::Cursor::Grab)
             .help(crate::i18n::localize("Drag to move the pane".into()))
-            .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
-                if d.phase == rune::Phase::Down {
-                    d.set_data_rect(drag_start);
-                } else {
-                    let start = d.data_rect();
-                    s.desk_move_pane(id, start, d.dx, d.dy);
-                    if d.phase == rune::Phase::Up {
-                        s.desk_finish_drag();
-                    }
-                }
-            });
+            .on_drag(move |s: &mut State, d: &mut rune::Drag, tx| grid.drag(s, id, d, tx));
     }
     let mut controls = Vec::new();
     if pane.kind == DeskPaneKind::Instance {
@@ -9581,8 +9631,14 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
             move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&path, tx),
         ));
     }
-    let mut head = row().w_full().center_y().gap(8.0).child(grip);
-    let secondary = if slot[2] < 520.0 && !controls.is_empty() {
+    let mut head = row()
+        .w_full()
+        .center_y()
+        .h(if solo { 46.0 } else { 48.0 })
+        .gap(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+        .child(grip);
+    let secondary = if slot[2] < 560.0 && !controls.is_empty() {
         let mut line = row().w_full().center_y().gap(8.0).flex_wrap();
         for control in controls {
             line = line.child(control);
@@ -9787,12 +9843,19 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
     };
     let mut card = col()
         .key(format!("desk-pane-{id}"))
-        .padding(12.0)
-        .gap(8.0)
-        .radius(10.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(if solo { GOLD } else { RULE }))
+        .px(if solo { 16.0 } else { 11.0 })
+        .pb(10.0)
+        .gap(6.0)
+        .fill(color(INK))
         .child(head);
+    if !solo {
+        card = card
+            .radius(14.0)
+            .clip_rounded(14.0)
+            .border_sides([1.0; 4], color(LINE))
+            .box_shadow(shadow(8.0, 28.0, 0.0, color(SH_SOFT)))
+            .box_shadow(shadow(1.0, 3.0, 0.0, color(RING)));
+    }
     if let Some(line) = secondary {
         card = card.child(line);
     }
@@ -9807,7 +9870,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool, slot: [f32; 4]) ->
     if let Some(composer) = composer {
         card = card.child(composer);
     }
-    if !solo {
+    if !solo && state.desk_panes.len() > 4 {
         let resize = row()
             .key(format!("desk-pane-{id}-resize"))
             .w_full()
@@ -9948,92 +10011,6 @@ fn desk_instance_composer(
         composer = composer.child(tray);
     }
     composer.child(actions)
-}
-
-fn desk_panes(state: &State, layout: Layout) -> El {
-    let solo = state.desk_solo.is_some();
-    let edge = crate::app::DESK_LAUNCHER_EDGE;
-    let top = layout.safe_top + 74.0;
-    let right = layout.width - layout.safe_right - edge;
-    let width = (right - layout.safe_left - edge).clamp(1.0, if solo { 1248.0 } else { 640.0 });
-    let height = (layout.height - layout.bottom_inset() - top - crate::app::DESK_VIEWPORT_GUTTER)
-        .clamp(1.0, 700.0);
-    let mut area = col()
-        .key("desk-panes")
-        .absolute(right - width, top)
-        .w(width)
-        .h(height);
-    if state.desk_panes.is_empty() {
-        area = area.child(
-            col()
-                .absolute(0.0, 0.0)
-                .w(width)
-                .h(100.0)
-                .center()
-                .radius(10.0)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(label(
-                    "Open a deliverable, task or change from the desk.",
-                    12.5,
-                    500.0,
-                    MUTED,
-                )),
-        );
-    } else {
-        let visible: Vec<&DeskPane> = state
-            .desk_panes
-            .iter()
-            .filter(|pane| state.desk_solo.is_none_or(|only| only == pane.id))
-            .collect();
-        let count = visible.len();
-        let gap = 6.0_f32.min(width * 0.25).min(height * 0.25);
-        let half = gap * 0.5;
-        let left_w = width * 0.5 - half;
-        let right_x = width * 0.5 + half;
-        let right_w = width - right_x;
-        let top_h = height * 0.5 - half;
-        let bottom_y = height * 0.5 + half;
-        let bottom_h = height - bottom_y;
-        let slots: Vec<[f32; 4]> = match (count, state.desk_duo_cols) {
-            (1, _) => vec![[0.0, 0.0, width, height]],
-            (2, true) => vec![[0.0, 0.0, left_w, height], [right_x, 0.0, right_w, height]],
-            (2, false) => vec![[0.0, 0.0, width, top_h], [0.0, bottom_y, width, bottom_h]],
-            (3, _) => vec![
-                [0.0, 0.0, left_w, top_h],
-                [0.0, bottom_y, left_w, bottom_h],
-                [right_x, 0.0, right_w, height],
-            ],
-            (4, _) => vec![
-                [0.0, 0.0, left_w, top_h],
-                [0.0, bottom_y, left_w, bottom_h],
-                [right_x, 0.0, right_w, top_h],
-                [right_x, bottom_y, right_w, bottom_h],
-            ],
-            _ => visible
-                .iter()
-                .map(|pane| {
-                    let w = pane.w.min(width);
-                    let h = pane.h.min(height);
-                    [
-                        pane.x.clamp(0.0, width - w),
-                        pane.y.clamp(0.0, height - h),
-                        w,
-                        h,
-                    ]
-                })
-                .collect(),
-        };
-        let solo_id = state.desk_solo;
-        for (index, pane) in visible.into_iter().enumerate() {
-            let slot = slots
-                .get(index)
-                .copied()
-                .unwrap_or([pane.x, pane.y, pane.w, pane.h]);
-            area = area.child(desk_pane_view(state, pane, solo_id == Some(pane.id), slot));
-        }
-    }
-    area
 }
 
 pub fn build(state: &State, cx: &mut Cx<State>) -> El {
@@ -10624,7 +10601,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
         root = root.child(rail(state, state.rail_width, layout, false));
     }
     root = root
-        .child(main)
+        .child(main.mr(desk::reserve(state, layout)))
         .on_drop_file_handles(
             |s: &mut State, files: &[rune::FileHandle], _tx: &mut rune::Tx| {
                 if let Some(sender) = s.commands.clone() {
@@ -10641,7 +10618,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     }
     if state.desk_open {
         if !state.desk_panes.is_empty() {
-            root = root.child(desk_panes(state, layout));
+            root = root.child(desk::panes(state, layout));
         }
         if state.desk_palette_visible() {
             let composer_h = cx

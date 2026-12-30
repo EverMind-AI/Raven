@@ -448,6 +448,7 @@ pub struct SessionView {
     pub desk_palette_open: Option<bool>,
     pub desk_palette_dismissed: bool,
     pub desk_duo_cols: bool,
+    pub desk_splits: [f32; 3],
     pub desk_tab: String,
     pub desk_solo: Option<usize>,
     pub desk_palette_x: f32,
@@ -790,6 +791,14 @@ pub const DESK_MAX_WIDTH: f32 = 480.0;
 pub const DESK_DEFAULT_WIDTH: f32 = 300.0;
 pub const DESK_DEFAULT_HEIGHT: f32 = 340.0;
 pub const DESK_DRAG_THRESHOLD: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+pub(crate) struct DeskPaneDrag {
+    pub id: u64,
+    pub delta: [f32; 2],
+    pub proposal: Option<(usize, bool)>,
+}
+
 pub const DESK_SNAP_DISTANCE: f32 = 34.0;
 pub const DESK_ANCHOR_GAP: f32 = 12.0;
 pub const DESK_VIEWPORT_GUTTER: f32 = 8.0;
@@ -7830,7 +7839,9 @@ pub struct State {
     pub desk_palette_open: bool,
     desk_palette_dismissed: bool,
     pub desk_duo_cols: bool,
+    pub desk_splits: [f32; 3],
     pub desk_tab: String,
+    pub(crate) desk_pane_drag: Option<DeskPaneDrag>,
     pub desk_panes: Vec<DeskPane>,
     /// The conversation of each instance pane, by the pane it belongs to.
     pub desk_instance_turns: BTreeMap<u64, Vec<DirectTurn>>,
@@ -8621,6 +8632,8 @@ impl Default for State {
             desk_palette_open: false,
             desk_palette_dismissed: false,
             desk_duo_cols: false,
+            desk_splits: [0.5; 3],
+            desk_pane_drag: None,
             desk_tab: "deliverables".into(),
             desk_panes: Vec::new(),
             desk_instance_turns: BTreeMap::new(),
@@ -15754,6 +15767,8 @@ impl State {
         self.desk_palette_open = false;
         self.desk_palette_dismissed = false;
         self.desk_duo_cols = false;
+        self.desk_splits = [0.5; 3];
+        self.desk_pane_drag = None;
         self.desk_solo = None;
         self.desk_panes.clear();
         self.desk_instance_turns.clear();
@@ -16256,6 +16271,7 @@ impl State {
     }
 
     pub fn desk_close_pane(&mut self, id: u64) {
+        self.desk_pane_drag = None;
         self.desk_panes.retain(|pane| pane.id != id);
         self.desk_instance_turns.remove(&id);
         self.desk_instance_input.remove(&id);

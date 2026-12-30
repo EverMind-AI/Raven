@@ -237,6 +237,7 @@ impl State {
             desk_palette_open: Some(self.desk_palette_open),
             desk_palette_dismissed: self.desk_palette_dismissed,
             desk_duo_cols: self.desk_duo_cols,
+            desk_splits: self.desk_splits,
             desk_tab: self.desk_tab.clone(),
             desk_solo: solo,
             desk_palette_x: self.desk_palette_x,
@@ -312,6 +313,10 @@ impl State {
         self.desk_open = view.desk_open;
         self.desk_palette_dismissed = view.desk_palette_dismissed;
         self.desk_duo_cols = view.desk_duo_cols;
+        self.desk_pane_drag = None;
+        self.desk_splits = view
+            .desk_splits
+            .map(|v| if (0.1..=0.9).contains(&v) { v } else { 0.5 });
         if matches!(view.desk_tab.as_str(), "deliverables" | "tasks" | "changes") {
             self.desk_tab = view.desk_tab.clone();
         }
@@ -1182,15 +1187,18 @@ mod tests {
         s.desk_open_path("/tmp/a/two.md");
         let id = s.desk_panes[0].id;
         let start = [0.0, 0.0, 320.0, 700.0];
+        s.desk_splits = [0.4, 0.6, 0.7];
         s.desk_move_pane(id, start, 24.0, 2.0);
         s.desk_finish_drag();
         assert!(s.desk_duo_cols);
         open(&mut s, "b");
         assert!(!s.desk_duo_cols);
+        assert_eq!(s.desk_splits, [0.5; 3]);
         assert!(!s.desk_open);
         s.toggle_desk();
         open(&mut s, "a");
         assert!(s.desk_duo_cols);
+        assert_eq!(s.desk_splits, [0.4, 0.6, 0.7]);
         assert!(s.desk_open);
         assert!(!s.desk_palette_visible());
         assert_eq!(s.desk_panes.len(), 2);

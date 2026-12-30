@@ -8935,6 +8935,26 @@ fn dag_details_and_nodes_scroll_independently_in_the_smallest_window() {
 }
 
 #[test]
+fn desk_drag_changes_orientation_and_resizes_the_new_columns() {
+    let frames = scene_snapshots(
+        raven_rune::headless_spec(),
+        "desk",
+        serde_json::json!([
+            {"t":0.20, "type":"drag", "key":"desk-pane-1-drag", "dx":-250, "dy":0},
+            {"t":0.85, "type":"drag", "key":"desk-divider-0", "dx":40, "dy":0}
+        ]),
+        "0.10,0.70,1.30",
+    );
+    let pane = |i: usize, key: &str| element_rect(&frames[i], key).unwrap();
+    let first = "desk-pane-1";
+    let second = "desk-pane-2";
+    assert!(pane(0, first)[1] < pane(0, second)[1]);
+    assert!(pane(1, first)[0] < pane(1, second)[0]);
+    assert!(pane(2, first)[2] > pane(1, first)[2] + 30.0);
+    assert!((pane(2, second)[0] - pane(2, first)[0] - pane(2, first)[2] - 6.0).abs() < 1.1);
+}
+
+#[test]
 fn the_desk_scene_lists_deliverables_and_opens_a_change() {
     let dir = std::env::temp_dir().join(format!("raven-rune-desk-scene-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the desk scene directory");
