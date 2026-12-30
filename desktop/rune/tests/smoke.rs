@@ -8939,6 +8939,23 @@ fn dag_details_and_nodes_scroll_independently_in_the_smallest_window() {
 }
 
 #[test]
+fn desk_palette_glides_back_only_when_released_near_its_anchor() {
+    let frames = scene_snapshots(
+        raven_rune::headless_spec(),
+        "desk",
+        serde_json::json!([
+            {"t":0.20, "type":"drag", "x":672, "y":72, "dx":-30, "dy":-8, "dur":0.25},
+            {"t":0.95, "type":"drag", "x":672, "y":72, "dx":-48, "dy":-8, "dur":0.25}
+        ]),
+        "0.10,0.44,0.50,0.56,0.80,1.60",
+    );
+    let x = |i: usize| element_rect(&frames[i], "desk-palette").unwrap()[0];
+    assert!(x(1) < x(2) && x(2) < x(3) && x(3) < x(0));
+    assert!((x(4) - x(0)).abs() < 0.1);
+    assert!((x(5) - x(0) + 48.0).abs() < 0.1);
+}
+
+#[test]
 fn desk_drag_changes_orientation_and_resizes_the_new_columns() {
     let frames = scene_snapshots(
         raven_rune::headless_spec(),
