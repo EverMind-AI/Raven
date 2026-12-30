@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Anim, Color, Curve, Cx, Easing, El, GrowthSpec, HasPopup, Icon, LoopSpec, Pixels, ScrollSpec,
-    SurfaceFit, TextEdit, TextStyle, Transition, col, el, row, text, text_input,
+    Anim, Color, Curve, Cx, Easing, El, Family, GrowthSpec, HasPopup, Icon, LoopSpec, Pixels,
+    ScrollSpec, SurfaceFit, TextEdit, TextStyle, Transition, col, el, row, text, text_input,
 };
 use rune_kit::{CodeFrame, Kit, Markdown, ScrollBar};
 use serde_json::{Map, Value};
@@ -4739,51 +4739,132 @@ fn is_fresh(state: &State) -> bool {
     state.entries.is_empty() && !state.opening && !state.reads_imported()
 }
 
+const FOUR_STAR_PATH: &str = "M50 0 L62 38 L100 50 L62 62 L50 100 L38 62 L0 50 L38 38 Z";
+
+fn star_decoration(width: f32, height: f32, ink: Color) -> El {
+    el().size(width, height)
+        .a11y_hidden()
+        .shape(rune::Shape::new().view_box(100.0, 100.0).fill_svg(FOUR_STAR_PATH, ink))
+}
+
+fn greeting_underline(ink: Color) -> El {
+    el().pin(Some(0.0), None, Some(0.0), Some(-5.0))
+        .h(6.0)
+        .a11y_hidden()
+        .rotate(-2.0_f32.to_radians())
+        .shape_with(move |[width, _], _| {
+            let mut points = Vec::with_capacity(25);
+            for index in 0..=24 {
+                let t = index as f32 / 24.0;
+                let x = width * t;
+                let y = 1.0 + 4.0 * (1.0 - (std::f32::consts::PI * t).sin());
+                points.push([x, y]);
+            }
+            rune::Shape::new().stroke(points, 3.0, ink)
+        })
+}
+
+fn welcome_dots(width: f32, height: f32) -> El {
+    let step = 16.0;
+    let mut layer = col()
+        .key("welcome-dots")
+        .absolute(-width * 0.17, -55.0)
+        .size(width, height)
+        .a11y_hidden();
+    let rx = width * 0.65;
+    let ry = height * 0.59;
+    let cx = width / 2.0;
+    let cy = height / 2.0;
+    let mut y = step / 2.0;
+    while y < height {
+        let mut x = step / 2.0;
+        while x < width {
+            let nx = (x - cx) / rx;
+            let ny = (y - cy) / ry;
+            let distance = (nx * nx + ny * ny).sqrt();
+            let falloff = (1.0 - distance / 0.87).clamp(0.0, 1.0);
+            if falloff > 0.01 {
+                let alpha = 0.3 * falloff * falloff;
+                layer = layer.child(
+                    el().absolute(x - 1.0, y - 1.0)
+                        .size(2.0, 2.0)
+                        .radius(1.0)
+                        .fill(color(WARM).alpha(alpha)),
+                );
+            }
+            x += step;
+        }
+        y += step;
+    }
+    layer
+}
+
 fn welcome(state: &State, layout: Layout) -> El {
-    let width = layout.chat_width(state);
-    let compact = width <= 730.0 || layout.visible_height() < 680.0;
-    let greeting_size = if compact {
-        (width * 0.066).clamp(22.0, 30.0)
-    } else {
-        (width * 0.04).clamp(28.0, 44.0)
-    };
-    let content_width = (width * 0.92).min(COLUMN);
-    let flock_width = content_width.min(if compact { 450.0 } else { 820.0 });
+    let brand_width = (layout.width * 0.25 + 105.0).clamp(265.0, 355.0);
+    let greeting_size = (brand_width * 0.066).clamp(22.0, 30.0);
+    let content_width = brand_width * 0.92;
+    let flock_width = content_width.min(250.0 * (layout.visible_height() * 0.25));
     let cell = flock_width / 5.17;
     let selected = state.welcome_selected.min(WELCOME_TEAM.len() - 1);
     let (name, _, role_key) = WELCOME_TEAM[selected];
     let hello = shared_word("gui.brand.hello", "Hi, I'm ");
     let greeting = format!("{hello}{name}");
     let role = crate::i18n::shared_fill(role_key, &[("name", name)]);
+    let caption_size = (brand_width * 0.0345).clamp(11.0, 14.0);
+    let hover_motion = Anim::new(Curve::tween(
+        if motion_allowed() { 0.22 } else { 0.0 },
+        Easing::EASE,
+    ));
+    let em_style = TextStyle::new(greeting_size * 1.25, 600.0)
+        .family(Family::Named("Georgia, Times New Roman, serif"))
+        .italic()
+        .lh(greeting_size * 1.24)
+        .tracking(-greeting_size * 1.25 * 0.06);
+    let greeting_line = row()
+        .key("welcome-greeting-line")
+        .label(greeting.clone())
+        .flex_wrap()
+        .center()
+        .center_y()
+        .child(star_decoration(greeting_size * 0.4, greeting_size * 0.52, color(WARM)).mr(greeting_size * 0.4))
+        .child(
+            text(hello)
+                .font(TextStyle::new(greeting_size, 550.0).lh(greeting_size * 1.24).tracking(-greeting_size * 0.05))
+                .color(color(TEXT)),
+        )
+        .child(
+            col()
+                .center()
+                .child(text(name).font(em_style).color(color(TEXT)))
+                .child(greeting_underline(color(WARM))),
+        )
+        .child(
+            star_decoration(greeting_size * 0.28, greeting_size * 0.35, color(WARM))
+                .ml(greeting_size * 0.4)
+                .mt(greeting_size * 0.4),
+        );
     let greeting_block = col()
         .key("welcome-greeting")
         .w_full()
-        .max_w(content_width)
         .items_center()
-        .gap(6.0)
+        .gap(0.0)
+        .child(greeting_line)
         .child(
-            label(greeting.as_str(), greeting_size, 550.0, TEXT)
+            label(role.as_str(), 13.0, 400.0, MUTED)
+                .font(TextStyle::new(13.0, 400.0).lh(20.8))
                 .center()
-                .max_w(content_width),
-        )
-        .child(
-            label(
-                role.as_str(),
-                if compact { 13.0 } else { 15.0 },
-                400.0,
-                MUTED,
-            )
-            .center()
-            .max_w(content_width)
-            .wrap_anywhere(),
+                .max_w(content_width)
+                .min_h(41.6)
+                .mt(14.0)
+                .wrap_anywhere(),
         );
-    let mut flock = row()
+    let mut flock_row = row()
         .key("welcome-flock")
-        .w_full()
-        .max_w(flock_width)
+        .w(flock_width)
         .items_end();
     for (index, (member, file, _)) in WELCOME_TEAM.iter().enumerate() {
         let chosen = index == selected;
+        let hovered = state.welcome_hover == Some(index);
         let slot = if index == 2 { cell * 1.17 } else { cell };
         let art_size = if index == 2 { slot } else { slot * 0.92 }.min(160.0);
         let art = agent_mark_el(
@@ -4792,25 +4873,38 @@ fn welcome(state: &State, layout: Layout) -> El {
             true,
             Some(*file),
             "live",
-            false,
+            hovered,
             art_size,
             format!("welcome-mark-{index}"),
-        );
+        )
+        .offset(0.0, if hovered { -5.0 } else { 0.0 })
+        .offset_motion(hover_motion)
+        .hover_scale(1.05)
+        .hover_motion_within(hover_motion, hover_motion);
+        let mut art_slot = col()
+            .size(art_size, art_size)
+            .center()
+            .child(art);
+        if chosen {
+            art_slot = art_slot.child(
+                star_decoration(art_size * 0.15, art_size * 0.15, color(WARM))
+                    .absolute(art_size * 0.12, art_size * 0.12),
+            );
+        }
         let mut caption = row().w_full().center().gap(5.0);
         if chosen {
-            caption = caption.child(el().size(5.0, 5.0).radius(3.0).fill(color(GOLD)));
+            caption = caption.child(el().size(5.0, 5.0).radius(2.5).fill(color(WARM)));
         }
         caption = caption.child(
             label(
                 *member,
-                if compact {
-                    (width * 0.0345).clamp(11.0, 14.0)
-                } else {
-                    14.0
-                },
+                caption_size,
                 if chosen { 600.0 } else { 500.0 },
                 if chosen { TEXT } else { MUTED },
             )
+            .font(TextStyle::new(caption_size, if chosen { 600.0 } else { 500.0 }).lh(caption_size * 1.25))
+            .max_w(caption_size * 5.0)
+            .min_h(caption_size * 2.5)
             .shrink()
             .min_w(0.0)
             .wrap_anywhere()
@@ -4826,22 +4920,40 @@ fn welcome(state: &State, layout: Layout) -> El {
             .w(slot)
             .items_center()
             .gap(6.0)
+            .on_hover_change(move |s: &mut State, inside: bool, _| {
+                if inside {
+                    s.welcome_hover = Some(index);
+                } else if s.welcome_hover == Some(index) {
+                    s.welcome_hover = None;
+                }
+            })
             .on_press(move |s: &mut State| {
                 s.welcome_selected = index;
             })
-            .child(art)
+            .child(art_slot)
             .child(caption);
-        flock = flock.child(button);
+        flock_row = flock_row.child(button);
     }
-    col()
+    let flock_height = cell + caption_size * 2.5 + 6.0;
+    let flock = col()
+        .key("welcome-flock-box")
+        .w(flock_width)
+        .items_center()
+        .child(welcome_dots(flock_width * 1.34, flock_height + 85.0))
+        .child(flock_row);
+    let brand = col()
         .key("brand")
-        .w_full()
+        .w(brand_width)
         .items_center()
         .gap(18.0)
         .pb(34.0)
-        .px(12.0)
         .child(greeting_block)
-        .child(flock)
+        .child(flock);
+    if layout.visible_height() <= 440.0 {
+        col().key("brand")
+    } else {
+        brand
+    }
 }
 
 fn quick_tasks(width: f32) -> El {
@@ -4889,21 +5001,24 @@ fn quick_tasks(width: f32) -> El {
             .label(caption.clone())
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
+            .hover_group()
             .h(34.0)
             .px(if compact { 10.0 } else { 15.0 })
             .gap(8.0)
             .center()
-            .radius(17.0)
+            .radius(24.0)
             .fill(color(PAPER).alpha(0.52))
             .border_sides([1.0; 4], color(RULE))
-            .hover_fill(color(WASH))
+            .hover_fill(color(PAPER))
+            .hover_border(color(WARM))
             .help(help)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.append_prompt(&prompt, tx);
             })
-            .child(glyph(icon, 14.0, MUTED))
+            .child(glyph(icon, 14.0, MUTED).group_color(color(GOLD)))
             .child(
                 label(caption.as_str(), 13.0, 500.0, MUTED)
+                    .group_color(color(GOLD))
                     .shrink()
                     .min_w(0.0)
                     .truncate(),
