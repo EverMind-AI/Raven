@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from raven.browser import driver as driver_module
@@ -41,6 +42,7 @@ def fresh_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
         "_watch",
         {"send": None, "renewed": 0.0, "size": None, "quality": 70, "pending": None, "pump": None},
     )
+    monkeypatch.setattr(rpc_browser, "_favicons", {})
 
 
 def _expected_playwright_hint(command: str) -> str:
@@ -1011,6 +1013,90 @@ async def test_tabs_rpc_lists_without_starting_a_browser() -> None:
     assert out["ok"] is True
     assert out["tabs"] == []
     assert out["started"] is False
+
+
+def _favicon_tabs(monkeypatch: pytest.MonkeyPatch, urls: list[str]) -> None:
+    async def tabs() -> list[dict[str, Any]]:
+        return [{"index": i, "url": url, "title": "", "active": i == 0} for i, url in enumerate(urls)]
+
+    monkeypatch.setattr(get_browser(), "tabs", tabs)
+
+
+@pytest.fixture
+def icon_requests(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGBA", (32, 32), "red").save(buf, format="ICO")
+    requests: list[httpx.Request] = []
+
+    async def serve(self: Any, request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        match request.url.port:
+            case 8001:
+                return httpx.Response(302, headers={"Location": "https://1.1.1.1/other"})
+            case 8002:
+                raise httpx.ReadTimeout("slow")
+            case 8003:
+                return httpx.Response(200, stream=httpx.ByteStream(b"bad image"))
+            case 8004:
+                return httpx.Response(404)
+            case _:
+                return httpx.Response(200, stream=httpx.ByteStream(buf.getvalue()))
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", serve)
+    return requests
+
+
+async def test_favicon_converts_and_caches_only_while_open(
+    monkeypatch: pytest.MonkeyPatch, icon_requests: list[httpx.Request]
+) -> None:
+    _favicon_tabs(monkeypatch, ["https://8.8.8.8:443/page"])
+    params = {"url": "https://8.8.8.8/ignored?query"}
+    first = await rpc_browser.browser_favicon(params)
+    assert first["found"]
+    assert base64.b64decode(first["png"]).startswith(b"\x89PNG")
+    assert await rpc_browser.browser_favicon(params) == first
+    _favicon_tabs(monkeypatch, ["http://8.8.8.8/", "https://8.8.8.8:8000/"])
+    assert not (await rpc_browser.browser_favicon(params))["ok"]
+    assert [str(req.url) for req in icon_requests] == ["https://8.8.8.8/favicon.ico"]
+
+
+@pytest.mark.parametrize("port", [8001, 8002, 8003, 8004, 8005])
+async def test_favicon_caches_redirect_timeout_invalid_missing_or_oversize(
+    monkeypatch: pytest.MonkeyPatch, icon_requests: list[httpx.Request], port: int
+) -> None:
+    url = f"https://8.8.8.8:{port}/"
+    _favicon_tabs(monkeypatch, [url])
+    if port == 8005:
+        monkeypatch.setattr(rpc_browser, "FAVICON_MAX_BYTES", 10)
+    for _ in range(2):
+        out = await rpc_browser.browser_favicon({"url": url})
+        assert out["ok"] and not out["found"] and out["png"] is None
+    assert len(icon_requests) == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///a",
+        "about:blank",
+        "https://user@8.8.8.8/",
+        "http://127.0.0.1/",
+        "http://169.254.169.254/",
+        "http://10.0.0.2/",
+        "http://[::1]/",
+    ],
+)
+async def test_favicon_refuses_unsafe_targets_before_connecting(
+    monkeypatch: pytest.MonkeyPatch, icon_requests: list[httpx.Request], url: str
+) -> None:
+    _favicon_tabs(monkeypatch, [url])
+    out = await rpc_browser.browser_favicon({"url": url})
+    assert not out.get("png")
+    assert icon_requests == []
 
 
 # ── the verbs, on a fake page ──────────────────────────────────────────

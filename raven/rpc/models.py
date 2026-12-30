@@ -6191,6 +6191,16 @@ class BrowserCloseResult(BrowserPageState):
     pass
 
 
+class BrowserFaviconParams(_Strict):
+    url: str = Field(..., description="Any open tab's URL; its origin decides the favicon fetched.")
+
+
+class BrowserFaviconResult(BrowserPageState):
+    found: bool | None = None
+    origin: str | None = None
+    png: str | None = Field(default=None, description="Base64 PNG of the origin's favicon, when found.")
+
+
 class BrowserWatchParams(_Strict):
     on: bool
     width: int | None = None
@@ -8253,6 +8263,7 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "browser.input": (BrowserInputParams, BrowserInputResult),
     "browser.mode": (BrowserModeParams, BrowserModeResult),
     "browser.close": (BrowserCloseParams, BrowserCloseResult),
+    "browser.favicon": (BrowserFaviconParams, BrowserFaviconResult),
     "browser.watch": (BrowserWatchParams, BrowserWatchResult),
     # dag.*
     "dag.get": (DagGetParams, DagGetResult),

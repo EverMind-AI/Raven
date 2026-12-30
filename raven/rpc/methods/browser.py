@@ -20,13 +20,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import struct
 import time
 from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
 
 from raven import browser as browser_mod
 from raven.browser import BrowserBusyError, BrowserUnavailableError
+from raven.security.network import guarded_fetch
 
 
 def get_browser():
@@ -238,9 +243,106 @@ async def browser_mode(params: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, **state}
 
 
+FAVICON_TIMEOUT_SECONDS = 4.0
+FAVICON_MAX_BYTES = 512 * 1024
+FAVICON_SIZE = 64
+FAVICON_TTL_SECONDS = 6 * 60 * 60
+FAVICON_MISS_TTL_SECONDS = 5 * 60
+FAVICON_CACHE_MAX = 64
+_favicons: dict[str, tuple[float, str | None]] = {}
+
+
+def _origin_of(url: str | None) -> str | None:
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    host = (parts.hostname or "").lower()
+    if not host or parts.username is not None or any(c in host for c in "%\\") or port == 0:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    default = 80 if scheme == "http" else 443
+    if port is not None and port != default:
+        return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{host}"
+
+
+class _FaviconFetcher:
+    """Limit the wire body before buffering or decompressing untrusted image data."""
+
+    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        async with (
+            httpx.AsyncClient(
+                timeout=FAVICON_TIMEOUT_SECONDS, trust_env=False, headers={"Accept-Encoding": "identity"}
+            ) as client,
+            client.stream("GET", url, **kwargs) as response,
+        ):
+            if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
+                return httpx.Response(404)
+            data = bytearray()
+            async for chunk in response.aiter_raw():
+                if len(data) + len(chunk) > FAVICON_MAX_BYTES:
+                    return httpx.Response(413)
+                data.extend(chunk)
+            return httpx.Response(200, content=bytes(data))
+
+
+def _favicon_png(data: bytes) -> str | None:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data), formats=("ICO", "PNG", "JPEG", "WEBP", "GIF")) as image:
+        if max(image.size) > 1024:
+            return None
+        image.thumbnail((FAVICON_SIZE, FAVICON_SIZE))
+        out = io.BytesIO()
+        image.convert("RGBA").save(out, format="PNG")
+        return base64.b64encode(out.getvalue()).decode("ascii")
+
+
+async def browser_favicon(params: dict[str, Any]) -> dict[str, Any]:
+    """Return a small PNG only for an open tab, including on cache hits."""
+    origin = _origin_of(params.get("url"))
+    if origin is None:
+        return {"ok": False, "error": "Not a web origin"}
+    try:
+        tabs = await get_browser().tabs()
+    except Exception as exc:
+        return _err(exc)
+    if not any(_origin_of(tab.get("url")) == origin for tab in tabs):
+        return {"ok": False, "error": "Not an open tab origin"}
+
+    expires, png = _favicons.get(origin, (0.0, None))
+    if time.monotonic() >= expires:
+        png = None
+        try:
+            async with asyncio.timeout(FAVICON_TIMEOUT_SECONDS):
+                response = await guarded_fetch(
+                    _FaviconFetcher(), f"{origin}/favicon.ico", what="browser favicon", max_redirects=0
+                )
+                if response is not None and response.status_code == 200:
+                    png = await asyncio.to_thread(_favicon_png, response.content)
+        except Exception:
+            # A missing decoder, corrupt icon or network failure leaves the tab's letter visible.
+            pass
+        ttl = FAVICON_TTL_SECONDS if png else FAVICON_MISS_TTL_SECONDS
+        _favicons.pop(origin, None)
+        _favicons[origin] = (time.monotonic() + ttl, png)
+        if len(_favicons) > FAVICON_CACHE_MAX:
+            _favicons.pop(next(iter(_favicons)))
+    return {"ok": True, "found": png is not None, "origin": origin, "png": png}
+
+
 async def browser_close(params: dict[str, Any]) -> dict[str, Any]:
     """Shut Chromium down. The next navigation starts a fresh one."""
     _watch["send"] = None
+    _favicons.clear()
     await get_browser().close()
     return {"ok": True, "started": False}
 
@@ -313,6 +415,7 @@ def register_browser_methods(dispatcher, *, send_frame: Any = None) -> None:
     dispatcher.register("browser.input", browser_input)
     dispatcher.register("browser.mode", browser_mode)
     dispatcher.register("browser.close", browser_close)
+    dispatcher.register("browser.favicon", browser_favicon)
     if send_frame is not None:
 
         async def watch(params: dict[str, Any]) -> dict[str, Any]:

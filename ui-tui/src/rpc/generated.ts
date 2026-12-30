@@ -8324,6 +8324,49 @@ export interface BrowserCloseResult {
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "BrowserFaviconParams".
+ */
+export interface BrowserFaviconParams {
+  /**
+   * Any open tab's URL; its origin decides the favicon fetched.
+   */
+  url: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "BrowserFaviconResult".
+ */
+export interface BrowserFaviconResult {
+  ok: boolean;
+  url?: string;
+  title?: string;
+  started?: boolean;
+  headful?: boolean;
+  /**
+   * False when playwright or its Chromium is missing.
+   */
+  available?: boolean;
+  /**
+   * Why a browser cannot be started, when it cannot.
+   */
+  reason?: string;
+  loading?: boolean;
+  can_back?: boolean;
+  can_forward?: boolean;
+  tab_count?: number;
+  /**
+   * A refused navigation or a failed action; the call still answers rather than raising.
+   */
+  error?: string;
+  found?: boolean;
+  origin?: string;
+  /**
+   * Base64 PNG of the origin's favicon, when found.
+   */
+  png?: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "BrowserWatchParams".
  */
 export interface BrowserWatchParams {

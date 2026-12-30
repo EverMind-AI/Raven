@@ -9663,6 +9663,81 @@
       }
     },
     {
+      "name": "browser.favicon",
+      "summary": "Fetch one open tab origin's favicon as a small PNG.",
+      "params": [
+        {
+          "name": "url",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "description": "Any open tab's URL; its origin decides the favicon fetched."
+          }
+        }
+      ],
+      "result": {
+        "name": "BrowserFaviconResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "url": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "started": {
+              "type": "boolean"
+            },
+            "headful": {
+              "type": "boolean"
+            },
+            "available": {
+              "type": "boolean",
+              "description": "False when playwright or its Chromium is missing."
+            },
+            "reason": {
+              "type": "string",
+              "description": "Why a browser cannot be started, when it cannot."
+            },
+            "loading": {
+              "type": "boolean"
+            },
+            "can_back": {
+              "type": "boolean"
+            },
+            "can_forward": {
+              "type": "boolean"
+            },
+            "tab_count": {
+              "type": "integer"
+            },
+            "error": {
+              "type": "string",
+              "description": "A refused navigation or a failed action; the call still answers rather than raising."
+            },
+            "found": {
+              "type": "boolean"
+            },
+            "origin": {
+              "type": "string"
+            },
+            "png": {
+              "type": "string",
+              "description": "Base64 PNG of the origin's favicon, when found."
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
       "name": "browser.watch",
       "summary": "Lease or release the live screencast.",
       "params": [
