@@ -4549,6 +4549,56 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
+            Action::LoadTrajectoryResource {
+                request,
+                session_key,
+                entry_id,
+                entry_revision,
+                epoch,
+                resource,
+                cursor,
+            } => {
+                let block_id = resource.block_id();
+                let mut params = json!({
+                    "session_key": session_key,
+                    "entry_id": entry_id,
+                    "entry_revision": entry_revision,
+                    "epoch": epoch,
+                    "block_id": block_id,
+                });
+                if let Some(cursor) = cursor {
+                    params["cursor"] = json!(cursor);
+                }
+                match self
+                    .rpc
+                    .call::<TrajectoryBlockReply>("trajectory.block", params)
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::TrajectoryResource {
+                        request,
+                        resource,
+                        entry_id: reply.entry_id,
+                        entry_revision: reply.entry_revision,
+                        epoch: reply.epoch,
+                        renderer: reply.renderer,
+                        availability: reply.availability,
+                        reason: reply.reason,
+                        data: reply.data,
+                        next_cursor: reply.next_cursor,
+                        total_items: reply.total_items,
+                        integrity: reply.integrity,
+                        truncated: reply.truncated,
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::TrajectoryResourceFailed {
+                            request,
+                            resource,
+                            reason: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Action::LoadModels => self.load_models().await?,
             Action::LoadSessionOptions { model } => self.load_session_options(model).await?,
             Action::SetTier { mode } => {

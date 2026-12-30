@@ -9,11 +9,43 @@ impl State {
             .iter()
             .flatten()
             .find(|e| e.entry_id == id)
+            .cloned()
         else {
             return;
         };
-        let data =
-            json!({"value": {"entry": id, "span": entry.span_name, "preview": entry.preview}});
+        let mut blocks = vec![
+            TrajectoryBlockDescriptor {
+                id: "content".into(),
+                renderer: "text".into(),
+                availability: "available".into(),
+                preview: Some(json!(entry.preview.clone().unwrap_or_default())),
+                ..Default::default()
+            },
+            TrajectoryBlockDescriptor {
+                id: "raw".into(),
+                renderer: "json".into(),
+                availability: "available".into(),
+                preview: Some(json!({
+                    "entry": entry.entry_id,
+                    "span": entry.span_name,
+                    "kind": entry.kind,
+                })),
+                ..Default::default()
+            },
+        ];
+        if let Some(model) = entry.meta.get("model").and_then(|value| value.as_str()) {
+            blocks.insert(
+                1,
+                TrajectoryBlockDescriptor {
+                    id: "model".into(),
+                    renderer: "key_values".into(),
+                    availability: "available".into(),
+                    preview: Some(json!([{"key": "model", "value": model}])),
+                    total_items: Some(1),
+                    ..Default::default()
+                },
+            );
+        }
         let detail = TrajectoryDetail {
             entry_id: id.into(),
             entry_revision: entry.revision,
@@ -23,25 +55,23 @@ impl State {
             slot: entry.slot.clone(),
             operation_status: entry.operation_status.clone(),
             failure_entry: entry.failure_entry,
-            blocks: vec![
-                TrajectoryBlockDescriptor {
-                    id: "block-1".into(),
-                    renderer: "json".into(),
-                    availability: "available".into(),
-                    ..Default::default()
-                },
-                TrajectoryBlockDescriptor {
-                    id: "block-4".into(),
-                    renderer: "text".into(),
-                    availability: "available".into(),
-                    ..Default::default()
-                },
-            ],
+            blocks,
             ..Default::default()
         };
-        self.trajectory_blocks.insert("block-1".into(), data);
-        self.trajectory_blocks
-            .insert("block-4".into(), json!({"text": entry.preview}));
+        self.trajectory_blocks.insert(
+            "content".into(),
+            json!({"text": entry.preview.clone().unwrap_or_default()}),
+        );
+        self.trajectory_blocks.insert(
+            "raw".into(),
+            json!({"value": {"entry": id, "span": entry.span_name, "preview": entry.preview}}),
+        );
+        if let Some(model) = entry.meta.get("model").and_then(|value| value.as_str()) {
+            self.trajectory_blocks.insert(
+                "model".into(),
+                json!({"items": [{"key": "model", "value": model}]}),
+            );
+        }
         self.apply(
             Update::TrajectoryDetail {
                 request,
@@ -945,6 +975,18 @@ impl State {
                 ..Default::default()
             }
         };
+        let mut main_call = span(
+            1,
+            "llm.output",
+            "llm.call",
+            "T1",
+            0,
+            12,
+            "Review the release notes",
+        );
+        main_call.turn_start = true;
+        main_call.meta.insert("model".into(), json!("raven-chat"));
+        main_call.meta.insert("delta".into(), json!("first"));
         let mut coder = span(
             2,
             "tool.output",
@@ -970,107 +1012,94 @@ impl State {
         writer.opens_subagent_scope = Some("runB".into());
         writer.meta.insert("agent".into(), json!("writer"));
         writer.meta.insert("tool".into(), json!("spawn"));
+        let mut worker_a = span(
+            4,
+            "llm.output",
+            "llm.call",
+            "A1",
+            4,
+            10,
+            "Add jitter to the retry delay",
+        );
+        worker_a.meta.insert("model".into(), json!("raven-chat"));
+        let mut worker_b = span(
+            6,
+            "llm.output",
+            "llm.call",
+            "B1",
+            5,
+            11,
+            "Draft the docs change",
+        );
+        worker_b.meta.insert("model".into(), json!("raven-chat"));
+        let mut edit = span(
+            5,
+            "tool.output",
+            "tool.call",
+            "A1",
+            6,
+            9,
+            "Edit raven/sync.py",
+        );
+        edit.meta.insert("tool".into(), json!("edit"));
+        let mut failed = span(
+            7,
+            "tool.output",
+            "tool.call",
+            "T1",
+            7,
+            8,
+            "List issues timed out",
+        );
+        failed.operation_status = "error".into();
+        failed.failure_entry = true;
+        failed.meta.insert("tool".into(), json!("bash"));
         self.trajectory_entries = Some(vec![
-            TrajectoryEntry {
-                turn_start: true,
-                slot: "main".into(),
-                ..span(
-                    1,
-                    "model_call",
-                    "model.turn",
-                    "T1",
-                    0,
-                    12,
-                    "Review the release notes",
-                )
-            },
+            main_call,
             coder,
             writer,
             TrajectoryEntry {
                 subagent_scope: Some("runA".into()),
-                ..span(
-                    4,
-                    "llm.output",
-                    "llm.call",
-                    "A1",
-                    4,
-                    10,
-                    "Add jitter to the retry delay",
-                )
+                ..worker_a
             },
             TrajectoryEntry {
                 subagent_scope: Some("runB".into()),
-                ..span(
-                    6,
-                    "llm.output",
-                    "llm.call",
-                    "B1",
-                    5,
-                    11,
-                    "Draft the docs change",
-                )
+                ..worker_b
             },
             TrajectoryEntry {
                 subagent_scope: Some("runA".into()),
-                ..span(
-                    5,
-                    "tool.output",
-                    "tool.call",
-                    "A1",
-                    6,
-                    9,
-                    "Edit raven/sync.py",
-                )
+                ..edit
             },
-            TrajectoryEntry {
-                operation_status: "error".into(),
-                failure_entry: true,
-                ..span(
-                    7,
-                    "tool.output",
-                    "tool.call",
-                    "T1",
-                    7,
-                    8,
-                    "List issues timed out",
-                )
-            },
+            failed,
         ]);
         self.trajectory_entries_version = 1;
         self.refresh_trajectory_waterfall_from_entries();
         self.trajectory_selected = Some("entry-1".into());
+        self.trajectory_details_open = true;
         self.trajectory_detail = Some(TrajectoryDetail {
             entry_id: "entry-1".into(),
             entry_revision: 3,
             epoch: "demo-epoch".into(),
-            kind: "model_call".into(),
-            span_name: "model.turn".into(),
-            slot: "main".into(),
+            kind: "llm.output".into(),
+            span_name: "llm.call".into(),
+            slot: "llm.output".into(),
             operation_status: "ok".into(),
+            status_evidence: vec!["outer_only".into()],
             failure_entry: false,
             integrity: Vec::new(),
-            notes: Vec::new(),
+            notes: vec!["in_progress_snapshot".into()],
             blocks: vec![
                 TrajectoryBlockDescriptor {
-                    id: "block-1".into(),
-                    renderer: "json".into(),
+                    id: "content".into(),
+                    renderer: "text".into(),
                     availability: "available".into(),
-                    preview: Some(json!({"model": "raven-chat", "tokens": 812})),
-                    total_items: Some(2),
-                    reason: None,
+                    preview: Some(json!(
+                        "The release notes read well, and the checklist is clear\u{2026}"
+                    )),
                     ..Default::default()
                 },
                 TrajectoryBlockDescriptor {
-                    id: "block-2".into(),
-                    renderer: "json".into(),
-                    availability: "unavailable".into(),
-                    preview: None,
-                    total_items: None,
-                    reason: Some("The gateway kept only a preview of this block.".into()),
-                    ..Default::default()
-                },
-                TrajectoryBlockDescriptor {
-                    id: "block-3".into(),
+                    id: "model".into(),
                     renderer: "key_values".into(),
                     availability: "available".into(),
                     preview: Some(json!([
@@ -1079,25 +1108,74 @@ impl State {
                     ])),
                     total_items: Some(3),
                     related_operation: Some("llm.call".into()),
-                    reason: None,
                     ..Default::default()
                 },
                 TrajectoryBlockDescriptor {
-                    id: "block-4".into(),
-                    renderer: "text".into(),
+                    id: "usage".into(),
+                    renderer: "key_values".into(),
                     availability: "available".into(),
-                    preview: Some(json!("The release notes read well.")),
-                    total_items: None,
-                    reason: None,
+                    preview: Some(json!([
+                        {"key": "total_tokens", "value": 1650},
+                        {"key": "input_tokens", "value": 1200},
+                        {"key": "output_tokens", "value": 450}
+                    ])),
+                    total_items: Some(7),
                     ..Default::default()
                 },
                 TrajectoryBlockDescriptor {
-                    id: "block-5".into(),
+                    id: "timing".into(),
+                    renderer: "key_values".into(),
+                    availability: "available".into(),
+                    preview: Some(json!([
+                        {"key": "event_time", "value": "2026-12-17T06:00:00Z"},
+                        {"key": "duration_ms", "value": 12000},
+                        {"key": "timing_basis", "value": "span_full"}
+                    ])),
+                    total_items: Some(6),
+                    ..Default::default()
+                },
+                TrajectoryBlockDescriptor {
+                    id: "relations".into(),
+                    renderer: "key_values".into(),
+                    availability: "available".into(),
+                    preview: None,
+                    total_items: Some(4),
+                    ..Default::default()
+                },
+                TrajectoryBlockDescriptor {
+                    id: "raw".into(),
+                    renderer: "json".into(),
+                    availability: "available".into(),
+                    preview: Some(json!({"entry": "entry-1", "span": "llm.call"})),
+                    ..Default::default()
+                },
+                TrajectoryBlockDescriptor {
+                    id: "messages".into(),
+                    renderer: "messages".into(),
+                    availability: "available".into(),
+                    preview: Some(json!([
+                        {"role": "user", "content": "Read the release notes."}
+                    ])),
+                    total_items: Some(4),
+                    ..Default::default()
+                },
+                TrajectoryBlockDescriptor {
+                    id: "outline".into(),
                     renderer: "items".into(),
                     availability: "available".into(),
-                    preview: Some(json!([{"name": "release checks"}])),
-                    total_items: Some(2),
-                    reason: None,
+                    ..Default::default()
+                },
+                TrajectoryBlockDescriptor {
+                    id: "files".into(),
+                    renderer: "items".into(),
+                    availability: "available".into(),
+                    ..Default::default()
+                },
+                TrajectoryBlockDescriptor {
+                    id: "response".into(),
+                    renderer: "key_values".into(),
+                    availability: "unavailable".into(),
+                    reason: Some("not_recorded".into()),
                     ..Default::default()
                 },
             ],
@@ -1105,12 +1183,13 @@ impl State {
             ..Default::default()
         });
         self.trajectory_detail_version = 1;
+        self.trajectory_pane_version = 1;
         self.trajectory_blocks.insert(
-            "block-1".into(),
-            json!({"value": {"model": "raven-chat", "tokens": 812}}),
+            "content".into(),
+            json!({"text": "The release notes read well, and the checklist is clear."}),
         );
         self.trajectory_blocks.insert(
-            "block-3".into(),
+            "model".into(),
             json!({"items": [
                 {"key": "model", "value": "raven-chat", "source": "derived"},
                 {"key": "tools", "value": 3},
@@ -1118,15 +1197,145 @@ impl State {
             ]}),
         );
         self.trajectory_blocks.insert(
-            "block-4".into(),
-            json!({"text": "The release notes read well."}),
+            "usage".into(),
+            json!({"items": [
+                {"key": "total_tokens", "value": 1650},
+                {"key": "input_tokens", "value": 1200},
+                {"key": "cache_read_tokens", "value": 200},
+                {"key": "cache_write_tokens", "value": 0},
+                {"key": "output_tokens", "value": 450},
+                {"key": "reasoning_tokens", "value": 50},
+                {"key": "cost_total", "value": 0.0021}
+            ]}),
         );
         self.trajectory_blocks.insert(
-            "block-5".into(),
-            json!({"items": [{"name": "release checks"}], "offset": 0}),
+            "timing".into(),
+            json!({"items": [
+                {"key": "event_time", "value": "2026-12-17T06:00:00Z"},
+                {"key": "operation_start", "value": "2026-12-17T06:00:00Z"},
+                {"key": "operation_end", "value": "2026-12-17T06:00:12Z"},
+                {"key": "duration_ms", "value": 12000},
+                {"key": "charged_ms", "value": 12000},
+                {"key": "timing_basis", "value": "span_full"}
+            ]}),
         );
-        self.trajectory_block_cursors
-            .insert("block-5".into(), "demo-cursor".into());
+        self.trajectory_blocks.insert(
+            "relations".into(),
+            json!({"items": [
+                {"key": "trace_id", "value": "demo-T1"},
+                {"key": "sibling_entries", "value": ["entry-2", "missing-entry"]},
+                {"key": "turn_span_id", "value": "span-2"},
+                {"key": "parent_span_id", "value": "span-404"}
+            ]}),
+        );
+        self.trajectory_blocks.insert(
+            "raw".into(),
+            json!({"value": {"entry": "entry-1", "span": "llm.call", "kind": "llm.output"}}),
+        );
+        self.trajectory_outline = Some(crate::app::trajectory::OutlineRecord {
+            entry_id: "entry-1".into(),
+            revision: 3,
+            epoch: "demo-epoch".into(),
+            items: ["user", "assistant", "tool", "assistant"]
+                .iter()
+                .enumerate()
+                .map(|(index, role)| crate::app::trajectory::OutlineItem {
+                    index,
+                    role: (*role).into(),
+                    bytes: Some(120 + index as u64 * 16),
+                    chars: None,
+                    preview: match index {
+                        0 => "Read the release notes.".into(),
+                        1 => "The notes name version 1.4; the checklist is clear.".into(),
+                        2 => "release_notes.md".into(),
+                        _ => "Everything checks out.".into(),
+                    },
+                    partial: false,
+                    missing: false,
+                    cursor: format!("demo-msg-{index}"),
+                })
+                .collect(),
+            total: Some(4),
+            next_cursor: None,
+            loading: false,
+            done: true,
+            fault: None,
+        });
+        self.trajectory_messages = Some(crate::app::trajectory::MessagesRecord {
+            entry_id: "entry-1".into(),
+            revision: 3,
+            epoch: "demo-epoch".into(),
+            pages: vec![crate::app::trajectory::MessagePage {
+                offset: 0,
+                items: vec![
+                    json!({"role": "user", "content": "Read the release notes."}),
+                    json!({
+                        "role": "assistant",
+                        "name": "raven",
+                        "content": "The notes name version 1.4; the checklist is clear."
+                    }),
+                    json!({
+                        "role": "tool",
+                        "name": "read_file",
+                        "content": "release_notes.md"
+                    }),
+                    json!({
+                        "role": "assistant",
+                        "content": "Everything checks out."
+                    }),
+                ],
+                at: 1,
+            }],
+            evicted: Vec::new(),
+            next_at: 1,
+        });
+        self.trajectory_files = Some(crate::app::trajectory::FilesRecord {
+            entry_id: "entry-1".into(),
+            revision: 3,
+            epoch: "demo-epoch".into(),
+            items: vec![
+                crate::app::trajectory::FileEntry {
+                    index: 0,
+                    key: "release_notes.artifact_path".into(),
+                    path: "/work/raven/notes.md".into(),
+                    size: Some(820),
+                    cursor: "demo-file-0".into(),
+                },
+                crate::app::trajectory::FileEntry {
+                    index: 1,
+                    key: "patch.artifact_path".into(),
+                    path: "/work/raven/retry.patch".into(),
+                    size: Some(14_540),
+                    cursor: "demo-file-1".into(),
+                },
+            ],
+            total: Some(2),
+            next_cursor: None,
+            loading: false,
+            done: true,
+            capped: false,
+            fault: None,
+            closed: BTreeSet::new(),
+        });
+        self.trajectory_file_bodies.insert(
+            0,
+            json!({"kind": "text", "text": "Release 1.4\n- retry delay is jittered\n- docs updated\n"}),
+        );
+        self.trajectory_file_bodies.insert(
+            1,
+            json!({"kind": "json", "value": {"file": "raven/sync.py", "added": 12, "removed": 4}}),
+        );
+        self.trajectory_block_meta.insert(
+            "usage".into(),
+            TrajectoryBlockMeta {
+                renderer: "key_values".into(),
+                availability: "available".into(),
+                integrity: Vec::new(),
+                truncated: false,
+                total_items: Some(7),
+                reason: None,
+            },
+        );
         // A task group waiting on the reader, so the board has a card with a
         // question of its own.
         // The work the conversation delegated, so the tasks page has

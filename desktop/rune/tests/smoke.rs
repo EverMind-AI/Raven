@@ -323,10 +323,13 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         "9.62",
         &[
             "trajectory-page",
-            "trajectory-entries",
-            "trajectory-entry-1",
-            "trajectory-block-open-block-1",
-            "trajectory-block-body-block-1",
+            "trajectory-wf",
+            "trajectory-wf-stats",
+            "trajectory-wf-agent-main",
+            "trajectory-wf-agent-agent:coder-1",
+            "trajectory-details",
+            "trajectory-overview",
+            "trajectory-info-type",
         ],
         &[],
     ),
@@ -2065,7 +2068,7 @@ fn a_trajectory_block_can_be_read_in_full() {
     let script = dir.join("trajectory-block.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "traj-view-btn"}, {"t": 0.70, "type": "tap", "key": "trajectory-block-open-block-1"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "traj-view-btn"}, {"t": 0.70, "type": "tap", "key": "trajectory-tab-content"}]}"#,
     )
     .expect("write the trajectory block script");
     App::new(raven_rune::headless_spec())
@@ -2088,15 +2091,23 @@ fn a_trajectory_block_can_be_read_in_full() {
     let keys = tree_keys(&tree);
     for key in [
         "trajectory-page",
-        "trajectory-entry-1",
-        "trajectory-block-open-block-1",
-        "trajectory-block-body-block-1",
+        "trajectory-wf",
+        "trajectory-details",
+        "trajectory-tab-content",
+        "trajectory-block-content",
+        "trajectory-block-body-content",
+        "trajectory-copy-content",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the trajectory block tree has no {key}: {keys:?}"
         );
     }
+    assert!(
+        tree_has_name(&tree, "The release notes read well"),
+        "the content block does not show its text: {:?}",
+        tree_names(&tree)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -2109,7 +2120,16 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
     let script = dir.join("trajectory-body.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}]}"#,
+        r#"{"events": [
+            {"t": 0.30, "type": "tap", "key": "traj-view-btn"},
+            {"t": 0.65, "type": "tap", "key": "trajectory-tab-model"},
+            {"t": 1.10, "type": "tap", "key": "trajectory-tab-usage"},
+            {"t": 1.55, "type": "tap", "key": "trajectory-tab-timing"},
+            {"t": 2.00, "type": "tap", "key": "trajectory-tab-relations"},
+            {"t": 2.30, "type": "tap", "key": "trajectory-tab-next"},
+            {"t": 2.65, "type": "tap", "key": "trajectory-tab-raw"},
+            {"t": 3.10, "type": "tap", "key": "trajectory-tab-messages"}
+        ]}"#,
     )
     .expect("write the trajectory body script");
     App::new(raven_rune::headless_spec())
@@ -2118,58 +2138,197 @@ fn a_trajectory_block_is_drawn_by_its_renderer() {
             "demo".to_owned(),
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
-            "--at".to_owned(),
-            "0.90".to_owned(),
+            "--tree-at".to_owned(),
+            "0.55,1.00,1.45,1.90,2.20,3.00,3.50".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the scripted trajectory body run must finish");
-    let raw = std::fs::read_to_string(&tree).expect("read the trajectory body tree");
-    let tree: serde_json::Value =
-        serde_json::from_str(&raw).expect("the trajectory body tree is valid JSON");
-    let keys = tree_keys(&tree);
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the trajectory body tree is valid JSON")
+    };
+    let overview = read(0);
+    let keys = tree_keys(&overview);
     for key in [
-        "trajectory-block-body-block-1",
-        "trajectory-block-body-block-3",
-        "trajectory-block-body-block-4",
-        "trajectory-block-copy-block-1",
-        "trajectory-block-copy-block-3",
-        "trajectory-block-copy-block-4",
-        "trajectory-block-body-block-5",
-        "trajectory-block-copy-block-5",
-        "trajectory-block-more-block-5",
-        "trajectory-json",
+        "trajectory-overview",
+        "trajectory-info-type",
+        "trajectory-info-status",
+        "trajectory-notes",
+        "trajectory-sec-content",
+        "trajectory-sec-model",
+        "trajectory-sec-usage",
+        "trajectory-sec-timing",
+        "trajectory-sec-response",
+        "trajectory-see-all-content",
+        "trajectory-see-all-usage",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the overview has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "Type",
+        "Status",
+        "Succeeded",
+        "Outer call only",
+        "The record is still being written; this is a snapshot",
+        "Not recorded",
+        "raven-chat",
+    ] {
+        assert!(
+            tree_has_name(&overview, said),
+            "the overview does not show {said:?}: {:?}",
+            tree_names(&overview)
+        );
+    }
+
+    let model = read(1);
+    let keys = tree_keys(&model);
+    for key in [
+        "trajectory-block-model",
+        "trajectory-block-body-model",
         "trajectory-kv-0",
         "trajectory-kv-1",
         "trajectory-kv-2",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
-            "the trajectory page has no {key}: {keys:?}"
+            "the model block has no {key}: {keys:?}"
         );
     }
-    assert_eq!(
-        tree_name(&tree, "trajectory-block-copy-block-1").as_deref(),
-        Some("Copy")
-    );
-    assert_eq!(
-        tree_name(&tree, "trajectory-block-more-block-5").as_deref(),
-        Some("Load more")
-    );
-    for said in [
-        "model: \"raven-chat\"",
-        "tokens: 812",
-        "Derived",
-        "count: 2",
-        "kind: \"release\"",
-        "The release notes read well.",
-        "release checks",
+    for said in ["raven-chat", "Derived", "release", "count:"] {
+        assert!(
+            tree_has_name(&model, said),
+            "the model block does not show {said:?}: {:?}",
+            tree_names(&model)
+        );
+    }
+
+    let usage = read(2);
+    let keys = tree_keys(&usage);
+    for key in [
+        "trajectory-usage",
+        "trajectory-usage-total",
+        "trajectory-usage-input",
+        "trajectory-usage-cache_read",
+        "trajectory-usage-output",
+        "trajectory-usage-cost",
     ] {
         assert!(
-            tree_has_name(&tree, said),
-            "the rendered block does not show {said:?}: {:?}",
-            tree_names(&tree)
+            keys.iter().any(|found| found == key),
+            "the usage block has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "Total tokens",
+        "Cache hits",
+        "450 (Reasoning 50)",
+        "$0.0021",
+    ] {
+        assert!(
+            tree_has_name(&usage, said),
+            "the usage block does not show {said:?}: {:?}",
+            tree_names(&usage)
+        );
+    }
+
+    let timing = read(3);
+    for said in [
+        "Event time",
+        "Call started",
+        "12000 ms (12s)",
+        "This entry carries the whole call's duration",
+    ] {
+        assert!(
+            tree_has_name(&timing, said),
+            "the timing block does not show {said:?}: {:?}",
+            tree_names(&timing)
+        );
+    }
+
+    let relations = read(4);
+    let keys = tree_keys(&relations);
+    for key in [
+        "trajectory-block-body-relations",
+        "trajectory-kv-1",
+        "trajectory-rel-1-0",
+        "trajectory-rel-2",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the relations block has no {key}: {keys:?}"
+        );
+    }
+    for said in ["entry-2", "missing-entry", "span-2"] {
+        assert!(
+            tree_has_name(&relations, said),
+            "the relations block does not show {said:?}: {:?}",
+            tree_names(&relations)
+        );
+    }
+
+    let raw = read(5);
+    let keys = tree_keys(&raw);
+    for key in [
+        "trajectory-block-raw",
+        "trajectory-block-body-raw",
+        "trajectory-json-fold-raw",
+        "trajectory-files",
+        "trajectory-file-toggle-0",
+        "trajectory-file-toggle-1",
+        "trajectory-file-body-0",
+        "trajectory-file-body-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the raw block has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "entry-1",
+        "llm.call",
+        "llm.output",
+        "Release 1.4",
+        "14.2 KiB",
+    ] {
+        assert!(
+            tree_has_name(&raw, said),
+            "the raw block does not show {said:?}: {:?}",
+            tree_names(&raw)
+        );
+    }
+
+    let messages = read(6);
+    let keys = tree_keys(&messages);
+    for key in [
+        "trajectory-msgs-view",
+        "trajectory-msg-controls",
+        "trajectory-msg-expand-all",
+        "trajectory-msg-collapse-old",
+        "trajectory-msg-open-0",
+        "trajectory-msg-close-0",
+        "trajectory-msg-0",
+        "trajectory-msg-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the messages view has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "role: user",
+        "role: assistant \u{b7} name: raven",
+        "Read the release notes.",
+        "The notes name version 1.4; the checklist is clear.",
+    ] {
+        assert!(
+            tree_has_name(&messages, said),
+            "the messages view does not show {said:?}: {:?}",
+            tree_names(&messages)
         );
     }
     std::fs::remove_dir_all(&dir).ok();
@@ -7606,7 +7765,11 @@ fn a_trajectory_page_offers_the_next_page_and_says_what_the_index_said() {
     let script = dir.join("trajectory-paged.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}]}"#,
+        r#"{"events": [
+            {"t": 0.30, "type": "tap", "key": "traj-view-btn"},
+            {"t": 0.75, "type": "tap", "key": "trajectory-tab-content"},
+            {"t": 1.20, "type": "tap", "key": "trajectory-tab-model"}
+        ]}"#,
     )
     .expect("write the paged trajectory script");
     App::new(raven_rune::headless_spec())
@@ -7616,51 +7779,74 @@ fn a_trajectory_page_offers_the_next_page_and_says_what_the_index_said() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.90".to_owned(),
+            "0.65,1.10,1.65".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the scripted paged trajectory run must finish");
-    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the paged tree");
-    let tree: serde_json::Value =
-        serde_json::from_str(&raw).expect("the paged trajectory tree is valid JSON");
-    let keys = tree_keys(&tree);
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the paged trajectory tree is valid JSON")
+    };
+    let top = read(0);
+    let keys = tree_keys(&top);
     for key in [
         "trajectory-page",
-        "trajectory-load-more",
         "trajectory-status",
         "trajectory-status-scan",
         "trajectory-status-head",
         "trajectory-status-fault",
         "trajectory-status-recording",
-        "trajectory-block-open-block-1",
+        "trajectory-wf-stats",
+        "trajectory-details",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the paged trajectory page has no {key}: {keys:?}"
         );
     }
-    assert_eq!(
-        tree_name(&tree, "trajectory-load-more").as_deref(),
-        Some("Load more")
-    );
     for said in [
         "Scanning 2.0 / 8.0 MiB",
         "3 earliest entries not shown",
         "Live update failed: The index worker stopped.",
         "Tracing is off; the list will not grow",
-        "Only part is shown",
-        "A recorded file is missing",
-        "9 items",
-        "From the owning call: llm.call",
     ] {
         assert!(
-            tree_has_name(&tree, said),
+            tree_has_name(&top, said),
             "the paged trajectory page does not say {said:?}: {:?}",
-            tree_names(&tree)
+            tree_names(&top)
         );
     }
+    let content = read(1);
+    let keys = tree_keys(&content);
+    for key in [
+        "trajectory-tab-content",
+        "trajectory-block-content",
+        "trajectory-toolbar",
+        "trajectory-note-partial",
+        "trajectory-note-integrity-0",
+        "trajectory-copy-content",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the content block has no {key}: {keys:?}"
+        );
+    }
+    for said in ["Only part is shown", "A recorded file is missing"] {
+        assert!(
+            tree_has_name(&content, said),
+            "the content block does not say {said:?}: {:?}",
+            tree_names(&content)
+        );
+    }
+    let model = read(2);
+    assert!(
+        tree_has_name(&model, "From the owning call: llm.call"),
+        "the model block does not name its owning call: {:?}",
+        tree_names(&model)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -7774,51 +7960,59 @@ fn the_trajectory_waterfall_keeps_the_selected_entry_and_pinned_tab_in_sync() {
         raven_rune::headless_spec(),
         "trajectory-waterfall",
         serde_json::json!([
-            {"t": 0.45, "type": "tap", "key": "trajectory-tab-block-1"},
-            {"t": 0.85, "type": "tap", "key": "trajectory-pin"},
-            {"t": 1.20, "type": "tap", "key": "trajectory-wf-turn-agent:coder-1:runA/A1"},
-            {"t": 1.75, "type": "tap", "key": "trajectory-wf-row-entry-4"},
-            {"t": 2.30, "type": "tap", "key": "trajectory-list-view"},
-            {"t": 2.80, "type": "tap", "key": "trajectory-entry-6"},
-            {"t": 3.30, "type": "tap", "key": "trajectory-waterfall-view"},
-            {"t": 4.00, "type": "tap", "key": "trajectory-pin"},
-            {"t": 4.40, "type": "tap", "key": "trajectory-wf-agent-agent:writer"}
+            {"t": 0.30, "type": "tap", "key": "trajectory-tab-model"},
+            {"t": 0.75, "type": "tap", "key": "trajectory-pin"},
+            {"t": 1.05, "type": "tap", "key": "trajectory-wf-turn-agent:coder-1:runA/A1"},
+            {"t": 1.45, "type": "tap", "key": "trajectory-wf-row-entry-4"},
+            {"t": 1.90, "type": "tap", "key": "trajectory-wf-turn-agent:writer:runB/B1"},
+            {"t": 2.30, "type": "tap", "key": "trajectory-wf-row-entry-6"},
+            {"t": 2.80, "type": "tap", "key": "trajectory-pin"}
         ]),
-        "0.30,1.05,2.15,2.65,3.86,4.95",
+        "0.65,0.95,1.40,1.85,2.25,2.70,3.15",
     );
     let start = tree_keys(&trees[0]);
     for key in [
+        "trajectory-wf-stats",
+        "trajectory-act",
         "trajectory-ruler",
         "trajectory-wf-agent-main",
         "trajectory-wf-agent-agent:coder-1",
         "trajectory-wf-agent-agent:writer",
         "trajectory-wf-row-entry-1",
         "trajectory-first-error",
+        "trajectory-details",
     ] {
         assert!(start.iter().any(|k| k == key), "missing {key} in {start:?}");
     }
+    assert!(trajectory_checked(&trees[0], "trajectory-tab-model"));
     assert!(trajectory_checked(&trees[0], "trajectory-wf-row-entry-1"));
-    for tree in &trees[1..5] {
-        assert!(trajectory_checked(tree, "trajectory-tab-block-1"));
-        assert_eq!(
-            tree_name(tree, "trajectory-pin").as_deref(),
-            Some("Unpin this tab")
-        );
-        let keys = tree_keys(tree);
-        assert!(keys.iter().any(|k| k == "trajectory-block-body-block-1"));
-        assert!(!keys.iter().any(|k| k == "trajectory-block-open-block-4"));
-    }
-    assert!(trajectory_checked(&trees[2], "trajectory-wf-row-entry-4"));
-    assert!(trajectory_checked(&trees[3], "trajectory-entry-4"));
-    assert!(trajectory_checked(&trees[4], "trajectory-wf-row-entry-6"));
     assert_eq!(
-        tree_name(&trees[5], "trajectory-pin").as_deref(),
+        tree_name(&trees[0], "trajectory-pin").as_deref(),
         Some("Pin this tab")
     );
+    assert_eq!(
+        tree_name(&trees[1], "trajectory-pin").as_deref(),
+        Some("Unpin this tab")
+    );
+    assert!(trajectory_checked(&trees[2], "trajectory-tab-model"));
     assert!(
-        !tree_keys(&trees[5])
+        tree_keys(&trees[2])
             .iter()
-            .any(|k| k == "trajectory-wf-row-entry-6")
+            .any(|key| key == "trajectory-wf-row-entry-4"),
+        "the worker turn did not open: {:?}",
+        tree_keys(&trees[2])
+    );
+    assert!(trajectory_checked(&trees[3], "trajectory-wf-row-entry-4"));
+    assert!(trajectory_checked(&trees[3], "trajectory-tab-model"));
+    assert_eq!(
+        tree_name(&trees[3], "trajectory-pin").as_deref(),
+        Some("Unpin this tab")
+    );
+    assert!(trajectory_checked(&trees[5], "trajectory-wf-row-entry-6"));
+    assert!(trajectory_checked(&trees[5], "trajectory-tab-model"));
+    assert_eq!(
+        tree_name(&trees[6], "trajectory-pin").as_deref(),
+        Some("Pin this tab")
     );
 }
 
@@ -7830,7 +8024,7 @@ fn a_live_trajectory_update_repositions_the_selected_row_without_reapplying_the_
     let mut spec = raven_rune::headless_spec();
     spec.poll = Some(|state, _, tx| {
         if state.trajectory_revision != 0
-            || state.trajectory_pinned_tab() != Some("block-1")
+            || state.trajectory_pinned_tab() != Some("model")
             || state.trajectory_tab() != "overview"
         {
             return false;
@@ -7855,43 +8049,40 @@ fn a_live_trajectory_update_repositions_the_selected_row_without_reapplying_the_
         spec,
         "trajectory-waterfall",
         serde_json::json!([
-            {"t": 0.25, "type": "tap", "key": "trajectory-tab-block-1"},
+            {"t": 0.25, "type": "tap", "key": "trajectory-tab-model"},
             {"t": 0.60, "type": "tap", "key": "trajectory-pin"},
             {"t": 1.10, "type": "tap", "key": "trajectory-tab-overview"}
         ]),
         "0.90,1.80",
     );
-    assert!(trajectory_checked(&trees[0], "trajectory-tab-block-1"));
+    assert!(trajectory_checked(&trees[0], "trajectory-tab-model"));
     assert!(trajectory_checked(&trees[1], "trajectory-tab-overview"));
     assert!(trajectory_checked(&trees[1], "trajectory-wf-row-entry-1"));
     assert!(
-        tree_keys(&trees[1])
-            .iter()
-            .any(|k| k == "trajectory-wf-row-entry-6")
+        tree_has_name(&trees[1], "revised.call"),
+        "the overview does not show the revised span: {:?}",
+        tree_names(&trees[1])
     );
-    assert!(tree_has_name(&trees[1], "model_call revised.call"));
 }
 
 #[test]
-fn the_long_trajectory_waterfall_mounts_a_window_and_reveals_the_selection_in_both_views() {
+fn the_long_trajectory_waterfall_mounts_a_window_and_reveals_the_selection() {
     let mut events = Vec::new();
     for i in 0..8 {
         events.push(
             serde_json::json!({"t": 0.6 + i as f64 * 0.15, "type": "wheel",
-            "key": "trajectory-waterfall", "dy": -2000}),
+            "x": 120, "y": 480, "dy": -2000}),
         );
     }
     events.extend([
         serde_json::json!({"t": 2.50, "type": "tap", "key": "trajectory-wf-turn-main:T299"}),
         serde_json::json!({"t": 3.10, "type": "tap", "key": "trajectory-wf-row-entry-299"}),
-        serde_json::json!({"t": 3.70, "type": "tap", "key": "trajectory-list-view"}),
-        serde_json::json!({"t": 4.50, "type": "tap", "key": "trajectory-waterfall-view"}),
     ]);
     let trees = trajectory_snapshots(
         raven_rune::headless_spec(),
         "trajectory-waterfall-long",
         events.into(),
-        "0.40,2.30,3.55,4.35,5.15",
+        "0.40,2.30,3.55",
     );
     let first = tree_keys(&trees[0]);
     let last = tree_keys(&trees[1]);
@@ -7900,8 +8091,6 @@ fn the_long_trajectory_waterfall_mounts_a_window_and_reveals_the_selection_in_bo
     assert!(last.iter().any(|k| k == "trajectory-wf-turn-main:T300"));
     assert!(!last.iter().any(|k| k == "trajectory-wf-turn-main:T1"));
     assert!(trajectory_checked(&trees[2], "trajectory-wf-row-entry-299"));
-    assert!(trajectory_checked(&trees[3], "trajectory-entry-299"));
-    assert!(trajectory_checked(&trees[4], "trajectory-wf-row-entry-299"));
 }
 
 #[test]
@@ -7913,7 +8102,7 @@ fn a_long_trajectory_mounts_only_the_rows_on_screen() {
     let script = dir.join("trajectory-long.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}, {"t": 0.80, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 0.95, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.10, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.25, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.40, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.55, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.70, "type": "wheel", "x": 180, "y": 420, "dy": -2000}, {"t": 1.85, "type": "wheel", "x": 180, "y": 420, "dy": -2000}]}"#,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}, {"t": 0.80, "type": "wheel", "x": 120, "y": 480, "dy": -2000}, {"t": 0.95, "type": "wheel", "x": 120, "y": 480, "dy": -2000}, {"t": 1.10, "type": "wheel", "x": 120, "y": 480, "dy": -2000}, {"t": 1.25, "type": "wheel", "x": 120, "y": 480, "dy": -2000}, {"t": 1.40, "type": "wheel", "x": 120, "y": 480, "dy": -2000}, {"t": 1.55, "type": "wheel", "x": 120, "y": 480, "dy": -2000}, {"t": 1.70, "type": "wheel", "x": 120, "y": 480, "dy": -2000}, {"t": 1.85, "type": "wheel", "x": 120, "y": 480, "dy": -2000}]}"#,
     )
     .expect("write the long trajectory script");
     App::new(raven_rune::headless_spec())
@@ -7935,23 +8124,20 @@ fn a_long_trajectory_mounts_only_the_rows_on_screen() {
     .expect("the long trajectory top is valid JSON");
     let keys = tree_keys(&top);
     assert!(
-        keys.iter().any(|key| key == "trajectory-entry-1"),
-        "the first entry is not on screen: {keys:?}"
+        keys.iter().any(|key| key == "trajectory-wf-turn-main:T1"),
+        "the first row is not on screen: {keys:?}"
     );
     assert!(
-        !keys.iter().any(|key| key == "trajectory-entry-300"),
-        "the last entry was built while off screen: {keys:?}"
+        !keys.iter().any(|key| key == "trajectory-wf-turn-main:T300"),
+        "the last row was built while off screen: {keys:?}"
     );
     assert!(
-        keys.iter()
-            .any(|key| key == "trajectory-block-open-block-1"),
-        "the first block is not on screen: {keys:?}"
+        keys.iter().any(|key| key == "trajectory-tab-block-1"),
+        "the first tab is not on screen: {keys:?}"
     );
     assert!(
-        !keys
-            .iter()
-            .any(|key| key == "trajectory-block-open-block-60"),
-        "the last block was built while off screen: {keys:?}"
+        !keys.iter().any(|key| key == "trajectory-tab-block-60"),
+        "the last tab was built while off screen: {keys:?}"
     );
     let bottom: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the long trajectory bottom"),
@@ -7959,12 +8145,12 @@ fn a_long_trajectory_mounts_only_the_rows_on_screen() {
     .expect("the long trajectory bottom is valid JSON");
     let keys = tree_keys(&bottom);
     assert!(
-        keys.iter().any(|key| key == "trajectory-entry-300"),
-        "the last entry did not mount after the scroll: {keys:?}"
+        keys.iter().any(|key| key == "trajectory-wf-turn-main:T300"),
+        "the last row did not mount after the scroll: {keys:?}"
     );
     assert!(
-        !keys.iter().any(|key| key == "trajectory-entry-1"),
-        "the first entry stayed mounted after scrolling away: {keys:?}"
+        !keys.iter().any(|key| key == "trajectory-wf-turn-main:T1"),
+        "the first row stayed mounted after scrolling away: {keys:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -7980,7 +8166,11 @@ fn a_trajectory_relation_block_links_to_a_row_the_list_holds() {
     let script = dir.join("trajectory-relations.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}]}"#,
+        r#"{"events": [
+            {"t": 0.30, "type": "tap", "key": "traj-view-btn"},
+            {"t": 0.80, "type": "tap", "key": "trajectory-tab-relations"},
+            {"t": 1.60, "type": "tap", "key": "trajectory-rel-1-0"}
+        ]}"#,
     )
     .expect("write the relations trajectory script");
     App::new(raven_rune::headless_spec())
@@ -7990,40 +8180,44 @@ fn a_trajectory_relation_block_links_to_a_row_the_list_holds() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.90".to_owned(),
+            "1.30,2.30".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the scripted relations trajectory run must finish");
-    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the relations tree");
-    let tree: serde_json::Value =
-        serde_json::from_str(&raw).expect("the relations trajectory tree is valid JSON");
-    let keys = tree_keys(&tree);
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the relations tree"),
+    )
+    .expect("the relations trajectory tree is valid JSON");
+    let keys = tree_keys(&opened);
     for key in [
         "trajectory-block-body-relations",
         "trajectory-kv-1",
         "trajectory-rel-1-0",
         "trajectory-rel-2",
-        "trajectory-json-fold-block-1",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the relations trajectory page has no {key}: {keys:?}"
         );
     }
-    for said in [
-        "entry-2",
-        "missing-entry",
-        "span-2",
-        "From the owning call: llm.call",
-    ] {
+    for said in ["entry-2", "missing-entry", "span-2"] {
         assert!(
-            tree_has_name(&tree, said),
+            tree_has_name(&opened, said),
             "the relations block does not show {said:?}: {:?}",
-            tree_names(&tree)
+            tree_names(&opened)
         );
     }
+    let linked: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the linked tree"),
+    )
+    .expect("the linked trajectory tree is valid JSON");
+    assert!(
+        tree_has_name(&linked, "Fix the flaky retry"),
+        "the relation link did not land on the target row: {:?}",
+        tree_names(&linked)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -8036,7 +8230,11 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
     let script = dir.join("trajectory-fold.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "traj-view-btn"}, {"t": 1.10, "type": "tap", "key": "trajectory-json-fold-block-1"}]}"#,
+        r#"{"events": [
+            {"t": 0.30, "type": "tap", "key": "traj-view-btn"},
+            {"t": 0.80, "type": "tap", "key": "trajectory-tab-raw"},
+            {"t": 1.50, "type": "tap", "key": "trajectory-json-fold-raw"}
+        ]}"#,
     )
     .expect("write the fold trajectory script");
     App::new(raven_rune::headless_spec())
@@ -8046,7 +8244,7 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.90,1.80".to_owned(),
+            "1.20,2.30".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -8059,12 +8257,12 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
     assert!(
         tree_keys(&open)
             .iter()
-            .any(|key| key == "trajectory-json-fold-block-1"),
+            .any(|key| key == "trajectory-json-fold-raw"),
         "the json tree has no fold control: {:?}",
         tree_keys(&open)
     );
     assert!(
-        tree_has_name(&open, "model: \"raven-chat\""),
+        tree_has_name(&open, "llm.call"),
         "the open tree does not show its children: {:?}",
         tree_names(&open)
     );
@@ -8075,16 +8273,167 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
     assert!(
         tree_keys(&folded)
             .iter()
-            .any(|key| key == "trajectory-json-fold-block-1"),
+            .any(|key| key == "trajectory-json-fold-raw"),
         "the folded node disappeared: {:?}",
         tree_keys(&folded)
     );
     assert!(
-        !tree_has_name(&folded, "model: \"raven-chat\""),
+        !tree_has_name(&folded, "llm.call"),
         "the folded node still shows its children: {:?}",
         tree_names(&folded)
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_trajectory_details_card_closes_and_reopens_on_a_row() {
+    let trees = trajectory_snapshots(
+        raven_rune::headless_spec(),
+        "trajectory-waterfall",
+        serde_json::json!([
+            {"t": 0.40, "type": "tap", "key": "trajectory-details-close"},
+            {"t": 0.90, "type": "tap", "key": "trajectory-wf-row-entry-1"}
+        ]),
+        "0.70,1.35",
+    );
+    assert!(
+        !tree_keys(&trees[0])
+            .iter()
+            .any(|key| key == "trajectory-details"),
+        "the details card stayed up after closing: {:?}",
+        tree_keys(&trees[0])
+    );
+    assert!(trajectory_checked(&trees[0], "trajectory-wf-row-entry-1"));
+    assert!(
+        tree_keys(&trees[1])
+            .iter()
+            .any(|key| key == "trajectory-details"),
+        "the details card did not reopen on the row: {:?}",
+        tree_keys(&trees[1])
+    );
+    assert!(trajectory_checked(&trees[1], "trajectory-wf-row-entry-1"));
+}
+
+#[test]
+fn a_trajectory_replay_starts_and_stops_from_the_header() {
+    let trees = trajectory_snapshots(
+        raven_rune::headless_spec(),
+        "trajectory",
+        serde_json::json!([
+            {"t": 0.50, "type": "tap", "key": "trajectory-wf-replay"},
+            {"t": 1.30, "type": "tap", "key": "trajectory-wf-replay"}
+        ]),
+        "1.10,1.80",
+    );
+    assert!(
+        tree_has_name(&trees[0], "Stop"),
+        "the replay button does not offer to stop: {:?}",
+        tree_names(&trees[0])
+    );
+    assert!(
+        !tree_keys(&trees[0])
+            .iter()
+            .any(|key| key == "trajectory-details"),
+        "the details card stayed open during the replay"
+    );
+    assert!(
+        tree_has_name(&trees[1], "Replay"),
+        "the replay button did not return to Replay: {:?}",
+        tree_names(&trees[1])
+    );
+}
+
+#[test]
+fn the_messages_tab_folds_one_row_and_expands_all() {
+    let trees = trajectory_snapshots(
+        raven_rune::headless_spec(),
+        "trajectory",
+        serde_json::json!([
+            {"t": 0.20, "type": "tap", "key": "trajectory-tab-next"},
+            {"t": 0.35, "type": "tap", "key": "trajectory-tab-next"},
+            {"t": 0.55, "type": "tap", "key": "trajectory-tab-messages"},
+            {"t": 1.05, "type": "tap", "key": "trajectory-msg-close-1"},
+            {"t": 1.60, "type": "tap", "key": "trajectory-msg-fold-1"},
+            {"t": 2.15, "type": "tap", "key": "trajectory-msg-expand-all"}
+        ]),
+        "0.85,1.35,1.95,2.55",
+    );
+    assert!(
+        tree_keys(&trees[0])
+            .iter()
+            .any(|key| key == "trajectory-msg-open-1"),
+        "the messages view did not open its rows: {:?}",
+        tree_keys(&trees[0])
+    );
+    assert!(
+        tree_keys(&trees[1])
+            .iter()
+            .any(|key| key == "trajectory-msg-fold-1"),
+        "the folded row is not in the list: {:?}",
+        tree_keys(&trees[1])
+    );
+    assert!(
+        !tree_keys(&trees[1])
+            .iter()
+            .any(|key| key == "trajectory-msg-open-1"),
+        "the folded row is still open: {:?}",
+        tree_keys(&trees[1])
+    );
+    assert!(
+        tree_keys(&trees[2])
+            .iter()
+            .any(|key| key == "trajectory-msg-open-1"),
+        "the row did not open from its folded line: {:?}",
+        tree_keys(&trees[2])
+    );
+    assert!(
+        tree_keys(&trees[3])
+            .iter()
+            .any(|key| key == "trajectory-msg-open-1"),
+        "expand all did not keep the row open: {:?}",
+        tree_keys(&trees[3])
+    );
+}
+
+#[test]
+fn a_file_under_the_raw_record_folds_its_body() {
+    let trees = trajectory_snapshots(
+        raven_rune::headless_spec(),
+        "trajectory",
+        serde_json::json!([
+            {"t": 0.20, "type": "tap", "key": "trajectory-tab-next"},
+            {"t": 0.45, "type": "tap", "key": "trajectory-tab-raw"},
+            {"t": 0.95, "type": "tap", "key": "trajectory-file-toggle-0"},
+            {"t": 1.50, "type": "tap", "key": "trajectory-file-toggle-0"}
+        ]),
+        "0.80,1.30,1.90",
+    );
+    assert!(
+        tree_keys(&trees[0])
+            .iter()
+            .any(|key| key == "trajectory-file-body-0"),
+        "the file body is not drawn: {:?}",
+        tree_keys(&trees[0])
+    );
+    assert!(
+        tree_has_name(&trees[0], "Release 1.4"),
+        "the file body does not show its text: {:?}",
+        tree_names(&trees[0])
+    );
+    assert!(
+        !tree_keys(&trees[1])
+            .iter()
+            .any(|key| key == "trajectory-file-body-0"),
+        "the folded file still shows its body: {:?}",
+        tree_keys(&trees[1])
+    );
+    assert!(
+        tree_keys(&trees[2])
+            .iter()
+            .any(|key| key == "trajectory-file-body-0"),
+        "the file did not reopen: {:?}",
+        tree_keys(&trees[2])
+    );
 }
 
 #[test]
@@ -8567,7 +8916,18 @@ fn the_trajectory_scene_draws_every_renderer_and_a_loaded_page() {
     let script = dir.join("trajectory.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.85, "type": "wheel", "key": "trajectory-blocks", "dy": -1100}]}"#,
+        r#"{"events": [
+            {"t": 0.30, "type": "tap", "key": "trajectory-tab-candidates"},
+            {"t": 0.75, "type": "tap", "key": "trajectory-tab-hits"},
+            {"t": 1.05, "type": "tap", "key": "trajectory-tab-next"},
+            {"t": 1.40, "type": "tap", "key": "trajectory-tab-model"},
+            {"t": 1.80, "type": "tap", "key": "trajectory-tab-usage"},
+            {"t": 2.20, "type": "tap", "key": "trajectory-tab-timing"},
+            {"t": 2.60, "type": "tap", "key": "trajectory-tab-relations"},
+            {"t": 3.00, "type": "tap", "key": "trajectory-tab-raw"},
+            {"t": 3.25, "type": "tap", "key": "trajectory-tab-next"},
+            {"t": 3.50, "type": "tap", "key": "trajectory-tab-messages"}
+        ]}"#,
     )
     .expect("write the trajectory script");
     App::new(raven_rune::headless_spec())
@@ -8577,7 +8937,7 @@ fn the_trajectory_scene_draws_every_renderer_and_a_loaded_page() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.80,1.70".to_owned(),
+            "0.55,1.00,1.55,1.95,2.35,2.75,3.15,3.90".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -8588,68 +8948,80 @@ fn the_trajectory_scene_draws_every_renderer_and_a_loaded_page() {
             .expect("read the trajectory scene tree");
         serde_json::from_str(&raw).expect("the trajectory tree is valid JSON")
     };
-    let top = read(0);
-    let keys = tree_keys(&top);
+    let items = read(0);
+    let keys = tree_keys(&items);
     for key in [
         "trajectory-page",
-        "trajectory-entries",
-        "trajectory-entry-1",
-        "trajectory-block-body-block-1",
-        "trajectory-block-body-block-3",
-        "trajectory-block-body-block-4",
+        "trajectory-wf",
+        "trajectory-details",
+        "trajectory-tab-candidates",
+        "trajectory-block-body-candidates",
+        "trajectory-item-0",
+        "trajectory-item-1",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
-            "the trajectory scene has no {key} before scrolling: {keys:?}"
+            "the items view has no {key}: {keys:?}"
         );
     }
-    let tree = read(1);
-    let keys = tree_keys(&tree);
+    for said in ["release checks", "session tests"] {
+        assert!(
+            tree_has_name(&items, said),
+            "the items view does not show {said:?}: {:?}",
+            tree_names(&items)
+        );
+    }
+    let refs = read(1);
+    let keys = tree_keys(&refs);
     for key in [
-        "trajectory-block-body-block-5",
-        "trajectory-item-0",
-        "trajectory-item-1",
-        "trajectory-block-open-block-6",
-        "trajectory-block-body-block-6",
-        "trajectory-msg-0",
-        "trajectory-msg-1",
-        "trajectory-msg-1-rest",
-        "trajectory-block-open-block-7",
-        "trajectory-block-body-block-7",
+        "trajectory-block-body-hits",
         "trajectory-ref-0",
         "trajectory-ref-1",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
-            "the trajectory scene has no {key}: {keys:?}"
+            "the references view has no {key}: {keys:?}"
         );
     }
-    assert!(
-        !keys
-            .iter()
-            .any(|found| found == "trajectory-block-more-block-5"),
-        "a loaded page no longer offers Load more: {keys:?}"
-    );
-    for said in [
-        "release checks",
-        "session tests",
-        "role: user",
-        "role: assistant \u{b7} name: raven",
-        "Read the release notes.",
-        "The notes name version 1.4.",
-        "/work/raven/notes.md",
-    ] {
+    for said in ["notes", "/work/raven/notes.md", "page"] {
         assert!(
-            tree_has_name(&tree, said),
-            "the trajectory scene does not show {said:?}: {:?}",
-            tree_names(&tree)
+            tree_has_name(&refs, said),
+            "the references view does not show {said:?}: {:?}",
+            tree_names(&refs)
         );
     }
-    let accessibility = tree
+    let accessibility = refs
         .get("accessibility")
         .expect("the tree carries accessibility nodes");
     assert!(a11y_node(accessibility, "trajectory-ref-0").is_some());
     assert!(a11y_node(accessibility, "trajectory-ref-1").is_some());
+    for (index, said) in [
+        (2, "Derived"),
+        (3, "450 (Reasoning 50)"),
+        (4, "12000 ms (12s)"),
+        (5, "missing-entry"),
+        (6, "Release 1.4"),
+        (7, "role: user"),
+    ] {
+        let tree = read(index);
+        assert!(
+            tree_has_name(&tree, said),
+            "the trajectory scene at step {index} does not show {said:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    let messages = read(7);
+    let keys = tree_keys(&messages);
+    for key in [
+        "trajectory-msgs-view",
+        "trajectory-msg-open-0",
+        "trajectory-msg-0",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the messages view has no {key}: {keys:?}"
+        );
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

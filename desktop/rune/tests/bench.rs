@@ -188,24 +188,18 @@ fn a_long_transcript_scrolls_without_mounting_the_whole_list() {
 }
 
 #[test]
-fn a_long_trajectory_mounts_bounded_entries_blocks_and_tabs() {
+fn a_long_trajectory_mounts_bounded_rows_and_tabs() {
     let trees = run_scene("bench-trajectory-1200", None, &[]);
     let tree = &trees[0];
     let keys = keys_in(tree);
-    let entries = keys
-        .iter()
-        .filter(|key| numeric_suffix(key, "trajectory-entry-").is_some())
-        .count();
-    let blocks = count_prefix(&keys, "trajectory-block-open-");
+    let rows = count_prefix(&keys, "trajectory-wf-row-");
+    let turns = count_prefix(&keys, "trajectory-wf-turn-");
     let tabs = count_prefix(&keys, "trajectory-tab-");
     let elements = element_count(tree);
     assert!(
-        entries > 0 && entries <= 40,
-        "the 1200-entry trajectory mounted {entries} entries"
-    );
-    assert!(
-        blocks > 0 && blocks <= 24,
-        "the 240-block trajectory mounted {blocks} blocks"
+        rows + turns > 0 && rows + turns <= 40,
+        "the 1200-row trajectory mounted {} rows",
+        rows + turns
     );
     assert!(
         tabs > 0 && tabs <= 24,
@@ -237,11 +231,11 @@ fn a_long_trajectory_scrolls_without_mounting_the_whole_list() {
         let keys = keys_in(tree);
         let ids: BTreeSet<u64> = keys
             .iter()
-            .filter_map(|key| numeric_suffix(key, "trajectory-entry-"))
+            .filter_map(|key| numeric_suffix(key, "trajectory-wf-row-entry-"))
             .collect();
         assert!(
             !ids.is_empty() && ids.len() <= 40,
-            "a scroll checkpoint mounted {} entries: {ids:?}",
+            "a scroll checkpoint mounted {} rows: {ids:?}",
             ids.len()
         );
         assert!(
@@ -256,31 +250,29 @@ fn a_long_trajectory_scrolls_without_mounting_the_whole_list() {
     }
     assert!(
         windows.len() >= 3,
-        "scrolling did not change the mounted entries: {windows:?}"
+        "scrolling did not change the mounted rows: {windows:?}"
     );
 }
 
 #[test]
-fn a_large_block_draws_one_chunk_and_offers_the_rest() {
+fn a_large_message_list_mounts_a_window_folded() {
     let trees = run_scene("bench-block-400", None, &[]);
     let tree = &trees[0];
     let keys = keys_in(tree);
-    let messages = keys
-        .iter()
-        .filter(|key| numeric_suffix(key, "trajectory-msg-").is_some())
-        .count();
-    assert_eq!(
-        messages, 200,
-        "the 400-message block should draw its first 200-message chunk"
+    let folds = count_prefix(&keys, "trajectory-msg-fold-");
+    assert!(
+        folds > 0 && folds <= 40,
+        "the 400-message list mounted {folds} folded rows"
     );
     assert!(
-        keys.iter()
-            .any(|key| key == "trajectory-list-more-messages"),
-        "the block should offer the remaining 200 messages"
+        !keys
+            .iter()
+            .any(|key| key.starts_with("trajectory-msg-open-")),
+        "a folded message list opened its rows on its own"
     );
     assert!(
         element_count(tree) <= 12000,
-        "the large block has {} elements",
+        "the large message list has {} elements",
         element_count(tree)
     );
 }

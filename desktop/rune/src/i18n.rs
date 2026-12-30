@@ -118,6 +118,10 @@ pub fn set_language(language: &str) {
     CHINESE.store(language == "zh", Ordering::Relaxed);
 }
 
+pub fn is_chinese() -> bool {
+    CHINESE.load(Ordering::Relaxed)
+}
+
 fn table() -> &'static HashMap<String, String> {
     TABLE.get_or_init(|| {
         let parsed: serde_json::Value =

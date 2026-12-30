@@ -66,6 +66,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active |= state.poll_subagent_instance(seconds);
     active |= state.poll_desk_instance(seconds);
     active |= state.poll_trajectory(seconds);
+    active |= state.poll_trajectory_replay(seconds, tx);
     active |= state.poll_find(seconds, tx);
     active |= state.poll_channel_qr(seconds);
     active |= state.poll_tasks(seconds);
@@ -330,13 +331,14 @@ fn trajectory_paged_scene(state: &mut State) {
         trajectory.recording_enabled = false;
     }
     state.trajectory_block_meta.insert(
-        "block-1".into(),
+        "content".into(),
         crate::app::TrajectoryBlockMeta {
             renderer: "json".into(),
             availability: "available".into(),
             integrity: vec!["artifact_missing".into()],
             truncated: true,
             total_items: Some(9),
+            reason: None,
         },
     );
     state.trajectory_fault = Some("The index worker stopped.".into());
@@ -356,24 +358,37 @@ fn trajectory_fault_scene(state: &mut State) {
 /// far more than fit a screen at once.
 fn trajectory_long_scene(state: &mut State) {
     state.demo();
+    let time = |seconds: u64| -> String {
+        let total = 6 * 3600 + seconds;
+        format!(
+            "2026-12-17T{:02}:{:02}:{:02}Z",
+            total / 3600,
+            (total % 3600) / 60,
+            total % 60
+        )
+    };
     let rows: Vec<crate::protocol::TrajectoryEntry> = (1..=300)
-        .map(|n| crate::protocol::TrajectoryEntry {
-            entry_id: format!("entry-{n}"),
-            revision: n as u64,
-            sort_key: vec![
-                serde_json::json!(format!("2026-12-17T06:{:02}:00Z", n % 60)),
-                serde_json::json!(n),
-            ],
-            kind: "model_call".into(),
-            span_name: format!("model.turn.{n}"),
-            slot: "main".into(),
-            trace_id: "demo-trace".into(),
-            span_id: format!("span-{n}"),
-            turn_number: Some((n / 10 + 1) as u64),
-            origin: "assistant".into(),
-            event_time: "2026-12-17T06:00:00Z".into(),
-            operation_status: "ok".into(),
-            ..Default::default()
+        .map(|n| {
+            let start = n as u64 * 2;
+            crate::protocol::TrajectoryEntry {
+                entry_id: format!("entry-{n}"),
+                revision: n as u64,
+                sort_key: vec![serde_json::json!(time(start)), serde_json::json!(n)],
+                kind: "llm.output".into(),
+                span_name: "llm.call".into(),
+                slot: "llm.output".into(),
+                trace_id: "demo-trace".into(),
+                span_id: format!("span-{n}"),
+                turn_span_id: Some(format!("T{n}")),
+                turn_number: Some((n / 10 + 1) as u64),
+                origin: "main".into(),
+                event_time: time(start),
+                operation_status: "ok".into(),
+                operation_start: Some(time(start)),
+                operation_end: Some(time(start + 1)),
+                preview: Some(format!("model.turn.{n}")),
+                ..Default::default()
+            }
         })
         .collect();
     state.trajectory_entries = Some(rows);
@@ -402,74 +417,12 @@ fn trajectory_long_scene(state: &mut State) {
 /// holds, and one it does not, so both links and plain text are drawn.
 fn trajectory_relations_scene(state: &mut State) {
     state.demo();
-    state.trajectory_entries = Some(vec![
-        crate::protocol::TrajectoryEntry {
-            entry_id: "entry-1".into(),
-            revision: 3,
-            sort_key: vec![
-                serde_json::json!("2026-12-17T06:00:00Z"),
-                serde_json::json!(1),
-            ],
-            kind: "model_call".into(),
-            span_name: "model.turn".into(),
-            slot: "main".into(),
-            trace_id: "demo-trace".into(),
-            span_id: "span-1".into(),
-            turn_number: Some(1),
-            origin: "assistant".into(),
-            event_time: "2026-12-17T06:00:00Z".into(),
-            operation_status: "ok".into(),
-            ..Default::default()
-        },
-        crate::protocol::TrajectoryEntry {
-            entry_id: "entry-2".into(),
-            revision: 1,
-            sort_key: vec![
-                serde_json::json!("2026-12-17T06:00:01Z"),
-                serde_json::json!(2),
-            ],
-            kind: "tool_call".into(),
-            span_name: "tool.run".into(),
-            slot: "main".into(),
-            trace_id: "demo-trace".into(),
-            span_id: "span-2".into(),
-            turn_number: Some(1),
-            origin: "assistant".into(),
-            event_time: "2026-12-17T06:00:01Z".into(),
-            operation_status: "ok".into(),
-            ..Default::default()
-        },
-    ]);
-    state.trajectory_entries_version += 1;
-    state.refresh_trajectory_waterfall_from_entries();
-    if let Some(detail) = state.trajectory_detail.as_mut() {
-        detail
-            .blocks
-            .push(crate::protocol::TrajectoryBlockDescriptor {
-                id: "relations".into(),
-                renderer: "key_values".into(),
-                availability: "available".into(),
-                preview: None,
-                total_items: Some(4),
-                ..Default::default()
-            });
-    }
-    state.trajectory_blocks.insert(
-        "relations".into(),
-        serde_json::json!({"items": [
-            {"key": "trace_id", "value": "demo-trace"},
-            {"key": "sibling_entries", "value": ["entry-2", "missing-entry"]},
-            {"key": "turn_span_id", "value": "span-2"},
-            {"key": "parent_span_id", "value": "span-404"}
-        ]}),
-    );
-    state.trajectory_detail_version += 1;
+    state.open_trajectory();
 }
 
 /// The preview scene showing the agent-grouped waterfall.
 fn trajectory_waterfall_scene(state: &mut State) {
     state.demo();
-    state.trajectory_view = crate::app::TrajectoryView::Waterfall;
     for agent in &state.trajectory_waterfall.agents {
         state.trajectory_agent_folds.insert(agent.key.clone(), true);
     }
@@ -526,7 +479,6 @@ fn trajectory_waterfall_long_scene(state: &mut State) {
     if let Some(detail) = state.trajectory_detail.as_mut() {
         detail.entry_revision = 1;
     }
-    state.trajectory_view = crate::app::TrajectoryView::Waterfall;
     state.refresh_trajectory_waterfall_from_entries();
     state.open_trajectory();
 }
@@ -827,35 +779,33 @@ fn preview_window_scene(state: &mut State) {
 fn trajectory_scene(state: &mut State) {
     state.demo();
     if let Some(detail) = state.trajectory_detail.as_mut() {
-        detail
-            .blocks
-            .push(crate::protocol::TrajectoryBlockDescriptor {
-                id: "block-6".into(),
-                renderer: "messages".into(),
+        detail.blocks.insert(
+            1,
+            crate::protocol::TrajectoryBlockDescriptor {
+                id: "candidates".into(),
+                renderer: "items".into(),
                 availability: "available".into(),
-                preview: Some(serde_json::json!([
-                    {"role": "user", "content": "Read the release notes."}
-                ])),
+                preview: Some(serde_json::json!([{"name": "release checks"}])),
                 total_items: Some(2),
-                reason: None,
-                related_operation: None,
-            });
-        detail
-            .blocks
-            .push(crate::protocol::TrajectoryBlockDescriptor {
-                id: "block-7".into(),
+                ..Default::default()
+            },
+        );
+        detail.blocks.insert(
+            2,
+            crate::protocol::TrajectoryBlockDescriptor {
+                id: "hits".into(),
                 renderer: "references".into(),
                 availability: "available".into(),
                 preview: Some(serde_json::json!([
                     {"key": "notes", "ref": "/work/raven/notes.md", "kind": "file"}
                 ])),
                 total_items: Some(2),
-                reason: None,
-                related_operation: None,
-            });
+                ..Default::default()
+            },
+        );
     }
     state.trajectory_blocks.insert(
-        "block-5".into(),
+        "candidates".into(),
         serde_json::json!({
             "items": [
                 {"name": "release checks"},
@@ -864,23 +814,8 @@ fn trajectory_scene(state: &mut State) {
             "offset": 0
         }),
     );
-    state.trajectory_block_cursors.remove("block-5");
     state.trajectory_blocks.insert(
-        "block-6".into(),
-        serde_json::json!({
-            "items": [
-                {"role": "user", "content": "Read the release notes."},
-                {
-                    "role": "assistant",
-                    "name": "raven",
-                    "content": "The notes name version 1.4.",
-                    "tool_calls": [{"id": "call-1"}]
-                }
-            ]
-        }),
-    );
-    state.trajectory_blocks.insert(
-        "block-7".into(),
+        "hits".into(),
         serde_json::json!({
             "items": [
                 {"key": "notes", "ref": "/work/raven/notes.md", "kind": "file"},
@@ -888,6 +823,14 @@ fn trajectory_scene(state: &mut State) {
             ]
         }),
     );
+    if let Some(agent) = state.trajectory_waterfall.agents.first()
+        && let Some(turn) = agent.turns.first()
+    {
+        state
+            .trajectory_open_turns
+            .insert(crate::app::trajectory::turn_key(agent, turn));
+    }
+    state.refresh_trajectory_waterfall_from_entries();
     state.open_trajectory();
 }
 
@@ -1097,38 +1040,63 @@ fn bench_trajectory_1200_scene(state: &mut State) {
     state.open_trajectory();
 }
 
-/// The benchmark scene with one large messages block: 400 recorded messages,
-/// of which the page draws the first chunk until the reader asks for more.
+/// The benchmark scene with one large message list: 400 outline rows, all
+/// folded until the reader opens one, so the list can be windowed.
 fn bench_block_400_scene(state: &mut State) {
     state.demo();
-    let messages: Vec<serde_json::Value> = (1..=400)
-        .map(|n| {
-            serde_json::json!({
-                "role": if n % 2 == 0 { "assistant" } else { "user" },
-                "name": if n % 2 == 0 { "raven" } else { "reader" },
-                "content": format!(
-                    "Message {n} in a large trajectory block: the release checklist item {n} was recorded so the reader can inspect its payload in full."
-                ),
-            })
-        })
-        .collect();
     if let Some(detail) = state.trajectory_detail.as_mut() {
         detail.entry_id = "entry-1".into();
         detail.entry_revision = 3;
-        detail.blocks = vec![crate::protocol::TrajectoryBlockDescriptor {
-            id: "messages".into(),
-            renderer: "messages".into(),
-            availability: "available".into(),
-            preview: None,
-            total_items: Some(400),
-            ..Default::default()
-        }];
+        detail.blocks = vec![
+            crate::protocol::TrajectoryBlockDescriptor {
+                id: "messages".into(),
+                renderer: "messages".into(),
+                availability: "available".into(),
+                preview: None,
+                total_items: Some(400),
+                ..Default::default()
+            },
+            crate::protocol::TrajectoryBlockDescriptor {
+                id: "outline".into(),
+                renderer: "items".into(),
+                availability: "available".into(),
+                ..Default::default()
+            },
+        ];
     }
+    if let Some(entry) = state
+        .trajectory_entries
+        .as_mut()
+        .and_then(|entries| entries.first_mut())
+    {
+        entry.meta.remove("delta");
+    }
+    state.trajectory_outline = Some(crate::app::trajectory::OutlineRecord {
+        entry_id: "entry-1".into(),
+        revision: 3,
+        epoch: "demo-epoch".into(),
+        items: (0..400)
+            .map(|index| crate::app::trajectory::OutlineItem {
+                index,
+                role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
+                bytes: Some(200),
+                chars: None,
+                preview: format!(
+                    "Message {index} in a large trajectory block: the release checklist item was recorded so the reader can inspect its payload in full."
+                ),
+                partial: false,
+                missing: false,
+                cursor: format!("c{index}"),
+            })
+            .collect(),
+        total: Some(400),
+        next_cursor: None,
+        loading: false,
+        done: true,
+        fault: None,
+    });
+    state.trajectory_messages = None;
     state.trajectory_blocks.clear();
-    state.trajectory_blocks.insert(
-        "messages".into(),
-        serde_json::json!({"items": messages, "offset": 0}),
-    );
     state.trajectory_block_cursors.clear();
     state.trajectory_block_meta.clear();
     state.trajectory_tabs.clear();
@@ -1139,6 +1107,7 @@ fn bench_block_400_scene(state: &mut State) {
     state.trajectory_json_shown.clear();
     state.trajectory_detail_version += 1;
     state.trajectory_selected = Some("entry-1".into());
+    state.trajectory_details_open = true;
     state.open_trajectory();
 }
 
@@ -1184,7 +1153,6 @@ fn bench_waterfall_1200_scene(state: &mut State) {
     if let Some(detail) = state.trajectory_detail.as_mut() {
         detail.entry_revision = 1;
     }
-    state.trajectory_view = crate::app::TrajectoryView::Waterfall;
     state.refresh_trajectory_waterfall_from_entries();
     state.open_trajectory();
 }

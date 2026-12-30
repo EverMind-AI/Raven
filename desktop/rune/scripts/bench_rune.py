@@ -52,10 +52,10 @@ TRANSCRIPT_ID_RE = re.compile(
     r"^(?:ask-copy|reply-copy|reply-branch|markdown|date)-(\d+)$"
 )
 TURN_NAV_RE = re.compile(r"^turn-nav-mark-(\d+)$")
-TRAJECTORY_ROW_RE = re.compile(r"^trajectory-(entry-\d+)$")
-TRAJECTORY_BLOCK_RE = re.compile(r"^trajectory-block-open-(.+)$")
+TRAJECTORY_ROW_RE = re.compile(r"^trajectory-wf-row-(entry-\d+)$")
+TRAJECTORY_BLOCK_RE = re.compile(r"^trajectory-sec-(.+)$")
 TRAJECTORY_TAB_RE = re.compile(r"^trajectory-tab-(.+)$")
-BLOCK_MESSAGE_RE = re.compile(r"^trajectory-msg-(\d+)$")
+BLOCK_MESSAGE_RE = re.compile(r"^trajectory-msg-(?:open|fold)-(\d+)$")
 WATERFALL_ROW_RE = re.compile(r"^trajectory-wf-(?:agent|turn|row)-")
 
 
@@ -215,7 +215,7 @@ def tree_metrics(tree: dict, tree_bytes: int) -> dict:
         "mounted_trajectory_tabs": len(trajectory_tabs),
         "mounted_block_messages": len(block_messages),
         "mounted_waterfall_rows": waterfall_rows,
-        "has_block_more_button": "trajectory-list-more-messages" in keys,
+        "has_block_more_button": any(k.startswith("trajectory-msg-fold-") for k in keys),
     }
 
 
@@ -518,7 +518,7 @@ def check_case(name: str, result: dict) -> list[dict]:
         blocks = metrics.get("mounted_trajectory_blocks", 0)
         tabs = metrics.get("mounted_trajectory_tabs", 0)
         check("entry rows mounted", 0 < rows <= 40, f"mounted={rows} of 1200")
-        check("block rows mounted", 0 < blocks <= 24, f"mounted={blocks} of 240")
+        check("overview sections mounted", blocks > 0, f"mounted={blocks} of 240")
         check("tabs mounted", 0 < tabs <= 24, f"mounted={tabs} of 241")
         check(
             "tree size bounded",
@@ -549,14 +549,15 @@ def check_case(name: str, result: dict) -> list[dict]:
     if name == "block-400":
         messages = metrics.get("mounted_block_messages", 0)
         check(
-            "first page chunk mounted",
-            messages == 200,
-            f"mounted={messages} expected=200",
+            "folded rows mounted",
+            0 < messages <= 40,
+            f"mounted={messages} of 400",
         )
         check(
-            "load-more offered for the rest",
-            metrics.get("has_block_more_button", False),
-            f"more={metrics.get('has_block_more_button')}",
+            "folded rows stand in for the unopened rest",
+            metrics.get("has_block_more_button", False)
+            and metrics.get("mounted_block_messages", 0) < 400,
+            f"folded={metrics.get('mounted_block_messages')}",
         )
         check(
             "tree size bounded",

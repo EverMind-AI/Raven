@@ -12,7 +12,7 @@ mod phone_bar;
 mod search;
 mod sessions;
 pub mod trajectory;
-pub use trajectory::{TrajectoryView, trajectory_visible_tabs};
+pub use trajectory::trajectory_visible_tabs;
 
 pub use agents::{
     AGENT_FAMILY_MIN, AGENT_FAMILY_MIRASIM, AgentFailure, AgentFailureKind, AgentGridEntry,
@@ -64,6 +64,7 @@ pub struct TrajectoryBlockMeta {
     pub integrity: Vec<String>,
     pub truncated: bool,
     pub total_items: Option<u64>,
+    pub reason: Option<String>,
 }
 
 /// How many times a snapshot walk starts over on an expired cursor before it
@@ -3213,6 +3214,17 @@ pub enum Action {
         /// The page cursor for the next page of a list block, if any.
         cursor: Option<String>,
     },
+    /// Read one of the detail pane's own resources: a message outline, a file
+    /// directory, one file's body or one page of messages.
+    LoadTrajectoryResource {
+        request: u64,
+        session_key: String,
+        entry_id: String,
+        entry_revision: u64,
+        epoch: String,
+        resource: trajectory::TrajectoryResource,
+        cursor: Option<String>,
+    },
     /// Stop the work behind one task of the conversation.
     CancelTask {
         session_key: String,
@@ -4236,6 +4248,28 @@ pub enum Update {
     TrajectoryBlockFailed {
         request: u64,
         block_id: String,
+        reason: String,
+    },
+    /// One of the detail pane's own resources answered.
+    TrajectoryResource {
+        request: u64,
+        resource: trajectory::TrajectoryResource,
+        entry_id: String,
+        entry_revision: u64,
+        epoch: String,
+        renderer: String,
+        availability: String,
+        reason: Option<String>,
+        data: Option<Value>,
+        next_cursor: Option<String>,
+        total_items: Option<u64>,
+        integrity: Vec<String>,
+        truncated: bool,
+    },
+    /// One of the detail pane's own resources failed.
+    TrajectoryResourceFailed {
+        request: u64,
+        resource: trajectory::TrajectoryResource,
         reason: String,
     },
     /// What the trajectory changed by since the last read.
@@ -6979,7 +7013,6 @@ pub struct State {
     /// Bumped whenever the entry list is replaced or edited in place, so the
     /// virtual list re-keys its rows.
     pub trajectory_entries_version: u64,
-    pub trajectory_view: TrajectoryView,
     /// The tab chosen for each entry, and the entry whose arrival is still to
     /// be decided by the pinned tab.
     pub trajectory_tabs: BTreeMap<String, String>,
@@ -7020,6 +7053,42 @@ pub struct State {
     pub trajectory_poll_at: f64,
     pub trajectory_live_busy: bool,
     pub trajectory_status: Option<String>,
+    pub trajectory_zoom: Option<(i64, i64)>,
+    pub trajectory_picked: Option<(i64, i64)>,
+    pub trajectory_fold_open: BTreeSet<String>,
+    pub trajectory_ruler_drag: Option<trajectory::RulerDrag>,
+    pub trajectory_strip_drag: Option<trajectory::StripDrag>,
+    pub trajectory_hover_turn: Option<String>,
+    pub trajectory_details_open: bool,
+    pub trajectory_card_width: Option<f32>,
+    pub trajectory_card_height: Option<f32>,
+    pub trajectory_card_place: Option<(f32, f32)>,
+    pub trajectory_tab_scroll: f32,
+    pub trajectory_replay: Option<trajectory::Replay>,
+    pub trajectory_replay_last: f64,
+    pub trajectory_whole_waterfall: trajectory::Waterfall,
+    pub trajectory_whole_figures: Option<trajectory::Figures>,
+    pub trajectory_shown_entries: Vec<TrajectoryEntry>,
+    pub trajectory_descriptor_busy: bool,
+    pub trajectory_descriptor_fault: Option<String>,
+    pub trajectory_detail_unstable: bool,
+    pub trajectory_block_loading: BTreeSet<String>,
+    pub trajectory_block_faults: BTreeMap<String, String>,
+    pub trajectory_preferred: BTreeMap<String, Vec<String>>,
+    pub trajectory_outline: Option<trajectory::OutlineRecord>,
+    pub trajectory_messages: Option<trajectory::MessagesRecord>,
+    pub trajectory_messages_visible: (usize, usize),
+    pub trajectory_message_choices: BTreeMap<usize, bool>,
+    pub trajectory_message_all_open: bool,
+    pub trajectory_files: Option<trajectory::FilesRecord>,
+    pub trajectory_file_bodies: BTreeMap<usize, Value>,
+    pub trajectory_file_faults: BTreeMap<usize, String>,
+    pub trajectory_file_loading: BTreeSet<usize>,
+    pub trajectory_file_released: BTreeSet<usize>,
+    pub trajectory_pane_version: u64,
+    pub trajectory_waiting_epoch: Option<String>,
+    pub trajectory_block_pages: BTreeMap<String, usize>,
+    pub trajectory_block_let_go: BTreeMap<String, u64>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub model_picker_open: bool,
@@ -7634,7 +7703,6 @@ impl Default for State {
             trajectory_busy: false,
             trajectory_more_busy: false,
             trajectory_entries_version: 0,
-            trajectory_view: TrajectoryView::List,
             trajectory_tabs: BTreeMap::new(),
             trajectory_tab_arrival: None,
             trajectory_pins: BTreeMap::new(),
@@ -7663,6 +7731,42 @@ impl Default for State {
             trajectory_poll_at: 0.0,
             trajectory_live_busy: false,
             trajectory_status: None,
+            trajectory_zoom: None,
+            trajectory_picked: None,
+            trajectory_fold_open: BTreeSet::new(),
+            trajectory_ruler_drag: None,
+            trajectory_strip_drag: None,
+            trajectory_hover_turn: None,
+            trajectory_details_open: false,
+            trajectory_card_width: None,
+            trajectory_card_height: None,
+            trajectory_card_place: None,
+            trajectory_tab_scroll: 0.0,
+            trajectory_replay: None,
+            trajectory_replay_last: 0.0,
+            trajectory_whole_waterfall: trajectory::Waterfall::default(),
+            trajectory_whole_figures: None,
+            trajectory_shown_entries: Vec::new(),
+            trajectory_descriptor_busy: false,
+            trajectory_descriptor_fault: None,
+            trajectory_detail_unstable: false,
+            trajectory_block_loading: BTreeSet::new(),
+            trajectory_block_faults: BTreeMap::new(),
+            trajectory_preferred: BTreeMap::new(),
+            trajectory_outline: None,
+            trajectory_messages: None,
+            trajectory_messages_visible: (0, 0),
+            trajectory_message_choices: BTreeMap::new(),
+            trajectory_message_all_open: false,
+            trajectory_files: None,
+            trajectory_file_bodies: BTreeMap::new(),
+            trajectory_file_faults: BTreeMap::new(),
+            trajectory_file_loading: BTreeSet::new(),
+            trajectory_file_released: BTreeSet::new(),
+            trajectory_pane_version: 0,
+            trajectory_waiting_epoch: None,
+            trajectory_block_pages: BTreeMap::new(),
+            trajectory_block_let_go: BTreeMap::new(),
             models: None,
             model_busy: false,
             model_picker_open: false,
@@ -15749,6 +15853,24 @@ impl State {
         let mods = event.mods;
         if !(mods.cmd || mods.ctrl) {
             if event.key == rune::Key::Escape {
+                if self.trajectory_open {
+                    if self.trajectory_picked.is_some() {
+                        self.set_trajectory_pick(None);
+                        return true;
+                    }
+                    if self.trajectory_ruler_drag.is_some() {
+                        self.ruler_drag_cancel();
+                        return true;
+                    }
+                    if self.trajectory_strip_drag.is_some() {
+                        self.strip_drag_cancel();
+                        return true;
+                    }
+                    if self.trajectory_details_open {
+                        self.close_trajectory_details();
+                        return true;
+                    }
+                }
                 if self.find_open {
                     self.close_find();
                     return true;
@@ -18522,8 +18644,25 @@ impl State {
                 self.trajectory_fault = None;
                 self.trajectory_walk_restarts = 0;
                 self.trajectory_entries_version = self.trajectory_entries_version.wrapping_add(1);
+                if self
+                    .trajectory_waiting_epoch
+                    .as_deref()
+                    .is_some_and(|epoch| epoch == self.trajectory_epoch)
+                {
+                    self.trajectory_waiting_epoch = None;
+                }
                 self.refresh_trajectory_waterfall_from_entries();
                 self.reconcile_trajectory_selection(tx);
+                if self.trajectory_next_cursor.is_some() && !self.trajectory_more_busy {
+                    if let Some(session) = self.trajectory_session.clone()
+                        && let Some(cursor) = self.trajectory_next_cursor.clone()
+                    {
+                        self.trajectory_more_busy = self.dispatch(Action::LoadTrajectoryPage {
+                            session_key: session,
+                            cursor,
+                        });
+                    }
+                }
             }
             Update::TrajectoryPage {
                 entries,
@@ -18564,6 +18703,16 @@ impl State {
                 self.trajectory_entries_version = self.trajectory_entries_version.wrapping_add(1);
                 self.update_trajectory_waterfall();
                 self.reconcile_trajectory_selection(tx);
+                if self.trajectory_next_cursor.is_some() && !self.trajectory_more_busy {
+                    if let Some(session) = self.trajectory_session.clone()
+                        && let Some(cursor) = self.trajectory_next_cursor.clone()
+                    {
+                        self.trajectory_more_busy = self.dispatch(Action::LoadTrajectoryPage {
+                            session_key: session,
+                            cursor,
+                        });
+                    }
+                }
             }
             Update::TrajectoryCursorExpired => {
                 self.trajectory_more_busy = false;
@@ -18588,6 +18737,8 @@ impl State {
                     return;
                 }
                 self.trajectory_detail_busy = false;
+                self.trajectory_descriptor_busy = false;
+                self.trajectory_descriptor_fault = Some(reason.clone());
                 self.trajectory_detail_version = self.trajectory_detail_version.wrapping_add(1);
                 self.trajectory_status = Some(reason);
             }
@@ -18599,13 +18750,57 @@ impl State {
                 if request != self.trajectory_detail_version {
                     return;
                 }
-                self.trajectory_block_busy = false;
-                self.trajectory_block_cursors.remove(&block_id);
+                let more = format!("more:{block_id}");
+                let was_more = self.trajectory_block_loading.remove(&more);
+                self.trajectory_block_loading.remove(&block_id);
+                self.trajectory_block_busy = !self.trajectory_block_loading.is_empty();
+                if was_more {
+                    self.trajectory_block_faults.insert(more, reason.clone());
+                } else {
+                    self.trajectory_block_faults
+                        .insert(format!("block:{block_id}"), reason.clone());
+                    self.trajectory_block_cursors.remove(&block_id);
+                }
                 self.trajectory_status = Some(reason);
-                if self.trajectory_tab() != block_id {
+                self.trajectory_pane_version = self.trajectory_pane_version.wrapping_add(1);
+                if !was_more && self.trajectory_tab() != block_id {
                     self.read_trajectory_tab();
                 }
             }
+            Update::TrajectoryResource {
+                request,
+                resource,
+                entry_id,
+                entry_revision,
+                epoch,
+                renderer,
+                availability,
+                reason,
+                data,
+                next_cursor,
+                total_items,
+                integrity,
+                truncated,
+            } => self.apply_trajectory_resource(
+                request,
+                resource,
+                entry_id,
+                entry_revision,
+                epoch,
+                renderer,
+                availability,
+                reason,
+                data,
+                next_cursor,
+                total_items,
+                integrity,
+                truncated,
+            ),
+            Update::TrajectoryResourceFailed {
+                request,
+                resource,
+                reason,
+            } => self.apply_trajectory_resource_failure(request, resource, reason),
             Update::TrajectoryChanges(batch) => self.apply_trajectory_changes(batch, tx),
             Update::TrajectoryDetail { request, detail } => {
                 if request != self.trajectory_detail_version
@@ -18614,10 +18809,14 @@ impl State {
                     return;
                 }
                 self.trajectory_detail_busy = false;
+                self.trajectory_descriptor_busy = false;
+                self.trajectory_descriptor_fault = None;
+                self.trajectory_detail_unstable = false;
                 if !self.trajectory_epoch.is_empty()
                     && !detail.epoch.is_empty()
                     && self.trajectory_epoch != detail.epoch
                 {
+                    self.trajectory_waiting_epoch = Some(detail.epoch.clone());
                     self.refresh_trajectory();
                     return;
                 }
@@ -18642,8 +18841,19 @@ impl State {
                 if request != self.trajectory_detail_version {
                     return;
                 }
-                self.trajectory_block_busy = false;
+                let mark = if append {
+                    format!("more:{block_id}")
+                } else {
+                    block_id.clone()
+                };
+                self.trajectory_block_loading.remove(&mark);
+                self.trajectory_block_loading.remove(&block_id);
+                self.trajectory_block_busy = !self.trajectory_block_loading.is_empty();
+                self.trajectory_block_faults.remove(&mark);
+                self.trajectory_block_faults
+                    .remove(&format!("block:{block_id}"));
                 let changed_tab = self.trajectory_tab() != block_id;
+                let reason_copy = reason.clone();
                 self.trajectory_block_meta.insert(
                     block_id.clone(),
                     TrajectoryBlockMeta {
@@ -18652,14 +18862,38 @@ impl State {
                         integrity,
                         truncated,
                         total_items,
+                        reason: reason_copy,
                     },
                 );
                 match data {
                     Some(value) => {
                         if append && let Some(existing) = self.trajectory_blocks.get_mut(&block_id)
                         {
+                            let incoming_len = value
+                                .get("items")
+                                .and_then(Value::as_array)
+                                .map_or(0, Vec::len)
+                                as u64;
                             merge_block_page(existing, value);
+                            let pages = self
+                                .trajectory_block_pages
+                                .entry(block_id.clone())
+                                .or_insert(1);
+                            *pages += 1;
+                            if *pages > 10
+                                && incoming_len > 0
+                                && let Some(items) =
+                                    existing.get_mut("items").and_then(Value::as_array_mut)
+                                && items.len() as u64 > incoming_len
+                            {
+                                items.drain(..incoming_len as usize);
+                                *self
+                                    .trajectory_block_let_go
+                                    .entry(block_id.clone())
+                                    .or_insert(0) += incoming_len;
+                            }
                         } else {
+                            self.trajectory_block_pages.insert(block_id.clone(), 1);
                             self.trajectory_blocks.insert(block_id.clone(), value);
                         }
                         self.trajectory_status = None;
@@ -18682,6 +18916,7 @@ impl State {
                         );
                     }
                 }
+                self.trajectory_pane_version = self.trajectory_pane_version.wrapping_add(1);
                 if changed_tab {
                     self.read_trajectory_tab();
                 }

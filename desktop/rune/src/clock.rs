@@ -291,6 +291,128 @@ pub fn when_label(epoch_s: f64, now: &Moment) -> String {
         .unwrap_or_default()
 }
 
+/// A moment on the reader's wall clock with seconds and milliseconds, for
+/// the trajectory page's ruler, playhead and window labels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Instant {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub millis: u32,
+}
+
+impl Instant {
+    /// The weekday, Sunday is 0.
+    pub fn weekday(&self) -> usize {
+        (days_from_civil(self.year, self.month, self.day) + 4).rem_euclid(7) as usize
+    }
+}
+
+/// The instant a Unix millisecond stamp falls on, on the reader's own clock.
+pub fn from_epoch_ms(ms: i64) -> Option<Instant> {
+    from_epoch_ms_impl(ms)
+}
+
+/// The Unix milliseconds a local wall-clock moment names.
+pub fn local_time_ms(year: i32, month: u32, day: u32, hour: i32) -> Option<i64> {
+    local_time_ms_impl(year, month, day, hour)
+}
+
+/// The first instant of the local day that holds `ms`.
+pub fn local_day_start_ms(ms: i64) -> i64 {
+    let Some(at) = from_epoch_ms(ms) else {
+        return ms - ms.rem_euclid(86_400_000);
+    };
+    local_time_ms(at.year, at.month, at.day, 0).unwrap_or_else(|| {
+        let days = days_from_civil(at.year, at.month, at.day);
+        days * 86_400_000
+    })
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[allow(unsafe_code)]
+fn from_epoch_ms_impl(ms: i64) -> Option<Instant> {
+    let seconds = ms.div_euclid(1000) as libc::time_t;
+    let mut broken: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&seconds, &mut broken) }.is_null() {
+        return None;
+    }
+    Some(Instant {
+        year: broken.tm_year as i32 + 1900,
+        month: broken.tm_mon as u32 + 1,
+        day: broken.tm_mday as u32,
+        hour: broken.tm_hour as u32,
+        minute: broken.tm_min as u32,
+        second: broken.tm_sec as u32,
+        millis: ms.rem_euclid(1000) as u32,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn from_epoch_ms_impl(ms: i64) -> Option<Instant> {
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
+    Some(Instant {
+        year: date.get_full_year() as i32,
+        month: date.get_month() as u32 + 1,
+        day: date.get_date() as u32,
+        hour: date.get_hours() as u32,
+        minute: date.get_minutes() as u32,
+        second: date.get_seconds() as u32,
+        millis: date.get_milliseconds() as u32,
+    })
+}
+
+#[cfg(not(any(unix, target_arch = "wasm32")))]
+fn from_epoch_ms_impl(ms: i64) -> Option<Instant> {
+    let days = ms.div_euclid(86_400_000);
+    let rest = ms.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    Some(Instant {
+        year,
+        month,
+        day,
+        hour: (rest / 3_600_000) as u32,
+        minute: ((rest % 3_600_000) / 60_000) as u32,
+        second: ((rest % 60_000) / 1_000) as u32,
+        millis: (rest % 1_000) as u32,
+    })
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[allow(unsafe_code)]
+fn local_time_ms_impl(year: i32, month: u32, day: u32, hour: i32) -> Option<i64> {
+    let mut broken: libc::tm = unsafe { std::mem::zeroed() };
+    broken.tm_year = year - 1900;
+    broken.tm_mon = month as i32 - 1;
+    broken.tm_mday = day as i32;
+    broken.tm_hour = hour;
+    broken.tm_isdst = -1;
+    let seconds = unsafe { libc::mktime(&mut broken) };
+    (seconds != -1).then(|| seconds as i64 * 1000)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn local_time_ms_impl(year: i32, month: u32, day: u32, hour: i32) -> Option<i64> {
+    let date = js_sys::Date::new_with_year_month_day_hr_min_sec(
+        year as u32,
+        month.saturating_sub(1) as i32,
+        day as i32,
+        hour,
+        0,
+        0,
+    );
+    Some(date.get_time() as i64)
+}
+
+#[cfg(not(any(unix, target_arch = "wasm32")))]
+fn local_time_ms_impl(year: i32, month: u32, day: u32, hour: i32) -> Option<i64> {
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400_000 + hour as i64 * 3_600_000)
+}
+
 #[cfg(target_arch = "wasm32")]
 fn browser_now() -> Moment {
     let date = js_sys::Date::new_0();
