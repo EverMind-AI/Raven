@@ -4742,9 +4742,11 @@ fn is_fresh(state: &State) -> bool {
 const FOUR_STAR_PATH: &str = "M50 0 L62 38 L100 50 L62 62 L50 100 L38 62 L0 50 L38 38 Z";
 
 fn star_decoration(width: f32, height: f32, ink: Color) -> El {
-    el().size(width, height)
-        .a11y_hidden()
-        .shape(rune::Shape::new().view_box(100.0, 100.0).fill_svg(FOUR_STAR_PATH, ink))
+    el().size(width, height).a11y_hidden().shape(
+        rune::Shape::new()
+            .view_box(100.0, 100.0)
+            .fill_svg(FOUR_STAR_PATH, ink),
+    )
 }
 
 fn greeting_underline(ink: Color) -> El {
@@ -4826,10 +4828,17 @@ fn welcome(state: &State, layout: Layout) -> El {
         .flex_wrap()
         .center()
         .center_y()
-        .child(star_decoration(greeting_size * 0.4, greeting_size * 0.52, color(WARM)).mr(greeting_size * 0.4))
+        .child(
+            star_decoration(greeting_size * 0.4, greeting_size * 0.52, color(WARM))
+                .mr(greeting_size * 0.4),
+        )
         .child(
             text(hello)
-                .font(TextStyle::new(greeting_size, 550.0).lh(greeting_size * 1.24).tracking(-greeting_size * 0.05))
+                .font(
+                    TextStyle::new(greeting_size, 550.0)
+                        .lh(greeting_size * 1.24)
+                        .tracking(-greeting_size * 0.05),
+                )
                 .color(color(TEXT)),
         )
         .child(
@@ -4858,10 +4867,7 @@ fn welcome(state: &State, layout: Layout) -> El {
                 .mt(14.0)
                 .wrap_anywhere(),
         );
-    let mut flock_row = row()
-        .key("welcome-flock")
-        .w(flock_width)
-        .items_end();
+    let mut flock_row = row().key("welcome-flock").w(flock_width).items_end();
     for (index, (member, file, _)) in WELCOME_TEAM.iter().enumerate() {
         let chosen = index == selected;
         let hovered = state.welcome_hover == Some(index);
@@ -4881,10 +4887,7 @@ fn welcome(state: &State, layout: Layout) -> El {
         .offset_motion(hover_motion)
         .hover_scale(1.05)
         .hover_motion_within(hover_motion, hover_motion);
-        let mut art_slot = col()
-            .size(art_size, art_size)
-            .center()
-            .child(art);
+        let mut art_slot = col().size(art_size, art_size).center().child(art);
         if chosen {
             art_slot = art_slot.child(
                 star_decoration(art_size * 0.15, art_size * 0.15, color(WARM))
@@ -4902,7 +4905,10 @@ fn welcome(state: &State, layout: Layout) -> El {
                 if chosen { 600.0 } else { 500.0 },
                 if chosen { TEXT } else { MUTED },
             )
-            .font(TextStyle::new(caption_size, if chosen { 600.0 } else { 500.0 }).lh(caption_size * 1.25))
+            .font(
+                TextStyle::new(caption_size, if chosen { 600.0 } else { 500.0 })
+                    .lh(caption_size * 1.25),
+            )
             .max_w(caption_size * 5.0)
             .min_h(caption_size * 2.5)
             .shrink()
@@ -6777,7 +6783,7 @@ fn menu_note(text_value: String) -> El {
 }
 
 fn knowledge_menu(state: &State) -> El {
-    let mut panel = popover_panel("knowledge-menu", 240.0);
+    let mut panel = popover_panel("knowledge-menu", 240.0).radius(11.0);
     match state.knowledge_panel {
         KnowledgeMenuPanel::Root => {
             if let Some(draft) = state.draft.as_ref() {
@@ -8273,7 +8279,7 @@ fn composer_grip(state: &State) -> El {
 }
 
 fn plus_menu() -> El {
-    let mut panel = popover_panel("plus-menu", 220.0);
+    let mut panel = popover_panel("plus-menu", 220.0).radius(11.0);
     panel = panel.child(popover_row(
         "plus-upload",
         &icons::PAPERCLIP,
@@ -8764,7 +8770,6 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     };
     let mut editor = text_input(&state.composer, TextStyle::new(FS_BODY, 400.0).lh(26.0))
         .key("composer")
-        .on_focus_change(|s: &mut State, focused, _| s.composer_focused = focused)
         .label(crate::i18n::localize("Message to Raven".into()))
         .w_full()
         .min_h(
@@ -8824,7 +8829,8 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
             } else {
                 COMPOSER_LINE
             }),
-        );
+        )
+        .on_focus_within_change(|s: &mut State, within, _| s.composer_focused = within);
     if state.drop_active {
         panel = panel.box_shadow(rune::Shadow {
             x: 0.0,
@@ -8865,28 +8871,8 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
         }
         panel = panel.child(list);
     }
-    if state.plus_menu_open {
-        panel = panel.child(
-            col()
-                .w_full()
-                .px(10.0)
-                .pt(8.0)
-                .items_start()
-                .child(plus_menu()),
-        );
-    }
     if state.model_picker_open {
         panel = panel.child(col().w_full().px(10.0).pt(8.0).child(model_picker(state)));
-    }
-    if state.knowledge_menu_open {
-        panel = panel.child(
-            col()
-                .w_full()
-                .px(10.0)
-                .pt(8.0)
-                .items_start()
-                .child(knowledge_menu(state)),
-        );
     }
     if state.permission_menu_open {
         panel = panel.child(
@@ -8953,6 +8939,22 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
     let mut dock = footer.child(panel);
     if fresh && layout.visible_height() > if narrow { 745.0 } else { 620.0 } {
         dock = dock.child(quick_tasks(dock_width));
+    }
+    if state.plus_menu_open {
+        dock = dock.child(plus_menu().anchored(
+            "plus-toggle",
+            rune::Side::Top,
+            rune::Align::Start,
+            6.0,
+        ));
+    }
+    if state.knowledge_menu_open {
+        dock = dock.child(knowledge_menu(state).anchored(
+            "knowledge-toggle",
+            rune::Side::Top,
+            rune::Align::Start,
+            6.0,
+        ));
     }
     dock
 }
