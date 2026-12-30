@@ -347,6 +347,27 @@ def _check_result_drift(method_name: str, method: dict[str, Any], schema: dict[s
         )
 
 
+async def test_missing_browser_favicon_matches_the_published_result(
+    methods_by_name: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    import jsonschema
+
+    from raven.rpc.methods import browser
+    from raven.rpc.models import BrowserFaviconResult
+
+    url = "https://example.test/page"
+    monkeypatch.setattr(browser.get_browser(), "tabs", AsyncMock(return_value=[{"url": url}]))
+    monkeypatch.setattr(browser, "_favicons", {})
+    monkeypatch.setattr(browser, "guarded_fetch", AsyncMock(return_value=None))
+
+    result = await browser.browser_favicon({"url": url})
+    assert result["ok"] and not result["found"] and result["png"] is None
+    BrowserFaviconResult.model_validate(result, strict=True)
+    jsonschema.validate(result, methods_by_name["browser.favicon"]["result"]["schema"])
+
+
 def _check_installation_payload_parity(schema: dict[str, Any], state: str | None) -> None:
     """Check required-nullable fields on both sides without the drift check's normalization."""
     import jsonschema

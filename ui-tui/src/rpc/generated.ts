@@ -8363,7 +8363,7 @@ export interface BrowserFaviconResult {
   /**
    * Base64 PNG of the origin's favicon, when found.
    */
-  png?: string;
+  png?: string | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

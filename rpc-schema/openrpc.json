@@ -9726,7 +9726,10 @@
               "type": "string"
             },
             "png": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "description": "Base64 PNG of the origin's favicon, when found."
             }
           },
