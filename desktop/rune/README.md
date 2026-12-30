@@ -23,6 +23,21 @@ knowledge bases, model, reasoning settings and permissions before sending.
 Switching conversations saves the Desk layout and selected DAG run for
 each session. Light, Dark and System persist across launches.
 
+## Localization
+
+UI copy comes from the repo-root `i18n/messages.json`. The `ui` section is
+owned by the React client and shared with the terminal client; Rune does not
+change its wording. Rune-specific phrases live under `rune`. `i18n.rs` looks
+up a phrase in `rune` first, then falls back to the `ui` entry with the same
+English text, so new React copy reaches Rune automatically; placeholders and
+tool/status phrases addressed by `gui.*` key use `shared()` / `shared_fill()`.
+
+Run `python3 desktop/rune/scripts/check_i18n_parity.py` from the repository
+root to check the catalogue and Rune source against `origin/main`; it fails on
+any changed `ui` key, divergent Chinese translation, missing phrase, or
+unlocalized literal. `cargo test --locked --lib` also checks that `rune`
+translations agree with the shared `ui` table.
+
 ## Workspace HTML preview
 
 Open an `.html` or `.htm` file in Workspace to read it inline. Switch between

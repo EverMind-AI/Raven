@@ -1666,7 +1666,7 @@ fn new_session_menu(state: &State) -> El {
             row()
                 .key("new-session-pick")
                 .role("button")
-                .label("Choose a local folder...")
+                .label(crate::i18n::localize("Choose a local folder...".into()))
                 .focusable(true)
                 .w_full()
                 .gap(6.0)
@@ -10550,7 +10550,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     let title = match (&state.selected, &state.draft) {
         (Some(session), _) => session.label().to_owned(),
         (None, Some(_)) => crate::i18n::localize("New session".into()),
-        (None, None) => "Raven".to_owned(),
+        (None, None) => crate::i18n::localize("Sessions".into()),
     };
     let mut heading = row()
         .shrink()
@@ -12792,12 +12792,17 @@ fn settings_nav(state: &State) -> El {
     }
     if groups == 0 {
         items = items.child(
-            label("No settings match", 13.0, 450.0, MUTED)
-                .key("settings-nav-empty")
-                .px(10.0)
-                .py(4.0)
-                .w_full()
-                .wrap_anywhere(),
+            label(
+                shared_word("gui.settings.nav.no_matches", "No matching sections"),
+                13.0,
+                450.0,
+                MUTED,
+            )
+            .key("settings-nav-empty")
+            .px(10.0)
+            .py(4.0)
+            .w_full()
+            .wrap_anywhere(),
         );
     }
     nav = nav.child(items.scroll_bar_styled(overlay_bar()));
@@ -26237,7 +26242,10 @@ fn agent_detail_view(state: &State) -> El {
             .h(64.0)
             .px(9.0)
             .color(color(TEXT))
-            .placeholder("What this agent is good at", color(MUTED))
+            .placeholder(
+                crate::i18n::localize("What this agent is good at".into()),
+                color(MUTED),
+            )
             .on_edit(|s: &mut State| {
                 &mut s
                     .agent_form
@@ -27131,7 +27139,10 @@ fn machine_form_view(state: &State) -> El {
         .h(32.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("the account's password", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("the account's password".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| {
             &mut s
                 .machine_form

@@ -2754,7 +2754,7 @@ fn the_settings_list_is_narrowed_by_what_the_reader_types() {
         "the empty settings tree has no note: {keys:?}"
     );
     assert!(
-        tree_has_name(&empty, "No settings match"),
+        tree_has_name(&empty, "No matching sections"),
         "the empty settings note does not say so: {:?}",
         tree_names(&empty)
     );

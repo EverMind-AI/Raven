@@ -1,18 +1,117 @@
 //! English-to-Chinese UI strings for the Rune client, read from the shared catalogue.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 const CATALOGUE: &str = include_str!("../../../i18n/messages.json");
 static CHINESE: AtomicBool = AtomicBool::new(false);
 static TABLE: OnceLock<HashMap<String, String>> = OnceLock::new();
-static SHARED: OnceLock<HashMap<String, Shared>> = OnceLock::new();
+static UI: OnceLock<Ui> = OnceLock::new();
 
 /// A phrase the whole product shares, in both of the languages it speaks.
 struct Shared {
     en: Option<String>,
     zh: Option<String>,
+}
+
+/// The shared `ui` section: keyed by message key for `shared()`, and by its
+/// English text for Rune's own copy. A later entry for the same English wins,
+/// matching the catalogue's own flattening in the parity checker.
+struct Ui {
+    by_key: HashMap<String, Shared>,
+    by_english: HashMap<String, String>,
+}
+
+impl Default for Ui {
+    fn default() -> Ui {
+        Ui {
+            by_key: HashMap::new(),
+            by_english: HashMap::new(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Ui {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct UiVisitor;
+
+        impl<'de> Visitor<'de> for UiVisitor {
+            type Value = Ui;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("the shared ui message table")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Ui, A::Error> {
+                let mut by_key = HashMap::new();
+                let mut by_english = HashMap::new();
+                while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
+                    let text = |name: &str| {
+                        value
+                            .get(name)
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    };
+                    let en = text("en");
+                    let zh = text("zh");
+                    if let (Some(en), Some(zh)) = (&en, &zh) {
+                        by_english.insert(en.clone(), zh.clone());
+                    }
+                    by_key.insert(key, Shared { en, zh });
+                }
+                Ok(Ui { by_key, by_english })
+            }
+        }
+
+        deserializer.deserialize_map(UiVisitor)
+    }
+}
+
+struct Root {
+    ui: Ui,
+}
+
+impl<'de> Deserialize<'de> for Root {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RootVisitor;
+
+        impl<'de> Visitor<'de> for RootVisitor {
+            type Value = Root;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("the shared message catalogue")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Root, A::Error> {
+                let mut ui = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "ui" {
+                        ui = Some(map.next_value::<Ui>()?);
+                    } else {
+                        let _: IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(Root {
+                    ui: ui.unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(RootVisitor)
+    }
+}
+
+fn ui() -> &'static Ui {
+    UI.get_or_init(|| {
+        serde_json::from_str::<Root>(CATALOGUE)
+            .map(|root| root.ui)
+            .unwrap_or_default()
+    })
 }
 
 pub fn set_language(language: &str) {
@@ -40,20 +139,24 @@ fn table() -> &'static HashMap<String, String> {
     })
 }
 
+fn translation(text: &str) -> Option<String> {
+    table()
+        .get(text)
+        .cloned()
+        .or_else(|| ui().by_english.get(text).cloned())
+}
+
 pub fn localize(text: String) -> String {
     if !CHINESE.load(Ordering::Relaxed) {
         return text;
     }
-    table().get(&text).cloned().unwrap_or(text)
+    translation(&text).unwrap_or(text)
 }
 
 /// The catalogue's own word for a thing, whatever the reader's language
 /// is: a language names itself the same way in every language.
 pub fn constant(english: &'static str) -> String {
-    table()
-        .get(english)
-        .cloned()
-        .unwrap_or_else(|| english.to_owned())
+    translation(english).unwrap_or_else(|| english.to_owned())
 }
 
 /// A composed line: the catalogue holds the whole sentence with its
@@ -90,7 +193,7 @@ pub fn shared_fill(key: &str, args: &[(&str, &str)]) -> String {
 }
 
 fn shared_in(language: &str, key: &str) -> Option<String> {
-    let entry = shared_table().get(key)?;
+    let entry = ui().by_key.get(key)?;
     if language == "zh" {
         entry.zh.clone().or_else(|| entry.en.clone())
     } else {
@@ -98,45 +201,11 @@ fn shared_in(language: &str, key: &str) -> Option<String> {
     }
 }
 
-fn shared_table() -> &'static HashMap<String, Shared> {
-    SHARED.get_or_init(|| {
-        let parsed: serde_json::Value =
-            serde_json::from_str(CATALOGUE).unwrap_or(serde_json::Value::Null);
-        parsed
-            .get("ui")
-            .and_then(serde_json::Value::as_object)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|(key, value)| {
-                        let text = |name: &str| {
-                            value
-                                .get(name)
-                                .and_then(serde_json::Value::as_str)
-                                .map(|text| text.to_owned())
-                        };
-                        Some((
-                            key.clone(),
-                            Shared {
-                                en: text("en"),
-                                zh: text("zh"),
-                            },
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    })
-}
-
 pub fn tr(english: &'static str) -> String {
     if !CHINESE.load(Ordering::Relaxed) {
         return english.to_owned();
     }
-    table()
-        .get(english)
-        .cloned()
-        .unwrap_or_else(|| english.to_owned())
+    translation(english).unwrap_or_else(|| english.to_owned())
 }
 
 #[cfg(test)]
@@ -157,6 +226,37 @@ mod tests {
         let zh = super::shared_in("zh", "gui.act.v.exec").expect("the phrase is in the catalogue");
         assert!(zh.chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)));
         assert!(super::shared_in("en", "gui.act.v.nothing_here").is_none());
+    }
+
+    #[test]
+    fn a_ui_phrase_missing_from_rune_falls_back_to_the_shared_word() {
+        let phrase = "Waiting for you";
+        assert!(super::table().get(phrase).is_none());
+        let shared = super::ui()
+            .by_english
+            .get(phrase)
+            .cloned()
+            .expect("the phrase is in the shared catalogue");
+        assert_eq!(super::translation(phrase).as_deref(), Some(shared.as_str()));
+        assert!(
+            shared
+                .chars()
+                .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)),
+            "{phrase} has no Chinese: {shared}"
+        );
+    }
+
+    #[test]
+    fn every_rune_phrase_agrees_with_the_shared_word() {
+        let ui = super::ui();
+        for (english, chinese) in super::table() {
+            if let Some(shared) = ui.by_english.get(english) {
+                assert_eq!(
+                    chinese, shared,
+                    "{english} differs from the shared ui translation"
+                );
+            }
+        }
     }
 
     #[test]

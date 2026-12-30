@@ -8,6 +8,12 @@ Raven Rune 原生界面支持 macOS、Linux 和 Windows，并与浏览器构建�
 
 新会话在首次发送时创建。发送前可以暂存目录、知识库、模型、推理设置与权限。切换会话时，Desk 布局和选中的 DAG 运行按会话保存。浅色、深色或跟随系统的选择会在重启后保留。
 
+## 界面文案
+
+界面文案统一放在仓库根目录的 `i18n/messages.json`。`ui` 段属于 React 客户端，与终端客户端共用，Rune 不改写其中的措辞；Rune 独有的短语放在 `rune` 段。`i18n.rs` 先按英文原文查 `rune`，找不到时再按同一英文反查 `ui` 条目并取对应中文，因此 React 新增的文案会自动在 Rune 中显示中文；按 `gui.*` 键名取用的占位符和工具/状态文案仍用 `shared()` / `shared_fill()`。
+
+在仓库根目录运行 `python3 desktop/rune/scripts/check_i18n_parity.py`，会对照 `origin/main` 检查文案表与 Rune 源码；出现改写 `ui` 键、同英文异译、文案缺失或未本地化的字面量时报错退出。`cargo test --locked --lib` 也会校验 `rune` 译文与共享 `ui` 表一致。
+
 ## 工作区 HTML 预览
 
 在工作区打开 `.html` 或 `.htm` 文件即可在页内阅读。源码和渲染视图共用一次文件读取结果。HTML 连续滚动，PDF 和 Office 仍按页浏览。
