@@ -10001,6 +10001,49 @@ fn the_live_row_sits_above_the_composer_card() {
 }
 
 #[test]
+fn phone_settings_stack_the_navigation_above_the_content() {
+    let dir = scene_directory("phone-settings");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("events.json");
+    let tree = dir.join("tree.json");
+    std::fs::write(
+        &script,
+        r#"{"events":[
+        {"t":0.1,"type":"tap","key":"phone-nav-open"},
+        {"t":0.6,"type":"tap","key":"settings"}
+    ]}"#,
+    )
+    .unwrap();
+    App::new(raven_rune::headless_spec())
+        .args(
+            [
+                "--scene",
+                "demo",
+                "--size",
+                "390x844",
+                "--script",
+                script.to_str().unwrap(),
+                "--at",
+                "1.10",
+                "--tree",
+                tree.to_str().unwrap(),
+            ]
+            .map(String::from),
+        )
+        .try_run()
+        .unwrap();
+    let tree: serde_json::Value = serde_json::from_slice(&std::fs::read(tree).unwrap()).unwrap();
+    let shell = element_rect(&tree, "settings-shell").unwrap();
+    let nav = element_rect(&tree, "settings-nav").unwrap();
+    let body = element_rect(&tree, "settings-body").unwrap();
+    assert!((shell[2] - 390.0 * 0.96).abs() < 1.0);
+    assert!(nav[1] + nav[3] <= body[1] + 1.0 && nav[3] <= 288.0);
+    assert!(body[2] > 350.0 && body[3] > 300.0);
+    assert!(!tree["warnings"].to_string().contains("settings-shell"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn general_settings_offer_avatar_style_and_reduce_motion() {
     let dir = std::env::temp_dir().join(format!("raven-rune-general-look-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the general directory");

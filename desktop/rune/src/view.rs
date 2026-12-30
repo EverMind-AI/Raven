@@ -4845,7 +4845,9 @@ fn welcome(state: &State, layout: Layout, available: f32) -> El {
         Easing::EASE,
     ));
     let em_style = TextStyle::new(greeting_size * 1.25, 600.0)
-        .family(Family::Named("Georgia, Times New Roman, serif"))
+        .family(Family::Named(
+            "Georgia, Times New Roman, Noto Serif, DejaVu Serif, serif",
+        ))
         .italic()
         .lh(greeting_size * 1.24)
         .tracking(-greeting_size * 1.25 * 0.06);
@@ -12681,28 +12683,34 @@ fn settings_search(state: &State) -> El {
         .child(field)
 }
 
-fn settings_nav(state: &State) -> El {
-    let mut nav = col()
-        .key("settings-nav")
-        .w(236.0)
-        .h_full()
-        .gap(0.0)
-        .fill(color(SNAV_BG))
-        .border_sides([0.0, 1.0, 0.0, 0.0], color(RULE))
-        .child(row().h(58.0).px(18.0).center_y().child(label(
-            shared_word("gui.page.set", "Settings").as_str(),
-            16.0,
-            600.0,
-            TEXT,
-        )));
+fn settings_nav(state: &State, stacked: bool, height: f32) -> El {
+    let mut nav = col().key("settings-nav").min_h(0.0).fill(color(SET_RAIL));
+    if stacked {
+        nav = nav
+            .w_full()
+            .h((height * 0.54).min(288.0))
+            .border_sides([0.0, 0.0, 1.0, 0.0], color(SET_RULE));
+    } else {
+        nav = nav
+            .w(236.0)
+            .h_full()
+            .border_sides([0.0, 1.0, 0.0, 0.0], color(SET_RULE))
+            .child(row().h(58.0).px(18.0).center_y().child(label(
+                shared_word("gui.page.set", "Settings").as_str(),
+                16.0,
+                600.0,
+                SET_INK,
+            )));
+    }
     let mut items = col()
         .key("settings-nav-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .pl(12.0)
-        .pr(8.0)
-        .pb(16.0)
+        .pl(if stacked { 16.0 } else { 12.0 })
+        .pr(if stacked { 16.0 } else { 8.0 })
+        .pt(if stacked { 12.0 } else { 0.0 })
+        .pb(if stacked { 12.0 } else { 16.0 })
         .gap(10.0)
         .scroll(ScrollSpec::default())
         .child(settings_search(state));
@@ -12744,22 +12752,25 @@ fn settings_content(state: &State) -> El {
     }
 }
 
-/// The settings dialog: a modal over the window, 1240x820 on a wide screen
-/// and the whole window below the fold.
 fn settings_modal(state: &State, layout: Layout) -> El {
-    let full = layout.narrow() || layout.width <= SETTINGS_COMPACT;
-    let width = if full {
-        layout.width
+    let stacked = layout.width <= SETTINGS_COMPACT;
+    let width = if stacked {
+        layout.width * 0.96
     } else {
         1240.0_f32.min(layout.width * 0.92)
     };
-    let height = if full {
-        layout.visible_height()
+    let height = if stacked {
+        layout.visible_height() * 0.92
     } else {
         820.0_f32.min(layout.visible_height() * 0.90)
     };
     let section = settings_section(state.settings_tab);
-    let title = shared_word(section.label_key, section.label_fallback);
+    let title = if stacked {
+        shared_word("gui.page.set", "Settings")
+    } else {
+        shared_word(section.label_key, section.label_fallback)
+    };
+    let close_size = if stacked { 44.0 } else { 34.0 };
     let desc = shared_word(section.desc_key, section.desc_fallback);
     let close_title = shared_word("gui.close", "Close");
     let close = row()
@@ -12767,29 +12778,29 @@ fn settings_modal(state: &State, layout: Layout) -> El {
         .role("button")
         .label(close_title.as_str())
         .focusable(true)
-        .size(34.0, 34.0)
+        .size(close_size, close_size)
         .center()
         .radius(8.0)
         .hover_fill(color(WASH))
         .help(close_title)
-        .child(glyph(&icons::CLOSE, 16.0, MUTED))
+        .child(glyph(&icons::CLOSE, 16.0, SET_INK_2))
         .on_press(State::close_settings);
     let header = row()
         .key("settings-header")
         .w_full()
         .center_y()
         .gap(12.0)
-        .px(24.0)
-        .pt(15.0)
-        .pb(13.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
+        .px(if stacked { 16.0 } else { 24.0 })
+        .pt(if stacked { 10.0 } else { 15.0 })
+        .pb(if stacked { 10.0 } else { 13.0 })
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(SET_RULE_SOFT))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(label(title.as_str(), 20.0, 600.0, TEXT).truncate())
-                .child(label(desc.as_str(), 12.5, 450.0, MUTED).wrap_anywhere()),
+                .child(label(title.as_str(), 20.0, 600.0, SET_INK).truncate())
+                .child(label(desc.as_str(), 12.5, 400.0, SET_MUTED).wrap_anywhere()),
         )
         .child(close);
     let body = col()
@@ -12798,35 +12809,82 @@ fn settings_modal(state: &State, layout: Layout) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(settings_content(state))
+        .child(
+            col()
+                .w_full()
+                .px(20.0)
+                .pt(18.0)
+                .pb(26.0)
+                .child(settings_content(state)),
+        )
         .scroll_bar_styled(overlay_bar());
-    let main = col()
-        .key("settings-main")
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .gap(0.0)
-        .child(header)
-        .child(body);
-    let card = row()
+    let nav = settings_nav(state, stacked, layout.visible_height());
+    let mut card = if stacked {
+        col().child(header).child(nav).child(body)
+    } else {
+        let main = col()
+            .key("settings-main")
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(header)
+            .child(body);
+        row().child(nav).child(main)
+    };
+    let (center, radii, tint, stop) = if light_mode() {
+        (
+            [0.0, 0.0],
+            [width * 1.2, height * 0.45],
+            Color::srgb_u8(224, 166, 58).alpha(0.1),
+            0.62,
+        )
+    } else {
+        (
+            [0.88, -0.06],
+            [width * 0.55, height * 0.42],
+            Color::srgb_u8(233, 180, 76).alpha(0.16),
+            0.70,
+        )
+    };
+    let lamp = el()
+        .key("settings-lamp")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .a11y_hidden()
+        .radial_gradient(center, radii, [(0.0, tint), (stop, tint.alpha(0.0))]);
+    card = card
         .key("settings-shell")
         .role("dialog")
         .label(shared_word("gui.page.set", "Settings"))
         .modal(true, State::close_settings)
         .w(width)
         .h(height)
-        .radius(if full { 0.0 } else { MODAL_R })
-        .clip_rounded(if full { 0.0 } else { MODAL_R })
+        .radius(MODAL_R)
+        .clip_rounded(MODAL_R)
         .fill(color(SET_PAPER))
         .box_shadows_slice(&modal_shadow(light_mode()))
         .border_sides([1.0; 4], color(SET_RULE))
-        .child(settings_nav(state))
-        .child(main);
+        .child(lamp);
+    if motion_allowed() {
+        card = card
+            .transition(Transition::scale(0.94).combined(Transition::offset(0.0, 8.0)))
+            .transition_motion(
+                Curve::tween(0.18, Easing::cubic(0.18, 1.32, 0.32, 1.0)),
+                Curve::tween(0.15, Easing::EASE_IN),
+            )
+            .transition_opacity_motion(
+                Curve::tween(0.17, Easing::EASE),
+                Curve::tween(0.15, Easing::EASE_IN),
+            );
+    } else {
+        card = card.transition(Transition::none());
+    }
     el().key("settings-veil")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .fill(color(SCRIM_DETAIL))
+        .fill(Color::BLACK.alpha(0.4))
         .backdrop_blur(3.0)
         .center()
         .child(card)
@@ -12896,18 +12954,28 @@ mod settings_search_tests {
 fn theme_preview_window(light: bool) -> El {
     row()
         .grow(1.0)
+        .min_w(0.0)
+        .shrink()
         .h_full()
         .radius(5.0)
         .fill(BASE.resolve(light))
         .child(
             col()
                 .w(26.0)
+                .min_w(0.0)
+                .shrink()
                 .h_full()
                 .padding(4.0)
                 .gap(3.0)
                 .fill(PANEL.resolve(light))
                 .child(el().w_full().h(3.0).radius(1.5).fill(RULE.resolve(light)))
-                .child(el().w(12.0).h(3.0).radius(1.5).fill(FAINT.resolve(light))),
+                .child(
+                    el().w_full()
+                        .max_w(12.0)
+                        .h(3.0)
+                        .radius(1.5)
+                        .fill(FAINT.resolve(light)),
+                ),
         )
         .child(
             col()
@@ -12916,7 +12984,13 @@ fn theme_preview_window(light: bool) -> El {
                 .h_full()
                 .padding(5.0)
                 .gap(4.0)
-                .child(el().w(22.0).h(3.0).radius(1.5).fill(FAINT.resolve(light)))
+                .child(
+                    el().w_full()
+                        .max_w(22.0)
+                        .h(3.0)
+                        .radius(1.5)
+                        .fill(FAINT.resolve(light)),
+                )
                 .child(el().w_full().h(16.0).radius(3.0).fill(PANEL.resolve(light))),
         )
 }
@@ -12924,7 +12998,7 @@ fn theme_preview_window(light: bool) -> El {
 fn theme_preview(theme: Theme) -> El {
     let light = || theme_preview_window(true);
     let dark = || theme_preview_window(false);
-    let mut shot = row().w_full().h(76.0).gap(2.0);
+    let mut shot = row().w_full().h(76.0).gap(2.0).clip_rounded(5.0);
     shot = match theme {
         Theme::Light => shot.child(light()),
         Theme::Dark => shot.child(dark()),
@@ -12973,11 +13047,7 @@ fn theme_card(
 }
 
 fn general_page(state: &State) -> El {
-    let mut panel = col()
-        .key("settings-general-page")
-        .w_full()
-        .gap(26.0)
-        .pt(4.0);
+    let mut panel = col().key("settings-general-page").w_full().gap(26.0);
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -12999,7 +13069,7 @@ fn general_page(state: &State) -> El {
                 .min_w(0.0)
                 .gap(3.0)
                 .child(label(language_title.as_str(), 14.0, 500.0, TEXT))
-                .child(label(language_sub.as_str(), 13.0, 450.0, FAINT)),
+                .child(label(language_sub.as_str(), 13.0, 400.0, SET_FAINT).wrap_anywhere()),
         )
         .child(segmented_control(
             "language-seg",
@@ -13044,7 +13114,7 @@ fn general_page(state: &State) -> El {
             col()
                 .gap(3.0)
                 .child(label(theme_title.as_str(), 14.0, 500.0, TEXT))
-                .child(label(theme_sub.as_str(), 13.0, 450.0, FAINT)),
+                .child(label(theme_sub.as_str(), 13.0, 400.0, SET_FAINT).wrap_anywhere()),
         )
         .child(
             row()
@@ -13134,14 +13204,19 @@ fn general_page(state: &State) -> El {
                 .justify_between()
                 .child(
                     col()
+                        .grow(1.0)
+                        .min_w(0.0)
                         .gap(3.0)
-                        .child(label("Reduce motion", 14.0, 600.0, TEXT))
+                        .child(label(shared_word("gui.set.motion", "Reduce motion"), 14.0, 600.0, SET_INK))
                         .child(label(
-                            "Turns off every transition and animation except the streaming cursor.",
+                            shared_word(
+                                "gui.set.motion_hint",
+                                "Turns off every transition and animation except the streaming cursor.",
+                            ),
                             12.0,
                             450.0,
-                            MUTED,
-                        )),
+                            SET_MUTED,
+                        ).wrap_anywhere()),
                 )
                 .child(
                     row()
@@ -13158,6 +13233,9 @@ fn general_page(state: &State) -> El {
                         .on_press(|s: &mut State| s.set_reduce_motion(!s.reduce_motion))
                         .child(
                             el()
+                                .key("motion-switch-thumb")
+                                .offset(if state.reduce_motion { 16.0 } else { 0.0 }, 0.0)
+                                .offset_motion(Anim::INSTANT)
                                 .size(18.0, 18.0)
                                 .radius(9.0)
                                 .fill(color(BASE)),
