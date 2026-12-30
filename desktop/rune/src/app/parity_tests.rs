@@ -1776,3 +1776,60 @@ fn workspace_width_remembers_drags_and_clamps_to_the_window() {
     state.sync_workspace_layout(1600.0, 264.0);
     assert_eq!(state.ws_width, 320.0);
 }
+
+#[test]
+fn desk_escape_peels_fullscreen_picked_node_active_pane_and_desk() {
+    let mut state = online_state();
+    state.running = false;
+    state.turn = None;
+    let mut tx = Tx::default();
+    state.desk_open = true;
+    state.desk_palette_open = false;
+    let task = state.desk_push(desk_pane_of(1, DeskPaneKind::Task));
+    let other = state.desk_push(desk_pane_of(2, DeskPaneKind::File));
+    assert_eq!(state.desk_active, Some(other));
+    state.desk_set_active(task);
+    assert_eq!(state.desk_active, Some(task));
+    state.desk_pick_task_node(task, Some("n1"));
+    state.desk_toggle_solo(task);
+    assert_eq!(state.desk_solo, Some(task));
+
+    assert!(state.escape(&mut tx));
+    assert_eq!(state.desk_solo, None);
+    assert_eq!(state.desk_panes.len(), 2);
+    assert_eq!(
+        state.desk_task_nodes.get(&task).map(String::as_str),
+        Some("n1")
+    );
+
+    assert!(state.escape(&mut tx));
+    assert!(!state.desk_task_nodes.contains_key(&task));
+    assert_eq!(state.desk_panes.len(), 2);
+
+    assert!(state.escape(&mut tx));
+    assert_eq!(state.desk_panes.len(), 1);
+    assert!(!state.desk_panes.iter().any(|pane| pane.id == task));
+    assert_eq!(state.desk_active, Some(other));
+
+    assert!(state.escape(&mut tx));
+    assert!(state.desk_panes.is_empty());
+    assert_eq!(state.desk_active, None);
+    assert!(state.desk_open);
+    assert!(state.desk_palette_visible());
+
+    assert!(state.escape(&mut tx));
+    assert!(!state.desk_open);
+    assert!(!state.desk_palette_open);
+}
+
+#[test]
+fn a_closed_desk_palette_leaves_escape_to_the_page() {
+    let mut state = online_state();
+    state.running = false;
+    state.turn = None;
+    state.desk_open = true;
+    state.desk_palette_open = false;
+    let mut tx = Tx::default();
+    assert!(!state.escape(&mut tx));
+    assert!(state.desk_open);
+}

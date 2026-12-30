@@ -208,12 +208,16 @@ impl State {
     fn session_view(&self) -> SessionView {
         let mut panes = Vec::new();
         let mut solo = None;
+        let mut active = None;
         for pane in &self.desk_panes {
             let Some(kind) = saved_pane_kind(pane.kind) else {
                 continue;
             };
             if self.desk_solo == Some(pane.id) {
                 solo = Some(panes.len());
+            }
+            if self.desk_active == Some(pane.id) {
+                active = Some(panes.len());
             }
             panes.push(SavedDeskPane {
                 kind: kind.to_owned(),
@@ -240,6 +244,7 @@ impl State {
             desk_splits: self.desk_splits,
             desk_tab: self.desk_tab.clone(),
             desk_solo: solo,
+            desk_active: active,
             desk_palette_x: self.desk_palette_x,
             desk_palette_y: self.desk_palette_y,
             desk_panes: panes,
@@ -331,12 +336,17 @@ impl State {
         self.desk_instance_turns.clear();
         self.desk_instance_input.clear();
         self.desk_solo = None;
+        self.desk_active = None;
+        self.desk_task_nodes.clear();
         let mut restored_ids = Vec::with_capacity(view.desk_panes.len());
         for saved in &view.desk_panes {
             restored_ids.push(self.restore_desk_pane(saved));
         }
         self.desk_solo = view
             .desk_solo
+            .and_then(|index| restored_ids.get(index).copied().flatten());
+        self.desk_active = view
+            .desk_active
             .and_then(|index| restored_ids.get(index).copied().flatten());
         self.desk_palette_open = self.desk_open
             && if self.desk_panes.is_empty() {
@@ -1558,6 +1568,47 @@ mod tests {
         assert_eq!(agent.body, "That subagent record is gone.");
         assert!(!agent.loading);
         assert_eq!(s.desk_panes[1].body, "# notes");
+    }
+
+    #[test]
+    fn a_restored_desk_comes_back_on_its_active_pane() {
+        let (mut s, mut rx) = online();
+        s.session_views.insert(
+            "a".into(),
+            SessionView {
+                desk_open: true,
+                desk_active: Some(1),
+                desk_panes: vec![
+                    SavedDeskPane {
+                        kind: "file".into(),
+                        path: "/tmp/a.md".into(),
+                        ..Default::default()
+                    },
+                    SavedDeskPane {
+                        kind: "file".into(),
+                        path: "/tmp/b.md".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        open(&mut s, "a");
+        let actions = drain(&mut rx);
+        assert!(
+            actions
+                .iter()
+                .filter(|action| matches!(action, Action::LoadDeskFile { .. }))
+                .count()
+                == 2
+        );
+        assert_eq!(s.desk_panes.len(), 2);
+        assert_eq!(s.desk_active, Some(s.desk_panes[1].id));
+        s.remember_session_view_for("a", false);
+        assert_eq!(
+            s.session_views.get("a").map(|view| view.desk_active),
+            Some(Some(1))
+        );
     }
 
     #[test]

@@ -82,6 +82,9 @@ impl Grid {
         let Some(from) = s.desk_panes.iter().position(|pane| pane.id == id) else {
             return;
         };
+        if d.phase == rune::Phase::Down {
+            s.desk_set_active(id);
+        }
         if self.count != s.desk_panes.len() || s.desk_solo.is_some() {
             s.desk_pane_drag = None;
             return;

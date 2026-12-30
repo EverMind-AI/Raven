@@ -451,6 +451,7 @@ pub struct SessionView {
     pub desk_splits: [f32; 3],
     pub desk_tab: String,
     pub desk_solo: Option<usize>,
+    pub desk_active: Option<usize>,
     pub desk_palette_x: f32,
     pub desk_palette_y: f32,
     pub desk_panes: Vec<SavedDeskPane>,
@@ -7939,6 +7940,10 @@ pub struct State {
     /// When the desk last read a live instance.
     pub desk_instance_poll_at: f64,
     pub desk_solo: Option<u64>,
+    /// The pane the reader last touched, or the one opened last.
+    pub desk_active: Option<u64>,
+    /// The task node the reader picked in each task pane, by pane id.
+    pub desk_task_nodes: BTreeMap<u64, String>,
     pub desk_next_id: u64,
     pub desk_deliverables: Option<Vec<Deliverable>>,
     pub desk_changes: Vec<DeskChange>,
@@ -8733,6 +8738,8 @@ impl Default for State {
             desk_instance_input: BTreeMap::new(),
             desk_instance_poll_at: 0.0,
             desk_solo: None,
+            desk_active: None,
+            desk_task_nodes: BTreeMap::new(),
             desk_next_id: 1,
             desk_deliverables: None,
             desk_changes: Vec::new(),
@@ -14239,9 +14246,15 @@ impl State {
             .unwrap_or_else(|| handle.to_owned());
         self.subagents_open = false;
         self.show_desk_panes();
-        if self.desk_panes.iter().any(|pane| {
-            pane.kind == DeskPaneKind::Instance && pane.agent == agent && pane.handle == handle
-        }) {
+        if let Some(existing) = self
+            .desk_panes
+            .iter()
+            .find(|pane| {
+                pane.kind == DeskPaneKind::Instance && pane.agent == agent && pane.handle == handle
+            })
+            .map(|pane| pane.id)
+        {
+            self.desk_active = Some(existing);
             self.remember_session_view(true);
             return;
         }
@@ -14304,11 +14317,13 @@ impl State {
         }
         self.subagents_open = false;
         self.show_desk_panes();
-        if self
+        if let Some(existing) = self
             .desk_panes
             .iter()
-            .any(|pane| pane.kind == DeskPaneKind::Agent && pane.path == id)
+            .find(|pane| pane.kind == DeskPaneKind::Agent && pane.path == id)
+            .map(|pane| pane.id)
         {
+            self.desk_active = Some(existing);
             self.remember_session_view(true);
             return;
         }
@@ -15959,6 +15974,8 @@ impl State {
         self.desk_splits = [0.5; 3];
         self.desk_pane_drag = None;
         self.desk_solo = None;
+        self.desk_active = None;
+        self.desk_task_nodes.clear();
         self.desk_columns = 0;
         self.desk_panes.clear();
         self.desk_instance_turns.clear();
@@ -16024,9 +16041,57 @@ impl State {
         pane.w = 624.0 - (index % 3) as f32 * 20.0;
         pane.h = 330.0;
         self.desk_panes.push(pane);
+        self.desk_active = Some(id);
         self.sync_desk_columns();
         self.remember_session_view(true);
         id
+    }
+
+    pub fn desk_set_active(&mut self, id: u64) {
+        if !self.desk_panes.iter().any(|pane| pane.id == id) {
+            return;
+        }
+        if self.desk_active != Some(id) {
+            self.desk_active = Some(id);
+            self.remember_session_view(true);
+        }
+    }
+
+    pub fn desk_pick_task_node(&mut self, pane_id: u64, node_id: Option<&str>) {
+        match node_id {
+            Some(node) => {
+                self.desk_task_nodes.insert(pane_id, node.to_owned());
+            }
+            None => {
+                self.desk_task_nodes.remove(&pane_id);
+            }
+        }
+    }
+
+    fn desk_escape_open(&self) -> bool {
+        self.desk_palette_open || !self.desk_panes.is_empty()
+    }
+
+    fn desk_escape_pane(&self) -> Option<(u64, DeskPaneKind)> {
+        self.desk_active
+            .and_then(|id| self.desk_panes.iter().find(|pane| pane.id == id))
+            .or_else(|| self.desk_panes.last())
+            .map(|pane| (pane.id, pane.kind))
+    }
+
+    fn desk_escape_close(&mut self) {
+        if let Some(solo) = self.desk_solo {
+            self.desk_toggle_solo(solo);
+            return;
+        }
+        if let Some((id, kind)) = self.desk_escape_pane() {
+            if kind == DeskPaneKind::Task && self.desk_task_nodes.remove(&id).is_some() {
+                return;
+            }
+            self.desk_close_pane(id);
+            return;
+        }
+        self.toggle_desk();
     }
 
     pub fn desk_finish_drag(&mut self) {
@@ -16276,11 +16341,13 @@ impl State {
         self.refresh_desk();
         self.mark_deliverable_seen(&file.path);
         self.show_desk_panes();
-        if self
+        if let Some(existing) = self
             .desk_panes
             .iter()
-            .any(|pane| pane.kind == DeskPaneKind::File && pane.path == file.path)
+            .find(|pane| pane.kind == DeskPaneKind::File && pane.path == file.path)
+            .map(|pane| pane.id)
         {
+            self.desk_active = Some(existing);
             self.remember_session_view(true);
             return;
         }
@@ -16326,11 +16393,13 @@ impl State {
         }
         self.refresh_desk();
         self.show_desk_panes();
-        if self
+        if let Some(existing) = self
             .desk_panes
             .iter()
-            .any(|pane| pane.kind == DeskPaneKind::File && pane.path == path)
+            .find(|pane| pane.kind == DeskPaneKind::File && pane.path == path)
+            .map(|pane| pane.id)
         {
+            self.desk_active = Some(existing);
             self.remember_session_view(true);
             return;
         }
@@ -16389,11 +16458,13 @@ impl State {
         };
         self.mark_change_seen(path);
         self.show_desk_panes();
-        if self
+        if let Some(existing) = self
             .desk_panes
             .iter()
-            .any(|pane| pane.kind == DeskPaneKind::Change && pane.path == path)
+            .find(|pane| pane.kind == DeskPaneKind::Change && pane.path == path)
+            .map(|pane| pane.id)
         {
+            self.desk_active = Some(existing);
             self.remember_session_view(true);
             return;
         }
@@ -16433,11 +16504,13 @@ impl State {
             return;
         };
         self.show_desk_panes();
-        if self
+        if let Some(existing) = self
             .desk_panes
             .iter()
-            .any(|pane| pane.kind == DeskPaneKind::Task && pane.path == group_id)
+            .find(|pane| pane.kind == DeskPaneKind::Task && pane.path == group_id)
+            .map(|pane| pane.id)
         {
+            self.desk_active = Some(existing);
             self.remember_session_view(true);
             return;
         }
@@ -16473,6 +16546,10 @@ impl State {
     pub fn desk_close_pane(&mut self, id: u64) {
         self.desk_pane_drag = None;
         self.desk_panes.retain(|pane| pane.id != id);
+        self.desk_task_nodes.remove(&id);
+        if self.desk_active == Some(id) {
+            self.desk_active = self.desk_panes.last().map(|pane| pane.id);
+        }
         self.sync_desk_columns();
         self.desk_instance_turns.remove(&id);
         self.desk_instance_input.remove(&id);
@@ -16991,20 +17068,8 @@ impl State {
             self.preview_page = None;
             return true;
         }
-        if self.desk_open || !self.desk_panes.is_empty() {
-            if self.desk_palette_visible() {
-                self.toggle_desk();
-                return true;
-            }
-            if let Some(solo) = self.desk_solo {
-                self.desk_toggle_solo(solo);
-                return true;
-            }
-            if let Some(pane) = self.desk_panes.last().map(|pane| pane.id) {
-                self.desk_close_pane(pane);
-                return true;
-            }
-            self.close_desk();
+        if self.desk_escape_open() {
+            self.desk_escape_close();
             return true;
         }
         if self.permission_menu_open {

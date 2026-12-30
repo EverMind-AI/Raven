@@ -9952,6 +9952,9 @@ fn desk_pane_view(
             });
         card = card.child(resize);
     }
+    card = card
+        .on_press(move |s: &mut State| s.desk_set_active(id))
+        .role("group");
     card.absolute(slot[0], slot[1]).w(slot[2]).h(slot[3])
 }
 
