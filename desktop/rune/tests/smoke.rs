@@ -8699,12 +8699,15 @@ fn the_browser_scene_shows_its_page_and_controls() {
     };
     let open = read(0);
     let keys = tree_keys(&open);
+    for key in ["browser-favicon-0", "browser-favicon-1"] {
+        let [_, _, w, h] = element_rect(&open, key).expect("the shared favicon is drawn");
+        assert_eq!([w, h], [13.0, 13.0]);
+        assert!(!keys.iter().any(|k| k == key));
+    }
     for key in [
         "browser-page",
         "browser-body",
         "browser-tabs",
-        "browser-favicon-0",
-        "browser-favicon-1",
         "browser-stage",
         "browser-bar",
         "browser-url",
@@ -8779,12 +8782,12 @@ fn the_running_dag_scene_offers_interrupt_and_labels_its_nodes() {
     let raw = std::fs::read_to_string(&tree).expect("read the dag scene tree");
     let tree: serde_json::Value = serde_json::from_str(&raw).expect("the dag tree is valid JSON");
     let keys = tree_keys(&tree);
+    assert!(element_rect(&tree, "dag-status-dot").is_some());
     for key in [
         "dag-page",
         "dag-runs",
         "dag-run-run-1",
         "dag-interrupt",
-        "dag-status-dot",
         "dag-canvas",
         "dag-graph",
         "dag-graph-node-read_notes",
