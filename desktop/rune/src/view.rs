@@ -20928,7 +20928,7 @@ fn json_node_el(state: &State, path: &str, node_path: &str, depth: usize, node: 
             if open {
                 let mut children = col()
                     .key(format!("json-children-{node_path}"))
-                    .w_full()
+                    .min_w(0.0)
                     .gap(1.0);
                 if entries.is_empty() {
                     let empty = if *array { "[]" } else { "{}" };
