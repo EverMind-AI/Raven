@@ -30,12 +30,7 @@ pub(super) fn phone_active_tab(state: &State) -> Option<PhoneTab> {
     if state.extagents_open {
         return Some(PhoneTab::Agents);
     }
-    if state.skill_detail_open
-        || state.tool_detail_open
-        || state.plugin_detail_open
-        || state.mcp_detail_open
-        || state.skills_open
-    {
+    if state.skills_open {
         return Some(PhoneTab::Skills);
     }
     if state.memory_open {

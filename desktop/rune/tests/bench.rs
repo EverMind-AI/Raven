@@ -194,7 +194,9 @@ fn a_long_trajectory_mounts_bounded_rows_and_tabs() {
     let keys = keys_in(tree);
     let rows = count_prefix(&keys, "trajectory-wf-row-");
     let turns = count_prefix(&keys, "trajectory-wf-turn-");
-    let tabs = count_prefix(&keys, "trajectory-tab-");
+    let tabs = count_prefix(&keys, "trajectory-tab-block-")
+        + count_prefix(&keys, "trajectory-tab-overview");
+    let sections = count_prefix(&keys, "trajectory-sec-block-");
     let elements = element_count(tree);
     assert!(
         rows + turns > 0 && rows + turns <= 40,
@@ -204,6 +206,10 @@ fn a_long_trajectory_mounts_bounded_rows_and_tabs() {
     assert!(
         tabs > 0 && tabs <= 24,
         "the 241-tab trajectory mounted {tabs} tabs"
+    );
+    assert!(
+        (1..=240).contains(&sections),
+        "the overview mounted {sections} sections"
     );
     assert!(
         elements <= 8000,

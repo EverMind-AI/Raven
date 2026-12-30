@@ -164,6 +164,8 @@ fn the_tab_bar_lights_the_open_page() {
     assert_eq!(phone_active_tab(&state), Some(PhoneTab::Agents));
     state.open_skills();
     assert_eq!(phone_active_tab(&state), Some(PhoneTab::Skills));
+    state.open_skill_detail("example", None);
+    assert_eq!(phone_active_tab(&state), Some(PhoneTab::Skills));
     state.open_memory();
     assert_eq!(phone_active_tab(&state), Some(PhoneTab::Memory));
     state.open_tasks();
@@ -175,6 +177,25 @@ fn the_tab_bar_lights_the_open_page() {
     assert!(!phone_tabs_visible(&state));
     state.show_conversation();
     assert!(phone_tabs_visible(&state));
+    assert_eq!(phone_active_tab(&state), Some(PhoneTab::Chat));
+}
+
+#[test]
+fn the_phone_bar_tracks_trajectory_setup_and_export() {
+    let mut state = State::default();
+    state.demo();
+    state.open_trajectory();
+    assert!(phone_tabs_visible(&state));
+    assert_eq!(phone_active_tab(&state), None);
+    state.show_conversation();
+    state.open_export();
+    assert!(!phone_tabs_visible(&state));
+    assert_eq!(phone_active_tab(&state), None);
+    state.close_export();
+    state.open_onboard();
+    assert!(!phone_tabs_visible(&state));
+    assert_eq!(phone_active_tab(&state), None);
+    state.close_onboard();
     assert_eq!(phone_active_tab(&state), Some(PhoneTab::Chat));
 }
 

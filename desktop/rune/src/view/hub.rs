@@ -2614,23 +2614,7 @@ fn agent_key_field(state: &State, row: &ExtAgentRow) -> El {
                 }
             }
         });
-    field_row(
-        "agent-field-key",
-        key_label.as_str(),
-        col().gap(6.0).child(input).child(
-            label(
-                shared_word(
-                    "gui.agent.key_note",
-                    "The key is never read back: it travels once, in the write that sets it.",
-                )
-                .as_str(),
-                11.0,
-                450.0,
-                FAINT,
-            )
-            .wrap_anywhere(),
-        ),
-    )
+    field_row("agent-field-key", key_label.as_str(), input)
 }
 
 // -- the family picker -----------------------------------------------------

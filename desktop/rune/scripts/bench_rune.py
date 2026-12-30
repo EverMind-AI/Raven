@@ -53,8 +53,8 @@ TRANSCRIPT_ID_RE = re.compile(
 )
 TURN_NAV_RE = re.compile(r"^turn-nav-mark-(\d+)$")
 TRAJECTORY_ROW_RE = re.compile(r"^trajectory-wf-row-(entry-\d+)$")
-TRAJECTORY_BLOCK_RE = re.compile(r"^trajectory-sec-(.+)$")
-TRAJECTORY_TAB_RE = re.compile(r"^trajectory-tab-(.+)$")
+TRAJECTORY_BLOCK_RE = re.compile(r"^trajectory-sec-(?!body-)(.+)$")
+TRAJECTORY_TAB_RE = re.compile(r"^trajectory-tab-(?!(?:items|prev|next)$)(.+)$")
 BLOCK_MESSAGE_RE = re.compile(r"^trajectory-msg-(?:open|fold)-(\d+)$")
 WATERFALL_ROW_RE = re.compile(r"^trajectory-wf-(?:agent|turn|row)-")
 
@@ -215,7 +215,7 @@ def tree_metrics(tree: dict, tree_bytes: int) -> dict:
         "mounted_trajectory_tabs": len(trajectory_tabs),
         "mounted_block_messages": len(block_messages),
         "mounted_waterfall_rows": waterfall_rows,
-        "has_block_more_button": any(k.startswith("trajectory-msg-fold-") for k in keys),
+        "has_open_message": any(k.startswith("trajectory-msg-open-") for k in keys),
     }
 
 
@@ -412,19 +412,19 @@ def case_specs() -> list[dict]:
         {
             "name": "trajectory-1200-initial",
             "scene": "bench-trajectory-1200",
-            "description": "1200-entry trajectory with 240 blocks open: mounted rows, blocks and tabs",
+            "description": "1200-entry waterfall with 240 overview sections and a virtual tab strip",
         },
         {
             "name": "trajectory-1200-scroll",
             "scene": "bench-trajectory-1200",
             "script": "trajectory_scroll",
             "tree_at": TRAJECTORY_SCROLL_TIMES,
-            "description": "1200-entry trajectory list scrolled across six checkpoints",
+            "description": "1200-entry waterfall scrolled across six checkpoints",
         },
         {
             "name": "block-400",
             "scene": "bench-block-400",
-            "description": "400-message trajectory block rendered in the 200-item page chunk",
+            "description": "400-message trajectory outline with virtualized folded rows",
         },
         {
             "name": "waterfall-1200",
@@ -518,7 +518,7 @@ def check_case(name: str, result: dict) -> list[dict]:
         blocks = metrics.get("mounted_trajectory_blocks", 0)
         tabs = metrics.get("mounted_trajectory_tabs", 0)
         check("entry rows mounted", 0 < rows <= 40, f"mounted={rows} of 1200")
-        check("overview sections mounted", blocks > 0, f"mounted={blocks} of 240")
+        check("overview sections mounted", 0 < blocks <= 240, f"mounted={blocks} of 240")
         check("tabs mounted", 0 < tabs <= 24, f"mounted={tabs} of 241")
         check(
             "tree size bounded",
@@ -554,10 +554,9 @@ def check_case(name: str, result: dict) -> list[dict]:
             f"mounted={messages} of 400",
         )
         check(
-            "folded rows stand in for the unopened rest",
-            metrics.get("has_block_more_button", False)
-            and metrics.get("mounted_block_messages", 0) < 400,
-            f"folded={metrics.get('mounted_block_messages')}",
+            "messages start folded",
+            messages > 0 and not metrics["has_open_message"],
+            f"mounted={messages} open={metrics['has_open_message']}",
         )
         check(
             "tree size bounded",
@@ -619,14 +618,14 @@ def format_markdown(report: dict) -> str:
             mounted = f"{span(rows)} rows / {len(rows)} checkpoints"
         elif m.get("mounted_transcript_rows", 0) > 0:
             mounted = f"{m['mounted_transcript_rows']} rows"
+        elif m.get("mounted_block_messages", 0) > 0:
+            mounted = f"{m['mounted_block_messages']} messages"
         elif m.get("mounted_trajectory_rows", 0) > 0:
             mounted = (
                 f"{m['mounted_trajectory_rows']} entries / "
                 f"{m.get('mounted_trajectory_blocks', 0)} blocks / "
                 f"{m.get('mounted_trajectory_tabs', 0)} tabs"
             )
-        elif m.get("mounted_block_messages", 0) > 0:
-            mounted = f"{m['mounted_block_messages']} messages"
         elif m.get("mounted_waterfall_rows", 0) > 0:
             mounted = f"{m['mounted_waterfall_rows']} rows"
         else:
@@ -732,10 +731,12 @@ def main(argv: list[str] | None = None) -> int:
             if not item["passed"]:
                 failed = True
         c = merged["metrics"]
+        rows = (c.get("mounted_transcript_rows") or c.get("mounted_block_messages")
+                or c.get("mounted_trajectory_rows") or c.get("mounted_waterfall_rows") or 0)
         print(
             f"{spec['name']}: wall={c.get('wall_ms')}ms rss={c.get('peak_rss_mib')}MiB "
             f"elements={c.get('elements')} "
-            f"mounted_rows={c.get('mounted_transcript_rows', c.get('mounted_trajectory_rows', c.get('mounted_block_messages', c.get('mounted_waterfall_rows', '-'))))}"
+            f"mounted_rows={rows}"
         )
 
     extra = cross_checks(results)

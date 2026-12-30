@@ -1443,3 +1443,68 @@ fn export_report_checks_the_receiver_acknowledgements_and_upload_risk() {
     state.report_retry();
     assert!(matches!(actions.try_recv(), Ok(Action::RetryUpload { .. })));
 }
+
+#[test]
+fn escape_clears_the_trajectory_selection_and_details_before_leaving() {
+    let mut state = online_state();
+    let mut tx = Tx::default();
+    state.trajectory_open = true;
+    state.trajectory_details_open = true;
+    state.set_trajectory_pick(Some((10, 50)));
+    assert!(state.escape(&mut tx));
+    assert!(state.trajectory_picked.is_none());
+    assert!(state.trajectory_details_open);
+    assert!(state.escape(&mut tx));
+    assert!(!state.trajectory_details_open);
+    assert!(state.trajectory_open);
+    assert!(state.escape(&mut tx));
+    assert!(!state.trajectory_open);
+}
+
+#[test]
+fn escape_keeps_the_library_and_skill_shelf_behind_their_dialogs() {
+    let mut state = online_state();
+    let mut tx = Tx::default();
+    state.knowledge_open = true;
+    state.knowledge_settings_open = true;
+    assert!(state.escape(&mut tx));
+    assert!(!state.knowledge_settings_open);
+    assert!(state.knowledge_open);
+    assert!(state.escape(&mut tx));
+    assert!(!state.knowledge_open);
+
+    state.skills_open = true;
+    state.open_hub_install("example", None);
+    state.project_menu_open = true;
+    state.picker_owner = Some(ProjectPickerOwner::Install);
+    assert!(state.escape(&mut tx));
+    assert!(state.picker_owner.is_none());
+    assert_eq!(state.hub_install_id, "example");
+    assert!(state.escape(&mut tx));
+    assert!(state.hub_install_id.is_empty());
+    assert!(state.skills_open);
+    assert!(state.escape(&mut tx));
+    assert!(!state.skills_open);
+}
+
+#[test]
+fn escape_ignores_hidden_skill_controls_and_closes_a_connector_drawer_first() {
+    let mut state = online_state();
+    let mut tx = Tx::default();
+    state.skills_open = true;
+    state.hub_sort_open = true;
+    state.open_trajectory();
+    state.trajectory_details_open = false;
+    assert!(state.escape(&mut tx));
+    assert!(!state.trajectory_open);
+    state.open_skills();
+    assert!(!state.hub_sort_open);
+    state.close_skills();
+    state.extagents_open = true;
+    state.machine_selected = Some("lab".into());
+    assert!(state.escape(&mut tx));
+    assert!(state.machine_selected.is_none());
+    assert!(state.extagents_open);
+    assert!(state.escape(&mut tx));
+    assert!(!state.extagents_open);
+}

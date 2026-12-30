@@ -37,6 +37,17 @@ on the welcome screen to read about its role. A quick task appends a prompt
 to the draft. Use `+` for attachments and templates and `@` for folders and
 knowledge bases. The live row stays above the composer while work continues.
 
+In Connectors, switch between Agents, Channels and Machines. Open a card to
+configure or test a connection. In Skills & Tools, use All to manage installed
+skills or Skillhub to search the catalogue, inspect files and install a skill
+globally or in a project. Tools, MCP and Plugins have separate tabs.
+
+More opens the Knowledge library, where you can pin or star a collection,
+switch between grid and list views, preview a document and edit its chunks.
+Choosing Import in More opens the session package picker directly. The rail
+shows sync progress and offers resume or retry when available. Export lets
+you select completed turns for a session package or a problem report.
+
 ## Localization
 
 UI copy comes from the repo-root `i18n/messages.json`. The `ui` section is
@@ -48,7 +59,9 @@ use `shared()` or `shared_fill()`.
 After editing the catalogue, run `node ui-tui/scripts/gen-i18n.mjs` from
 the repository root to regenerate the terminal client messages.
 
-Run `python3 desktop/rune/scripts/check_i18n_parity.py` from the repository
+The catalogue has 3,728 shared UI keys and 1,906 Rune entries, including
+80 entries for Skills & Tools. Run
+`python3 desktop/rune/scripts/check_i18n_parity.py` from the repository
 root to check the catalogue and Rune source against `origin/main`. It fails on
 any changed `ui` key, divergent Chinese translation, missing phrase, or
 unlocalized literal. `cargo test --locked --lib` also checks that `rune`
@@ -244,16 +257,19 @@ cargo test --locked --lib
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 ```
 
-On Linux, `cargo test --locked --lib` runs 809 unit tests for the shared
-state machine, protocol and view helpers. To include all 157 smoke tests
+On Linux, `cargo test --locked --lib` runs 894 unit tests for the shared
+state machine, protocol and view helpers. To include all 181 smoke tests
 and six virtualization tests, run `cargo test --locked -- --test-threads=1`.
 
 The snapshot uses built-in data and runs without a Gateway or a display
-server. Choose one of 38 preview scenes with `--scene`.
+server. Choose one of 52 preview scenes with `--scene`.
 
 | Area | Scenes |
 | --- | --- |
-| Main fixture and page previews | `demo`, `onboard`, `browser`, `dag`, `desk` |
+| Main fixture and page previews | `demo`, `browser`, `dag`, `desk` |
+| Setup and transfer | `onboard`, `onboard-full`, `export`, `import-running`, `import-paused`, `import-finished`, `import-duplicate` |
+| Knowledge | `knowledge`, `knowledge-document` |
+| Skills & Tools | `skills`, `skills-hub`, `skills-hub-project`, `skills-tools`, `skills-mcp`, `skills-plugins` |
 | Sessions and connections | `session-restore`, `session-restore-dag`, `draft`, `live-row`, `clarify-batch`, `agent-hub` |
 | Browser routes | `web-connections`, `preview-window` |
 | Tasks | `tasks-sessions`, `tasks-no-questions` |
@@ -261,24 +277,29 @@ server. Choose one of 38 preview scenes with `--scene`.
 | Trajectory | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations`, `trajectory-waterfall`, `trajectory-waterfall-long` |
 | Benchmarks | `bench-transcript-600`, `bench-transcript-2400`, `bench-trajectory-1200`, `bench-block-400`, `bench-waterfall-1200` |
 
-In Trajectory, switch between List and Waterfall to follow the same entry.
-Expand an agent and a turn to compare calls on the shared time axis.
+The default `onboard` scene shows Model and Search. Use `onboard-full` to
+exercise the additional Agents and Sync steps.
+
+In Trajectory, expand an agent and a turn to compare calls on the waterfall.
+Zoom or pan the time axis, drag a range to filter rows, or replay the session.
+Select an entry to open the floating details card. Overview summarizes the
+entry, and Files and Messages load content on demand.
 The pin beside the detail tabs opens that tab on other entries in the
 conversation when available. Pins last until the app closes or the browser
 page reloads. The two waterfall scenes show overlapping workers and a
 300-turn scroll test.
 
-The 157 smoke tests drive the window headlessly. Run them serially because
+The 181 smoke tests drive the window headlessly. Run them serially because
 each starts its own graphics context.
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
 ```
 
-The main script in `scripts/smoke.json` checks the element tree at 51
-checkpoints. It opens the session menu and delete confirmation, folds the
+The main script in `scripts/smoke.json` checks the element tree at 52
+checkpoints across 77 events. It opens the session menu and delete confirmation, folds the
 rail, walks every Settings section and visits Browser, Skills (including
-the detail page and four tabs), Workspace, Tasks, Memory, Knowledge, DAG,
+the detail dialog and four tabs), Workspace, Tasks, Memory, Knowledge, DAG,
 Subagents, Agents, Trajectory and Desk. It also edits a schedule and walks
 the agent and machine forms. The page tests in `desktop/rune/tests/smoke.rs` cover
 onboarding, channel forms, batch clarification, file previews and fallbacks,
@@ -322,16 +343,17 @@ reported for comparison, not gated, because CI runner speed varies.
 | `transcript-600-initial`, `transcript-2400-initial` | `bench-transcript-600`, `bench-transcript-2400` | 600-entry / 300-turn and 2400-entry / 1200-turn virtualized transcripts: first layout CPU, mount count, tree size, RSS |
 | `transcript-2400-rendered` | `bench-transcript-2400` | Cold first rendered frame of the 2400-entry transcript (first-pixel marker, RSS) |
 | `transcript-2400-scroll` | `bench-transcript-2400` | Six scroll checkpoints through the 2400-entry transcript (wheel events): mounted rows per checkpoint, per-frame CPU p50/p95/max, RSS |
-| `trajectory-1200-initial`, `trajectory-1200-scroll` | `bench-trajectory-1200` | 1200 entries, 240 blocks and 241 tabs: virtualized entry/block/tab lists and scrolling |
-| `block-400` | `bench-block-400` | One 400-message trajectory block, drawn in its first 200-message chunk with Load more |
+| `trajectory-1200-initial`, `trajectory-1200-scroll` | `bench-trajectory-1200` | 1200 entries, 240 blocks and 241 tabs: waterfall scrolling, overview sections and virtualized tabs |
+| `block-400` | `bench-block-400` | A 400-message outline with virtualized, initially folded rows |
 | `waterfall-1200` | `bench-waterfall-1200` | 1200-turn waterfall virtual rows |
 
 Structural bounds checked in both `desktop/rune/tests/bench.rs` and the script: transcript
 mounted rows stay within 40 at 600 and 2400 entries and at every scroll
-checkpoint, and scrolling changes the mounted window; trajectory entries stay
-within 40, blocks within 24 and tabs within 24; the 400-message block draws
-200 messages and offers the rest; waterfall rows stay within 40. The script
-also checks that mounted transcript rows stay flat from 600 to 2400 entries.
+checkpoint. Scrolling must change the mounted window. The trajectory checks
+cover the overview sections and allow up to 40 rows and 24 tabs. The
+400-message outline starts folded with at most 40 rows mounted. The
+1200-turn waterfall also mounts at most 40 rows. Both checks compare the
+transcript row counts at 600 and 2400 entries.
 
 ### Not covered
 
@@ -350,7 +372,11 @@ also checks that mounted transcript rows stay flat from 600 to 2400 entries.
 - Long-running memory growth over time: RSS is peak process memory for one
   run.
 
-### Baseline
+### Historical baseline
+
+These measurements predate the waterfall and message outline changes. The
+older block and tab counts use the previous view and cannot be compared
+directly with the current scenes.
 
 Measured on 2026-12-29 on Linux x86_64 (Ubuntu 24.04.4, Intel Xeon Platinum
 8457C, 32 logical CPUs, rustc 1.99.1, Python 3.13.13) with a debug build
@@ -374,7 +400,7 @@ ubuntu-latest and writes the Markdown report to the job summary.
 | `block-400` | `bench-block-400` | layout-only | 557.5 | 552.2 | 71.4 | 389.2 | 0.4 / 389.2 / 389.2 | 694 | 7 entries / 1 block / 5 tabs | 920.8 |
 | `waterfall-1200` | `bench-waterfall-1200` | layout-only | 616.3 | 606.7 | 94.1 | 477.5 | 0.2 / 477.5 / 477.5 | 350 | 24 rows | 329.8 |
 
-### Findings
+### Findings from the baseline
 
 - Transcript rows stay virtualized: 6 rows are mounted at both 600 and 2400
   entries and 6-7 rows across the scroll checkpoints (entry ids 2395-2400 at

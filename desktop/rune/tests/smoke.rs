@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 52] = [
     (
         "0.22",
         &[
@@ -153,8 +153,8 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         &[],
     ),
     ("3.55", &["raven-window", "session-rail", "settings"], &[]),
-    ("3.80", &["browser-page", "ws-close"], &[]),
-    ("4.05", &["raven-window", "session-rail"], &[]),
+    ("3.80", &["browser-page", "browser-pages", "ws-close"], &[]),
+    ("4.05", &["raven-window", "session-rail"], &["browser-page"]),
     (
         "4.27",
         &[
@@ -258,6 +258,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         ],
         &[],
     ),
+    ("7.00", &["memory-page", "memory-close"], &["tasks-page"]),
     (
         "7.61",
         &[
@@ -327,9 +328,17 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 51] = [
         ],
         &[],
     ),
-    ("9.87", &["raven-window", "session-rail", "settings"], &[]),
+    (
+        "9.87",
+        &["raven-window", "session-rail", "settings"],
+        &["trajectory-page"],
+    ),
     ("10.12", &["desk-palette", "desk-panes"], &[]),
-    ("10.37", &["raven-window", "session-rail"], &[]),
+    (
+        "10.37",
+        &["raven-window", "session-rail"],
+        &["desk-palette"],
+    ),
     (
         "10.85",
         &[
@@ -739,6 +748,10 @@ fn the_scripted_run_opens_and_closes_every_surface() {
                 !keys.iter().any(|found| found == key),
                 "the tree at {time}s still has {key}: {keys:?}"
             );
+        }
+        if *time == "8.68" {
+            assert!(control_checked(&tree, "subagents-tab-instances"));
+            assert!(!control_checked(&tree, "subagents-tab-calls"));
         }
         if *time == "0.75" {
             let reading =
@@ -5117,7 +5130,7 @@ fn a_tool_call_can_be_copied() {
     let script = dir.join("tool-copy.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.75, "type": "wheel", "dy": -400, "x": 600, "y": 300}, {"t": 1.10, "type": "tap", "x": 360, "y": 65}, {"t": 1.50, "type": "tap", "key": "tool-call-copy-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.75, "type": "wheel", "dy": -240, "x": 600, "y": 300}, {"t": 1.10, "type": "tap", "key": "tool-call-detail-8"}, {"t": 1.50, "type": "tap", "key": "tool-call-copy-8"}]}"#,
     )
     .expect("write the tool copy script");
     App::new(raven_rune::headless_spec())
@@ -5138,8 +5151,7 @@ fn a_tool_call_can_be_copied() {
         serde_json::from_str(&raw).expect("the tool copy tree is valid JSON");
     let keys = tree_keys(&tree);
     assert!(
-        keys.iter()
-            .any(|found| found.starts_with("tool-call-copy-")),
+        keys.iter().any(|found| found == "tool-call-copy-8"),
         "the tool call card has no copy button: {keys:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -5188,7 +5200,7 @@ fn a_command_says_how_it_ended() {
     let script = dir.join("exit-code.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.75, "type": "wheel", "dy": -400, "x": 600, "y": 300}, {"t": 1.20, "type": "tap", "x": 360, "y": 65}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.75, "type": "wheel", "dy": -240, "x": 600, "y": 300}, {"t": 1.20, "type": "tap", "key": "tool-call-detail-8"}]}"#,
     )
     .expect("write the exit code script");
     App::new(raven_rune::headless_spec())
@@ -5416,7 +5428,7 @@ fn a_tool_call_detail_opens_and_closes() {
     let script = dir.join("tool-detail.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.75, "type": "wheel", "dy": -400, "x": 600, "y": 300}, {"t": 1.20, "type": "tap", "x": 360, "y": 65}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 1000, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.75, "type": "wheel", "dy": -240, "x": 600, "y": 300}, {"t": 1.20, "type": "tap", "key": "tool-call-detail-8"}, {"t": 1.90, "type": "tap", "key": "tool-call-detail-8"}]}"#,
     )
     .expect("write the tool detail script");
     App::new(raven_rune::headless_spec())
@@ -5426,7 +5438,7 @@ fn a_tool_call_detail_opens_and_closes() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.00,1.70".to_owned(),
+            "1.00,1.70,2.20".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -5451,6 +5463,19 @@ fn a_tool_call_detail_opens_and_closes() {
         "the open detail carries its own actions: {:?}",
         tree_keys(&open)
     );
+    assert!(!control_checked(&shut, "tool-call-detail-8"));
+    assert!(control_checked(&open, "tool-call-detail-8"));
+    let closed: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.join("tree.2.json")).expect("read the closed tree"),
+    )
+    .expect("the closed tree is valid JSON");
+    assert!(!control_checked(&closed, "tool-call-detail-8"));
+    assert!(
+        !tree_keys(&closed)
+            .iter()
+            .any(|key| key == "tool-call-copy-8")
+    );
+    assert!(!tree_has_name(&closed, "Release notes for 1.4"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -8289,6 +8314,7 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
         &script,
         r#"{"events": [
             {"t": 0.30, "type": "tap", "key": "traj-view-btn"},
+            {"t": 0.55, "type": "tap", "key": "trajectory-tab-next"},
             {"t": 0.80, "type": "tap", "key": "trajectory-tab-raw"},
             {"t": 1.50, "type": "tap", "key": "trajectory-json-fold-raw"}
         ]}"#,
@@ -8319,7 +8345,7 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
         tree_keys(&open)
     );
     assert!(
-        tree_has_name(&open, "llm.call"),
+        tree_has_name(&open, "span:") && tree_has_name(&open, "llm.call"),
         "the open tree does not show its children: {:?}",
         tree_names(&open)
     );
@@ -8335,7 +8361,7 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
         tree_keys(&folded)
     );
     assert!(
-        !tree_has_name(&folded, "llm.call"),
+        !tree_has_name(&folded, "span:"),
         "the folded node still shows its children: {:?}",
         tree_names(&folded)
     );
@@ -8344,7 +8370,7 @@ fn a_json_tree_folds_when_its_node_is_pressed() {
 
 #[test]
 fn the_trajectory_details_card_closes_and_reopens_on_a_row() {
-    let trees = trajectory_snapshots(
+    let trees = scene_snapshots(
         raven_rune::headless_spec(),
         "trajectory-waterfall",
         serde_json::json!([
@@ -8373,7 +8399,7 @@ fn the_trajectory_details_card_closes_and_reopens_on_a_row() {
 
 #[test]
 fn a_trajectory_replay_starts_and_stops_from_the_header() {
-    let trees = trajectory_snapshots(
+    let trees = scene_snapshots(
         raven_rune::headless_spec(),
         "trajectory",
         serde_json::json!([
@@ -8402,7 +8428,7 @@ fn a_trajectory_replay_starts_and_stops_from_the_header() {
 
 #[test]
 fn the_messages_tab_folds_one_row_and_expands_all() {
-    let trees = trajectory_snapshots(
+    let trees = scene_snapshots(
         raven_rune::headless_spec(),
         "trajectory",
         serde_json::json!([
@@ -8454,7 +8480,7 @@ fn the_messages_tab_folds_one_row_and_expands_all() {
 
 #[test]
 fn a_file_under_the_raw_record_folds_its_body() {
-    let trees = trajectory_snapshots(
+    let trees = scene_snapshots(
         raven_rune::headless_spec(),
         "trajectory",
         serde_json::json!([

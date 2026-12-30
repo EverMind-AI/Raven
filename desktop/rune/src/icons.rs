@@ -698,12 +698,6 @@ pub static CHANNEL_PLAIN: Icon = Icon {
     body: r#"<path d="M20.5 12c0 4-3.8 7.2-8.5 7.2-1 0-2-.15-2.9-.42L4.5 20.5l1.3-3.6C4.3 15.6 3.5 13.9 3.5 12c0-4 3.8-7.2 8.5-7.2s8.5 3.2 8.5 7.2Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-pub static CHEVRON_LEFT: Icon = Icon {
-    name: "chevronleft",
-    view: 24.0,
-    body: r#"<path d="M14.5 6.5 9 12l5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
 pub static CHEVRON_RIGHT: Icon = Icon {
     name: "chevronright",
     view: 24.0,

@@ -12,11 +12,15 @@ Raven Rune 原生界面支持 macOS、Linux 和 Windows，并与浏览器构建�
 
 新会话在首次发送时创建。欢迎页可选择团队成员查看职责，点击快捷任务会把提示词追加到草稿。在输入区点击 `+` 可添加附件或选择模板，点击 `@` 可选择目录和知识库。执行期间，状态行固定在输入区上方。
 
+在“连接”中切换智能体、渠道和机器，打开卡片配置或测试连接。在“技能与工具”中，“全部”用于管理已安装的技能，Skillhub 可搜索目录、查看文件，并将技能安装到全局或指定项目。工具、MCP 和插件各有独立标签页。
+
+从“更多”打开知识库，可置顶或收藏知识库，在网格和列表间切换，预览文档并编辑分块。选择“导入”会直接打开会话包选择器。侧栏显示同步进度，并在可用时提供继续或重试操作。导出时可选择已结束的回合，生成会话包或问题报告。
+
 ## 界面文案
 
 界面文案统一放在仓库根目录的 `i18n/messages.json`。`ui` 段属于 React 客户端，与终端客户端共用，Rune 不改写其中的措辞。Rune 独有的短语放在 `rune` 段。`i18n.rs` 先按英文原文查 `rune`，找不到时再按同一英文反查 `ui` 条目并取对应中文，因此 React 新增的文案会自动在 Rune 中显示中文。按 `gui.*` 键名取用的占位符和工具/状态文案仍用 `shared()` / `shared_fill()`。
 
-更新文案后，在仓库根目录运行 `node ui-tui/scripts/gen-i18n.mjs` 同步终端客户端的生成文件。运行 `python3 desktop/rune/scripts/check_i18n_parity.py`，会对照 `origin/main` 检查文案表与 Rune 源码。出现改写 `ui` 键、同英文异译、文案缺失或未本地化的字面量时报错退出。`cargo test --locked --lib` 也会校验 `rune` 译文与共享 `ui` 表一致。
+文案表含 3,728 个共享 UI 键和 1,906 条 Rune 文案，其中技能与工具新增 80 条。更新文案后，在仓库根目录运行 `node ui-tui/scripts/gen-i18n.mjs` 同步终端客户端的生成文件。运行 `python3 desktop/rune/scripts/check_i18n_parity.py`，会对照 `origin/main` 检查文案表与 Rune 源码。出现改写 `ui` 键、同英文异译、文案缺失或未本地化的字面量时报错退出。`cargo test --locked --lib` 也会校验 `rune` 译文与共享 `ui` 表一致。
 
 ## 工作区 HTML 预览
 
@@ -88,7 +92,7 @@ rustup show active-toolchain
 cargo test --locked --lib
 ```
 
-`cargo test --locked --lib` 运行单元测试。用 `cargo test --locked -- --test-threads=1` 可同时串行运行单元测试、157 个交互冒烟测试和 6 个虚拟化回归测试。
+`cargo test --locked --lib` 运行单元测试。用 `cargo test --locked -- --test-threads=1` 可同时串行运行单元测试、181 个交互冒烟测试和 6 个虚拟化回归测试。
 
 把测试通过的版本打包并打开。首次构建会下载 Cargo 依赖并编译 Rune。
 
@@ -126,11 +130,14 @@ sh build.sh &&
 "$rune_app/Contents/MacOS/raven-rune"
 ```
 
-可以用内置数据生成原生界面的截图和元素树，无需启动 Gateway 或显示服务器。`--scene` 可选择以下 38 个场景。
+可以用内置数据生成原生界面的截图和元素树，无需启动 Gateway 或显示服务器。`--scene` 可选择以下 52 个场景。
 
 | 页面 | 场景 |
 | --- | --- |
-| 主界面和页面预览 | `demo`, `onboard`, `browser`, `dag`, `desk` |
+| 主界面和页面预览 | `demo`, `browser`, `dag`, `desk` |
+| 引导与导入导出 | `onboard`, `onboard-full`, `export`, `import-running`, `import-paused`, `import-finished`, `import-duplicate` |
+| 知识库 | `knowledge`, `knowledge-document` |
+| 技能与工具 | `skills`, `skills-hub`, `skills-hub-project`, `skills-tools`, `skills-mcp`, `skills-plugins` |
 | 会话与连接 | `session-restore`, `session-restore-dag`, `draft`, `live-row`, `clarify-batch`, `agent-hub` |
 | 浏览器直达 | `web-connections`, `preview-window` |
 | 任务 | `tasks-sessions`, `tasks-no-questions` |
@@ -138,20 +145,22 @@ sh build.sh &&
 | 轨迹 | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations`, `trajectory-waterfall`, `trajectory-waterfall-long` |
 | 基准 | `bench-transcript-600`, `bench-transcript-2400`, `bench-trajectory-1200`, `bench-block-400`, `bench-waterfall-1200` |
 
-在轨迹页切换列表和瀑布图时，选中条目会同步定位。展开智能体和回合，可以在同一时间轴上比较各次调用。点按详情标签栏旁的图钉后，在同一会话中切换条目时会优先打开该标签。条目没有对应标签时仍会保留锁定设置，直到关闭应用或重新加载浏览器页面。两个瀑布图场景分别演示并行任务和 300 个回合的滚动。
+默认的 `onboard` 场景显示模型和搜索两步。`onboard-full` 还包括智能体与同步两步。
+
+在轨迹页展开智能体和回合，可在瀑布图上比较各次调用。可以缩放或平移时间轴，拖选时间范围来筛选行，或回放会话。选中条目后会打开浮动详情卡片，概览展示摘要，文件和消息按需加载。点按详情标签栏旁的图钉后，在同一会话中切换条目时会优先打开该标签。条目没有对应标签时仍会保留锁定设置，直到关闭应用或重新加载浏览器页面。两个瀑布图场景分别演示并行任务和 300 个回合的滚动。
 
 ```sh
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 open /tmp/raven-rune.png
 ```
 
-在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 809 个单元测试。157 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。
+在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 894 个单元测试。181 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
 ```
 
-主脚本 `scripts/smoke.json` 会在 51 个检查点核对元素树。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情和四个分页）、Workspace、Tasks、Memory、Knowledge、DAG、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`desktop/rune/tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、多题澄清、文件预览和降级提示、任务看板和列表、记忆后端与分页、窄屏布局、记忆图形动画与减少动态效果、轨迹渲染与虚拟滚动、Desk 浮窗以及 Browser 和 DAG。
+主脚本 `scripts/smoke.json` 包含 77 个事件，在 52 个检查点核对元素树。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情弹窗和四个标签页）、Workspace、Tasks、Memory、Knowledge、DAG、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`desktop/rune/tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、多题澄清、文件预览和降级提示、任务看板和列表、记忆后端与分页、窄屏布局、记忆图形动画与减少动态效果、轨迹渲染与虚拟滚动、Desk 浮窗以及 Browser 和 DAG。
 
 桌面 CI 在 Linux 上运行单元测试、构建 wasm 包、用真实 Gateway 验证页面，并运行虚拟化回归测试和性能基准。Linux 和 Windows 都会渲染示例截图并运行冒烟测试。macOS 任务检查原生目标、构建应用包并用包内程序渲染示例截图。CI 还会核对包内程序的最低系统版本。macOS 菜单和快捷键的实际交互仍需在 Mac 上验证。
 
@@ -179,11 +188,11 @@ cargo test --locked --test bench -- --test-threads=1
 | `transcript-600-initial`, `transcript-2400-initial` | `bench-transcript-600`, `bench-transcript-2400` | 600 条 / 300 回合与 2400 条 / 1200 回合的虚拟化转录：首次布局 CPU、挂载数、元素树规模、RSS |
 | `transcript-2400-rendered` | `bench-transcript-2400` | 2400 条转录的冷启动首帧渲染（首像素标记、RSS） |
 | `transcript-2400-scroll` | `bench-transcript-2400` | 2400 条转录的六个滚动检查点（滚轮事件）：每个检查点的挂载行数、逐帧 CPU p50/p95/max、RSS |
-| `trajectory-1200-initial`, `trajectory-1200-scroll` | `bench-trajectory-1200` | 1200 条目、240 区块、241 标签页：虚拟化的条目、区块、标签页列表与滚动 |
-| `block-400` | `bench-block-400` | 单个 400 条消息的轨迹区块，首屏绘制 200 条消息块并提供加载更多 |
+| `trajectory-1200-initial`, `trajectory-1200-scroll` | `bench-trajectory-1200` | 1200 条目、240 区块、241 标签页：瀑布图滚动、概览分区和虚拟化标签页 |
+| `block-400` | `bench-block-400` | 400 条消息的大纲，虚拟化行默认折叠 |
 | `waterfall-1200` | `bench-waterfall-1200` | 1200 回合瀑布图虚拟行 |
 
-`desktop/rune/tests/bench.rs` 与脚本都会检查结构边界：转录在 600、2400 条及每个滚动检查点的挂载行数都不超过 40，且滚动会改变挂载窗口；轨迹条目不超过 40、区块不超过 24、标签页不超过 24；400 条消息区块绘制 200 条并提供加载更多；瀑布图行不超过 40。脚本还会检查从 600 到 2400 条时挂载转录行数保持平稳。
+`desktop/rune/tests/bench.rs` 与脚本都会检查结构边界：转录在 600、2400 条及每个滚动检查点的挂载行数都不超过 40，且滚动会改变挂载窗口。轨迹检查覆盖概览分区，挂载行数不超过 40，标签页不超过 24。400 条消息的大纲默认折叠，挂载行数不超过 40。1200 回合的瀑布图也最多挂载 40 行。两项检查都会对比转录从 600 条增加到 2400 条时的挂载行数。
 
 ### 未覆盖
 
@@ -192,7 +201,9 @@ cargo test --locked --test bench -- --test-threads=1
 - macOS 与 Windows 原生窗口路径、WebAssembly 包以及 Gateway / LLM / 网络延迟。
 - 长时间运行的内存增长：RSS 只记录单次运行的进程峰值内存。
 
-### 基线
+### 历史基线
+
+以下数据采集于瀑布图和消息大纲改版前。旧视图的区块与标签页计数无法与当前场景直接比较。
 
 2026-12-29 在 Linux x86_64（Ubuntu 24.04.4，Intel Xeon Platinum 8457C，32 个逻辑 CPU，rustc 1.99.1，Python 3.13.13）上用 debug 构建（`cargo build --locked --bin raven-rune`）测得，命令为 `python3 scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3`（三次运行取中位数）。运行机同时有其他构建，墙钟与 CPU 时间会波动；元素数、挂载行数和 RSS 稳定。渲染用例使用无头 `wgpu-headless` 适配器，窗口 1060x730；layout-only 用例跳过 GPU 初始化。CI 工作流会在 ubuntu-latest 上运行回归测试和脚本，并把 Markdown 报告写入任务摘要。
 
@@ -208,7 +219,7 @@ cargo test --locked --test bench -- --test-threads=1
 | `block-400` | `bench-block-400` | layout-only | 557.5 | 552.2 | 71.4 | 389.2 | 0.4 / 389.2 / 389.2 | 694 | 7 条目 / 1 区块 / 5 标签页 | 920.8 |
 | `waterfall-1200` | `bench-waterfall-1200` | layout-only | 616.3 | 606.7 | 94.1 | 477.5 | 0.2 / 477.5 / 477.5 | 350 | 24 行 | 329.8 |
 
-### 发现
+### 历史基线观察
 
 - 转录行保持虚拟化：600 条与 2400 条都只挂载 6 行，六个滚动检查点为 6-7 行（静止时条目 id 2395-2400，五次滚轮后为 2262-2268）。layout-only 运行的峰值 RSS 从 93.5 MiB（600 条）升到 111.9 MiB（2400 条）；渲染首帧从 248.6 MiB（`demo`）升到 265.7 MiB（2400 条）。
 - 剩余的线性开销来自回合导航条（`src/view.rs` 的 `turn_nav`）：每个回合挂载一个标记和一条竖条（300 回合 600 个元素，1200 回合 2400 个元素）。元素总数从 890 增至 2690，元素树 JSON 从 852 KiB 增至 2537 KiB，稳态布局帧 CPU p50 从 33.4 ms 增至 80.2 ms。这里把它记录为已知优化目标（将回合导航条虚拟化），本次基准改动不修改该行为。
