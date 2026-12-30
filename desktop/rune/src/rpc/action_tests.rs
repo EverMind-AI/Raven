@@ -1613,3 +1613,40 @@ async fn pick_project_dir_returns_the_host_choice() {
         "unexpected updates"
     );
 }
+
+#[tokio::test]
+async fn browser_favicons_share_an_origin_and_do_not_block_other_replies() {
+    let (sent, requests) = mpsc::unbounded_channel();
+    let (replies, incoming) = mpsc::unbounded_channel();
+    let mut rpc = Rpc::new(TestWire {
+        sent,
+        replies: incoming,
+    });
+    let mut gateway = Gateway { requests, replies };
+    let tabs = serde_json::from_value::<Vec<crate::protocol::BrowserTab>>(json!([
+        {"index":0,"url":"about:blank"},
+        {"index":1,"url":"https://a.test/one"},
+        {"index":2,"url":"https://a.test/two"},
+        {"index":3,"url":"https://b.test/"}
+    ]))
+    .unwrap();
+    rpc.request_favicons(&tabs).await.unwrap();
+    rpc.request_favicons(&tabs).await.unwrap();
+    let a = gateway
+        .request("browser.favicon", json!({"url":"https://a.test"}))
+        .await;
+    let b = gateway
+        .request("browser.favicon", json!({"url":"https://b.test"}))
+        .await;
+    assert!(gateway.requests.try_recv().is_err());
+    let id = rpc.send_request("browser.state", json!({})).await.unwrap();
+    gateway.answer(b, json!({"found":false}));
+    gateway.answer(a, json!({"found":true,"origin":"https://a.test","png":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGMQEBD4/+HDh/8MMAYATHQJ/VjECjQAAAAASUVORK5CYII="}));
+    gateway.answer(json!(id), json!({"ok":true}));
+    let reply: BrowserState = rpc.wait_for("browser.state", id).await.unwrap();
+    assert!(reply.ok);
+    assert_eq!(rpc.buffered.len(), 1);
+    assert!(
+        matches!(route_push(rpc.buffered.pop().unwrap(),None,None,&rpc.background),Some(Update::BrowserFavicon{origin,..}) if origin == "https://a.test")
+    );
+}

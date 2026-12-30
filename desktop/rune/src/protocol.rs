@@ -591,6 +591,17 @@ pub struct BrowserTab {
     pub loading: Option<bool>,
 }
 
+impl BrowserTab {
+    pub fn web_origin(&self) -> Option<&str> {
+        let (scheme, rest) = self.url.split_once("://")?;
+        let host = rest.split(['/', '?', '#']).next()?;
+        if !matches!(scheme, "https" | "http") || host.is_empty() || host.contains('@') {
+            return None;
+        }
+        Some(&self.url[..scheme.len() + 3 + host.len()])
+    }
+}
+
 #[derive(Clone, Deserialize)]
 pub struct BrowserRef {
     #[serde(rename = "ref")]
@@ -3444,6 +3455,8 @@ pub enum Push {
     Confirm(ConfirmRequest),
     #[serde(rename = "browser.frame")]
     BrowserFrame(BrowserFramePush),
+    #[serde(skip)]
+    BrowserFavicon { origin: String, png: String },
     #[serde(rename = "mcp.status")]
     McpStatus(McpServer),
     /// The memory backend's own health: it stopped writing, or it writes

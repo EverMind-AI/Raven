@@ -628,6 +628,11 @@ fn browser_scene(state: &mut State) {
             loading: None,
         },
     ]);
+    let (w, h, data) = rpc::decode_image_bytes(include_bytes!("../assets/raven.png")).unwrap();
+    state.browser_favicons.push((
+        "https://raven.evermind.ai".into(),
+        rune::Pixels::from_rgba(w, h, data),
+    ));
     state.browser_url = rune::TextEdit::new(url);
     state.browser_pixels = Some(browser_frame());
     state.open_browser();

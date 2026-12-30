@@ -4722,6 +4722,10 @@ pub enum Update {
         tabs: Option<Vec<BrowserTab>>,
         frame: Option<(u32, u32, Vec<u8>)>,
     },
+    BrowserFavicon {
+        origin: String,
+        pixels: Pixels,
+    },
     BrowserFrame {
         url: Option<String>,
         title: Option<String>,
@@ -7747,6 +7751,7 @@ pub struct State {
     pub browser: Option<BrowserState>,
     pub browser_absent: bool,
     pub browser_tabs: Option<Vec<BrowserTab>>,
+    pub browser_favicons: Vec<(String, Pixels)>,
     pub browser_pixels: Option<Pixels>,
     /// The pages this session looked at, the way the web client records
     /// them: the url it fetched or the words it searched for.
@@ -8542,6 +8547,7 @@ impl Default for State {
             browser: None,
             browser_absent: false,
             browser_tabs: None,
+            browser_favicons: Vec::new(),
             browser_pixels: None,
             session_pages: Vec::new(),
             browser_url: TextEdit::new(""),
@@ -17999,9 +18005,19 @@ impl State {
                 }
                 self.browser = Some(state);
                 self.browser_absent = false;
+                if !started {
+                    self.browser_favicons.clear();
+                }
                 self.browser_tabs = tabs;
                 self.browser_status = None;
                 self.browser_busy = false;
+            }
+            Update::BrowserFavicon { origin, pixels } => {
+                self.browser_favicons.retain(|(key, _)| key != &origin);
+                self.browser_favicons.push((origin, pixels));
+                if self.browser_favicons.len() > 64 {
+                    self.browser_favicons.remove(0);
+                }
             }
             Update::BrowserFrame {
                 url,

@@ -8703,6 +8703,8 @@ fn the_browser_scene_shows_its_page_and_controls() {
         "browser-page",
         "browser-body",
         "browser-tabs",
+        "browser-favicon-0",
+        "browser-favicon-1",
         "browser-stage",
         "browser-bar",
         "browser-url",

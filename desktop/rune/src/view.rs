@@ -14328,14 +14328,20 @@ fn browser_tab_name(tab: &BrowserTab) -> String {
     }
 }
 
-fn browser_favicon(url: &str) -> El {
-    let host = url
+fn browser_favicon(state: &State, tab: &BrowserTab) -> El {
+    let origin = tab.web_origin().unwrap_or_default();
+    if let Some((_, pixels)) = state.browser_favicons.iter().find(|(key, _)| key == origin) {
+        return el()
+            .key(format!("browser-favicon-{}", tab.index))
+            .size(13.0, 13.0)
+            .clip_rounded(3.0)
+            .a11y_hidden()
+            .pixels_fit(pixels, SurfaceFit::Fit);
+    }
+    let host = origin
         .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
+        .map(|(_, host)| host)
+        .unwrap_or_default();
     let letter = host
         .chars()
         .next()
@@ -14354,7 +14360,7 @@ fn browser_favicon(url: &str) -> El {
         )
 }
 
-fn browser_tab_chip(tab: &BrowserTab) -> El {
+fn browser_tab_chip(state: &State, tab: &BrowserTab) -> El {
     let index = tab.index;
     let active = tab.active;
     let loading = tab.loading == Some(true);
@@ -14394,7 +14400,7 @@ fn browser_tab_chip(tab: &BrowserTab) -> El {
     let mark = if loading {
         spinner(10.0, AMBER)
     } else {
-        browser_favicon(&tab.url)
+        browser_favicon(state, tab)
     };
     chip = chip.child(mark).child(
         label(
@@ -14432,10 +14438,10 @@ fn browser_tab_chip(tab: &BrowserTab) -> El {
     chip
 }
 
-fn browser_tab_strip(tabs: &[BrowserTab]) -> El {
+fn browser_tab_strip(state: &State, tabs: &[BrowserTab]) -> El {
     let mut row_tabs = row().items_end().gap(3.0).px(6.0).pt(6.0);
     for tab in tabs {
-        row_tabs = row_tabs.child(browser_tab_chip(tab));
+        row_tabs = row_tabs.child(browser_tab_chip(state, tab));
     }
     let add_title = shared_word("gui.br.tab_new", "New tab");
     row_tabs = row_tabs.child(
@@ -14953,8 +14959,10 @@ fn browser_page(state: &State) -> El {
     let loading = browser.loading.unwrap_or(false);
     let strip = started && !headful;
     if strip {
-        let tabs = state.browser_tabs.clone().unwrap_or_default();
-        body = body.child(browser_tab_strip(&tabs));
+        body = body.child(browser_tab_strip(
+            state,
+            state.browser_tabs.as_deref().unwrap_or_default(),
+        ));
     }
     body = body.child(browser_bar(state, strip, loading));
     if loading {

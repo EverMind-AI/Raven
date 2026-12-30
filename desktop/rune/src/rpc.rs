@@ -492,6 +492,13 @@ fn route_push(
     background: &VecDeque<(String, String)>,
 ) -> Option<Update> {
     Some(match push {
+        Push::BrowserFavicon { origin, png } => {
+            let (w, h, rgba) = decode_base64_image(&png)?;
+            Update::BrowserFavicon {
+                origin,
+                pixels: Pixels::from_rgba(w, h, rgba),
+            }
+        }
         Push::McpStatus(server) => Update::McpStatus(server),
         Push::BrowserFrame(frame) => Update::BrowserFrame {
             url: frame.url,
@@ -553,6 +560,7 @@ pub struct Rpc<'a, W> {
     background: VecDeque<(String, String)>,
     live: Option<LiveRoute<'a>>,
     request_id: u64,
+    favicons: VecDeque<(Option<u64>, String)>,
     pub buffered: Vec<Push>,
     pub buffered_frames: Vec<BrowserFramePacket>,
 }
@@ -569,6 +577,7 @@ impl<W: Wire> Rpc<'_, W> {
             background: VecDeque::new(),
             live: None,
             request_id: 0,
+            favicons: VecDeque::new(),
             buffered: Vec::new(),
             buffered_frames: Vec::new(),
         }
@@ -667,6 +676,39 @@ impl<W: Wire> Rpc<'_, W> {
         Ok(id)
     }
 
+    // Icons ride the existing socket without holding up navigation or input.
+    async fn request_favicons(&mut self, tabs: &[crate::protocol::BrowserTab]) -> Result<()> {
+        for origin in tabs.iter().filter_map(|tab| tab.web_origin()).take(64) {
+            if self.favicons.iter().any(|(_, seen)| seen == origin) {
+                continue;
+            }
+            let id = self
+                .send_request("browser.favicon", json!({"url": origin}))
+                .await?;
+            self.favicons.push_back((Some(id), origin.to_owned()));
+            if self.favicons.len() > 64 {
+                self.favicons.pop_front();
+            }
+        }
+        Ok(())
+    }
+
+    fn background_message(&mut self, reply: Value) -> Option<Push> {
+        if let Some(id) = reply["id"].as_u64() {
+            let (pending, origin) = self.favicons.iter_mut().find(|(key, _)| *key == Some(id))?;
+            *pending = None;
+            let result = &reply["result"];
+            if result["origin"] != *origin || result["found"] != true {
+                return None;
+            }
+            return Some(Push::BrowserFavicon {
+                origin: origin.clone(),
+                png: result["png"].as_str()?.to_owned(),
+            });
+        }
+        serde_json::from_value(reply).ok()
+    }
+
     async fn test_agent(
         &mut self,
         name: &str,
@@ -729,7 +771,7 @@ impl<W: Wire> Rpc<'_, W> {
                             Failure::Protocol("The gateway returned an invalid RPC result.")
                         });
                     }
-                    if let Ok(push) = serde_json::from_value(reply) {
+                    if let Some(push) = self.background_message(reply) {
                         if let Some(route) = &self.live {
                             if let Some(update) = route_push(
                                 push,
@@ -1757,7 +1799,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         let headful = state.headful.unwrap_or(false);
         let mut tabs = None;
         let mut frame = None;
-        if started {
+        if !started {
+            self.rpc.favicons.clear();
+        } else {
             let tab_reply: BrowserTabsReply = self
                 .rpc
                 .call("browser.tabs", json!({"action": "list"}))
@@ -1769,6 +1813,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("browser.frame", json!({"quality": 60}))
                     .await?;
                 frame = frame_reply.jpeg.as_deref().and_then(decode_browser_jpeg);
+                self.rpc
+                    .request_favicons(tabs.as_deref().unwrap_or_default())
+                    .await?;
             }
         }
         (self.notify)(Update::Browser { state, tabs, frame });
@@ -3001,6 +3048,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
             Action::CloseBrowser => {
+                self.rpc.favicons.clear();
                 let reply: BrowserState = self.rpc.call("browser.close", json!({})).await?;
                 if reply.ok {
                     self.load_browser().await?;
@@ -6117,7 +6165,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 frame = self.rpc.receive() => {
                     match frame? {
                         Incoming::Message(frame) => {
-                            if let Ok(push) = serde_json::from_value(frame) {
+                            if let Some(push) = self.rpc.background_message(frame) {
                                 self.push(push);
                             }
                         }
