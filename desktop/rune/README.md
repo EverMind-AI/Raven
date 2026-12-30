@@ -23,9 +23,14 @@ theme, avatar style and reduced motion.
 The transcript and composer share a column up to 1112 logical pixels wide.
 The header floats over the conversation. Use its view switch to open
 Trajectory or its workspace button to open Diff, Files, Browser and
-Subagents in a side pane up to 421 pixels wide including the divider.
-Open a task graph from a delivery card. Switching conversations restores
-the Desk layout and selected DAG run for each session.
+Subagents in a side pane up to 1200 pixels wide. The pane opens at 420
+pixels, clamps to the chat's 430-pixel floor, can be dragged from 320 to
+1200 pixels or resized with the arrow keys, and remembers the dragged width
+under `raven.gui.wsw`. Below 1040 logical pixels it takes over the chat
+column. Opening Desk panes applies the React width transitions and reuses
+the remembered width. Open a task graph from a delivery card. Switching
+conversations restores the Desk layout and selected DAG run for each
+session.
 
 Subagents opens directly on instances. Open an instance in Desk to change
 its mode or model. Choosing a pane hides the Desk palette. Use the header
@@ -443,8 +448,10 @@ ubuntu-latest and writes the Markdown report to the job summary.
   `src/view.rs`): it mounts one mark and one bar per turn (600 elements at 300
   turns, 2400 at 1200 turns). Total elements grow 890 -> 2690, tree JSON
   852 -> 2537 KiB, and steady layout frame CPU p50 grows 33.4 -> 80.2 ms.
-  This is recorded as a known optimization target (virtualizing the turn
-  navigator) rather than changed in this benchmark change.
+  The React reference (`features/transcript/TurnNav.tsx`) also renders one
+  button and one bar per turn through `turns.map` without virtualization or
+  incremental mounting, so Rune matches the React mount strategy; the linear
+  cost is not a Rune-specific gap.
 - Trajectory, block and waterfall surfaces stay bounded: 21 entries / 12
   blocks / 15 tabs mounted for 1200 entries / 240 blocks / 241 tabs (29-30
   entries while scrolling), 200 of 400 messages in the large block with a

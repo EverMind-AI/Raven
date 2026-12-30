@@ -2569,7 +2569,6 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
             ),
         ])
         .clip_rounded(14.0);
-    card = entrance(card, -6.0, 0.985, 0.24);
     if !narrow {
         let moved = state.trajectory_card_place.is_some();
         let corner_x = if moved { width - 18.0 } else { 0.0 };

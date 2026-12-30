@@ -16,30 +16,11 @@ pub(super) fn width(state: &State, layout: Layout) -> f32 {
     if !state.desk_open || state.desk_panes.is_empty() || state.desk_solo.is_some() {
         return 0.0;
     }
-    let split = layout.main_width(state);
-    if layout.width <= 840.0 {
-        return split;
-    }
-    let available = if layout.width <= 1040.0 {
-        split
-    } else {
-        (split - 430.0).max(320.0)
-    };
-    let single = match state.desk_panes[0].kind {
-        DeskPaneKind::File | DeskPaneKind::Change => (split * 0.5).round().max(320.0),
-        _ => 440.0,
-    };
-    let count = state.desk_panes.len();
-    let desired = if count >= 3 || (count == 2 && state.desk_duo_cols) {
-        2.0 * single + 14.0
-    } else {
-        single
-    };
-    desired.min(available).min(split)
+    layout.workspace_width(state)
 }
 
 pub(super) fn reserve(state: &State, layout: Layout) -> f32 {
-    if layout.width > 1040.0 {
+    if layout.width > SPLIT_COMPACT {
         width(state, layout)
     } else {
         0.0

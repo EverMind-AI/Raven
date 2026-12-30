@@ -957,7 +957,7 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
                     .border(1.0, color(TEXT)),
             );
     }
-    Some(trajectory_view::entrance(
+    Some(
         row()
             .key("trajectory-act")
             .w(gutter + track)
@@ -966,10 +966,7 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
             .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE))
             .child(key_col)
             .child(plot),
-        -4.0,
-        1.0,
-        0.24,
-    ))
+    )
 }
 
 // -- ruler and head ------------------------------------------------------

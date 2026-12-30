@@ -606,3 +606,22 @@ fn a_phone_draft_keeps_every_quick_task_above_the_tabs() {
         );
     }
 }
+
+#[test]
+fn the_workspace_column_uses_its_remembered_width_beside_the_chat() {
+    let mut state = State::default();
+    state.sync_workspace_layout(1060.0, 264.0);
+    let desktop = Layout::new(1060.0, 730.0, [0.0; 4], 0.0);
+    assert_eq!(desktop.workspace_width(&state), 366.0);
+
+    state.sync_workspace_layout(1600.0, 0.0);
+    state.resize_workspace(420.0, -280.0, 1600.0, 0.0);
+    let wide = Layout::new(1600.0, 960.0, [0.0; 4], 0.0);
+    assert_eq!(wide.workspace_width(&state), 700.0);
+
+    let compact = Layout::new(900.0, 700.0, [0.0; 4], 0.0);
+    assert_eq!(compact.workspace_width(&state), 900.0 - 264.0);
+
+    let phone = Layout::new(390.0, 844.0, [0.0; 4], 0.0);
+    assert_eq!(phone.workspace_width(&state), 390.0);
+}

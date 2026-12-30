@@ -17,8 +17,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Anim, Color, Curve, Cx, Easing, El, Family, GrowthSpec, HasPopup, Icon, LoopSpec, Pixels,
-    ScrollSpec, SurfaceFit, TextEdit, TextStyle, Transition, col, el, row, text, text_input,
+    Anim, Beat, Color, Curve, Cx, Easing, El, Family, GrowthSpec, HasPopup, Icon, LoopSpec, Pixels,
+    ScrollSpec, Sequence, SurfaceFit, TextEdit, TextStyle, Transition, col, el, row, text,
+    text_input,
 };
 use rune_kit::{CodeFrame, Kit, Markdown, ScrollBar};
 use serde_json::{Map, Value};
@@ -128,10 +129,26 @@ impl Layout {
 
     fn workspace_width(self, state: &State) -> f32 {
         if self.narrow() {
-            self.width
-        } else {
-            (self.main_width(state) - 300.0).clamp(320.0, 421.0)
+            return self.width;
         }
+        let split = self.main_width(state);
+        if self.width <= SPLIT_COMPACT {
+            return split;
+        }
+        let rail = if state.rail_open {
+            state.rail_width
+        } else {
+            0.0
+        };
+        let pane_max = crate::app::ws_pane_max(self.width, rail);
+        let mut width = state.ws_width.clamp(crate::app::WS_MIN, pane_max);
+        if !state.desk_panes.is_empty() {
+            let available = crate::app::ws_available_width(split, self.width);
+            if width > available {
+                width = available;
+            }
+        }
+        width
     }
 
     fn chat_width(self, state: &State) -> f32 {
@@ -3184,12 +3201,11 @@ fn turn_nav(state: &State, cx: &mut Cx<State>) -> El {
         let hovered = state.turn_nav_hover == Some(id);
         let bar_w = if reading_here || hovered { 16.0 } else { 8.0 };
         let bar_ink = if reading_here {
-            color(GOLD)
-        } else if hovered {
-            color(MUTED)
+            color(FOCUS_WARM)
         } else {
-            color(MUTED).alpha(0.4)
+            color(FAINT)
         };
+        let fade = Curve::tween(if motion_allowed() { 0.15 } else { 0.0 }, Easing::EASE);
         let turn_name = crate::i18n::fill("Turn {n}", &[("n", &(turn_index + 1).to_string())]);
         let mut said = turn_nav_said(entry);
         if said.chars().count() > TURN_NAV_NAME_MAX {
@@ -3210,19 +3226,37 @@ fn turn_nav(state: &State, cx: &mut Cx<State>) -> El {
                 .h(10.0)
                 .justify_end()
                 .center_y()
+                .hover_group()
                 .cursor(rune::Cursor::Pointer)
-                .child(
-                    el().key(format!("turn-nav-bar-{id}"))
+                .child({
+                    let mut bar = el()
+                        .key(format!("turn-nav-bar-{id}"))
                         .w(bar_w)
                         .h(2.0)
                         .radius(1.0)
-                        .fill(bar_ink),
-                )
-                .on_hover_change(move |s: &mut State, over, _tx: &mut rune::Tx| {
-                    s.set_turn_nav_hover(id, over);
+                        .fill(bar_ink)
+                        .frame_motion(fade);
+                    if !reading_here {
+                        bar = bar
+                            .group_fill(color(MUTED))
+                            .group_opacity(0.4, 1.0)
+                            .group_motion(fade, fade);
+                    }
+                    bar
                 })
-                .on_focus_change(move |s: &mut State, focused, _tx: &mut rune::Tx| {
+                .on_hover_change(move |s: &mut State, over, tx: &mut rune::Tx| {
+                    let before = s.turn_nav_hover;
+                    s.set_turn_nav_hover(id, over);
+                    if s.turn_nav_hover != before && motion_allowed() {
+                        tx.animated();
+                    }
+                })
+                .on_focus_change(move |s: &mut State, focused, tx: &mut rune::Tx| {
+                    let before = s.turn_nav_hover;
                     s.set_turn_nav_hover(id, focused);
+                    if s.turn_nav_hover != before && motion_allowed() {
+                        tx.animated();
+                    }
                 })
                 .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
                     tx.release_stick_bottom("conversation");
@@ -9306,7 +9340,7 @@ fn desk_bottom_limit(state: &State, layout: Layout, composer_h: f32) -> f32 {
 fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
     let viewport = [layout.width - layout.safe_right, layout.height];
     let mut window = viewport;
-    if layout.width > 840.0 {
+    if layout.width > SPLIT_COMPACT {
         window[0] -= desk::width(state, layout);
     }
     let limit = desk_bottom_limit(state, layout, composer_h);
@@ -10408,6 +10442,86 @@ fn view_switch(chat_active: bool, narrow: bool) -> El {
         .child(traj_btn)
 }
 
+fn observe_workspace_layout(el: El, layout: Layout) -> El {
+    el.on_layout_tx(move |s: &mut State, _, _| {
+        let rail = if !layout.narrow() && s.rail_open {
+            s.rail_width
+        } else {
+            0.0
+        };
+        s.sync_workspace_layout(layout.width, rail);
+    })
+}
+
+/// The grip on the workspace column's edge: the reader drags it to make the
+/// column wider or narrower, the way the web client's workspace grip works.
+fn workspace_grip(state: &State, layout: Layout) -> El {
+    let width = layout.workspace_width(state);
+    let seam = (layout.width - layout.safe_right - width).max(0.0);
+    let start = state.ws_width;
+    let window_width = layout.width;
+    let rail = if state.rail_open {
+        state.rail_width
+    } else {
+        0.0
+    };
+    let fade = Anim::new(Curve::tween(
+        if motion_allowed() { 0.14 } else { 0.0 },
+        Easing::EASE,
+    ));
+    let label = shared_word("gui.resize_ws", "Drag to resize the workspace");
+    row()
+        .key("ws-grip")
+        .role("separator")
+        .orientation(rune::Orientation::Vertical)
+        .label(label.as_str())
+        .help(label)
+        .focusable(true)
+        .absolute(seam - 3.0, 0.0)
+        .w(6.0)
+        .h_full()
+        .justify_center()
+        .hit()
+        .hover_group()
+        .cursor(rune::Cursor::ResizeE)
+        .child(
+            el().w(2.0)
+                .h_full()
+                .fill(color(TEXT))
+                .group_opacity(if state.ws_drag_active { 0.55 } else { 0.0 }, 0.55)
+                .group_motion(fade, fade),
+        )
+        .on_key(
+            move |s: &mut State, event: &rune::KeyEvent, _tx: &mut rune::Tx| {
+                let step = if event.mods.shift { 40.0 } else { 10.0 };
+                match event.key {
+                    rune::Key::Left => {
+                        s.nudge_workspace(step, window_width, rail);
+                        true
+                    }
+                    rune::Key::Right => {
+                        s.nudge_workspace(-step, window_width, rail);
+                        true
+                    }
+                    _ => false,
+                }
+            },
+        )
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
+            if d.phase == rune::Phase::Down {
+                s.ws_drag_active = true;
+                d.set_data_rect([start, 0.0, 0.0, 0.0]);
+            } else {
+                let start = d.data_rect()[0];
+                s.resize_workspace(start, d.dx, window_width, rail);
+                if d.phase == rune::Phase::Up || d.cancelled() || d.escaped() {
+                    s.finish_workspace_resize();
+                    s.ws_drag_active = false;
+                }
+            }
+        })
+}
+
 fn workspace_pane(state: &State, layout: Layout) -> El {
     let width = layout.workspace_width(state);
     let changes_label = shared_word("gui.ws.changes", "Diff");
@@ -10485,7 +10599,7 @@ fn workspace_pane(state: &State, layout: Layout) -> El {
     } else {
         workspace_page(state, layout)
     };
-    col()
+    let pane = col()
         .key("ws-pane")
         .w(width)
         .h_full()
@@ -10494,7 +10608,8 @@ fn workspace_pane(state: &State, layout: Layout) -> El {
         .border_sides([0.0, 0.0, 0.0, 1.0], color(RULE))
         .pl(1.0)
         .child(header)
-        .child(body)
+        .child(body);
+    observe_workspace_layout(pane, layout)
 }
 
 fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
@@ -10502,6 +10617,9 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     let narrow = layout.narrow();
     if narrow && workspace_pane_open(state) {
         return workspace_pane(state, layout);
+    }
+    if !narrow && workspace_pane_open(state) && layout.width <= SPLIT_COMPACT {
+        return workspace_takeover(state, cx, layout);
     }
     let composer_limit = (layout.visible_height() * 0.5).max(crate::app::COMPOSER_HEIGHT);
     let title = match (&state.selected, &state.draft) {
@@ -10695,6 +10813,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
         .pl(layout.safe_left)
         .pr(layout.safe_right)
         .pb(layout.bottom_inset());
+    let main = observe_workspace_layout(main, layout);
     let mut root = row()
         .key("raven-window")
         .w_full()
@@ -10718,6 +10837,9 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     }
     if workspace_pane_open(state) {
         root = root.child(workspace_pane(state, layout));
+        if !narrow && layout.width > SPLIT_COMPACT {
+            root = root.child(workspace_grip(state, layout));
+        }
     }
     if state.desk_open {
         if !state.desk_panes.is_empty() {
@@ -10731,7 +10853,37 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
             root = root.child(desk_palette(state, layout, composer_h));
         }
     }
-    root
+    observe_workspace_layout(root, layout)
+}
+
+/// The workspace column taking the split on a window too narrow to hold it
+/// beside the chat: the rail keeps its place, the chat steps out.
+fn workspace_takeover(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
+    let mut root = row()
+        .key("raven-window")
+        .w_full()
+        .h_full()
+        .child(wash(layout));
+    if state.rail_open {
+        root = root.child(rail(state, state.rail_width, layout, false));
+    }
+    root = root.child(workspace_pane(state, layout));
+    if state.rail_open {
+        root = root.child(rail_grip(state));
+    }
+    if state.desk_open {
+        if !state.desk_panes.is_empty() {
+            root = root.child(desk::panes(state, layout));
+        }
+        if state.desk_palette_visible() {
+            let composer_h = cx
+                .layout_size("composer-area")
+                .map(|size| size[1])
+                .unwrap_or(110.0);
+            root = root.child(desk_palette(state, layout, composer_h));
+        }
+    }
+    observe_workspace_layout(root, layout)
 }
 
 /// The picture opened on its own: it fills the window, and the shade
@@ -23970,8 +24122,9 @@ fn dag_node_duration(node: &DagSnapshotNode) -> String {
 fn dag_node_cluster(node: &DagSnapshotNode) -> El {
     let ink = match node.status.as_str() {
         "completed" => GREEN,
-        "running" => GOLD,
-        _ => MUTED,
+        "running" => AMBER_DP,
+        "failed" => MUTED,
+        _ => FAINT,
     };
     let duration = dag_node_duration(node);
     let mut cluster = row().gap(4.0).center_y();
@@ -24063,12 +24216,17 @@ fn dag_graph_card(run_id: &str, node: &DagSnapshotNode, selected: bool) -> El {
             "skipped" => 0.45,
             "not_executed" => 0.5,
             _ => 1.0,
-        })
-        .on_press({
-            let run = run_id.to_owned();
-            let name = node.node.clone();
-            move |s: &mut State| s.open_dag_node(&run, &name)
         });
+    match node.status.as_str() {
+        "pending" | "skipped" => card = card.border_dash(3.0, 3.0),
+        "not_executed" => card = card.border_dash(1.0, 2.0),
+        _ => {}
+    }
+    card = card.on_press({
+        let run = run_id.to_owned();
+        let name = node.node.clone();
+        move |s: &mut State| s.open_dag_node(&run, &name)
+    });
     if running {
         card = card.box_shadow(rune::Shadow {
             inset: true,
@@ -24732,7 +24890,14 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                 .center_y()
                 .gap(10.0)
                 .child(label(heading_title, 15.0, 620.0, TEXT).grow(1.0).truncate());
-            let tone = if running { MOSS } else { FAINT };
+            let failed = status.is_some_and(|status| matches!(status, "failed" | "interrupted"));
+            let tone = if running {
+                MOSS
+            } else if failed {
+                MUTED
+            } else {
+                FAINT
+            };
             let mut dot = el()
                 .key("dag-status-dot")
                 .size(6.0, 6.0)
@@ -24740,12 +24905,20 @@ fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
                 .fill(color(tone))
                 .a11y_hidden();
             if running {
+                const DAG_PULSE: &[Beat] = &[
+                    Beat::new(0.0).opacity(1.0).scale(1.0),
+                    Beat::new(0.9)
+                        .opacity(0.3)
+                        .scale(0.75)
+                        .easing(Easing::EASE_IN_OUT),
+                    Beat::new(1.8)
+                        .opacity(1.0)
+                        .scale(1.0)
+                        .easing(Easing::EASE_IN_OUT),
+                ];
                 dot = dot.box_shadow(shadow(0.0, 0.0, 3.0, color(MOSS).alpha(0.18)));
                 if motion_allowed() {
-                    dot = el()
-                        .size(6.0, 6.0)
-                        .looping(LoopSpec::opacity(1.8, 0.0, 0.3, 1.0))
-                        .child(dot.looping(LoopSpec::scale(1.8, 0.0, 0.75, 1.0)));
+                    dot = dot.looping(LoopSpec::sequence(Sequence::new(DAG_PULSE).repeating()));
                 }
             }
             heading = heading.child(dot).child(label(

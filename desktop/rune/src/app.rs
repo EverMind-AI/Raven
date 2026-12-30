@@ -532,6 +532,68 @@ pub fn desk_display_geometry(
     }
 }
 
+/// The widest the workspace column may stand in a window `window` points wide
+/// with `rail` points of rail beside it: its own ceiling, or what the chat
+/// floor leaves, never below its floor.
+pub(crate) fn ws_pane_max(window: f32, rail: f32) -> f32 {
+    (window - rail - WS_CHAT_MIN).min(WS_MAX).max(WS_MIN)
+}
+
+/// How much width the workspace column may take beside a rail: the whole
+/// split on a narrow window, and what the chat floor leaves on a wide one.
+pub(crate) fn ws_available_width(split: f32, window: f32) -> f32 {
+    if window <= crate::view::theme::SPLIT_COMPACT {
+        split.max(0.0)
+    } else {
+        (split - WS_CHAT_MIN).max(0.0)
+    }
+}
+
+/// How many columns the desk's panes take: none without panes, two from the
+/// third pane or for a side-by-side pair, one otherwise.
+pub(crate) fn ws_column_count(panes: usize, duo_cols: bool) -> u8 {
+    if panes == 0 {
+        0
+    } else if panes == 2 && duo_cols || panes >= 3 {
+        2
+    } else {
+        1
+    }
+}
+
+/// The width the workspace column takes after the desk's panes change: the
+/// remembered drag width or the first pane's own size on open, doubling with
+/// a second column and halving back, clamped to what is available.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ws_transition_width(
+    previous: f32,
+    previous_columns: u8,
+    next_columns: u8,
+    available: f32,
+    split: f32,
+    remembered: Option<f32>,
+    first: Option<&DeskPaneKind>,
+) -> f32 {
+    let mut desired = previous;
+    if previous_columns == 0 {
+        desired = remembered.unwrap_or_else(|| {
+            if matches!(
+                first,
+                Some(DeskPaneKind::Agent | DeskPaneKind::Instance | DeskPaneKind::Task)
+            ) {
+                440.0
+            } else {
+                (split * 0.5).round().max(WS_MIN)
+            }
+        });
+    } else if next_columns > previous_columns {
+        desired = previous * 2.0 + WS_COLUMN_DELTA;
+    } else if next_columns < previous_columns {
+        desired = ((previous - WS_COLUMN_DELTA) / 2.0).max(WS_CHAT_MIN);
+    }
+    desired.min(available)
+}
+
 #[derive(Clone)]
 pub struct DeskChange {
     pub path: String,
@@ -783,6 +845,8 @@ pub const EXPORT_LIST_PAGE: usize = 200;
 const PREFS_DESK_GEOMETRY: &str = "raven.gui.desk.geometry.v8";
 /// The width the reader dragged the session rail to.
 const PREFS_RAIL_WIDTH: &str = "raven.gui.railw";
+/// The width the reader dragged the workspace column to.
+const PREFS_WS_WIDTH: &str = "raven.gui.wsw";
 /// The rail groups the reader folded shut, as a JSON list of group names.
 const PREFS_RAIL_FOLDED: &str = "raven.gui.grpfold";
 
@@ -2330,6 +2394,16 @@ const TURN_NEAR_MINUTES: i64 = 5;
 pub const RAIL_WIDTH: f32 = 264.0;
 pub const RAIL_MIN: f32 = 190.0;
 pub const RAIL_MAX: f32 = 420.0;
+
+/// The workspace column's opening width and the bounds a drag of its edge is
+/// held between, matching the web client's `--wsw` and its pane grip.
+pub const WS_WIDTH: f32 = 420.0;
+pub const WS_MIN: f32 = 320.0;
+pub const WS_MAX: f32 = 1200.0;
+/// The floor the chat keeps beside the workspace column, and how much wider a
+/// second desk column makes the workspace column.
+pub const WS_CHAT_MIN: f32 = 430.0;
+pub const WS_COLUMN_DELTA: f32 = 14.0;
 
 /// The height the composer's field rests at, and the most a reader can
 /// drag it to: a field taller than half the window is no longer a field.
@@ -7216,6 +7290,19 @@ pub struct State {
     pub rail_open: bool,
     /// How wide the rail stands, in points: the reader drags its edge.
     pub rail_width: f32,
+    /// How wide the workspace column stands, in points: the reader drags its
+    /// edge, and the desk widens it for a second column.
+    pub ws_width: f32,
+    /// The width the reader last dragged the workspace column to.
+    pub ws_remembered: Option<f32>,
+    /// Whether the workspace column's grip is being dragged.
+    pub ws_drag_active: bool,
+    /// How many desk columns stood last time the desk's panes changed.
+    pub(crate) desk_columns: u8,
+    /// The window and rail widths the last layout reported, and the split the
+    /// workspace column takes its bounds from.
+    pub(crate) ws_window_width: f32,
+    pub(crate) ws_rail_width: f32,
     /// Whether the navigation drawer is open on a narrow window, where the
     /// session rail overlays the conversation instead of standing beside it.
     pub nav_drawer_open: bool,
@@ -8150,6 +8237,12 @@ impl Default for State {
             rail_edit: None,
             rail_open: true,
             rail_width: RAIL_WIDTH,
+            ws_width: WS_WIDTH,
+            ws_remembered: None,
+            ws_drag_active: false,
+            desk_columns: 0,
+            ws_window_width: 0.0,
+            ws_rail_width: 0.0,
             nav_drawer_open: false,
             phone_bar: Default::default(),
             composer_focused: false,
@@ -12130,6 +12223,13 @@ impl State {
         {
             self.rail_width = width.clamp(RAIL_MIN, RAIL_MAX);
         }
+        if let Some(width) = prefs.get::<f32>(PREFS_WS_WIDTH)
+            && width.is_finite()
+            && width > 0.0
+        {
+            self.ws_width = width;
+            self.ws_remembered = Some(width);
+        }
         if let Some(raw) = prefs.get::<String>(PREFS_RAIL_FOLDED)
             && let Ok(groups) = serde_json::from_str::<Vec<String>>(&raw)
         {
@@ -12490,6 +12590,90 @@ impl State {
     pub fn finish_rail_drag(&mut self) {
         let width = self.rail_width;
         self.save_pref(PREFS_RAIL_WIDTH, &width);
+    }
+
+    /// Re-clamp the workspace column to the window that now holds it: the
+    /// chat keeps its floor, and a column wider than what is available gives
+    /// the extra back while the desk's panes stand.
+    pub(crate) fn sync_workspace_layout(&mut self, window: f32, rail: f32) {
+        if !window.is_finite() || window <= 0.0 {
+            return;
+        }
+        let split = (window - rail).max(0.0);
+        let first = self.ws_window_width <= 0.0;
+        let window_changed = first || (self.ws_window_width - window).abs() > 0.5;
+        let rail_changed = first || (self.ws_rail_width - rail).abs() > 0.5;
+        self.ws_window_width = window;
+        self.ws_rail_width = rail;
+        if window_changed {
+            self.ws_width = self
+                .ws_width
+                .clamp(WS_MIN, ws_pane_max(window, rail))
+                .round();
+        }
+        if (window_changed || rail_changed) && !self.desk_panes.is_empty() {
+            let available = ws_available_width(split, window);
+            if self.ws_width > available {
+                self.ws_width = available;
+            }
+        }
+        self.sync_desk_columns();
+    }
+
+    /// Widen or narrow the workspace column by the reader's drag of its edge.
+    /// The width is held between the pane's floor and what the chat floor
+    /// leaves, and remembered once the drag ends.
+    pub fn resize_workspace(&mut self, start: f32, dx: f32, window: f32, rail: f32) -> f32 {
+        let max = ws_pane_max(window, rail);
+        let width = (start - dx).clamp(WS_MIN, max).round();
+        self.ws_width = width;
+        width
+    }
+
+    /// Remember the workspace column's width after a drag or a keyboard step.
+    pub fn finish_workspace_resize(&mut self) {
+        let width = self.ws_width;
+        self.ws_remembered = Some(width);
+        self.save_pref(PREFS_WS_WIDTH, &width);
+    }
+
+    /// Move the workspace column by one keyboard step, in the direction the
+    /// arrow points at the column's edge, remembering the new width.
+    pub fn nudge_workspace(&mut self, delta: f32, window: f32, rail: f32) -> f32 {
+        let max = ws_pane_max(window, rail);
+        let width = (self.ws_width + delta).clamp(WS_MIN, max).round();
+        self.ws_width = width;
+        self.ws_remembered = Some(width);
+        self.save_pref(PREFS_WS_WIDTH, &width);
+        width
+    }
+
+    /// Apply the desk's column transition after its panes or orientation
+    /// change, once the layout that holds them is known.
+    pub(crate) fn sync_desk_columns(&mut self) {
+        let next = ws_column_count(self.desk_panes.len(), self.desk_duo_cols);
+        if next == 0 {
+            self.desk_columns = 0;
+            return;
+        }
+        if self.ws_window_width <= 0.0 || next == self.desk_columns {
+            return;
+        }
+        let split = (self.ws_window_width - self.ws_rail_width).max(0.0);
+        let available = ws_available_width(split, self.ws_window_width);
+        let width = ws_transition_width(
+            self.ws_width,
+            self.desk_columns,
+            next,
+            available,
+            split,
+            self.ws_remembered,
+            self.desk_panes.first().map(|pane| &pane.kind),
+        );
+        if (width - self.ws_width).abs() > 0.0001 {
+            self.ws_width = width;
+        }
+        self.desk_columns = next;
     }
 
     /// Make the composer's field taller or shorter by the reader's drag of
@@ -15770,6 +15954,7 @@ impl State {
         self.desk_splits = [0.5; 3];
         self.desk_pane_drag = None;
         self.desk_solo = None;
+        self.desk_columns = 0;
         self.desk_panes.clear();
         self.desk_instance_turns.clear();
         self.desk_instance_input.clear();
@@ -15834,6 +16019,7 @@ impl State {
         pane.w = 624.0 - (index % 3) as f32 * 20.0;
         pane.h = 330.0;
         self.desk_panes.push(pane);
+        self.sync_desk_columns();
         self.remember_session_view(true);
         id
     }
@@ -15864,6 +16050,7 @@ impl State {
         if let Some(from) = self.desk_panes.iter().position(|p| p.id == id) {
             self.desk_panes.swap(from, target);
             self.desk_duo_cols = columns;
+            self.sync_desk_columns();
             self.desk_finish_drag();
         }
     }
@@ -16281,6 +16468,7 @@ impl State {
     pub fn desk_close_pane(&mut self, id: u64) {
         self.desk_pane_drag = None;
         self.desk_panes.retain(|pane| pane.id != id);
+        self.sync_desk_columns();
         self.desk_instance_turns.remove(&id);
         self.desk_instance_input.remove(&id);
         if self.desk_solo == Some(id) {

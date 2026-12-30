@@ -76,9 +76,16 @@ pub(super) fn page_scroll(viewport: El, key: &'static str) -> El {
 pub(super) fn phone_tabs(state: &State, layout: Layout) -> El {
     let active = phone_active_tab(state);
     let folded = active.is_some() && state.phone_bar.folded;
-    let motion = |seconds| {
+    let ease_out = |seconds| {
         if motion_allowed() {
             Anim::new(Curve::tween(seconds, Easing::EASE_OUT))
+        } else {
+            Anim::INSTANT
+        }
+    };
+    let ease = |seconds| {
+        if motion_allowed() {
+            Anim::new(Curve::tween(seconds, Easing::EASE))
         } else {
             Anim::INSTANT
         }
@@ -96,13 +103,13 @@ pub(super) fn phone_tabs(state: &State, layout: Layout) -> El {
                 .radius((PHONE_TAB_BAR_HEIGHT - 8.0) / 2.0)
                 .fill(color(BASE).alpha(0.78))
                 .box_shadow(shadow(1.0, 2.0, 0.0, color(RING_2)))
-                .frame_motion(motion(0.32))
+                .frame_motion(ease_out(0.32))
                 .transition(if motion_allowed() {
                     Transition::opacity()
                 } else {
                     Transition::none()
                 })
-                .transition_motion(motion(0.1), motion(0.1))
+                .transition_motion(ease(0.1), ease(0.1))
                 .a11y_hidden(),
         );
     }
@@ -125,16 +132,17 @@ pub(super) fn phone_tabs(state: &State, layout: Layout) -> El {
             .h_full()
             .center()
             .gap(if folded { 6.0 } else { 2.0 })
-            .radius(PHONE_TAB_BAR_HEIGHT / 2.0)
-            .frame_motion(motion(0.28))
+            .radius(if folded {
+                20.0
+            } else {
+                PHONE_TAB_BAR_HEIGHT / 2.0
+            })
             .transition(if motion_allowed() {
                 Transition::opacity()
             } else {
                 Transition::none()
             })
-            .transition_motion(motion(0.14), motion(0.1))
-            .hover_fill(color(WASH))
-            .press_scale(0.97)
+            .transition_motion(ease(0.14), ease(0.1))
             .cursor(rune::Cursor::Pointer)
             .child(glyph(icon, 20.0, ink))
             .child(
@@ -177,12 +185,16 @@ pub(super) fn phone_tabs(state: &State, layout: Layout) -> El {
     }
     let bar = col()
         .key("phone-tabs")
-        .frame_motion(motion(0.28))
+        .frame_motion(ease_out(0.28))
         .on_mount(|s: &mut State, _| s.phone_bar.visible = true)
         .on_unmount(|s: &mut State, _| s.phone_bar = Default::default())
         .role("navigation")
         .label(crate::i18n::localize("Views".into()))
-        .radius(PHONE_TAB_BAR_HEIGHT / 2.0)
+        .radius(if folded {
+            20.0
+        } else {
+            PHONE_TAB_BAR_HEIGHT / 2.0
+        })
         .fill(color(PANEL).alpha(0.82))
         .backdrop_blur(rune::BackdropBlur::new(18.0).saturate(1.4))
         .border_sides([1.0; 4], color(RULE).alpha(0.7))

@@ -11145,8 +11145,8 @@ fn the_shell_keeps_the_react_navigation_and_settings_shape() {
     }
     let pane = element_rect(&ws, "ws-pane").expect("the workspace pane has a box");
     assert!(
-        (pane[2] - 421.0).abs() < 1.0,
-        "the workspace pane is not 421 wide: {pane:?}"
+        (pane[2] - 366.0).abs() < 1.0,
+        "the workspace pane is not clamped to 366 wide at 1060: {pane:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

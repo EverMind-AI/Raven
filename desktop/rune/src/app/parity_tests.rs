@@ -1640,3 +1640,138 @@ fn desk_magnet_applies_only_on_release_inside_both_34_point_bounds() {
         assert_eq!(state.desk_palette_detached, !snaps);
     }
 }
+
+fn desk_pane_of(id: u64, kind: DeskPaneKind) -> DeskPane {
+    DeskPane {
+        id,
+        kind,
+        title: "pane".into(),
+        path: "/tmp/pane".into(),
+        body: String::new(),
+        agent: String::new(),
+        handle: String::new(),
+        loading: false,
+        added: 0,
+        deleted: 0,
+        x: 0.0,
+        y: 0.0,
+        w: 624.0,
+        h: 330.0,
+    }
+}
+
+#[test]
+fn workspace_column_transitions_match_the_web_desk() {
+    assert_eq!(ws_column_count(0, false), 0);
+    assert_eq!(ws_column_count(2, false), 1);
+    assert_eq!(ws_column_count(2, true), 2);
+    assert_eq!(ws_column_count(3, false), 2);
+    assert_eq!(
+        ws_transition_width(520.0, 1, 2, 1200.0, 1630.0, None, None),
+        1054.0
+    );
+    assert_eq!(
+        ws_transition_width(720.0, 1, 2, 970.0, 1400.0, None, None),
+        970.0
+    );
+    assert_eq!(
+        ws_transition_width(0.0, 0, 1, 1200.0, 1630.0, None, Some(&DeskPaneKind::Task)),
+        440.0
+    );
+    assert_eq!(
+        ws_transition_width(0.0, 0, 1, 570.0, 1000.0, None, Some(&DeskPaneKind::File)),
+        500.0
+    );
+    assert_eq!(
+        ws_transition_width(
+            0.0,
+            0,
+            1,
+            1400.0,
+            1830.0,
+            Some(640.0),
+            Some(&DeskPaneKind::File)
+        ),
+        640.0
+    );
+    assert_eq!(
+        ws_transition_width(
+            0.0,
+            0,
+            1,
+            900.0,
+            1830.0,
+            Some(1300.0),
+            Some(&DeskPaneKind::File)
+        ),
+        900.0
+    );
+    assert_eq!(
+        ws_transition_width(0.0, 0, 1, 600.0, 600.0, None, Some(&DeskPaneKind::File)),
+        320.0
+    );
+
+    let mut state = State::default();
+    state.sync_workspace_layout(1830.0, 0.0);
+    assert_eq!(state.ws_width, 420.0);
+    let first = state.desk_push(desk_pane_of(1, DeskPaneKind::File));
+    assert_eq!(state.ws_width, 915.0);
+    state.desk_push(desk_pane_of(2, DeskPaneKind::File));
+    assert_eq!(state.ws_width, 915.0);
+    state.desk_drop_pane(first, 1, true);
+    assert_eq!(state.ws_width, 1400.0);
+    state.desk_close_pane(2);
+    assert_eq!(state.ws_width, 693.0);
+}
+
+#[test]
+fn workspace_width_remembers_drags_and_clamps_to_the_window() {
+    assert_eq!(ws_pane_max(1060.0, 264.0), 366.0);
+    assert_eq!(ws_pane_max(300.0, 0.0), 320.0);
+    assert_eq!(ws_available_width(796.0, 1060.0), 366.0);
+    assert_eq!(ws_available_width(636.0, 900.0), 636.0);
+
+    let mut prefs = rune::prefs::Prefs::memory();
+    prefs.set(PREFS_WS_WIDTH, &640.0f32).expect("ws width");
+    let mut state = State::default();
+    state.adopt_prefs(prefs);
+    assert_eq!(state.ws_width, 640.0);
+    assert_eq!(state.ws_remembered, Some(640.0));
+    state.sync_workspace_layout(1830.0, 0.0);
+    state.desk_push(desk_pane_of(1, DeskPaneKind::File));
+    assert_eq!(state.ws_width, 640.0);
+
+    let mut state = State::default();
+    state.adopt_prefs(rune::prefs::Prefs::memory());
+    state.sync_workspace_layout(1060.0, 264.0);
+    assert_eq!(state.ws_width, 366.0);
+    assert_eq!(state.resize_workspace(400.0, -60.0, 1400.0, 0.0), 460.0);
+    assert_eq!(state.resize_workspace(400.0, 5000.0, 1400.0, 0.0), 320.0);
+    assert_eq!(state.resize_workspace(900.0, -5000.0, 2000.0, 0.0), 1200.0);
+    assert_eq!(state.resize_workspace(900.0, -5000.0, 1400.0, 0.0), 970.0);
+    state.finish_workspace_resize();
+    assert_eq!(state.ws_remembered, Some(970.0));
+    assert_eq!(
+        state
+            .prefs
+            .as_ref()
+            .and_then(|prefs| prefs.get::<f32>(PREFS_WS_WIDTH)),
+        Some(970.0)
+    );
+    assert_eq!(state.nudge_workspace(-10.0, 1400.0, 0.0), 960.0);
+    assert_eq!(state.nudge_workspace(40.0, 2000.0, 0.0), 1000.0);
+    assert_eq!(state.nudge_workspace(500.0, 1400.0, 0.0), 970.0);
+
+    let mut state = State::default();
+    state.sync_workspace_layout(1400.0, 0.0);
+    assert_eq!(state.ws_width, 420.0);
+    state.sync_workspace_layout(1600.0, 0.0);
+    assert_eq!(state.ws_width, 420.0);
+    state.resize_workspace(420.0, -280.0, 1600.0, 0.0);
+    state.finish_workspace_resize();
+    assert_eq!(state.ws_width, 700.0);
+    state.sync_workspace_layout(700.0, 264.0);
+    assert_eq!(state.ws_width, 320.0);
+    state.sync_workspace_layout(1600.0, 264.0);
+    assert_eq!(state.ws_width, 320.0);
+}

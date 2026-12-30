@@ -327,6 +327,7 @@ impl State {
             self.desk_palette_y = view.desk_palette_y;
         }
         self.desk_panes.clear();
+        self.desk_columns = 0;
         self.desk_instance_turns.clear();
         self.desk_instance_input.clear();
         self.desk_solo = None;
@@ -344,6 +345,7 @@ impl State {
                 view.desk_palette_open.unwrap_or(self.desk_solo.is_none())
             };
         self.desk_open = self.desk_palette_open || (self.desk_open && !self.desk_panes.is_empty());
+        self.sync_desk_columns();
         if self.desk_open && self.desk_deliverables.is_none() && !self.desk_busy {
             self.refresh_desk();
         }
