@@ -18416,7 +18416,7 @@ impl State {
                 self.export_context_loading.clear();
                 self.export_list_page = 0;
                 self.export_risk = false;
-                self.export_skipped.clear();
+                self.export_skipped.retain(|step| step == "turns");
                 self.export_step = "problem".into();
                 self.export_busy = false;
                 self.export_fault = Some(ExportFault::ReportGone);

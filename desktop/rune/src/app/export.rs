@@ -408,7 +408,6 @@ impl State {
         {
             return;
         }
-        self.export_probe_failed = None;
         self.export_probe_busy = self.dispatch(Action::ProbeBugReport);
     }
 
@@ -428,7 +427,11 @@ impl State {
     }
 
     pub fn report_start(&mut self) {
-        if self.export_busy
+        if !self.export_open
+            || self.export_flow != "report"
+            || self.export_step != "problem"
+            || self.export_probe_busy
+            || self.export_busy
             || self.export_working()
             || !self.export_probe_done
             || self.export_probe_refused()
@@ -459,9 +462,10 @@ impl State {
         self.export_context_loading.clear();
         self.export_list_page = 0;
         self.export_risk = false;
-        self.export_skipped.clear();
+        self.export_skipped.retain(|step| step == "turns");
         self.export_fault = None;
         self.export_status = None;
+        self.export_report_id = None;
         self.export_report_starting = true;
         let sent = self.dispatch(Action::StartReport {
             session_key,

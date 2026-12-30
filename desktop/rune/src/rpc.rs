@@ -455,11 +455,13 @@ pub trait Wire {
     }
 }
 
+const RPC_TIMEOUT: &str = "The gateway did not answer in time.";
+
 #[cfg(not(target_arch = "wasm32"))]
 async fn with_timeout<F: std::future::Future>(seconds: u64, future: F) -> Result<F::Output> {
     tokio::time::timeout(std::time::Duration::from_secs(seconds), future)
         .await
-        .map_err(|_| Failure::Connection("The gateway did not answer in time."))
+        .map_err(|_| Failure::Connection(RPC_TIMEOUT))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -468,7 +470,7 @@ async fn with_timeout<F: std::future::Future>(seconds: u64, future: F) -> Result
     let timer = gloo_timers::future::TimeoutFuture::new((seconds * 1000) as u32);
     match select(std::pin::pin!(future), std::pin::pin!(timer)).await {
         Either::Left((output, _)) => Ok(output),
-        Either::Right(_) => Err(Failure::Connection("The gateway did not answer in time.")),
+        Either::Right(_) => Err(Failure::Connection(RPC_TIMEOUT)),
     }
 }
 
@@ -2571,10 +2573,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::ProbeBugReport => {
                 match self
                     .rpc
-                    .call::<BugReportProbe>("bugreport.probe", json!({}))
+                    .call_within::<BugReportProbe>("bugreport.probe", json!({}), 8)
                     .await
                 {
                     Ok(probe) => (self.notify)(Update::BugProbe(probe)),
+                    Err(Failure::Connection(RPC_TIMEOUT)) => {
+                        (self.notify)(Update::BugProbeFailed(None))
+                    }
                     Err(error) => {
                         (self.notify)(Update::BugProbeFailed(Some(error.message())));
                     }

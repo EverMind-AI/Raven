@@ -1071,3 +1071,78 @@ fn export_single_turn_retries_lost_progress_and_ignores_late_results() {
         Ok(Action::CheckExportStatus { .. })
     ));
 }
+
+#[test]
+fn export_report_checks_the_receiver_acknowledgements_and_upload_risk() {
+    let mut state = online_state();
+    let (send, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(send);
+    let mut tx = Tx::default();
+    state.open_export_flow("report");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::LoadExportTurns { .. })
+    ));
+    assert!(matches!(actions.try_recv(), Ok(Action::ProbeBugReport)));
+    state.apply(
+        Update::ExportTurns {
+            title: "Bug".into(),
+            turns: serde_json::from_value(serde_json::json!([{"trace_id":"only"}])).unwrap(),
+        },
+        &mut tx,
+    );
+    state.apply(Update::BugProbeFailed(Some("offline".into())), &mut tx);
+    state.export_description = TextEdit::new("Unexpected result");
+    state.report_start();
+    assert!(actions.try_recv().is_err());
+    state.report_continue_anyway();
+    assert!(matches!(actions.try_recv(), Ok(Action::StartReport { .. })));
+    assert_eq!(state.export_pages(), ["problem", "decide", "upload"]);
+    state.apply(
+        Update::ReportStarted {
+            report_id: "report".into(),
+        },
+        &mut tx,
+    );
+    let status = |v| Update::ReportStatus(Box::new(serde_json::from_value(v).unwrap()));
+    state.apply(status(serde_json::json!({
+        "report_id":"report","phase":"deciding",
+        "items":[{"id":"one","kind":"suspected","linked":["two"]},{"id":"two","kind":"suspected"},{"id":"three","kind":"confirmed"}]
+    })),&mut tx);
+    assert_eq!(state.export_step, "decide");
+    assert!(matches!(actions.try_recv(),Ok(Action::LoadReportItem{item_id,..}) if item_id=="one"));
+    state.report_choose("redacted", true);
+    state.report_decide();
+    assert!(actions.try_recv().is_err());
+    state.report_acknowledge("three", true);
+    state.report_decide();
+    assert!(
+        matches!(actions.try_recv(),Ok(Action::DecideReport { decisions, acknowledged,.. }) if acknowledged==["three"] && decisions.len()==2 && decisions.iter().all(|d|d.action=="redacted"))
+    );
+    state.apply(
+        status(serde_json::json!({
+            "report_id":"report","phase":"ready","summary":{"classification":"needs_review"}
+        })),
+        &mut tx,
+    );
+    assert_eq!(state.export_step, "upload");
+    state.report_upload();
+    assert!(actions.try_recv().is_err());
+    state.report_toggle_risk();
+    state.report_upload();
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::UploadReport {
+            risk_accepted: true,
+            ..
+        })
+    ));
+    state.apply(
+        status(serde_json::json!({
+            "report_id":"report","phase":"upload_failed","error":{"retryable":true}
+        })),
+        &mut tx,
+    );
+    state.report_retry();
+    assert!(matches!(actions.try_recv(), Ok(Action::RetryUpload { .. })));
+}

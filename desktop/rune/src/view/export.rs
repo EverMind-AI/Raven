@@ -1868,6 +1868,7 @@ pub(super) fn export_page(state: &State, layout: Layout) -> El {
     let show_back = at > 0
         && !state.export_working()
         && !state.export_busy
+        && !state.export_probe_busy
         && !done
         && state.export_step != "decide"
         && state.export_step != "upload";
