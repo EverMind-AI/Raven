@@ -2,13 +2,18 @@
 
 mod agents;
 mod clarify;
+mod confirm;
+mod desk;
 pub use clarify::ClarifyForm;
+pub use confirm::{AppConfirm, AppConfirmAction};
 mod demo;
 mod events;
 pub(crate) mod html;
+mod input;
 pub mod knowledge;
 use knowledge::{ChunkOp, ChunkPanel};
 mod phone_bar;
+mod rail;
 mod search;
 mod sessions;
 mod skills;
@@ -6169,34 +6174,6 @@ pub struct ActionNotice {
     pub at: f64,
 }
 
-/// What a global confirmation's yes answer runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AppConfirmAction {
-    DeleteSession(String),
-    DeleteArchive(String),
-    DeleteCron(String),
-}
-
-/// The shared confirmation sheet: a question, its body and the yes label.
-#[derive(Clone, Debug)]
-pub struct AppConfirm {
-    pub title: String,
-    pub body: String,
-    pub label: String,
-    pub action: AppConfirmAction,
-}
-
-fn shared_word(key: &str, fallback: &str) -> String {
-    crate::i18n::shared(key).unwrap_or_else(|| fallback.to_owned())
-}
-
-fn shared_fill(key: &str, fallback: &str, args: &[(&str, &str)]) -> String {
-    if crate::i18n::shared(key).is_none() {
-        return fallback.to_owned();
-    }
-    crate::i18n::shared_fill(key, args)
-}
-
 /// What an action's answer says: whether it happened, or whether it could
 /// not. A thing that happened is said once and gone; a thing that could not
 /// stays where the reader is looking, because they have to act on it.
@@ -10418,196 +10395,6 @@ impl State {
         self.rail_expanded.contains(group)
     }
 
-    /// Record the pin the server answered with.
-    pub fn set_session_pinned(&mut self, session: &str, pinned: bool) {
-        if let Some(entry) = self.sessions.iter_mut().find(|entry| entry.id == session) {
-            entry.pinned = pinned;
-        }
-        if let Some(selected) = self.selected.as_mut().filter(|entry| entry.id == session) {
-            selected.pinned = pinned;
-        }
-    }
-
-    /// Pin or unpin one conversation. The flag lives with the session, so it
-    /// outlives the window and every client reading the same pool sees it.
-    pub fn toggle_session_pin(&mut self, id: &str) {
-        let Some(entry) = self.sessions.iter().find(|entry| entry.id == id) else {
-            return;
-        };
-        let pinned = !entry.pinned;
-        let demo = self.connection == Connection::Demo;
-        self.set_session_pinned(id, pinned);
-        let key = if pinned {
-            "gui.pinned_ok"
-        } else {
-            "gui.unpinned_ok"
-        };
-        let fallback = if pinned { "Pinned" } else { "Unpinned" };
-        self.notify(&shared_word(key, fallback));
-        let dispatched = self.dispatch(Action::PinSession {
-            session: id.to_owned(),
-            pinned,
-        });
-        if dispatched {
-            self.pin_pending = Some((id.to_owned(), pinned));
-        } else if !demo {
-            self.set_session_pinned(id, !pinned);
-        }
-    }
-
-    /// Open or close a conversation's own menu in the rail.
-    pub fn toggle_row_menu(&mut self, id: &str) {
-        if self.rail_menu.as_deref() == Some(id) {
-            self.rail_menu = None;
-        } else {
-            self.rail_menu = Some(id.to_owned());
-        }
-        self.rail_edit = None;
-    }
-
-    pub fn close_rail_menu(&mut self) {
-        self.rail_menu = None;
-    }
-
-    /// Rename a conversation from its row's menu: an imported row edits in
-    /// place, and a live one becomes the open conversation first.
-    pub fn row_menu_rename(&mut self, id: &str, tx: &mut Tx) {
-        let Some(entry) = self.sessions.iter().find(|entry| entry.id == id).cloned() else {
-            return;
-        };
-        self.rail_menu = None;
-        if entry.origin() == SessionOrigin::Imported {
-            self.begin_row_rename(id);
-            tx.focus(format!("session-rename-{id}"), true);
-            return;
-        }
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|current| current.id == id)
-            && self.draft.is_none()
-        {
-            self.begin_rename();
-            tx.focus("title-rename", true);
-            return;
-        }
-        self.rename_after_open = Some(id.to_owned());
-        self.open(Action::Open(entry));
-        if self.connection == Connection::Demo
-            && self
-                .selected
-                .as_ref()
-                .is_some_and(|current| current.id == id)
-        {
-            self.rename_after_open = None;
-            self.begin_rename();
-            tx.focus("title-rename", true);
-        }
-    }
-
-    /// Put a row into its own rename editor.
-    pub fn begin_row_rename(&mut self, id: &str) {
-        let Some(entry) = self.sessions.iter().find(|entry| entry.id == id) else {
-            return;
-        };
-        self.rail_edit_text = TextEdit::new(entry.label());
-        self.rail_edit = Some(id.to_owned());
-        self.rail_menu = None;
-    }
-
-    pub fn commit_row_rename(&mut self) {
-        let Some(id) = self.rail_edit.clone() else {
-            return;
-        };
-        let title = self.rail_edit_text.text.trim().to_owned();
-        self.rail_edit = None;
-        if title.is_empty() {
-            return;
-        }
-        self.dispatch(Action::Rename { session: id, title });
-    }
-
-    pub fn cancel_row_rename(&mut self) {
-        self.rail_edit = None;
-    }
-
-    /// Ask before a row's conversation is deleted, in the shared sheet.
-    pub fn ask_row_delete(&mut self, id: &str) {
-        let Some(entry) = self.sessions.iter().find(|entry| entry.id == id) else {
-            return;
-        };
-        let title = shared_word("gui.sess.delete_title", "Delete session");
-        let body = shared_fill(
-            "gui.sess.delete_body",
-            "\"{title}\" will be deleted from disk. There is no undo.",
-            &[("title", entry.label())],
-        );
-        let label = shared_word("gui.sess.delete", "Delete");
-        self.rail_menu = None;
-        self.ask_app_confirm(
-            title,
-            body,
-            label,
-            AppConfirmAction::DeleteSession(id.to_owned()),
-        );
-    }
-
-    pub fn ask_app_confirm(
-        &mut self,
-        title: String,
-        body: String,
-        label: String,
-        action: AppConfirmAction,
-    ) {
-        self.app_confirm = Some(AppConfirm {
-            title,
-            body,
-            label,
-            action,
-        });
-        self.app_confirm_focus = true;
-    }
-
-    pub fn answer_app_confirm(&mut self, ok: bool) {
-        let Some(dialog) = self.app_confirm.take() else {
-            return;
-        };
-        self.app_confirm_focus = false;
-        if !ok {
-            return;
-        }
-        match dialog.action {
-            AppConfirmAction::DeleteSession(id) => {
-                self.dispatch(Action::Delete { session: id });
-            }
-            AppConfirmAction::DeleteArchive(id) => {
-                if self.archive_busy {
-                    return;
-                }
-                self.archive_status = Some("Deleting session...".into());
-                self.archive_busy = self.dispatch(Action::DeleteArchived { id });
-            }
-            AppConfirmAction::DeleteCron(id) => {
-                if self.cron_busy {
-                    return;
-                }
-                self.cron_status = Some("Deleting job...".into());
-                self.cron_busy = self.dispatch(Action::DeleteCron { id });
-            }
-        }
-    }
-
-    pub fn poll_confirm(&mut self, tx: &mut Tx) -> bool {
-        if self.app_confirm_focus {
-            self.app_confirm_focus = false;
-            if self.app_confirm.is_some() {
-                tx.focus("confirm-sheet-cancel", true);
-                return true;
-            }
-        }
-        false
-    }
-
     /// Archive a conversation: it leaves the rail and can be brought back from
     /// the archive.
     pub fn archive_session(&mut self, id: &str) {
@@ -11103,25 +10890,6 @@ impl State {
         self.cron_busy = self.dispatch(Action::RunCron { id });
     }
 
-    pub fn ask_delete_cron(&mut self) {
-        if self.cron_busy {
-            return;
-        }
-        let Some(job) = self.selected_cron() else {
-            return;
-        };
-        let id = job.id.clone();
-        let name = job.name.clone();
-        let title = shared_word("gui.cron.delete_title", "Delete schedule");
-        let body = shared_fill(
-            "gui.cron.delete_body",
-            "After deleting \"{name}\" it stops triggering. Sessions it already produced are kept.",
-            &[("name", &name)],
-        );
-        let label = shared_word("gui.cron.delete", "Delete");
-        self.ask_app_confirm(title, body, label, AppConfirmAction::DeleteCron(id));
-    }
-
     /// What the gateway said about a job: a thing that happened is said once
     /// and gone; a thing that could not stays where the reader is looking,
     /// because they have to act on it.
@@ -11342,31 +11110,6 @@ impl State {
         }
         self.archive_status = Some("Restoring session...".into());
         self.archive_busy = self.dispatch(Action::RestoreSession { id: id.to_owned() });
-    }
-
-    pub fn ask_delete_archive(&mut self, id: &str) {
-        let title = self
-            .archive
-            .as_ref()
-            .and_then(|sessions| sessions.iter().find(|session| session.id == id))
-            .map(|session| session.display_title().to_owned())
-            .unwrap_or_else(|| id.to_owned());
-        let heading = shared_fill(
-            "gui.settings.archive.delete_title",
-            "Delete {title}?",
-            &[("title", &title)],
-        );
-        let body = shared_word(
-            "gui.settings.archive.delete_body",
-            "The transcript is removed from disk. This cannot be undone.",
-        );
-        let label = shared_word("gui.settings.archive.delete", "Delete");
-        self.ask_app_confirm(
-            heading,
-            body,
-            label,
-            AppConfirmAction::DeleteArchive(id.to_owned()),
-        );
     }
 
     /// Turn the automatic archiving of old conversations on or off.
@@ -16226,53 +15969,6 @@ impl State {
         id
     }
 
-    pub fn desk_set_active(&mut self, id: u64) {
-        if !self.desk_panes.iter().any(|pane| pane.id == id) {
-            return;
-        }
-        if self.desk_active != Some(id) {
-            self.desk_active = Some(id);
-            self.remember_session_view(true);
-        }
-    }
-
-    pub fn desk_pick_task_node(&mut self, pane_id: u64, node_id: Option<&str>) {
-        match node_id {
-            Some(node) => {
-                self.desk_task_nodes.insert(pane_id, node.to_owned());
-            }
-            None => {
-                self.desk_task_nodes.remove(&pane_id);
-            }
-        }
-    }
-
-    fn desk_escape_open(&self) -> bool {
-        self.desk_palette_open || !self.desk_panes.is_empty()
-    }
-
-    fn desk_escape_pane(&self) -> Option<(u64, DeskPaneKind)> {
-        self.desk_active
-            .and_then(|id| self.desk_panes.iter().find(|pane| pane.id == id))
-            .or_else(|| self.desk_panes.last())
-            .map(|pane| (pane.id, pane.kind))
-    }
-
-    fn desk_escape_close(&mut self) {
-        if let Some(solo) = self.desk_solo {
-            self.desk_toggle_solo(solo);
-            return;
-        }
-        if let Some((id, kind)) = self.desk_escape_pane() {
-            if kind == DeskPaneKind::Task && self.desk_task_nodes.remove(&id).is_some() {
-                return;
-            }
-            self.desk_close_pane(id);
-            return;
-        }
-        self.toggle_desk();
-    }
-
     pub fn desk_finish_drag(&mut self) {
         self.remember_session_view(true);
     }
@@ -17314,112 +17010,6 @@ impl State {
         false
     }
 
-    /// Whether an input method is composing in any text field the window owns.
-    pub fn text_composing(&self) -> bool {
-        self.composer.is_composing()
-            || self.queue_edit_text.is_composing()
-            || self.attach_input.is_composing()
-            || self.credential_value.is_composing()
-            || self.search.is_composing()
-            || self.rail_edit_text.is_composing()
-            || self.rename.is_composing()
-            || self.settings_query.is_composing()
-            || self.usage_from.is_composing()
-            || self.usage_to.is_composing()
-            || self.cron_name.is_composing()
-            || self.cron_message.is_composing()
-            || self.cron_at.is_composing()
-            || self.cron_at_local.is_composing()
-            || self.cron_expr.is_composing()
-            || self.cron_dom.is_composing()
-            || self.cron_search.is_composing()
-            || self.channel_scratch.is_composing()
-            || self.skill_search.is_composing()
-            || self.hub_query.is_composing()
-            || self.project_path_input.is_composing()
-            || self.tool_search.is_composing()
-            || self.web_key_input.is_composing()
-            || self.memory_query.is_composing()
-            || self.memory_cloud_key.is_composing()
-            || self.knowledge_chunk_input.is_composing()
-            || self.knowledge_query.is_composing()
-            || self.knowledge_note_title.is_composing()
-            || self.knowledge_note_text.is_composing()
-            || self.knowledge_url.is_composing()
-            || self.knowledge_new_name.is_composing()
-            || self.knowledge_new_desc.is_composing()
-            || self.knowledge_set_name.is_composing()
-            || self.knowledge_set_desc.is_composing()
-            || self.knowledge_set_top_k.is_composing()
-            || self.knowledge_set_chunk_size.is_composing()
-            || self.knowledge_set_chunk_overlap.is_composing()
-            || self.knowledge_set_table.is_composing()
-            || self.knowledge_set_image.is_composing()
-            || self.knowledge_set_separator.is_composing()
-            || self.knowledge_folder_name.is_composing()
-            || self.knowledge_move_folder_name.is_composing()
-            || self.subagent_instance_input.is_composing()
-            || self.machine_connect_cwd.is_composing()
-            || self.machine_node_dir.is_composing()
-            || self.browser_url.is_composing()
-            || self.onboard_fetch_key.is_composing()
-            || self.onboard_search_key.is_composing()
-            || self.export_file_name.is_composing()
-            || self.export_description.is_composing()
-            || self.export_expected.is_composing()
-            || self.export_actual.is_composing()
-            || self.export_steps.is_composing()
-            || self.export_reporter.is_composing()
-            || self.model_search.is_composing()
-            || self.provider_key.is_composing()
-            || self.provider_base.is_composing()
-            || self.provider_model.is_composing()
-            || self.provider_header_name.is_composing()
-            || self.provider_header_value.is_composing()
-            || self.provider_protocol_model.is_composing()
-            || self.provider_overlay_model.is_composing()
-            || self.provider_overlay_label.is_composing()
-            || self.provider_overlay_description.is_composing()
-            || self.provider_overlay_efforts.is_composing()
-            || self.role_search.is_composing()
-            || self.role_context_input.is_composing()
-            || self.mcp_field_inputs.iter().any(TextEdit::is_composing)
-            || self
-                .desk_instance_input
-                .values()
-                .any(TextEdit::is_composing)
-            || self
-                .instance_attach
-                .values()
-                .any(|entry| entry.input.is_composing())
-            || self
-                .clarifications
-                .values()
-                .any(|form| form.steps.iter().any(|step| step.text.is_composing()))
-            || self
-                .channel_form
-                .as_ref()
-                .is_some_and(|(_, edits)| edits.iter().any(|edit| edit.value.is_composing()))
-            || self.agent_form.as_ref().is_some_and(|form| {
-                form.description.is_composing()
-                    || form.api_key.is_composing()
-                    || form.cwd.is_composing()
-            })
-            || self.machine_form.as_ref().is_some_and(|form| {
-                form.id.is_composing()
-                    || form.name.is_composing()
-                    || form.host.is_composing()
-                    || form.port.is_composing()
-                    || form.user.is_composing()
-                    || form.key.is_composing()
-                    || form.password.is_composing()
-                    || form.paths.is_composing()
-            })
-            || self.kb.search.is_composing()
-            || self.chunk_panel.search.is_composing()
-            || self.workspace_html.is_composing()
-    }
-
     /// The window shortcuts the web client's global listeners answer: find,
     /// the rail, a new conversation and settings, wherever focus is.
     pub fn global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -18316,7 +17906,7 @@ impl State {
                 }
                 if let Some((session, pinned)) = self.pin_pending.take() {
                     self.set_session_pinned(&session, !pinned);
-                    self.notify(&shared_fill(
+                    self.notify(&self::confirm::shared_fill(
                         "gui.sess.pin_failed",
                         "Could not save the pin - {detail}",
                         &[("detail", &message)],
