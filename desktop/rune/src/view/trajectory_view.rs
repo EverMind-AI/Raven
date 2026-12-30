@@ -176,7 +176,12 @@ fn trajectory_json_value(
             .ml(depth as f32 * 16.0)
             .gap(6.0)
             .child(match name {
-                Some(name) => mono_label(format!("{name}:").as_str(), 11.5, 450.0, MUTED),
+                Some(name) => mono_label(
+                    crate::i18n::fill("{name}:", &[("name", name)]).as_str(),
+                    11.5,
+                    450.0,
+                    MUTED,
+                ),
                 None => el(),
             })
             .child(label(said.as_str(), 11.5, 450.0, FAINT).wrap_anywhere());
@@ -209,7 +214,12 @@ fn trajectory_json_value(
             .ml(depth as f32 * 16.0)
             .gap(6.0)
             .child(match name {
-                Some(name) => mono_label(format!("{name}:").as_str(), 11.5, 450.0, MUTED),
+                Some(name) => mono_label(
+                    crate::i18n::fill("{name}:", &[("name", name)]).as_str(),
+                    11.5,
+                    450.0,
+                    MUTED,
+                ),
                 None => el(),
             })
             .child(scalar_view(value));
@@ -1651,7 +1661,7 @@ fn files_view(state: &State) -> El {
         );
         let mut path = file.path.clone();
         if let Some(size) = file.size {
-            path = format!("{path} \u{b7} {}", format_size(size));
+            path = dotted(&path, &format_size(size));
         }
         section = section.child(
             label(path.as_str(), 11.0, 450.0, MUTED)

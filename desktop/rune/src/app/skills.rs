@@ -174,6 +174,10 @@ impl State {
             let trimmed = dir.trim().to_owned();
             (!trimmed.is_empty()).then_some(trimmed)
         });
+        match self.project_dir.clone() {
+            Some(dir) => self.save_pref(PREFS_PROJECT_DIR, &dir),
+            None => self.remove_pref(PREFS_PROJECT_DIR),
+        }
         self.project_reply = None;
         self.project_error = None;
         self.project_unsupported = false;
@@ -1275,7 +1279,10 @@ impl State {
             return;
         }
         self.ext_auth_urls.remove(name);
-        self.ext_status = Some(format!("Revoking the credential of {name}..."));
+        self.ext_status = Some(crate::i18n::fill(
+            "Revoking the credential of {name}...",
+            &[("name", name)],
+        ));
         self.ext_busy = self.dispatch(Action::RevokeMcpAuth {
             name: name.to_owned(),
         });

@@ -339,30 +339,37 @@ impl State {
             },
         ]);
         self.subagent_pending_handoff = 2;
-        self.subagent_instance_mode = Some(SubagentInstanceModeReply {
-            mode: Some("careful".into()),
-            inherited: Some("balanced".into()),
-            available_modes: vec![
-                SubagentModeOption {
-                    id: "fast".into(),
-                    name: Some("Fast".into()),
-                    description: Some("Answers quickly, with less depth.".into()),
-                },
-                SubagentModeOption {
-                    id: "careful".into(),
-                    name: Some("Careful".into()),
-                    description: None,
-                },
-            ],
-        });
-        self.subagent_instance_model = Some(SubagentInstanceModelReply {
-            model: Some("anthropic/claude-sonnet".into()),
-            available_models: vec![ModelChoice {
-                value: "anthropic/claude-sonnet".into(),
-                name: "Claude Sonnet".into(),
-                group: "anthropic".into(),
-            }],
-        });
+        let hermes_key = ("hermes".to_owned(), "hermes-1".to_owned());
+        self.instance_modes.insert(
+            hermes_key.clone(),
+            SubagentInstanceModeReply {
+                mode: Some("careful".into()),
+                inherited: Some("balanced".into()),
+                available_modes: vec![
+                    SubagentModeOption {
+                        id: "fast".into(),
+                        name: Some("Fast".into()),
+                        description: Some("Answers quickly, with less depth.".into()),
+                    },
+                    SubagentModeOption {
+                        id: "careful".into(),
+                        name: Some("Careful".into()),
+                        description: None,
+                    },
+                ],
+            },
+        );
+        self.instance_models.insert(
+            hermes_key,
+            SubagentInstanceModelReply {
+                model: Some("anthropic/claude-sonnet".into()),
+                available_models: vec![ModelChoice {
+                    value: "anthropic/claude-sonnet".into(),
+                    name: "Claude Sonnet".into(),
+                    group: "anthropic".into(),
+                }],
+            },
+        );
         self.extagents_rows = Some(vec![
             ExtAgentRow {
                 probe_missing: None,

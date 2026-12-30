@@ -56,39 +56,24 @@ fn instance_for(agent: &str, handle: &str) -> InstanceRow {
 }
 
 #[test]
-fn the_instances_tab_reads_the_instances_of_the_session() {
-    let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = State::default();
-    state.commands = Some(sender);
-    state.selected = Some(Session::new("demo:one".into(), "One"));
-    state.subagents_tab = SubagentsTab::Calls;
-    state.set_subagents_tab(SubagentsTab::Instances);
-    assert_eq!(state.subagents_tab, SubagentsTab::Instances);
-    match actions.try_recv() {
-        Ok(Action::LoadSubagentInstances) => {}
-        _ => panic!("expected the instances to be read"),
-    }
-}
-
-#[test]
-fn switching_from_instances_to_calls_requests_the_session_calls_once() {
+fn opening_the_subagents_page_reads_the_instances_of_the_session() {
     let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
     let mut state = State::default();
     state.commands = Some(sender);
     state.selected = Some(Session::new("demo:one".into(), "One"));
     state.open_subagents();
-    assert_eq!(state.subagents_tab, SubagentsTab::Instances);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::LoadSubagentInstances)
     ));
     assert!(matches!(actions.try_recv(), Ok(Action::LoadExtRoster)));
-    assert!(state.poll_subagent_instance(0.0));
-    assert!(actions.try_recv().is_err());
-    state.set_subagents_tab(SubagentsTab::Calls);
-    assert!(matches!(actions.try_recv(), Ok(Action::LoadSubagents)));
-    state.set_subagents_tab(SubagentsTab::Calls);
-    assert!(actions.try_recv().is_err());
+    state.open_subagents();
+    while let Ok(action) = actions.try_recv() {
+        assert!(
+            !matches!(action, Action::LoadSubagentInstances),
+            "the instances are read again"
+        );
+    }
 }
 
 #[test]
@@ -98,7 +83,7 @@ fn an_instance_already_read_is_not_read_again() {
     state.commands = Some(sender);
     state.selected = Some(Session::new("demo:one".into(), "One"));
     state.subagent_instances = Some(vec![instance_for("hermes", "hermes-1")]);
-    state.set_subagents_tab(SubagentsTab::Instances);
+    state.open_subagents();
     while let Ok(action) = actions.try_recv() {
         assert!(
             !matches!(action, Action::LoadSubagentInstances),
@@ -153,7 +138,6 @@ fn the_instance_list_is_read_again_while_the_page_is_open() {
     let mut state = State::default();
     state.commands = Some(sender);
     state.subagents_open = true;
-    state.subagents_tab = SubagentsTab::Instances;
     assert!(state.poll_subagent_instance(10.0));
     match actions.try_recv() {
         Ok(Action::LoadSubagentInstances) => {}

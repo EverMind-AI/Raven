@@ -66,9 +66,6 @@ impl State {
             self.composer_status = None;
             self.composer_confirm_clear = false;
             self.slash_busy = false;
-            if !from_draft {
-                self.attachments.clear();
-            }
             self.seen_deliverables.clear();
             self.queue_edit_index = None;
             self.model_picker_open = false;
@@ -95,17 +92,18 @@ impl State {
             self.confirm = None;
             self.ask_busy = false;
             self.ask_error = None;
-            if !from_draft {
-                let draft = self
-                    .drafts
-                    .remove(&session.id)
-                    .unwrap_or_else(|| TextEdit::new(""));
-                if let Some(key) = previous {
-                    self.drafts
-                        .insert(key, std::mem::replace(&mut self.composer, draft));
-                } else {
-                    self.composer = draft;
+            if from_draft {
+                self.claim_draft(&session.id);
+            } else {
+                let old_key = self
+                    .draft_owner
+                    .clone()
+                    .or_else(|| previous.clone())
+                    .unwrap_or_else(|| "new".into());
+                if self.draft_owner.is_some() || previous.is_some() {
+                    self.park_current_draft(&old_key);
                 }
+                self.load_draft_for(&session.id);
             }
         }
         self.knowledge_pick = knowledge;
@@ -488,6 +486,14 @@ impl State {
                 self.desk_instance_input.insert(id, TextEdit::new(""));
                 if reading {
                     let dispatched = self.dispatch(Action::LoadSubagentInstanceTurns {
+                        agent: agent.to_owned(),
+                        handle: handle.to_owned(),
+                    });
+                    self.dispatch(Action::LoadSubagentInstanceMode {
+                        agent: agent.to_owned(),
+                        handle: handle.to_owned(),
+                    });
+                    self.dispatch(Action::LoadSubagentInstanceModel {
                         agent: agent.to_owned(),
                         handle: handle.to_owned(),
                     });

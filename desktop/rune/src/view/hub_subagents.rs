@@ -329,9 +329,6 @@ fn instance_detail(state: &State, agent: &str, handle: &str) -> El {
             FAINT,
         ));
     }
-    if let Some(clock) = row.and_then(instance_turn_clock) {
-        meta = meta.child(mono_label(clock.as_str(), 11.0, 600.0, GOLD));
-    }
     title_col = title_col.child(meta);
     header = header.child(title_col);
     let open_label = "Open in desk";
@@ -361,21 +358,6 @@ fn instance_detail(state: &State, agent: &str, handle: &str) -> El {
                 .pb(8.0)
                 .child(header),
         );
-    let mut controls = rune::row().w_full().pl(12.0).pr(12.0).pb(6.0).gap(16.0);
-    controls = controls
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(super::instance_mode_row(state, agent, handle)),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(super::instance_model_row(state, agent, handle)),
-        );
-    panel = panel.child(controls);
     let mut turns = col()
         .key("instance-turns")
         .w_full()
@@ -388,7 +370,7 @@ fn instance_detail(state: &State, agent: &str, handle: &str) -> El {
     match &state.subagent_instance_turns {
         Some(loaded) if !loaded.is_empty() => {
             for (index, turn) in loaded.iter().enumerate() {
-                turns = turns.child(super::instance_turn_row(turn, index));
+                turns = turns.child(super::instance_turn_row(state, turn, index));
             }
         }
         Some(_) => {
@@ -492,7 +474,7 @@ fn instance_composer(state: &State, agent: &str, handle: &str, name: &str) -> El
         "Carry on with {name}",
         &[("name", name)],
     );
-    let input_title = format!("Message to {name}");
+    let input_title = crate::i18n::fill("Message to {name}", &[("name", name)]);
     let editor = text_input(
         &state.subagent_instance_input,
         TextStyle::new(13.0, 450.0).lh(19.0),
@@ -598,14 +580,6 @@ pub(super) fn subagents_panel(state: &State) -> El {
         .min_h(0.0)
         .gap(0.0)
         .fill(color(BASE));
-    panel = panel.child(
-        col()
-            .w_full()
-            .pl(10.0)
-            .pr(10.0)
-            .pt(8.0)
-            .child(super::subagents_tab_row(state)),
-    );
     if let Some(error) = &state.error {
         panel = panel.child(
             label(error.as_str(), 12.5, 500.0, ERROR)
@@ -614,9 +588,6 @@ pub(super) fn subagents_panel(state: &State) -> El {
                 .py(4.0),
         );
     }
-    panel = panel.child(match state.subagents_tab {
-        SubagentsTab::Calls => super::subagent_calls_body(state),
-        SubagentsTab::Instances => instances_body(state),
-    });
+    panel = panel.child(instances_body(state));
     panel
 }

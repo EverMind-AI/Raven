@@ -3250,8 +3250,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::RevokeMcpAuth { name } => {
                 let _: PlugReply = self.rpc.call("plug.revoke", json!({"name": name})).await?;
-                (self.notify)(Update::ExtStatus(format!(
-                    "Revoked the credential of {name}."
+                (self.notify)(Update::ExtStatus(crate::i18n::fill(
+                    "Revoked the credential of {name}.",
+                    &[("name", name.as_str())],
                 )));
                 self.load_ext().await?;
             }
@@ -3582,9 +3583,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("skills.manage", json!({"action": action, "query": name}))
                     .await?;
                 (self.notify)(Update::ExtStatus(if blocked {
-                    format!("Blocked {name}.")
+                    crate::i18n::fill("Blocked {name}.", &[("name", name.as_str())])
                 } else {
-                    format!("Unblocked {name}.")
+                    crate::i18n::fill("Unblocked {name}.", &[("name", name.as_str())])
                 }));
                 self.load_ext().await?;
                 if let Some(dir) = project_dir {
@@ -4519,6 +4520,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
             Action::LoadSubagentInstanceMode { agent, handle } => {
+                let (key_agent, key_handle) = (agent.clone(), handle.clone());
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
                 };
@@ -4540,9 +4542,14 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }
                     Err(error) => return Err(error),
                 };
-                (self.notify)(Update::SubagentInstanceMode(reply));
+                (self.notify)(Update::SubagentInstanceMode {
+                    agent: key_agent,
+                    handle: key_handle,
+                    reply,
+                });
             }
             Action::LoadSubagentInstanceModel { agent, handle } => {
+                let (key_agent, key_handle) = (agent.clone(), handle.clone());
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
                 };
@@ -4564,13 +4571,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }
                     Err(error) => return Err(error),
                 };
-                (self.notify)(Update::SubagentInstanceModel(reply));
+                (self.notify)(Update::SubagentInstanceModel {
+                    agent: key_agent,
+                    handle: key_handle,
+                    reply,
+                });
             }
             Action::SetSubagentInstanceMode {
                 agent,
                 handle,
                 mode,
             } => {
+                let (key_agent, key_handle) = (agent.clone(), handle.clone());
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
                 };
@@ -4588,13 +4600,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         }
                         Err(error) => return Err(error),
                     };
-                (self.notify)(Update::SubagentInstanceMode(reply));
+                (self.notify)(Update::SubagentInstanceMode {
+                    agent: key_agent,
+                    handle: key_handle,
+                    reply,
+                });
             }
             Action::SetSubagentInstanceModel {
                 agent,
                 handle,
                 model,
             } => {
+                let (key_agent, key_handle) = (agent.clone(), handle.clone());
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
                 };
@@ -4612,7 +4629,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         }
                         Err(error) => return Err(error),
                     };
-                (self.notify)(Update::SubagentInstanceModel(reply));
+                (self.notify)(Update::SubagentInstanceModel {
+                    agent: key_agent,
+                    handle: key_handle,
+                    reply,
+                });
             }
             Action::CreateSubagentInstance { session, agent } => {
                 let reply: SubagentInstanceCreateReply = match self

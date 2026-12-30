@@ -1014,10 +1014,9 @@ fn export_context_segments(text: &str, spans: &[Vec<i64>]) -> (String, Vec<rune:
 
 fn export_report_item_detail(state: &State, item: &BugReportItem) -> El {
     let facts = if item.kind == "confirmed" {
-        format!(
-            "{} \u{b7} {}",
-            item.category,
-            shared_word("gui.export.confirmed", "Confirmed secret, already replaced")
+        dotted(
+            &item.category,
+            &shared_word("gui.export.confirmed", "Confirmed secret, already replaced"),
         )
     } else {
         let choice = state
@@ -1118,14 +1117,13 @@ fn export_report_item_detail(state: &State, item: &BugReportItem) -> El {
         );
     } else if let Some(context) = state.export_contexts.get(&item.id) {
         for group in &context.groups {
-            let label_text = format!(
-                "{} \u{b7} {}",
-                group.label,
-                shared_fill(
+            let label_text = dotted(
+                &group.label,
+                &shared_fill(
                     "gui.export.occurrences",
                     "{n} place(s)",
-                    &[("n", &group.count.to_string())]
-                )
+                    &[("n", &group.count.to_string())],
+                ),
             );
             let (body_text, spans) = export_context_segments(&group.text, &group.spans);
             ctxs = ctxs.child(

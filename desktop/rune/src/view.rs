@@ -30,7 +30,7 @@ use crate::app::{
     DeskPaneKind, Entry, ExtAgentsTab, HUB_CATEGORIES, HubScope, HubSort, ImportRowKind,
     KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MoveOn, PERMISSION_TIERS, ProjectPickerOwner,
     Role, RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab, SkillsView,
-    State, SubagentOrb, SubagentsTab, TaskBoardView, TasksView, Theme, UpgradeCard, ask_is_clipped,
+    State, SubagentOrb, TaskBoardView, TasksView, Theme, UpgradeCard, ask_is_clipped,
     channel_console_url, channel_scan_login, channel_shown, chat_context_pin, chat_effort,
     chat_iter_cap, fmt_count, hub_dir_name, hub_scope_label, hub_sorted, is_http_url,
     is_image_path, looks_binary, role_clearable, role_everos_missing, role_everos_section,
@@ -49,7 +49,7 @@ use crate::protocol::{
     DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
     FsDirsReply, Grant, HubItem, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
     KnowledgeHit, MachineRow, McpServer, MemoryItem, MemoryStats, ModelCandidate, PresetChoice,
-    ProviderModels, Remedy, SearchHit, Session, SessionOrigin, SubagentCall, SubagentMessage,
+    ProviderModels, Remedy, SearchHit, Session, SessionOrigin, SubagentInstanceModeReply,
     TaskBoardCard, TaskNode, TaskRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn,
     UsageModel, UsageTotals,
 };
@@ -222,6 +222,34 @@ fn label(value: impl Into<String>, size: f32, weight: f32, ink: Tone) -> El {
         .font(TextStyle::new(size, weight).lh(size + 6.0))
         .color(color(ink))
         .help_when_truncated(value)
+}
+
+fn dotted(a: &str, b: &str) -> String {
+    crate::i18n::fill("{a} \u{b7} {b}", &[("a", a), ("b", b)])
+}
+
+fn dashed(a: &str, b: &str) -> String {
+    crate::i18n::fill("{a} - {b}", &[("a", a), ("b", b)])
+}
+
+fn coloned(a: &str, b: &str) -> String {
+    crate::i18n::fill("{a}: {b}", &[("a", a), ("b", b)])
+}
+
+fn spaced(a: &str, b: &str) -> String {
+    crate::i18n::fill("{a} {b}", &[("a", a), ("b", b)])
+}
+
+fn triple(a: &str, b: &str, c: &str) -> String {
+    crate::i18n::fill("{a} {b} {c}", &[("a", a), ("b", b), ("c", c)])
+}
+
+fn in_parens(title: &str, value: &str) -> String {
+    crate::i18n::fill("{title} ({count})", &[("title", title), ("count", value)])
+}
+
+fn comma_sep(a: &str, b: &str) -> String {
+    crate::i18n::fill("{label}, {value}", &[("label", a), ("value", b)])
 }
 
 /// A word from the shared catalogue under its key, in the reader's language.
@@ -1193,7 +1221,7 @@ fn hit_row(hit: &SearchHit, selected: bool) -> El {
     let name = if who.is_empty() {
         snippet.clone()
     } else {
-        format!("{}: {snippet}", who)
+        coloned(&who, &snippet)
     };
     let mut words = row().w_full().gap(8.0).center_y();
     if !who.is_empty() {
@@ -1528,7 +1556,7 @@ fn import_row(state: &State) -> Option<El> {
     } else if count.is_empty() {
         name.clone()
     } else {
-        format!("{} {}", name, count)
+        spaced(&name, &count)
     };
     let mut main = row()
         .key("import-row-main")
@@ -2294,16 +2322,21 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .child(mono_label(&line, 11.0, 450.0, MUTED)),
                     );
                 }
+                let brief = runtime.is_some_and(|turn| turn.origin == "dispatch");
                 // A picture is a thing to look at, so it stands above the
                 // question rather than inside it.
-                if let Some(photos) = ask_photos(state, entry, expanded) {
+                if !brief && let Some(photos) = ask_photos(state, entry, expanded) {
                     column = column.child(photos);
                 }
-                let (body, attachments) = split_attachments(&entry.text);
+                let (body, attachments) = if brief {
+                    (entry.text.clone(), Vec::new())
+                } else {
+                    split_attachments(&entry.text)
+                };
                 let has_body = !body.trim().is_empty();
                 let has_files = attachments.iter().any(|path| !is_image_path(path));
                 if runtime.is_some() || has_body || has_files {
-                    let clipped = ask_is_clipped(body.trim());
+                    let clipped = !brief && ask_is_clipped(body.trim());
                     let auto = runtime.is_some();
                     let pad_y = if has_files {
                         12.0
@@ -2328,9 +2361,33 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                         bubble = bubble.fill(color(BUBBLE_ME));
                     }
                     if let Some(turn) = runtime {
-                        bubble = bubble.child(runtime_chip(turn));
+                        bubble = bubble.child(runtime_chip(state, turn));
                     }
-                    if has_body || has_files {
+                    if brief {
+                        let kit = raven_kit(light_mode());
+                        let paths = crate::app::PathIndex::of(state);
+                        let code_surface = format!("brief-{}", entry.id);
+                        let brief_copied = state.code_copied_block(&code_surface);
+                        let host_local = state.host_is_local;
+                        let markdown = Markdown::new(&entry.text)
+                            .key(format!("markdown-brief-{}", entry.id))
+                            .selectable(true)
+                            .wrap_code(true)
+                            .input_transform(chip_transform(host_local))
+                            .code_link(color(LINK), move |code: &str| paths.target(code))
+                            .code_frame(code_copy_frame(code_surface.clone(), brief_copied))
+                            .code_frame_key((light_mode(), code_surface, brief_copied))
+                            .link_pill(move |url| path_pill(url, host_local))
+                            .link_pill_key((light_mode(), host_local))
+                            .link_targets(move |url| crate::app::link_visible(url, host_local))
+                            .link_help(crate::app::link_help)
+                            .link_help_key(())
+                            .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
+                                open_prose(s, url, tx)
+                            })
+                            .render(&prose(&kit));
+                        bubble = bubble.child(markdown);
+                    } else if has_body || has_files {
                         bubble = bubble.child(user_content(entry, clipped && !clip, expanded, ink));
                     }
                     column = column.child(bubble);
@@ -2728,6 +2785,21 @@ fn transcript(state: &State, layout: Layout) -> El {
                     true
                 }),
         );
+    } else if state.reads_imported() {
+        let note = shared_word(
+            "gui.sess.imported_no_transcript",
+            "This package carries no session record; open the trajectory view to see what it holds",
+        );
+        viewport = viewport.child(
+            col()
+                .key("imported-note")
+                .w_full()
+                .max_w(COLUMN_OUTER)
+                .px(GUTTER)
+                .pt(layout.topbar() + 26.0)
+                .items_center()
+                .child(label(note.as_str(), 12.0, 450.0, MUTED).wrap_anywhere()),
+        );
     }
     page_scroll(viewport, "conversation")
 }
@@ -3122,7 +3194,7 @@ fn turn_nav(state: &State, cx: &mut Cx<State>) -> El {
         if said.chars().count() > TURN_NAV_NAME_MAX {
             said = said.chars().take(TURN_NAV_NAME_MAX).collect::<String>() + "...";
         }
-        let aria = format!("{turn_name}: {said}");
+        let aria = coloned(&turn_name, &said);
         let entry_key = entry.id.to_string();
         let mut mark = row()
             .key(format!("turn-nav-mark-{id}"))
@@ -3187,7 +3259,7 @@ fn turn_nav_tip_layer(state: &State, light: bool) -> Vec<El> {
     let label = crate::i18n::fill("Turn {n}", &[("n", &(index + 1).to_string())]);
     let now = crate::clock::now();
     let when = match entry.when {
-        Some(when) => format!("{label} \u{b7} {}", turn_nav_ago(&when, &now)),
+        Some(when) => dotted(&label, &turn_nav_ago(&when, &now)),
         None => label.clone(),
     };
     let tip = col()
@@ -4400,7 +4472,7 @@ fn templates_panel(state: &State) -> El {
                             State::template_page_next,
                         ))
                         .child(label(
-                            format!("{} ({})", template.name, file_size(template.size)),
+                            in_parens(&template.name, &file_size(template.size)),
                             11.5,
                             450.0,
                             MUTED,
@@ -4664,7 +4736,7 @@ const WELCOME_TEAM: [(&str, &str, &str); 5] = [
 ];
 
 fn is_fresh(state: &State) -> bool {
-    state.selected.is_none() && state.entries.is_empty()
+    state.entries.is_empty() && !state.opening && !state.reads_imported()
 }
 
 fn welcome(state: &State, layout: Layout) -> El {
@@ -5831,9 +5903,7 @@ fn delivery_title(entry: &crate::app::Entry, delivery: &crate::app::Delivery) ->
             if dag {
                 s.open_dag_run(&id);
             } else {
-                s.open_subagents();
-                s.set_subagents_tab(SubagentsTab::Calls);
-                s.select_subagent(&id);
+                s.open_subagent_record(&id);
             }
         })
         .child(label(title.as_str(), 13.0, 650.0, TEXT).wrap_anywhere())
@@ -6066,14 +6136,28 @@ fn runtime_origin_title(origin: &str) -> &str {
     }
 }
 
-fn runtime_chip(turn: &crate::app::RuntimeTurn) -> El {
+fn runtime_chip(state: &State, turn: &crate::app::RuntimeTurn) -> El {
     let key = format!("gui.deleg.by_{}", turn.origin);
     let title =
         crate::i18n::shared(&key).unwrap_or_else(|| runtime_origin_title(&turn.origin).to_owned());
     let label_text = if turn.note.trim().is_empty() {
         title
     } else {
-        format!("{} \u{b7} {}", title, turn.note.trim())
+        dotted(&title, turn.note.trim())
+    };
+    let icon = if turn.origin == "dispatch" {
+        agent_mark_el(
+            state,
+            None,
+            true,
+            Some("Raven"),
+            "still",
+            false,
+            13.0,
+            format!("runtime-mark-{}", turn.id),
+        )
+    } else {
+        rune::icon(&icons::CLOCK, 12.0).color(color(AMBER))
     };
     row()
         .key(format!("runtime-chip-{}", turn.id))
@@ -6085,7 +6169,7 @@ fn runtime_chip(turn: &crate::app::RuntimeTurn) -> El {
         .py(3.0)
         .radius(8.0)
         .fill(color(RAISED))
-        .child(rune::icon(&icons::CLOCK, 12.0).color(color(AMBER)))
+        .child(icon)
         .child(
             text(label_text)
                 .font(TextStyle::new(12.0, 500.0).lh(18.0))
@@ -6209,6 +6293,41 @@ fn model_picker(state: &State) -> El {
         .gap(8.0);
     let mut any = false;
     if let Some(options) = &state.models {
+        if query.is_empty() {
+            let recents: Vec<(&ProviderModels, &String)> = state
+                .model_recent
+                .iter()
+                .filter_map(|recent| {
+                    let provider = options
+                        .providers
+                        .iter()
+                        .find(|provider| provider.slug == recent.provider)?;
+                    let model = provider
+                        .models
+                        .iter()
+                        .find(|model| **model == recent.model)?;
+                    Some((provider, model))
+                })
+                .collect();
+            if !recents.is_empty() {
+                any = true;
+                let mut group = col().key("model-recent").w_full().gap(2.0).child(label(
+                    shared_word("gui.picker.recent", "Recent"),
+                    10.5,
+                    600.0,
+                    MUTED,
+                ));
+                for (provider, model) in recents {
+                    group = group.child(model_row(
+                        state,
+                        provider,
+                        model,
+                        format!("model-recent-{}-{model}", provider.slug),
+                    ));
+                }
+                list = list.child(group);
+            }
+        }
         for provider in &options.providers {
             let matches: Vec<&String> = provider
                 .models
@@ -6247,14 +6366,19 @@ fn model_picker(state: &State) -> El {
                     .gap(6.0)
                     .child(provider_mark(state, &provider.name, &provider.slug, 16.0))
                     .child(label(
-                        format!("{} ({})", provider.name, provider.slug),
+                        in_parens(&provider.name, &provider.slug),
                         10.5,
                         600.0,
                         MUTED,
                     )),
             );
             for model in matches {
-                group = group.child(model_row(state, provider, model));
+                group = group.child(model_row(
+                    state,
+                    provider,
+                    model,
+                    format!("model-{}-{model}", provider.slug),
+                ));
             }
             list = list.child(group);
         }
@@ -7232,6 +7356,28 @@ mod gate_tests {
 }
 
 #[cfg(test)]
+mod fresh_tests {
+    use super::is_fresh;
+    use crate::app::State;
+    use crate::protocol::Session;
+
+    #[test]
+    fn welcome_shows_for_empty_conversations_but_not_imported_ones() {
+        let mut state = State::default();
+        assert!(is_fresh(&state));
+        state.selected = Some(Session::new("tui:one".into(), "One"));
+        assert!(is_fresh(&state));
+        if let Some(session) = state.selected.as_mut() {
+            session.source = "imported".into();
+        }
+        assert!(!is_fresh(&state));
+        state.selected = Some(Session::new("tui:two".into(), "Two"));
+        state.opening = true;
+        assert!(!is_fresh(&state));
+    }
+}
+
+#[cfg(test)]
 mod turn_nav_tests {
     use super::{reading_turn, turn_nav_ago, turn_nav_said};
     use crate::app::{Entry, Role, RuntimeTurn};
@@ -8201,7 +8347,7 @@ fn attachment_tray(state: &State) -> Option<El> {
                         .unwrap_or_else(|| "Uploading...".into())
                 )
             } else if let Some(size) = attachment.size {
-                format!("{} \u{b7} {}", attachment.name, file_size(size))
+                dotted(&attachment.name, &file_size(size))
             } else {
                 attachment.name.clone()
             };
@@ -8594,7 +8740,7 @@ fn composer(state: &State, limit: f32, layout: Layout) -> El {
             list = list.child(
                 button(
                     &format!("slash-{}", &command[1..]),
-                    &format!("{command} - {}", crate::i18n::tr(help)),
+                    &dashed(&command, &crate::i18n::tr(help)),
                     false,
                     true,
                     move |s: &mut State| s.run_slash(command),
@@ -8860,7 +9006,7 @@ fn desk_task_row(card: &TaskBoardCard) -> El {
     let (words, _) = task_words(card, crate::clock::now_ms() as i64);
     let counters = task_counters(card);
     let meta = if card.events > 0 || card.sub_agents > 0 {
-        format!("{words} \u{b7} {counters}")
+        dotted(&words, &counters)
     } else {
         words
     };
@@ -9249,7 +9395,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
             .as_ref()
             .and_then(|row| row.run_title.clone())
             .filter(|run| !run.trim().is_empty())
-            .map(|run| format!("{run} \u{b7} {}", pane.agent))
+            .map(|run| dotted(&run, &pane.agent))
             .unwrap_or_else(|| pane.agent.clone());
         grip = grip.child(label(meta.as_str(), 11.0, 500.0, MUTED));
         if let Some(clock) = instance.as_ref().and_then(instance_turn_clock) {
@@ -9276,6 +9422,14 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
             });
     }
     let mut head = row().w_full().center_y().gap(8.0).child(grip);
+    if pane.kind == DeskPaneKind::Instance {
+        if let Some(chip) = instance_model_chip(state, &pane.agent, &pane.handle, id) {
+            head = head.child(chip);
+        }
+        if let Some(chip) = instance_mode_chip(state, &pane.agent, &pane.handle, id) {
+            head = head.child(chip);
+        }
+    }
     if pane.kind == DeskPaneKind::Change {
         head = head.child(label(
             format!("+{} -{}", pane.added, pane.deleted),
@@ -9312,10 +9466,16 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
     let mut composer: Option<El> = None;
     let body = if pane.kind == DeskPaneKind::Instance {
         let mut conversation = col().w_full().gap(6.0);
+        if let Some(menu) = instance_model_menu(state, &pane.agent, &pane.handle) {
+            conversation = conversation.child(menu);
+        }
+        if let Some(menu) = instance_mode_menu(state, &pane.agent, &pane.handle) {
+            conversation = conversation.child(menu);
+        }
         match state.desk_instance_turns.get(&id) {
             Some(turns) if !turns.is_empty() => {
                 for (index, turn) in turns.iter().enumerate() {
-                    conversation = conversation.child(instance_turn_row(turn, index));
+                    conversation = conversation.child(instance_turn_row(state, turn, index));
                 }
             }
             Some(_) => {
@@ -10414,7 +10574,7 @@ fn notice_copy_text(entry: &Entry) -> String {
     if detail.trim().is_empty() {
         entry.text.clone()
     } else {
-        format!("{} \u{b7} {}", entry.text, detail)
+        dotted(&entry.text, &detail)
     }
 }
 
@@ -10444,7 +10604,7 @@ fn model_meta(label: &crate::protocol::ModelLabel) -> String {
     parts.join(" \u{b7} ")
 }
 
-fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
+fn model_row(state: &State, provider: &ProviderModels, model: &str, key: String) -> El {
     let chosen = match state.draft.as_ref().and_then(|draft| draft.model.as_ref()) {
         Some((staged, slug)) => staged == model && slug == &provider.slug,
         None => state
@@ -10477,7 +10637,7 @@ fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
     let meta = meta_parts.join(" \u{b7} ");
     let has_meta = !meta.is_empty();
     let accessible = if has_meta {
-        format!("{title} - {meta}")
+        dashed(&title, &meta)
     } else {
         title.to_owned()
     };
@@ -10497,7 +10657,7 @@ fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
         text_col = text_col.child(label(model, 10.5, 450.0, MUTED).truncate());
     }
     let mut item = row()
-        .key(format!("model-{}-{model}", provider.slug))
+        .key(key)
         .role("button")
         .label(accessible)
         .help(
@@ -10592,11 +10752,9 @@ fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
         } else {
             "This EverOS install is yours to manage, so Raven reads its config and does not write it"
         };
-        return role_badge(&text, true).help(reason).label(format!(
-            "{} - {}",
-            role_name(role),
-            text
-        ));
+        return role_badge(&text, true)
+            .help(reason)
+            .label(dashed(&role_name(role), &text));
     }
     if role_everos_missing(state, role) {
         let note = state
@@ -10980,7 +11138,7 @@ fn role_model_row(
     let meta = meta_parts.join(" \u{b7} ");
     let has_meta = !meta.is_empty();
     let accessible = if has_meta {
-        format!("{title} - {meta}")
+        dashed(&title, &meta)
     } else {
         title.to_owned()
     };
@@ -11159,7 +11317,7 @@ fn role_picker(state: &State, role: &str) -> El {
                 .gap(6.0)
                 .child(provider_mark(state, &provider.name, &provider.slug, 16.0))
                 .child(label(
-                    format!("{} ({})", provider.name, provider.slug),
+                    in_parens(&provider.name, &provider.slug),
                     10.5,
                     600.0,
                     MUTED,
@@ -11956,7 +12114,7 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 .border_sides([1.0; 4], color(RULE))
                 .child(label(model.as_str(), 11.5, 450.0, TEXT).truncate())
                 .child(
-                    label(format!("{protocol} ({effective})"), 11.0, 500.0, GOLD)
+                    label(in_parens(protocol, effective), 11.0, 500.0, GOLD)
                         .grow(1.0)
                         .min_w(0.0)
                         .truncate(),
@@ -12980,7 +13138,10 @@ fn usage_page(state: &State) -> El {
                 .border_sides([1.0; 4], color(RULE))
                 .child(label("No usage in this range.", 13.0, 500.0, MUTED))
                 .child(label(
-                    format!("{} to {}", usage.from, usage.to),
+                    crate::i18n::fill(
+                        "{from} to {to}",
+                        &[("from", usage.from.as_str()), ("to", usage.to.as_str())],
+                    ),
                     11.5,
                     450.0,
                     MUTED,
@@ -13005,7 +13166,10 @@ fn usage_page(state: &State) -> El {
         .scroll(ScrollSpec::default())
         .gap(12.0)
         .child(label(
-            format!("{} to {}", usage.from, usage.to),
+            crate::i18n::fill(
+                "{from} to {to}",
+                &[("from", usage.from.as_str()), ("to", usage.to.as_str())],
+            ),
             12.0,
             450.0,
             MUTED,
@@ -13034,7 +13198,7 @@ fn usage_page(state: &State) -> El {
                         .h(height)
                         .radius(2.0)
                         .fill(color(ink))
-                        .help(format!("{} \u{b7} {}", day.date, money(Some(value)))),
+                        .help(dotted(&day.date, &money(Some(value)))),
                 ),
             );
         }
@@ -13093,18 +13257,18 @@ fn relative_time(ms: u64) -> String {
     if seconds < 60 {
         crate::i18n::fill("in {value}s", &[("value", &seconds.to_string())])
     } else if seconds < 3_600 {
-        format!("in {}m", seconds / 60)
+        crate::i18n::fill("in {value}m", &[("value", &(seconds / 60).to_string())])
     } else if seconds < 86_400 {
-        format!("in {}h", seconds / 3_600)
+        crate::i18n::fill("in {value}h", &[("value", &(seconds / 3_600).to_string())])
     } else {
-        format!("in {}d", seconds / 86_400)
+        crate::i18n::fill("in {value}d", &[("value", &(seconds / 86_400).to_string())])
     }
 }
 
 fn schedule_label(job: &CronJob) -> String {
     let words = crate::cron::schedule_words(job);
     if job.kind == "cron" && !job.tz.is_empty() {
-        format!("{words} ({})", job.tz)
+        in_parens(&words, &job.tz)
     } else {
         words
     }
@@ -15202,7 +15366,7 @@ fn st_switch(
     action: impl Fn(&mut State) + 'static,
 ) -> El {
     let spoken = match hint {
-        Some(hint) if !hint.is_empty() => format!("{label_text}: {hint}"),
+        Some(hint) if !hint.is_empty() => coloned(&label_text, hint),
         _ => label_text.to_owned(),
     };
     let mut track = row()
@@ -16458,7 +16622,7 @@ fn skills_tab_row(state: &State) -> El {
         let selected = state.skills_tab == tab;
         let ink = if selected { TEXT } else { MUTED };
         let spoken = if dot {
-            format!("{title}, {attention_label}")
+            comma_sep(&title, &attention_label)
         } else {
             title.clone()
         };
@@ -16585,7 +16749,7 @@ fn skills_view_tabs(state: &State) -> El {
         let mut control = row()
             .key(key)
             .role("tab")
-            .label(format!("{label_text} {sub} {count}"))
+            .label(triple(&label_text, &sub, &count))
             .checked(selected)
             .focusable(true)
             .h(30.0)
@@ -16629,7 +16793,7 @@ fn skill_filter_pill(
     let mut control = row()
         .key(key)
         .role("button")
-        .label(format!("{label_text} {count}"))
+        .label(spaced(&label_text, count))
         .checked(selected)
         .focusable(true)
         .h(26.0)
@@ -17623,7 +17787,7 @@ fn tool_summary(state: &State, tool: &ExtTool) -> (String, Tone, bool, String) {
             },
         );
         return (
-            format!("{label} \u{b7} {tail}"),
+            dotted(&label, &tail),
             MOSS,
             false,
             shared_word("gui.skillsTools.change", "Change"),
@@ -17801,7 +17965,7 @@ fn tool_group_chip(key: &str, label_text: &str, count: &str, selected: bool, gro
     row()
         .key(key)
         .role("button")
-        .label(format!("{label_text} {count}"))
+        .label(spaced(&label_text, count))
         .checked(selected)
         .focusable(true)
         .h(27.0)
@@ -18127,7 +18291,7 @@ fn tool_web_fields(state: &State, tool_name: &str) -> El {
     let select = row()
         .key("tool-web-vendor")
         .role("combobox")
-        .label(format!("{field_label}, {current_label}"))
+        .label(comma_sep(&field_label, &current_label))
         .has_popup(HasPopup::Listbox)
         .expanded(state.web_vendor_menu_open)
         .focusable(!state.ext_busy)
@@ -19472,7 +19636,7 @@ fn plugin_card(state: &State, package: &AgentPluginRow) -> El {
             .child(st_switch(
                 &format!("plugin-mcp-{name}"),
                 allowed,
-                &format!("{name} {switch_label}"),
+                &spaced(&name, &switch_label),
                 None,
                 !state.ext_packages_busy,
                 move |s: &mut State| {
@@ -19618,15 +19782,10 @@ fn plugins_list(state: &State, width: f32) -> El {
                     .gap(8.0)
                     .child(glyph(&icons::ALERT, 15.0, CLAY))
                     .child(
-                        plain_mono(
-                            format!("{}: {}", problem.path, problem.reason),
-                            12.0,
-                            450.0,
-                            CLAY,
-                        )
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap_anywhere(),
+                        plain_mono(coloned(&problem.path, &problem.reason), 12.0, 450.0, CLAY)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap_anywhere(),
                     ),
             );
         }
@@ -22000,7 +22159,7 @@ fn task_counters(card: &TaskBoardCard) -> String {
         "gui.tasks.page.sub_agents",
         &[("n", &card.sub_agents.to_string())],
     );
-    format!("{events} \u{b7} {sub_agents}")
+    dotted(&events, &sub_agents)
 }
 
 fn task_move_on_button(state: &State, card: &TaskBoardCard) -> El {
@@ -22476,12 +22635,12 @@ fn task_row_card(row: &TaskRow) -> El {
         .unwrap_or_else(|| row.id.clone());
     let mut meta = row.kind.clone();
     if let Some(agent) = row.agent.as_ref().filter(|agent| !agent.is_empty()) {
-        meta.push_str(&format!(" \u{b7} {agent}"));
+        meta = dotted(&meta, agent);
     }
-    meta.push_str(&format!(" \u{b7} {}", row.status));
+    meta = dotted(&meta, &row.status);
     let duration = task_duration(row);
     if !duration.is_empty() {
-        meta.push_str(&format!(" \u{b7} {duration}"));
+        meta = dotted(&meta, &duration);
     }
     let mut head = col()
         .w_full()
@@ -22986,7 +23145,7 @@ fn task_board_column(state: &State, category: &str, cards: &[&TaskBoardCard]) ->
     let in_col = task_in_category(cards, category);
     let word = task_category_word(category);
     let count = in_col.len();
-    let head_name = format!("{word} {count}");
+    let head_name = spaced(&word, &count.to_string());
     let ink = match category {
         "needs_you" => GOLD,
         "running" => GREEN,
@@ -23046,7 +23205,7 @@ fn task_list_chips(state: &State, counts: &TaskCounts) -> El {
         } else {
             (task_category_word(filter), counts.of(filter))
         };
-        let name = format!("{word} {count}");
+        let name = spaced(&word, &count.to_string());
         let selected = at == filter;
         let filter_owned = filter.to_owned();
         chips = chips.child(
@@ -23080,7 +23239,7 @@ fn task_list_chips(state: &State, counts: &TaskCounts) -> El {
 fn task_list_section(state: &State, category: &str, cards: &[&TaskBoardCard]) -> El {
     let word = task_category_word(category);
     let count = cards.len();
-    let head_name = format!("{word} {count}");
+    let head_name = spaced(&word, &count.to_string());
     let mut rows = col().w_full().gap(6.0);
     for card in cards {
         rows = rows.child(task_card_row(state, card));
@@ -23105,7 +23264,7 @@ fn task_list_section(state: &State, category: &str, cards: &[&TaskBoardCard]) ->
 /// head, opening to the completed rows.
 fn task_completed_fold(state: &State, cards: &[&TaskBoardCard], count: usize) -> El {
     let word = task_category_word("completed");
-    let head_name = format!("{word} {count}");
+    let head_name = spaced(&word, &count.to_string());
     let mut section = col().key("task-completed-sec").w_full().gap(6.0).child(
         row()
             .key("tasks-completed-fold")
@@ -24462,15 +24621,8 @@ fn memory_detail(item: &MemoryItem) -> El {
         .child(label(meta.join(" \u{b7} ").as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
     if let Some(session) = item.session_id.as_deref().filter(|value| !value.is_empty()) {
         let caption = crate::i18n::localize("Session".into());
-        detail = detail.child(
-            label(
-                format!("{caption} \u{b7} {session}").as_str(),
-                11.0,
-                450.0,
-                MUTED,
-            )
-            .wrap_anywhere(),
-        );
+        detail = detail
+            .child(label(dotted(&caption, &session).as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
     }
     let scores: Vec<(&str, f64)> = [
         ("Confidence", item.confidence),
@@ -25883,287 +26035,6 @@ fn memory_page(state: &State, layout: Layout) -> El {
     panel.child(body.child(main))
 }
 
-fn subagent_row(state: &State, call: &SubagentCall) -> El {
-    let selected = state.subagent_selected.as_deref() == Some(call.id.as_str());
-    let id = call.id.clone();
-    let ink = match call.status.as_str() {
-        "run" => GOLD,
-        "ok" => GREEN,
-        "error" | "cancelled" => ERROR,
-        _ => MUTED,
-    };
-    let title = if call.label.is_empty() {
-        call.id.as_str()
-    } else {
-        call.label.as_str()
-    };
-    let mut item = row()
-        .key(format!("subagent-{}", call.id))
-        .role("button")
-        .label(title)
-        .focusable(true)
-        .h(46.0)
-        .center_y()
-        .gap(8.0)
-        .px(9.0)
-        .w_full()
-        .radius(CTL_R)
-        .fill(if selected {
-            color(SELECTED)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(color(WASH))
-        .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(label(title, 12.5, 550.0, if selected { TEXT } else { MUTED }).truncate())
-                .child(label(
-                    crate::i18n::fill(
-                        "{status} / {count} messages",
-                        &[
-                            ("status", &call.status),
-                            ("count", &call.message_count.to_string()),
-                        ],
-                    ),
-                    10.5,
-                    450.0,
-                    MUTED,
-                )),
-        )
-        .child(label(
-            call.agent.as_deref().unwrap_or("raven"),
-            10.5,
-            450.0,
-            MUTED,
-        ));
-    item = item.on_press(move |s: &mut State| s.select_subagent(&id));
-    item
-}
-
-fn subagent_message_row(message: &SubagentMessage) -> El {
-    let role = if message.role.is_empty() {
-        "message"
-    } else {
-        message.role.as_str()
-    };
-    col()
-        .w_full()
-        .gap(2.0)
-        .padding(8.0)
-        .radius(6.0)
-        .fill(color(PANEL))
-        .child(label(role, 10.5, 600.0, MUTED))
-        .child(label(message.text.as_str(), 12.0, 450.0, TEXT).wrap_anywhere())
-}
-
-/// The delegated calls the main agent made, and the record of the one open.
-fn subagent_calls_body(state: &State) -> El {
-    if state.selected.is_none() {
-        return col().grow(1.0).center().child(label(
-            "Open a session to see its subagent calls.",
-            13.0,
-            500.0,
-            MUTED,
-        ));
-    }
-    let Some(calls) = &state.subagent_calls else {
-        return col().grow(1.0).center().child(label(
-            if state.subagent_busy {
-                "Loading subagent calls..."
-            } else {
-                "No subagent calls loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
-    };
-    let mut panel = col().w_full().grow(1.0).min_h(0.0).gap(10.0);
-    panel = panel.child(label(
-        crate::i18n::fill(
-            "{count} subagent calls",
-            &[("count", &calls.len().to_string())],
-        ),
-        12.0,
-        500.0,
-        MUTED,
-    ));
-    let mut list = col()
-        .key("subagent-calls")
-        .w_full()
-        .max_h(220.0)
-        .scroll(ScrollSpec::default())
-        .gap(3.0);
-    if calls.is_empty() {
-        list = list.child(label("No background subagent calls.", 12.0, 450.0, MUTED));
-    }
-    for call in calls {
-        list = list.child(subagent_row(state, call));
-    }
-    let detail = match &state.subagent_context {
-        Some(context) => {
-            let title = if context.label.is_empty() {
-                context.id.as_str()
-            } else {
-                context.label.as_str()
-            };
-            let mut detail = col()
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .child(label(title, 15.0, 620.0, TEXT).wrap_anywhere())
-                .child(label(
-                    format!(
-                        "{} / {} / {} messages",
-                        context.status,
-                        if context.agent.is_empty() {
-                            "raven"
-                        } else {
-                            context.agent.as_str()
-                        },
-                        context.messages.len()
-                    ),
-                    11.5,
-                    450.0,
-                    MUTED,
-                ));
-            if let Some(tokens) = context.tokens {
-                detail = detail.child(label(
-                    format!(
-                        "{} tokens ({} in / {} out)",
-                        tokens,
-                        context.tokens_in.unwrap_or(0),
-                        context.tokens_out.unwrap_or(0)
-                    ),
-                    11.0,
-                    450.0,
-                    MUTED,
-                ));
-            }
-            if !context.tool_calls.is_empty() {
-                detail = detail.child(
-                    label(
-                        crate::i18n::fill(
-                            "Tools: {tools}",
-                            &[("tools", &context.tool_calls.join(", "))],
-                        ),
-                        11.0,
-                        450.0,
-                        MUTED,
-                    )
-                    .wrap_anywhere(),
-                );
-            }
-            let mut actions = row().w_full().gap(8.0).child(button(
-                "subagent-open-desk",
-                "Open in Desk",
-                false,
-                true,
-                State::open_subagent_in_desk,
-            ));
-            if context.status == "run" {
-                actions = actions.child(button(
-                    "subagent-interrupt",
-                    "Interrupt",
-                    false,
-                    !state.subagent_busy,
-                    State::interrupt_subagent,
-                ));
-            }
-            detail = detail.child(actions);
-            let mut messages = col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .gap(5.0);
-            for message in &context.messages {
-                messages = messages.child(subagent_message_row(message));
-            }
-            detail = detail.child(messages);
-            if let Some(status) = &state.subagent_status {
-                detail = detail.child(label(status.as_str(), 12.0, 450.0, MUTED));
-            }
-            detail
-        }
-        None => col().grow(1.0).center().child(label(
-            if state.subagent_context_busy {
-                "Loading subagent..."
-            } else {
-                "Select a subagent call"
-            },
-            13.0,
-            500.0,
-            MUTED,
-        )),
-    };
-    panel.child(
-        col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(10.0)
-            .child(list)
-            .child(el().w_full().h(1.0).fill(color(RULE)))
-            .child(detail),
-    )
-}
-
-/// The two things the page shows, and which one is open.
-fn subagents_tab_row(state: &State) -> El {
-    row()
-        .key("subagents-tabs")
-        .role("tablist")
-        .w_full()
-        .gap(8.0)
-        .child(subagents_tab_chip(
-            "subagents-tab-calls",
-            "Calls",
-            state.subagents_tab == SubagentsTab::Calls,
-            |s: &mut State| s.set_subagents_tab(SubagentsTab::Calls),
-        ))
-        .child(subagents_tab_chip(
-            "subagents-tab-instances",
-            "Instances",
-            state.subagents_tab == SubagentsTab::Instances,
-            |s: &mut State| s.set_subagents_tab(SubagentsTab::Instances),
-        ))
-}
-
-fn subagents_tab_chip(
-    key: &str,
-    title: &str,
-    selected: bool,
-    action: impl Fn(&mut State) + 'static,
-) -> El {
-    let title = crate::i18n::localize(title.to_owned());
-    row()
-        .key(key)
-        .role("tab")
-        .checked(selected)
-        .label(title.as_str())
-        .focusable(true)
-        .h(28.0)
-        .px(12.0)
-        .center()
-        .radius(14.0)
-        .fill(color(if selected { SELECTED } else { PANEL }))
-        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .hover_fill(color(WASH))
-        .child(label(
-            title.as_str(),
-            11.5,
-            600.0,
-            if selected { TEXT } else { MUTED },
-        ))
-        .on_press(action)
-}
-
 /// The agents a fresh instance can be made of. Only an agent that keeps a
 /// conversation is offered: against a stateless one every turn starts over.
 fn instance_new_row(state: &State) -> El {
@@ -26245,193 +26116,294 @@ fn instance_turn_clock(instance: &InstanceRow) -> Option<String> {
     Some(crate::clock::duration_text(elapsed))
 }
 
-/// The rung one instance runs at, and the rungs it may take.
-fn instance_mode_row(state: &State, agent: &str, handle: &str) -> El {
-    let reply = state.subagent_instance_mode.as_ref();
-    let current = reply.and_then(|reply| reply.mode.clone());
-    let inherited = reply.and_then(|reply| reply.inherited.clone());
-    let modes = reply
-        .map(|reply| reply.available_modes.clone())
-        .unwrap_or_default();
-    let shown = current
-        .clone()
-        .unwrap_or_else(|| "the agent's own default".to_owned());
-    let mut line = row().w_full().gap(8.0).child(
-        label(shown.as_str(), 12.0, 450.0, TEXT)
-            .grow(1.0)
-            .truncate(),
-    );
-    if current.is_some() {
-        line = line.child(caption_button(
-            "instance-mode-clear",
-            "Use the session's",
-            true,
-            {
-                let agent = agent.to_owned();
-                let handle = handle.to_owned();
-                move |s: &mut State| s.set_subagent_instance_mode(&agent, &handle, None)
-            },
-        ));
-    }
-    if !modes.is_empty() {
-        line = line.child(caption_button(
-            "instance-mode-toggle",
-            if state.subagent_instance_mode_open {
-                "Done"
-            } else {
-                "Change"
-            },
-            true,
-            State::toggle_subagent_instance_mode_list,
-        ));
-    }
-    let mut field = col()
-        .key("instance-field-mode")
-        .gap(4.0)
-        .child(label("Mode", 11.0, 500.0, MUTED))
-        .child(line);
-    if let Some(inherited) = inherited {
-        field = field.child(label(
-            crate::i18n::fill(
-                "Without an override it runs at {mode}.",
-                &[("mode", inherited.as_str())],
-            ),
-            10.5,
-            450.0,
-            MUTED,
-        ));
-    }
-    if state.subagent_instance_mode_open {
-        let mut list = col()
-            .key("instance-mode-list")
-            .w_full()
-            .max_h(200.0)
-            .scroll(ScrollSpec::default())
-            .gap(4.0);
-        for mode in &modes {
-            let id = mode.id.clone();
-            let title = mode.name.clone().unwrap_or_else(|| mode.id.clone());
-            let selected = current.as_deref() == Some(mode.id.as_str());
-            list = list.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        label(title.as_str(), 12.0, 450.0, TEXT)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .child(caption_button(
-                        &format!("instance-mode-{id}"),
-                        "Use",
-                        !selected,
-                        {
-                            let agent = agent.to_owned();
-                            let handle = handle.to_owned();
-                            move |s: &mut State| {
-                                s.set_subagent_instance_mode(&agent, &handle, Some(id.clone()))
-                            }
-                        },
-                    )),
-            );
-        }
-        field = field.child(list);
-    }
-    field
+fn instance_mode_name(reply: &SubagentInstanceModeReply, id: &str) -> String {
+    reply
+        .available_modes
+        .iter()
+        .find(|mode| mode.id == id)
+        .map(|mode| {
+            mode.name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| mode.id.clone())
+        })
+        .unwrap_or_else(|| id.to_owned())
 }
 
-/// The model one instance runs on, and the models it may take.
-fn instance_model_row(state: &State, agent: &str, handle: &str) -> El {
-    let reply = state.subagent_instance_model.as_ref();
-    let current = reply.and_then(|reply| reply.model.clone());
-    let models = reply
-        .map(|reply| reply.available_models.clone())
-        .unwrap_or_default();
-    let shown = current
-        .as_ref()
-        .and_then(|current| models.iter().find(|choice| &choice.value == current))
-        .map(|choice| choice.name.clone())
-        .unwrap_or_else(|| current.clone().unwrap_or_default());
-    let mut line = row().w_full().gap(8.0).child(
-        label(
-            if shown.is_empty() {
-                "the agent's own"
-            } else {
-                shown.as_str()
-            },
-            12.0,
-            450.0,
-            TEXT,
+fn instance_mode_chip(state: &State, agent: &str, handle: &str, _pane_id: u64) -> Option<El> {
+    let key = (agent.to_owned(), handle.to_owned());
+    let reply = state.instance_modes.get(&key)?;
+    if reply.available_modes.is_empty() {
+        return None;
+    }
+    let auto = reply.mode.is_none();
+    let showing = if auto {
+        reply.inherited.as_deref()
+    } else {
+        reply.mode.as_deref()
+    };
+    let shown = showing
+        .map(|id| instance_mode_name(reply, id))
+        .unwrap_or_else(|| shared_word("gui.imode.auto", "Auto"));
+    let title = shared_word("gui.imode.title", "Mode");
+    let tip = if auto {
+        shared_word(
+            "gui.imode.auto_tip",
+            "Following the session. Click to give this instance its own mode.",
         )
-        .grow(1.0)
-        .truncate(),
-    );
-    if current.is_some() {
-        line = line.child(caption_button(
-            "instance-model-clear",
-            "Use the agent's own",
-            true,
-            {
-                let agent = agent.to_owned();
-                let handle = handle.to_owned();
-                move |s: &mut State| s.set_subagent_instance_model(&agent, &handle, None)
-            },
-        ));
+    } else {
+        shared_word(
+            "gui.imode.set_tip",
+            "This instance's own mode, set apart from the session.",
+        )
+    };
+    let open = state.instance_mode_open.as_ref() == Some(&key);
+    let chip_key = format!("instance-mode-toggle-{agent}-{handle}");
+    let (agent, handle) = (agent.to_owned(), handle.to_owned());
+    Some(
+        row()
+            .key(chip_key)
+            .role("button")
+            .label(format!("{title}: {shown}"))
+            .help(tip)
+            .focusable(true)
+            .h(24.0)
+            .px(8.0)
+            .center_y()
+            .gap(4.0)
+            .radius(7.0)
+            .fill(color(if open { SELECTED } else { PANEL }))
+            .border_sides([1.0; 4], color(RULE))
+            .hover_fill(color(WASH))
+            .child(label(shown, 11.0, 550.0, MUTED))
+            .on_press(move |s: &mut State| s.toggle_instance_mode_list(&agent, &handle)),
+    )
+}
+
+fn instance_model_chip(state: &State, agent: &str, handle: &str, _pane_id: u64) -> Option<El> {
+    let key = (agent.to_owned(), handle.to_owned());
+    let reply = state.instance_models.get(&key)?;
+    if reply.available_models.is_empty() {
+        return None;
     }
-    if !models.is_empty() {
-        line = line.child(caption_button(
-            "instance-model-toggle",
-            if state.subagent_instance_model_open {
-                "Done"
-            } else {
-                "Change"
-            },
-            true,
-            State::toggle_subagent_instance_model_list,
-        ));
+    let own = reply.model.is_none();
+    let shown = match reply.model.as_deref() {
+        Some(model) => reply
+            .available_models
+            .iter()
+            .find(|choice| choice.value == model)
+            .map(|choice| choice.name.clone())
+            .unwrap_or_else(|| model.to_owned()),
+        None => shared_word("gui.imodel.agent", "Agent's own"),
+    };
+    let title = shared_word("gui.imodel.title", "Model");
+    let tip = if own {
+        shared_word(
+            "gui.imodel.agent_tip",
+            "Answering with whatever this agent chose. Click to give this instance its own model.",
+        )
+    } else {
+        shared_word(
+            "gui.imodel.set_tip",
+            "This instance's own model, from its next turn on.",
+        )
+    };
+    let open = state.instance_model_open.as_ref() == Some(&key);
+    let chip_key = format!("instance-model-toggle-{agent}-{handle}");
+    let (agent, handle) = (agent.to_owned(), handle.to_owned());
+    Some(
+        row()
+            .key(chip_key)
+            .role("button")
+            .label(format!("{title}: {shown}"))
+            .help(tip)
+            .focusable(true)
+            .h(24.0)
+            .px(8.0)
+            .center_y()
+            .gap(4.0)
+            .radius(7.0)
+            .fill(color(if open { SELECTED } else { PANEL }))
+            .border_sides([1.0; 4], color(RULE))
+            .hover_fill(color(WASH))
+            .child(label(shown, 11.0, 550.0, MUTED))
+            .on_press(move |s: &mut State| s.toggle_instance_model_list(&agent, &handle)),
+    )
+}
+
+fn instance_mode_menu(state: &State, agent: &str, handle: &str) -> Option<El> {
+    let key = (agent.to_owned(), handle.to_owned());
+    if state.instance_mode_open.as_ref() != Some(&key) {
+        return None;
     }
-    let mut field = col()
-        .key("instance-field-model")
-        .gap(4.0)
-        .child(label("Model", 11.0, 500.0, MUTED))
-        .child(line);
-    if state.subagent_instance_model_open {
-        let mut list = col()
-            .key("instance-model-list")
+    let reply = state.instance_modes.get(&key)?;
+    let auto_word = shared_word("gui.imode.auto", "Auto");
+    let inherited = reply
+        .inherited
+        .as_deref()
+        .map(|id| instance_mode_name(reply, id))
+        .unwrap_or_else(|| shared_word("gui.imode.agent_default", "The agent's own default"));
+    let auto_label = dotted(&auto_word, &inherited);
+    let mut list = col()
+        .key("instance-mode-list")
+        .w_full()
+        .max_h(200.0)
+        .scroll(ScrollSpec::default())
+        .padding(6.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .gap(2.0);
+    let (auto_agent, auto_handle) = (agent.to_owned(), handle.to_owned());
+    let selected_auto = reply.mode.is_none();
+    list = list.child(
+        row()
+            .key("instance-mode-auto")
+            .role("button")
+            .label(auto_label.as_str())
+            .focusable(true)
             .w_full()
-            .max_h(200.0)
-            .scroll(ScrollSpec::default())
-            .gap(4.0);
-        for choice in &models {
-            let value = choice.value.clone();
-            let title = choice.name.clone();
-            let selected = current.as_deref() == Some(choice.value.as_str());
-            list = list.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        label(title.as_str(), 12.0, 450.0, TEXT)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .child(caption_button(
-                        &format!("instance-model-{value}"),
-                        "Use",
-                        !selected,
-                        {
-                            let agent = agent.to_owned();
-                            let handle = handle.to_owned();
-                            move |s: &mut State| {
-                                s.set_subagent_instance_model(&agent, &handle, Some(value.clone()))
-                            }
-                        },
-                    )),
-            );
-        }
-        field = field.child(list);
+            .h(28.0)
+            .px(8.0)
+            .center_y()
+            .radius(6.0)
+            .fill(if selected_auto {
+                color(SELECTED)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(color(WASH))
+            .child(
+                label(auto_label.as_str(), 12.0, 450.0, TEXT)
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .on_press(move |s: &mut State| {
+                s.set_subagent_instance_mode(&auto_agent, &auto_handle, None)
+            }),
+    );
+    for mode in &reply.available_modes {
+        let id = mode.id.clone();
+        let title = mode
+            .name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| id.clone());
+        let selected = reply.mode.as_deref() == Some(mode.id.as_str());
+        let (row_agent, row_handle) = (agent.to_owned(), handle.to_owned());
+        list = list.child(
+            row()
+                .key(format!("instance-mode-{id}"))
+                .role("button")
+                .label(title.as_str())
+                .help(mode.description.clone().unwrap_or_default())
+                .focusable(true)
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .center_y()
+                .radius(6.0)
+                .fill(if selected {
+                    color(SELECTED)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(color(WASH))
+                .child(
+                    label(title.as_str(), 12.0, 450.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .on_press(move |s: &mut State| {
+                    s.set_subagent_instance_mode(&row_agent, &row_handle, Some(id.clone()))
+                }),
+        );
     }
-    field
+    Some(list)
+}
+
+fn instance_model_menu(state: &State, agent: &str, handle: &str) -> Option<El> {
+    let key = (agent.to_owned(), handle.to_owned());
+    if state.instance_model_open.as_ref() != Some(&key) {
+        return None;
+    }
+    let reply = state.instance_models.get(&key)?;
+    let own_word = shared_word("gui.imodel.agent", "Agent's own");
+    let selected_own = reply.model.is_none();
+    let mut list = col()
+        .key("instance-model-list")
+        .w_full()
+        .max_h(200.0)
+        .scroll(ScrollSpec::default())
+        .padding(6.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .gap(2.0);
+    let (own_agent, own_handle) = (agent.to_owned(), handle.to_owned());
+    list = list.child(
+        row()
+            .key("instance-model-agent")
+            .role("button")
+            .label(own_word.as_str())
+            .focusable(true)
+            .w_full()
+            .h(28.0)
+            .px(8.0)
+            .center_y()
+            .radius(6.0)
+            .fill(if selected_own {
+                color(SELECTED)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(color(WASH))
+            .child(
+                label(own_word.as_str(), 12.0, 450.0, TEXT)
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .on_press(move |s: &mut State| {
+                s.set_subagent_instance_model(&own_agent, &own_handle, None)
+            }),
+    );
+    for choice in &reply.available_models {
+        let value = choice.value.clone();
+        let title = if choice.name.trim().is_empty() {
+            value.clone()
+        } else {
+            choice.name.clone()
+        };
+        let selected = reply.model.as_deref() == Some(choice.value.as_str());
+        let (row_agent, row_handle) = (agent.to_owned(), handle.to_owned());
+        list = list.child(
+            row()
+                .key(format!("instance-model-{value}"))
+                .role("button")
+                .label(title.as_str())
+                .focusable(true)
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .center_y()
+                .radius(6.0)
+                .fill(if selected {
+                    color(SELECTED)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(color(WASH))
+                .child(
+                    label(title.as_str(), 12.0, 450.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .on_press(move |s: &mut State| {
+                    s.set_subagent_instance_model(&row_agent, &row_handle, Some(value.clone()))
+                }),
+        );
+    }
+    Some(list)
 }
 
 /// The files one instance is about to receive with its next message: the
@@ -26537,35 +26509,120 @@ fn instance_attach_view(state: &State, agent: &str, handle: &str, key: &str) -> 
 }
 
 /// One turn of one instance's conversation.
-fn instance_turn_row(turn: &DirectTurn, index: usize) -> El {
+fn instance_turn_row(state: &State, turn: &DirectTurn, index: usize) -> El {
     let role = if turn.role.is_empty() {
         "message"
     } else {
         turn.role.as_str()
     };
+    if role == "user" {
+        let (body, attachments) = split_attachments(&turn.content);
+        let mut column = col()
+            .key(format!("instance-turn-{index}"))
+            .w_full()
+            .items_end()
+            .gap(4.0);
+        if !attachments.is_empty() {
+            let mut tray = row().flex_wrap().gap(4.0);
+            for path in &attachments {
+                let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+                tray = tray.child(
+                    row()
+                        .h(22.0)
+                        .px(7.0)
+                        .center()
+                        .radius(6.0)
+                        .fill(color(RAISED))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(label(name, 11.0, 500.0, MUTED).truncate()),
+                );
+            }
+            column = column.child(tray);
+        }
+        if !body.trim().is_empty() {
+            column = column.child(
+                col()
+                    .max_w_frac(BUBBLE_MAX)
+                    .px(12.0)
+                    .py(8.0)
+                    .radius(CARD_R)
+                    .fill(color(BUBBLE_ME))
+                    .child(
+                        text(body.trim().to_owned())
+                            .font(TextStyle::new(FS_BODY, 400.0).lh(BODY_LINE))
+                            .color(color(BUBBLE_ME_FG))
+                            .wrap_anywhere()
+                            .selectable(true),
+                    ),
+            );
+        }
+        return column;
+    }
     let mut panel = col()
         .key(format!("instance-turn-{index}"))
         .w_full()
-        .gap(2.0)
-        .padding(8.0)
-        .radius(6.0)
-        .fill(color(PANEL))
-        .child(label(role, 10.5, 600.0, MUTED));
-    if let Some(thought) = &turn.reasoning_content {
-        if !thought.trim().is_empty() {
-            panel = panel.child(label(thought.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
-        }
+        .gap(6.0);
+    if let Some(thought) = &turn.reasoning_content
+        && !thought.trim().is_empty()
+    {
+        panel = panel.child(
+            col()
+                .w_full()
+                .padding(9.0)
+                .radius(8.0)
+                .fill(color(RAISED))
+                .border_sides([1.0; 4], color(RULE))
+                .gap(4.0)
+                .child(label("Thinking", 10.5, 600.0, MUTED))
+                .child(
+                    label(thought.as_str(), 11.5, 450.0, MUTED)
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
     }
-    if !turn.content.is_empty() {
-        panel = panel.child(label(turn.content.as_str(), 12.0, 450.0, TEXT).wrap_anywhere());
+    if !turn.content.trim().is_empty() {
+        let kit = raven_kit(light_mode());
+        let body = Markdown::new(&turn.content)
+            .key(format!("instance-markdown-{index}"))
+            .selectable(true)
+            .wrap_code(true)
+            .render(&prose(&kit));
+        panel = panel.child(
+            col()
+                .w_full()
+                .padding(12.0)
+                .radius(CARD_R)
+                .fill(color(CARD_GLASS))
+                .box_shadow(glass_edge())
+                .box_shadow(glass_rim())
+                .box_shadow(glass_shadow())
+                .child(body),
+        );
     }
     for call in &turn.tool_calls {
-        panel = panel.child(label(
-            crate::i18n::fill("Called {name}", &[("name", call.name.as_str())]),
-            10.5,
-            500.0,
-            GOLD,
-        ));
+        panel = panel.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.0)
+                .child(glyph(&icons::AGENTS, 13.0, CHAT_QUIET))
+                .child(
+                    label(
+                        crate::i18n::fill("Called {name}", &[("name", call.name.as_str())])
+                            .as_str(),
+                        12.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .truncate(),
+                ),
+        );
+    }
+    if role == "tool" && turn.tool_calls.is_empty() && turn.content.trim().is_empty() {
+        panel = panel.child(label(role, 10.5, 600.0, MUTED));
+    } else if role != "assistant" && role != "tool" {
+        panel = panel.child(label(role, 10.5, 600.0, MUTED));
     }
     if turn.interrupted {
         panel = panel.child(label("This turn was interrupted.", 10.5, 500.0, ERROR));
@@ -26573,6 +26630,7 @@ fn instance_turn_row(turn: &DirectTurn, index: usize) -> El {
     if turn.live {
         panel = panel.child(label("running", 10.5, 500.0, GOLD));
     }
+    let _ = state;
     panel
 }
 

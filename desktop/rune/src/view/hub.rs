@@ -590,8 +590,9 @@ fn agent_filter_tab(
     scanning: bool,
     tab: AgentFilter,
 ) -> El {
-    let count_text = format!("({count})");
-    let aria = format!("{title} ({count})");
+    let count = count.to_string();
+    let count_text = crate::i18n::fill("({count})", &[("count", count.as_str())]);
+    let aria = in_parens(title, count.as_str());
     let mut control = rune::row()
         .key(key)
         .role("tab")
@@ -994,7 +995,7 @@ fn family_card(
     col()
         .key(format!("agent-family-{family}-{section}"))
         .role("button")
-        .label(format!("{name} \u{b7} {count}"))
+        .label(dotted(&name, &count))
         .focusable(true)
         .w_full()
         .min_h(104.0)
@@ -2475,20 +2476,20 @@ fn agent_where_field(state: &State, row: &ExtAgentRow) -> Option<El> {
     ));
     if let Some(machines) = &state.machines {
         for machine in machines.iter().filter(|m| m.transport == "ssh") {
-            let suffix = if machine.node_current {
-                String::new()
+            let base = in_parens(&machine.name, &machine.id);
+            let text = if machine.node_current {
+                base
             } else if machine.node_version.is_some() {
-                format!(
-                    " - {}",
-                    shared_word("gui.machine.needs_update", "Update the node first")
+                dashed(
+                    &base,
+                    &shared_word("gui.machine.needs_update", "Update the node first"),
                 )
             } else {
-                format!(
-                    " - {}",
-                    shared_word("gui.machine.needs_node", "Install the node first")
+                dashed(
+                    &base,
+                    &shared_word("gui.machine.needs_node", "Install the node first"),
                 )
             };
-            let text = format!("{} ({}){suffix}", machine.name, machine.id);
             let id = machine.id.clone();
             chips = chips.child(where_chip(
                 &format!("agent-where-{}", machine.id),
@@ -2661,7 +2662,7 @@ fn family_sheet(state: &State, family: &str, layout: Layout) -> El {
             if why.is_empty() {
                 agent_refused_label(failed)
             } else {
-                format!("{} \u{b7} {why}", agent_refused_label(failed))
+                dotted(&agent_refused_label(failed), &why)
             }
         } else {
             agent_one_line(member)
@@ -3104,7 +3105,7 @@ fn channel_tab_bar(state: &State, scanning: bool) -> El {
         let mut control = rune::row()
             .key(key)
             .role("tab")
-            .label(format!("{title} ({count})"))
+            .label(in_parens(&title, &count.to_string()))
             .checked(selected)
             .focusable(true)
             .h(30.0)
@@ -3127,7 +3128,12 @@ fn channel_tab_bar(state: &State, scanning: bool) -> El {
         if scanning {
             control = control.child(el().w(14.0).h(10.0).radius(3.0).fill(color(RAISED)));
         } else {
-            control = control.child(label(format!("({count})").as_str(), 11.5, 450.0, FAINT));
+            control = control.child(label(
+                crate::i18n::fill("({count})", &[("count", &count.to_string())]).as_str(),
+                11.5,
+                450.0,
+                FAINT,
+            ));
         }
         bar = bar.child(control.on_press(move |s: &mut State| s.set_channel_tab(tab)));
     }

@@ -838,48 +838,54 @@ pub(super) fn hub_install_modal(state: &State, layout: Layout) -> Option<El> {
             )
             .on_press(State::close_hub_install),
         );
-    let choice_row =
-        |key: &str, is_selected: bool, enabled: bool, scope_value: HubScope, content: El| -> El {
-            let mut row_el = row()
-                .key(key)
-                .role("radio")
-                .checked(is_selected)
-                .focusable(enabled)
-                .aria_disabled(!enabled)
-                .aria_disabled_pressable(!enabled)
-                .w_full()
-                .items_start()
-                .gap(10.0)
-                .padding(12.0)
-                .px(13.0)
-                .radius(12.0)
-                .fill(color(if is_selected { ST_HUB_BG } else { PAPER }))
-                .border_sides([1.0; 4], color(if is_selected { AMBER } else { RULE }));
-            if !enabled {
-                row_el = row_el.opacity(0.6);
-            }
-            row_el = row_el.child(
-                col()
-                    .mt(2.0)
-                    .size(14.0, 14.0)
-                    .center()
-                    .radius(7.0)
-                    .fill(color(if is_selected { AMBER } else { PAPER }))
-                    .border_sides([1.0; 4], color(if is_selected { AMBER } else { MUTED }))
-                    .child(
-                        el().size(6.0, 6.0)
-                            .radius(3.0)
-                            .fill(color(PAPER))
-                            .opacity(if is_selected { 1.0 } else { 0.0 }),
-                    ),
-            );
-            row_el = row_el.child(content);
-            if enabled {
-                row_el.on_press(move |s: &mut State| s.choose_hub_scope(scope_value))
-            } else {
-                row_el
-            }
-        };
+    let choice_row = |key: &str,
+                      label: &str,
+                      is_selected: bool,
+                      enabled: bool,
+                      scope_value: HubScope,
+                      content: El|
+     -> El {
+        let mut row_el = row()
+            .key(key)
+            .label(label)
+            .role("radio")
+            .checked(is_selected)
+            .focusable(enabled)
+            .aria_disabled(!enabled)
+            .aria_disabled_pressable(!enabled)
+            .w_full()
+            .items_start()
+            .gap(10.0)
+            .padding(12.0)
+            .px(13.0)
+            .radius(12.0)
+            .fill(color(if is_selected { ST_HUB_BG } else { PAPER }))
+            .border_sides([1.0; 4], color(if is_selected { AMBER } else { RULE }));
+        if !enabled {
+            row_el = row_el.opacity(0.6);
+        }
+        row_el = row_el.child(
+            col()
+                .mt(2.0)
+                .size(14.0, 14.0)
+                .center()
+                .radius(7.0)
+                .fill(color(if is_selected { AMBER } else { PAPER }))
+                .border_sides([1.0; 4], color(if is_selected { AMBER } else { MUTED }))
+                .child(
+                    el().size(6.0, 6.0)
+                        .radius(3.0)
+                        .fill(color(PAPER))
+                        .opacity(if is_selected { 1.0 } else { 0.0 }),
+                ),
+        );
+        row_el = row_el.child(content);
+        if enabled {
+            row_el.on_press(move |s: &mut State| s.choose_hub_scope(scope_value))
+        } else {
+            row_el
+        }
+    };
     let global_content = col()
         .grow(1.0)
         .min_w(0.0)
@@ -1036,6 +1042,7 @@ pub(super) fn hub_install_modal(state: &State, layout: Layout) -> Option<El> {
         ))
         .child(choice_row(
             "hub-install-scope-global",
+            &shared_word("gui.skillsTools.hub.scope_global", "Global"),
             scope == HubScope::Global,
             true,
             HubScope::Global,
@@ -1043,6 +1050,7 @@ pub(super) fn hub_install_modal(state: &State, layout: Layout) -> Option<El> {
         ))
         .child(choice_row(
             "hub-install-scope-project",
+            &shared_word("gui.skillsTools.hub.scope_project", "Project"),
             scope == HubScope::Project,
             dir.is_some(),
             HubScope::Project,

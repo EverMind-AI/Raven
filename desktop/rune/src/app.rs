@@ -92,16 +92,6 @@ pub enum AskKind {
     Confirm,
 }
 
-/// Which of the two things the subagents page shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum SubagentsTab {
-    /// The delegated calls the main agent made.
-    #[default]
-    Calls,
-    /// The instances this session has used, which a reader can talk to.
-    Instances,
-}
-
 /// Which of the two things the tasks page shows: the groups every
 /// conversation is pushing, or the work of the open conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -592,6 +582,113 @@ pub struct ComposerAttachment {
     pub size: Option<u64>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct StoredDraft {
+    #[serde(default)]
+    t: String,
+    #[serde(default)]
+    at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct LookPrefs {
+    #[serde(default)]
+    theme: String,
+    #[serde(default, rename = "codeFont")]
+    code_font: String,
+    #[serde(default)]
+    motion: String,
+    #[serde(default)]
+    avatar: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RecentModel {
+    pub model: String,
+    pub provider: String,
+}
+
+fn parse_stored_drafts(raw: &str) -> BTreeMap<String, StoredDraft> {
+    let mut drafts = BTreeMap::new();
+    let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(raw) else {
+        return drafts;
+    };
+    for (key, value) in entries {
+        let Some(text) = value.get("t").and_then(Value::as_str) else {
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let at = value
+            .get("at")
+            .and_then(|at| at.as_u64().or_else(|| at.as_f64().map(|at| at as u64)))
+            .unwrap_or(0);
+        drafts.insert(
+            key,
+            StoredDraft {
+                t: text.to_owned(),
+                at,
+            },
+        );
+    }
+    while drafts.len() > DRAFT_MAX {
+        let oldest = drafts
+            .iter()
+            .min_by(|left, right| left.1.at.cmp(&right.1.at).then_with(|| left.0.cmp(right.0)))
+            .map(|(key, _)| key.clone());
+        let Some(oldest) = oldest else {
+            break;
+        };
+        drafts.remove(&oldest);
+    }
+    drafts
+}
+
+fn valid_open_with_app(app: &str) -> bool {
+    let mut chars = app.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && app.len() <= 64
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '+' | '-'))
+}
+
+fn parse_open_with(raw: &str) -> BTreeMap<String, String> {
+    let mut apps = BTreeMap::new();
+    let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(raw) else {
+        return apps;
+    };
+    for (extension, app) in entries {
+        let Some(app) = app.as_str() else {
+            continue;
+        };
+        if valid_open_with_app(app) {
+            apps.insert(extension.to_lowercase(), app.to_owned());
+        }
+    }
+    apps
+}
+
+fn parse_recent_models(raw: &str) -> Vec<RecentModel> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let model = item.get("model")?.as_str()?.trim();
+            let provider = item.get("provider")?.as_str()?.trim();
+            (!model.is_empty()).then(|| RecentModel {
+                model: model.to_owned(),
+                provider: provider.to_owned(),
+            })
+        })
+        .take(RECENT_MODELS_MAX)
+        .collect()
+}
+
 /// The task group the next message moves on, held for the conversation it
 /// was picked in.
 #[derive(Clone, Debug)]
@@ -652,14 +749,30 @@ const PREFS_TASKS_COMPLETED: &str = "raven.tasks.board.completed";
 /// The saved desk layout and DAG selection of one conversation, kept under
 /// this prefix and the conversation's id.
 const PREFS_SESSION_VIEW_PREFIX: &str = "raven.session.view.";
-/// The appearance the reader picked: `system`, `light` or `dark`.
+/// The appearance the reader picked: theme, code font, motion and avatar, as
+/// the web client stores them.
+const PREFS_LOOK: &str = "raven.gui.look";
 const PREFS_THEME: &str = "raven.gui.theme";
-/// The avatar style the reader picked: `material` or `flat`.
 const PREFS_AVATAR: &str = "raven.gui.avatar";
-/// Whether motion is reduced: `on` or `off`.
 const PREFS_MOTION: &str = "raven.gui.motion";
+/// The message drafts the reader has not sent, by conversation key.
+const PREFS_DRAFTS: &str = "raven.gui.drafts";
+/// The language the gateway last agreed to.
+const PREFS_LANG: &str = "raven.gui.lang";
+/// The applications chosen per file extension.
+const PREFS_OPEN_WITH: &str = "raven.openWith";
+/// The project folder the Skills tab was pointed at.
+const PREFS_PROJECT_DIR: &str = "raven.skillsTools.projectDir";
+/// Desktop notification switches, `{ "on": bool }`.
+const PREFS_NOTIFICATIONS: &str = "raven.gui.ntf";
+/// The permission mode last known to be in force.
+const PREFS_PERMISSION: &str = "raven.perm";
+/// The models the reader last sent a message with.
+const PREFS_MODEL_RECENT: &str = "raven.models.used";
 const PREFS_IMPORT_DISMISSED: &str = "raven.importSync.dismissed";
 const PREFS_EXPORT_REPORTER: &str = "raven.gui.export.reporter";
+const DRAFT_MAX: usize = 30;
+const RECENT_MODELS_MAX: usize = 3;
 /// How many report items the decisions list shows per page.
 pub const EXPORT_LIST_PAGE: usize = 200;
 /// Where the floating desk sits and how big it is: the web client's key.
@@ -4448,9 +4561,17 @@ pub enum Update {
         append: bool,
     },
     /// One instance's mode override, and the rungs it may take.
-    SubagentInstanceMode(SubagentInstanceModeReply),
+    SubagentInstanceMode {
+        agent: String,
+        handle: String,
+        reply: SubagentInstanceModeReply,
+    },
     /// One instance's model override, and the models it may take.
-    SubagentInstanceModel(SubagentInstanceModelReply),
+    SubagentInstanceModel {
+        agent: String,
+        handle: String,
+        reply: SubagentInstanceModelReply,
+    },
     /// The server refused a write on one instance.
     SubagentInstanceFailed(String),
     /// A fresh instance was made, and it joins the list.
@@ -7105,6 +7226,9 @@ pub struct State {
     pub theme: Theme,
     pub avatar_style: AvatarStyle,
     pub reduce_motion: bool,
+    pub code_font: String,
+    pub notifications_on: bool,
+    pub model_recent: Vec<RecentModel>,
     pub images: Option<rune::ImageCache>,
     pub assets: std::sync::Mutex<std::collections::BTreeMap<String, rune::Image>>,
     pub hover_agent: Option<String>,
@@ -7501,7 +7625,6 @@ pub struct State {
     pub subagent_context: Option<SubagentContext>,
     pub subagent_context_busy: bool,
     pub subagent_status: Option<String>,
-    pub subagents_tab: SubagentsTab,
     /// The sub-agent instances this session has used.
     pub subagent_instances: Option<Vec<InstanceRow>>,
     pub subagent_instances_busy: bool,
@@ -7522,12 +7645,12 @@ pub struct State {
     pub subagent_instance_poll_at: f64,
     /// How many times the running instance's conversation has been read.
     pub subagent_instance_polls: u32,
-    /// The open instance's mode override, and the rungs it may take.
-    pub subagent_instance_mode: Option<SubagentInstanceModeReply>,
-    /// The open instance's model override, and the models it may take.
-    pub subagent_instance_model: Option<SubagentInstanceModelReply>,
-    pub subagent_instance_mode_open: bool,
-    pub subagent_instance_model_open: bool,
+    /// Each instance's mode override and the rungs it may take.
+    pub instance_modes: BTreeMap<(String, String), SubagentInstanceModeReply>,
+    /// Each instance's model override and the models it may take.
+    pub instance_models: BTreeMap<(String, String), SubagentInstanceModelReply>,
+    pub instance_mode_open: Option<(String, String)>,
+    pub instance_model_open: Option<(String, String)>,
     /// Whether the list of agents a fresh instance can be made of is open.
     pub subagent_instance_new_open: bool,
     /// The agent whose instance is being started.
@@ -7875,7 +7998,11 @@ pub struct State {
     pub provider_candidates_status: String,
     /// The candidates the reader has picked to add at once.
     pub provider_picked: BTreeSet<String>,
-    drafts: BTreeMap<String, TextEdit>,
+    draft_store: BTreeMap<String, StoredDraft>,
+    draft_owner: Option<String>,
+    draft_save_due: Option<f64>,
+    attachment_trays: BTreeMap<String, Vec<ComposerAttachment>>,
+    pending_model_use: Option<(String, String)>,
 }
 
 impl Default for State {
@@ -8022,6 +8149,9 @@ impl Default for State {
             theme: Theme::System,
             avatar_style: AvatarStyle::Material,
             reduce_motion: false,
+            code_font: "system".into(),
+            notifications_on: false,
+            model_recent: Vec::new(),
             images: None,
             assets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             hover_agent: None,
@@ -8343,7 +8473,6 @@ impl Default for State {
             subagent_context: None,
             subagent_context_busy: false,
             subagent_status: None,
-            subagents_tab: SubagentsTab::Instances,
             subagent_instances: None,
             subagent_instances_busy: false,
             subagent_instance_selected: None,
@@ -8358,10 +8487,10 @@ impl Default for State {
             subagent_instance_send_busy: false,
             subagent_instance_poll_at: 0.0,
             subagent_instance_polls: 0,
-            subagent_instance_mode: None,
-            subagent_instance_model: None,
-            subagent_instance_mode_open: false,
-            subagent_instance_model_open: false,
+            instance_modes: BTreeMap::new(),
+            instance_models: BTreeMap::new(),
+            instance_mode_open: None,
+            instance_model_open: None,
             subagent_instance_new_open: false,
             subagent_instance_starting: None,
             extagents_open: false,
@@ -8630,7 +8759,11 @@ impl Default for State {
             provider_candidates_for: None,
             provider_candidates_status: String::new(),
             provider_picked: BTreeSet::new(),
-            drafts: BTreeMap::new(),
+            draft_store: BTreeMap::new(),
+            draft_owner: None,
+            draft_save_due: None,
+            attachment_trays: BTreeMap::new(),
+            pending_model_use: None,
         }
     }
 }
@@ -9000,16 +9133,22 @@ impl State {
         if !self.can_open() {
             return;
         }
-        if let Some(session) = self.selected.as_ref() {
-            let id = session.id.clone();
-            self.remember_session_view_for(&id, true);
+        let previous = self.selected.as_ref().map(|session| session.id.clone());
+        if let Some(id) = previous.as_deref() {
+            self.remember_session_view_for(id, true);
             self.park_session();
-            let composer = std::mem::replace(&mut self.composer, TextEdit::new(""));
-            self.drafts.insert(id, composer);
-            self.selected = None;
-        } else {
-            self.composer = TextEdit::new("");
         }
+        let had_owner = self.draft_owner.is_some() || self.draft.is_some() || previous.is_some();
+        if had_owner {
+            let old_key = self
+                .draft_owner
+                .clone()
+                .or_else(|| previous.clone())
+                .unwrap_or_else(|| "new".into());
+            self.park_current_draft(&old_key);
+        }
+        self.selected = None;
+        self.load_draft_for("new");
         self.reset_requests();
         self.session_pages.clear();
         self.workspace_root = None;
@@ -9055,7 +9194,6 @@ impl State {
         self.composer_status = None;
         self.composer_confirm_clear = false;
         self.slash_busy = false;
-        self.attachments.clear();
         self.seen_deliverables.clear();
         self.queue_edit_index = None;
         self.queue_edit_text = TextEdit::new("");
@@ -9174,11 +9312,12 @@ impl State {
     /// path names.
     fn remember_app(&mut self, path: &str, app: &str) {
         let extension = path_extension(path);
-        if extension.is_empty() || app.trim().is_empty() {
+        let app = app.trim();
+        if extension.is_empty() || !valid_open_with_app(app) {
             return;
         }
-        self.open_with_choice
-            .insert(extension, app.trim().to_owned());
+        self.open_with_choice.insert(extension, app.to_owned());
+        self.save_open_with_pref();
     }
 
     /// The applications the host may open a file with: the ones the web
@@ -9253,8 +9392,15 @@ impl State {
             return;
         }
         let was_draft = self.draft.take().is_some();
+        let old_key = self
+            .draft_owner
+            .clone()
+            .or_else(|| self.selected.as_ref().map(|current| current.id.clone()))
+            .unwrap_or_else(|| "new".into());
+        if self.draft_owner.is_some() || was_draft || self.selected.is_some() {
+            self.park_current_draft(&old_key);
+        }
         if was_draft {
-            self.composer = self.drafts.remove(&id).unwrap_or_default();
             self.model_picker_open = false;
             self.knowledge_menu_open = false;
             self.knowledge_panel = KnowledgeMenuPanel::Root;
@@ -9262,6 +9408,7 @@ impl State {
             self.plus_menu_open = false;
             self.knowledge_pick.clear();
         }
+        self.load_draft_for(&id);
         let current = std::mem::take(&mut self.entries);
         if let Some(previous) = self.selected.take() {
             self.demo_transcripts.insert(previous.id, current);
@@ -9325,9 +9472,18 @@ impl State {
         // the answer says which task it is about even when the board is not
         // on screen.
         let (text, move_on) = self.take_move_on(&text);
+        let model_use = self
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.model.clone())
+            .or_else(|| {
+                self.models
+                    .as_ref()
+                    .map(|options| (options.model.clone(), options.provider.clone()))
+            });
         if let Some(draft) = self.draft.clone() {
             self.composer_status = None;
-            self.sending = self.dispatch(Action::New {
+            let dispatched = self.dispatch(Action::New {
                 workdir: draft.workdir,
                 knowledge_bases: draft.knowledge,
                 model: draft.model,
@@ -9338,6 +9494,12 @@ impl State {
                 media,
                 move_on,
             });
+            self.sending = dispatched;
+            if dispatched {
+                let key = self.draft_owner_key();
+                self.drop_draft_text(&key);
+                self.pending_model_use = model_use;
+            }
             return;
         }
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
@@ -9345,21 +9507,29 @@ impl State {
         };
         self.composer_status = None;
         if self.running {
-            self.sending = self.dispatch(Action::Send {
+            let dispatched = self.dispatch(Action::Send {
                 session,
                 text,
                 media,
                 inject: true,
                 move_on,
             });
+            self.sending = dispatched;
+            if dispatched {
+                self.pending_model_use = model_use;
+            }
         } else if self.can_send() {
-            self.sending = self.dispatch(Action::Send {
+            let dispatched = self.dispatch(Action::Send {
                 session,
                 text,
                 media,
                 inject: false,
                 move_on,
             });
+            self.sending = dispatched;
+            if dispatched {
+                self.pending_model_use = model_use;
+            }
         }
     }
 
@@ -9717,6 +9887,12 @@ impl State {
                 self.branch_notice_at = None;
             }
         }
+        if let Some(due) = self.draft_save_due {
+            active = true;
+            if seconds >= due {
+                self.save_drafts_pref();
+            }
+        }
         if self.running {
             if self.turn_started.is_none() {
                 self.turn_started = Some(seconds);
@@ -9728,6 +9904,7 @@ impl State {
     }
 
     pub fn composer_changed(&mut self) {
+        self.touch_draft();
         if let Some(index) = self.history_index
             && self.history_entries.get(index).map(String::as_str)
                 != Some(self.composer.text.as_str())
@@ -11491,10 +11668,16 @@ impl State {
     pub fn open_link(&mut self, url: &str, tx: &mut Tx) {
         if let Err(error) = tx.open_url_then(url, |s: &mut State, result, _| {
             if let Err(error) = result {
-                s.ext_status = Some(format!("Could not open the link: {error}"));
+                s.ext_status = Some(crate::i18n::fill(
+                    "Could not open the link: {error}",
+                    &[("error", &error.to_string())],
+                ));
             }
         }) {
-            self.ext_status = Some(format!("Could not open the link: {error}"));
+            self.ext_status = Some(crate::i18n::fill(
+                "Could not open the link: {error}",
+                &[("error", &error.to_string())],
+            ));
         }
     }
 
@@ -11856,17 +12039,71 @@ impl State {
             _ => TaskBoardView::Board,
         };
         self.tasks_show_completed = prefs.get::<bool>(PREFS_TASKS_COMPLETED).unwrap_or(false);
-        self.theme = prefs
-            .get::<String>(PREFS_THEME)
+        let look = prefs
+            .get::<String>(PREFS_LOOK)
+            .and_then(|raw| serde_json::from_str::<LookPrefs>(&raw).ok());
+        let theme = look
+            .as_ref()
+            .map(|look| look.theme.as_str())
+            .filter(|theme| !theme.is_empty())
+            .map(str::to_owned)
+            .or_else(|| prefs.get::<String>(PREFS_THEME));
+        self.theme = theme
             .as_deref()
             .map(Theme::from_pref)
             .unwrap_or(Theme::System);
-        self.avatar_style = prefs
-            .get::<String>(PREFS_AVATAR)
+        let avatar = look
+            .as_ref()
+            .map(|look| look.avatar.as_str())
+            .filter(|avatar| !avatar.is_empty())
+            .map(str::to_owned)
+            .or_else(|| prefs.get::<String>(PREFS_AVATAR));
+        self.avatar_style = avatar
             .as_deref()
             .map(AvatarStyle::from_pref)
             .unwrap_or(AvatarStyle::Material);
-        self.reduce_motion = prefs.get::<String>(PREFS_MOTION).as_deref() == Some("off");
+        let motion = look
+            .as_ref()
+            .map(|look| look.motion.as_str())
+            .filter(|motion| !motion.is_empty())
+            .map(str::to_owned)
+            .or_else(|| prefs.get::<String>(PREFS_MOTION));
+        self.reduce_motion = motion.as_deref() == Some("off");
+        self.code_font = look
+            .as_ref()
+            .map(|look| look.code_font.clone())
+            .filter(|font| !font.is_empty())
+            .unwrap_or_else(|| "system".into());
+        self.notifications_on = prefs
+            .get::<String>(PREFS_NOTIFICATIONS)
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|value| value.get("on").and_then(Value::as_bool))
+            .unwrap_or(false);
+        if let Some(raw) = prefs.get::<String>(PREFS_OPEN_WITH) {
+            self.open_with_choice = parse_open_with(&raw);
+        }
+        if let Some(dir) = prefs.get::<String>(PREFS_PROJECT_DIR) {
+            let dir = dir.trim().to_owned();
+            self.project_dir = (!dir.is_empty()).then_some(dir);
+        }
+        if let Some(language) = prefs.get::<String>(PREFS_LANG)
+            && matches!(language.as_str(), "en" | "zh")
+        {
+            self.language = language;
+        }
+        if let Some(permission) = prefs.get::<String>(PREFS_PERMISSION)
+            && PERMISSION_TIERS
+                .iter()
+                .any(|tier| tier.id == permission.as_str())
+        {
+            self.permission = permission;
+        }
+        if let Some(raw) = prefs.get::<String>(PREFS_DRAFTS) {
+            self.draft_store = parse_stored_drafts(&raw);
+        }
+        if let Some(raw) = prefs.get::<String>(PREFS_MODEL_RECENT) {
+            self.model_recent = parse_recent_models(&raw);
+        }
         self.import_dismissed = prefs
             .get::<String>(PREFS_IMPORT_DISMISSED)
             .unwrap_or_default();
@@ -11900,6 +12137,162 @@ impl State {
     fn save_pref<T: rune::prefs::ToPrefsValue + ?Sized>(&mut self, key: &str, value: &T) {
         if let Some(prefs) = self.prefs.as_mut() {
             let _ = prefs.set(key, value);
+        }
+    }
+
+    fn remove_pref(&mut self, key: &str) {
+        if let Some(prefs) = self.prefs.as_mut() {
+            let _ = prefs.remove(key);
+        }
+    }
+
+    fn save_look_pref(&mut self) {
+        let look = LookPrefs {
+            theme: self.theme.as_pref().to_owned(),
+            code_font: self.code_font.clone(),
+            motion: if self.reduce_motion { "off" } else { "on" }.to_owned(),
+            avatar: self.avatar_style.as_pref().to_owned(),
+        };
+        if let Ok(raw) = serde_json::to_string(&look) {
+            self.save_pref(PREFS_LOOK, &raw);
+        }
+    }
+
+    fn save_open_with_pref(&mut self) {
+        if let Ok(raw) = serde_json::to_string(&self.open_with_choice) {
+            self.save_pref(PREFS_OPEN_WITH, &raw);
+        }
+    }
+
+    pub fn set_notifications_enabled(&mut self, on: bool) {
+        if self.notifications_on == on {
+            return;
+        }
+        self.notifications_on = on;
+        let raw = json!({ "on": on }).to_string();
+        self.save_pref(PREFS_NOTIFICATIONS, &raw);
+    }
+
+    fn draft_owner_key(&self) -> String {
+        self.draft_owner
+            .clone()
+            .or_else(|| self.selected.as_ref().map(|session| session.id.clone()))
+            .unwrap_or_else(|| "new".into())
+    }
+
+    fn store_draft(&mut self, key: &str, text: String) {
+        if text.trim().is_empty() {
+            self.draft_store.remove(key);
+        } else {
+            self.draft_store.insert(
+                key.to_owned(),
+                StoredDraft {
+                    t: text,
+                    at: crate::clock::now_ms(),
+                },
+            );
+        }
+        self.draft_save_due = Some(self.clock_s + 0.25);
+    }
+
+    pub fn touch_draft(&mut self) {
+        let key = self.draft_owner_key();
+        let text = self.composer.text.clone();
+        self.store_draft(&key, text);
+    }
+
+    fn save_drafts_pref(&mut self) {
+        while self.draft_store.len() > DRAFT_MAX {
+            let oldest = self
+                .draft_store
+                .iter()
+                .min_by(|left, right| left.1.at.cmp(&right.1.at).then_with(|| left.0.cmp(right.0)))
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            self.draft_store.remove(&oldest);
+        }
+        let raw = serde_json::to_string(&self.draft_store).unwrap_or_else(|_| "{}".into());
+        self.save_pref(PREFS_DRAFTS, &raw);
+        self.draft_save_due = None;
+    }
+
+    pub fn flush_drafts(&mut self) {
+        if self.draft_save_due.take().is_some() {
+            self.save_drafts_pref();
+        }
+    }
+
+    fn drop_draft_text(&mut self, key: &str) {
+        if self.draft_store.remove(key).is_some() {
+            self.save_drafts_pref();
+        }
+    }
+
+    fn park_tray(&mut self, key: &str) {
+        let tray = std::mem::take(&mut self.attachments);
+        if tray.is_empty() {
+            self.attachment_trays.remove(key);
+        } else {
+            self.attachment_trays.insert(key.to_owned(), tray);
+        }
+    }
+
+    fn load_tray(&mut self, key: &str) {
+        self.attachments = self.attachment_trays.get(key).cloned().unwrap_or_default();
+    }
+
+    fn park_current_draft(&mut self, key: &str) {
+        self.park_tray(key);
+        let text = self.composer.text.clone();
+        self.store_draft(key, text);
+        self.save_drafts_pref();
+    }
+
+    fn load_draft_for(&mut self, key: &str) {
+        let text = self
+            .draft_store
+            .get(key)
+            .map(|draft| draft.t.clone())
+            .unwrap_or_default();
+        let mut edit = TextEdit::new(text.clone());
+        edit.set_caret(text.len());
+        self.composer = edit;
+        self.draft_owner = Some(key.to_owned());
+        self.load_tray(key);
+        self.history_index = None;
+        self.history_draft.clear();
+    }
+
+    fn claim_draft(&mut self, id: &str) {
+        if !matches!(self.draft_owner.as_deref(), None | Some("new")) {
+            return;
+        }
+        if let Some(tray) = self.attachment_trays.remove("new") {
+            self.attachment_trays.insert(id.to_owned(), tray);
+        }
+        self.draft_owner = Some(id.to_owned());
+        self.drop_draft_text("new");
+    }
+
+    fn remember_model_use(&mut self, model: &str, provider: &str) {
+        let model = model.trim();
+        if model.is_empty() {
+            return;
+        }
+        self.model_recent
+            .retain(|recent| recent.model != model || recent.provider != provider);
+        self.model_recent.insert(
+            0,
+            RecentModel {
+                model: model.to_owned(),
+                provider: provider.to_owned(),
+            },
+        );
+        self.model_recent.truncate(RECENT_MODELS_MAX);
+        if let Ok(raw) = serde_json::to_string(&self.model_recent) {
+            self.save_pref(PREFS_MODEL_RECENT, &raw);
         }
     }
 
@@ -12736,6 +13129,8 @@ impl State {
             draft.permission = Some(mode.to_owned());
             self.permission = mode.to_owned();
             self.permission_busy = false;
+            let chosen = self.permission.clone();
+            self.save_pref(PREFS_PERMISSION, &chosen);
             return;
         }
         self.permission_busy = self.dispatch(Action::ChoosePermission {
@@ -12753,9 +13148,13 @@ impl State {
             .and_then(|draft| draft.permission.as_ref())
         {
             self.permission = staged.clone();
+            let chosen = self.permission.clone();
+            self.save_pref(PREFS_PERMISSION, &chosen);
             return;
         }
         self.permission = mode.to_owned();
+        let chosen = self.permission.clone();
+        self.save_pref(PREFS_PERMISSION, &chosen);
     }
 
     /// Tick a base, or untick it, and tell the gateway at once: there is no
@@ -13330,22 +13729,9 @@ impl State {
         self.knowledge_open = false;
         self.extagents_open = false;
         self.trajectory_open = false;
-        self.load_subagents_tab();
-    }
-
-    fn load_subagents_tab(&mut self) {
-        if self.selected.is_none() {
-            self.subagent_calls = Some(Vec::new());
-            self.subagent_status = Some("Open a session to see its subagent calls.".into());
-            return;
-        }
-        if self.subagents_tab == SubagentsTab::Instances {
+        if self.selected.is_some() {
             self.load_subagent_instances();
             let _ = self.dispatch(Action::LoadExtRoster);
-            return;
-        }
-        if self.subagent_calls.is_none() && !self.subagent_busy {
-            self.subagent_busy = self.dispatch(Action::LoadSubagents);
         }
     }
 
@@ -13353,15 +13739,6 @@ impl State {
         self.subagents_open = false;
         self.subagent_busy = false;
         self.subagent_context_busy = false;
-    }
-
-    /// Which of the two things the page shows.
-    pub fn set_subagents_tab(&mut self, tab: SubagentsTab) {
-        if self.subagents_tab == tab {
-            return;
-        }
-        self.subagents_tab = tab;
-        self.load_subagents_tab();
     }
 
     /// Read the instances this session has used.
@@ -13381,10 +13758,8 @@ impl State {
         self.subagent_instance_turns_busy = true;
         self.subagent_instance_forget = None;
         self.subagent_instance_status = None;
-        self.subagent_instance_mode = None;
-        self.subagent_instance_model = None;
-        self.subagent_instance_mode_open = false;
-        self.subagent_instance_model_open = false;
+        self.instance_mode_open = None;
+        self.instance_model_open = None;
         let turns = self.dispatch(Action::LoadSubagentInstanceTurns {
             agent: agent.to_owned(),
             handle: handle.to_owned(),
@@ -13404,6 +13779,7 @@ impl State {
 
     /// Put one instance on a mode, or give the mode back to the session.
     pub fn set_subagent_instance_mode(&mut self, agent: &str, handle: &str, mode: Option<String>) {
+        self.instance_mode_open = None;
         self.dispatch(Action::SetSubagentInstanceMode {
             agent: agent.to_owned(),
             handle: handle.to_owned(),
@@ -13418,6 +13794,7 @@ impl State {
         handle: &str,
         model: Option<String>,
     ) {
+        self.instance_model_open = None;
         self.dispatch(Action::SetSubagentInstanceModel {
             agent: agent.to_owned(),
             handle: handle.to_owned(),
@@ -13425,12 +13802,24 @@ impl State {
         });
     }
 
-    pub fn toggle_subagent_instance_mode_list(&mut self) {
-        self.subagent_instance_mode_open = !self.subagent_instance_mode_open;
+    pub fn toggle_instance_mode_list(&mut self, agent: &str, handle: &str) {
+        let key = (agent.to_owned(), handle.to_owned());
+        self.instance_mode_open = if self.instance_mode_open.as_ref() == Some(&key) {
+            None
+        } else {
+            self.instance_model_open = None;
+            Some(key)
+        };
     }
 
-    pub fn toggle_subagent_instance_model_list(&mut self) {
-        self.subagent_instance_model_open = !self.subagent_instance_model_open;
+    pub fn toggle_instance_model_list(&mut self, agent: &str, handle: &str) {
+        let key = (agent.to_owned(), handle.to_owned());
+        self.instance_model_open = if self.instance_model_open.as_ref() == Some(&key) {
+            None
+        } else {
+            self.instance_mode_open = None;
+            Some(key)
+        };
     }
 
     /// Show the agents a fresh instance can be made of.
@@ -13576,7 +13965,7 @@ impl State {
     /// The instance list moves while the page is open: a run finishes, a
     /// clock ticks, and the reader sees both.
     pub fn poll_subagent_instance(&mut self, seconds: f64) -> bool {
-        if !self.subagents_open || self.subagents_tab != SubagentsTab::Instances {
+        if !self.subagents_open {
             return false;
         }
         if seconds < self.subagent_instance_poll_at {
@@ -13752,6 +14141,65 @@ impl State {
                 agent: agent.to_owned(),
                 handle: handle.to_owned(),
             });
+            self.dispatch(Action::LoadSubagentInstanceMode {
+                agent: agent.to_owned(),
+                handle: handle.to_owned(),
+            });
+            self.dispatch(Action::LoadSubagentInstanceModel {
+                agent: agent.to_owned(),
+                handle: handle.to_owned(),
+            });
+        }
+    }
+
+    /// Open one delegated run's own record on the desk, the way the transcript
+    /// card opens a spawned call's record.
+    pub fn open_subagent_record(&mut self, id: &str) {
+        let id = id.trim();
+        if id.is_empty() {
+            return;
+        }
+        self.desk_open = true;
+        self.desk_solo = None;
+        self.subagents_open = false;
+        if self
+            .desk_panes
+            .iter()
+            .any(|pane| pane.kind == DeskPaneKind::Agent && pane.path == id)
+        {
+            self.remember_session_view(true);
+            return;
+        }
+        let pane_id = self.desk_next_id;
+        self.desk_next_id += 1;
+        let reading = self.commands.is_some();
+        self.desk_push(DeskPane {
+            id: pane_id,
+            kind: DeskPaneKind::Agent,
+            title: id.to_owned(),
+            path: id.to_owned(),
+            body: String::new(),
+            agent: String::new(),
+            handle: String::new(),
+            loading: reading,
+            added: 0,
+            deleted: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
+        });
+        if reading {
+            let dispatched = self.dispatch(Action::LoadDeskAgent {
+                pane_id,
+                id: id.to_owned(),
+            });
+            if !dispatched
+                && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == pane_id)
+            {
+                pane.loading = false;
+                pane.body = "The gateway worker is unavailable.".into();
+            }
         }
     }
 
@@ -14950,27 +15398,27 @@ impl State {
 
     pub fn use_system(&mut self) {
         self.theme = Theme::System;
-        self.save_pref(PREFS_THEME, self.theme.as_pref());
+        self.save_look_pref();
     }
 
     pub fn use_dark(&mut self) {
         self.theme = Theme::Dark;
-        self.save_pref(PREFS_THEME, self.theme.as_pref());
+        self.save_look_pref();
     }
 
     pub fn use_light(&mut self) {
         self.theme = Theme::Light;
-        self.save_pref(PREFS_THEME, self.theme.as_pref());
+        self.save_look_pref();
     }
 
     pub fn set_avatar_style(&mut self, style: AvatarStyle) {
         self.avatar_style = style;
-        self.save_pref(PREFS_AVATAR, style.as_pref());
+        self.save_look_pref();
     }
 
     pub fn set_reduce_motion(&mut self, on: bool) {
         self.reduce_motion = on;
-        self.save_pref(PREFS_MOTION, if on { "off" } else { "on" });
+        self.save_look_pref();
     }
 
     pub fn motion_allowed(&self, system_reduced: bool) -> bool {
@@ -16450,6 +16898,11 @@ impl State {
     }
 
     pub fn menu_search(&mut self, tx: &mut Tx) {
+        if self.find_open {
+            self.find_focus = true;
+            tx.wake_after(std::time::Duration::from_millis(16));
+            return;
+        }
         self.show_conversation();
         self.rail_open = true;
         self.open_find();
@@ -17421,8 +17874,15 @@ impl State {
                             .into(),
                     );
                 } else {
+                    let deleting_owner = self.draft_owner.as_deref() == Some(session.as_str());
                     self.forget_session(&session);
-                    self.drafts.remove(&session);
+                    self.drop_draft_text(&session);
+                    self.attachment_trays.remove(&session);
+                    if deleting_owner {
+                        self.composer = TextEdit::new("");
+                        self.attachments.clear();
+                        self.draft_owner = None;
+                    }
                     self.queues.remove(&session);
                     self.sessions.retain(|entry| entry.id != session);
                     self.hits.retain(|hit| hit.session_id != session);
@@ -17448,8 +17908,9 @@ impl State {
                 }
             }
             Update::General { language } | Update::LanguageSet { language } => {
-                self.language = language;
+                self.language = language.clone();
                 self.general_busy = false;
+                self.save_pref(PREFS_LANG, &language);
             }
             Update::Usage(usage) => {
                 if self.usage_custom {
@@ -18296,7 +18757,10 @@ impl State {
                 if self.skills_view == SkillsView::Hub {
                     self.hub_load(false);
                 }
-                self.ext_status = Some(format!("Uninstalled {name}."));
+                self.ext_status = Some(crate::i18n::fill(
+                    "Uninstalled {name}.",
+                    &[("name", name.as_str())],
+                ));
                 self.ext_busy = false;
             }
             Update::HubSearch {
@@ -19185,11 +19649,19 @@ impl State {
                 self.subagent_instance_send_busy = false;
                 self.subagent_instance_status = Some(message);
             }
-            Update::SubagentInstanceMode(reply) => {
-                self.subagent_instance_mode = Some(reply);
+            Update::SubagentInstanceMode {
+                agent,
+                handle,
+                reply,
+            } => {
+                self.instance_modes.insert((agent, handle), reply);
             }
-            Update::SubagentInstanceModel(reply) => {
-                self.subagent_instance_model = Some(reply);
+            Update::SubagentInstanceModel {
+                agent,
+                handle,
+                reply,
+            } => {
+                self.instance_models.insert((agent, handle), reply);
             }
             Update::SubagentInstanceFailed(message) => {
                 self.subagent_instance_status = Some(message);
@@ -20016,8 +20488,14 @@ impl State {
                 self.provider_candidates_status = match (status.as_str(), error) {
                     ("ok", _) => String::new(),
                     ("", _) => "The vendor did not answer.".into(),
-                    (_, Some(error)) => format!("The vendor did not answer: {error}"),
-                    (_, None) => format!("The vendor did not answer: {status}"),
+                    (_, Some(error)) => crate::i18n::fill(
+                        "The vendor did not answer: {error}",
+                        &[("error", error.as_str())],
+                    ),
+                    (_, None) => crate::i18n::fill(
+                        "The vendor did not answer: {status}",
+                        &[("status", status.as_str())],
+                    ),
                 };
             }
             Update::ProviderModelsAdded { slug, name, count } => {
@@ -20130,12 +20608,18 @@ impl State {
             } => {
                 let body = split_attachments(&text).0;
                 let typed = self.composer.text.trim();
-                if typed == text.trim() || typed == body.trim() {
+                let cleared = typed == text.trim() || typed == body.trim();
+                if cleared {
                     self.composer = TextEdit::new("");
+                    let key = self.draft_owner_key();
+                    self.drop_draft_text(&key);
                 }
                 if !media.is_empty() {
                     self.attachments
                         .retain(|attachment| !media.iter().any(|path| path == &attachment.path));
+                }
+                if !injected && let Some((model, provider)) = self.pending_model_use.take() {
+                    self.remember_model_use(&model, &provider);
                 }
                 self.sending = false;
                 if !injected {
@@ -20659,18 +21143,19 @@ impl State {
             'message: {
                 match message.role.as_str() {
                     "user" => {
+                        if let Some(run) = message.delegated {
+                            self.add_delivery(Delivery::from_run(run, message.text.as_deref()));
+                            self.remember_message_row(index, before);
+                            break 'message;
+                        }
                         if let Some(origin) = message.origin {
                             let body = message.text.clone().unwrap_or_default();
                             let (said, note) = match origin.as_str() {
+                                "dispatch" => (body, String::new()),
                                 "cron" => cron_reminder(&body).unwrap_or_default(),
                                 _ => (String::new(), String::new()),
                             };
                             self.add_runtime_turn(origin, said, note, when);
-                            self.remember_message_row(index, before);
-                            break 'message;
-                        }
-                        if let Some(run) = message.delegated {
-                            self.add_delivery(Delivery::from_run(run, message.text.as_deref()));
                             self.remember_message_row(index, before);
                             break 'message;
                         }
@@ -23550,14 +24035,12 @@ mod desk_instance_tests {
         state.selected = Some(Session::new("demo:one".into(), "One"));
         state.subagent_instances = Some(vec![instance("hermes", "hermes-1", "One")]);
         state.open_instance_in_desk("hermes", "hermes-1");
+        while actions.try_recv().is_ok() {}
         let pane = state.desk_panes[0].id;
         state
             .desk_instance_input
             .insert(pane, TextEdit::new("Any blockers?"));
         state.send_to_desk_instance(pane, "hermes", "hermes-1");
-        // The pane asked for the conversation when it opened; the message is
-        // what came after it.
-        let _ = actions.try_recv();
         match actions.try_recv() {
             Ok(Action::SendToInstance {
                 session,
@@ -23626,7 +24109,7 @@ mod desk_instance_tests {
         row.status = "run".into();
         state.subagent_instances = Some(vec![row]);
         state.open_instance_in_desk("hermes", "hermes-1");
-        let _ = actions.try_recv();
+        while actions.try_recv().is_ok() {}
         assert!(state.poll_desk_instance(10.0));
         match actions.try_recv() {
             Ok(Action::LoadSubagentInstances) => {}
@@ -23648,7 +24131,7 @@ mod desk_instance_tests {
         state.commands = Some(sender);
         state.subagent_instances = Some(vec![instance("hermes", "hermes-1", "One")]);
         state.open_instance_in_desk("hermes", "hermes-1");
-        let _ = actions.try_recv();
+        while actions.try_recv().is_ok() {}
         assert!(state.poll_desk_instance(10.0));
         match actions.try_recv() {
             Ok(Action::LoadSubagentInstances) => {}
@@ -24023,6 +24506,38 @@ mod runtime_tests {
         assert_eq!(turn.origin, "cron");
         assert_eq!(turn.note, "every 5m");
         assert_eq!(state.entries[0].text, "Write the digest.");
+    }
+
+    #[test]
+    fn a_dispatch_brief_keeps_its_markdown_body() {
+        let mut state = State::default();
+        let message = StoredMessage {
+            role: "user".to_owned(),
+            text: Some("**Survey** the field\n\n- one\n- two".to_owned()),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+            diff: None,
+            file_removed: None,
+            file_written: None,
+            delegated: None,
+            dag_run_id: None,
+            origin: Some("dispatch".to_owned()),
+            notice: None,
+            timestamp: None,
+        };
+        state.restore_messages(vec![message]);
+        let turn = state.entries[0]
+            .runtime
+            .as_ref()
+            .expect("the brief is marked");
+        assert_eq!(turn.origin, "dispatch");
+        assert!(turn.note.is_empty());
+        assert_eq!(
+            state.entries[0].text,
+            "**Survey** the field\n\n- one\n- two"
+        );
     }
 }
 
@@ -25535,7 +26050,11 @@ mod task_board_tests {
         assert_eq!(state.theme, Theme::System);
         state.use_dark();
         let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
-        assert_eq!(saved.get::<String>(PREFS_THEME).as_deref(), Some("dark"));
+        let raw = saved.get::<String>(PREFS_LOOK).expect("the look is saved");
+        let look: LookPrefs = serde_json::from_str(&raw).expect("the look is JSON");
+        assert_eq!(look.theme, "dark");
+        assert_eq!(look.code_font, "system");
+        assert_eq!(look.motion, "on");
         let mut reopened = State::default();
         reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
         assert_eq!(reopened.theme, Theme::Dark);
@@ -25553,7 +26072,9 @@ mod task_board_tests {
     #[test]
     fn a_bad_theme_pref_falls_back_to_system() {
         let (dir, mut prefs) = temp_prefs("theme-bad");
-        prefs.set(PREFS_THEME, "sepia").expect("write pref");
+        prefs
+            .set(PREFS_LOOK, r#"{"theme":"sepia"}"#)
+            .expect("write pref");
         let mut state = State::default();
         state.adopt_prefs(prefs);
         assert_eq!(state.theme, Theme::System);
@@ -25570,8 +26091,10 @@ mod task_board_tests {
         state.set_avatar_style(AvatarStyle::Flat);
         state.set_reduce_motion(true);
         let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
-        assert_eq!(saved.get::<String>(PREFS_AVATAR).as_deref(), Some("flat"));
-        assert_eq!(saved.get::<String>(PREFS_MOTION).as_deref(), Some("off"));
+        let raw = saved.get::<String>(PREFS_LOOK).expect("the look is saved");
+        let look: LookPrefs = serde_json::from_str(&raw).expect("the look is JSON");
+        assert_eq!(look.avatar, "flat");
+        assert_eq!(look.motion, "off");
         let mut reopened = State::default();
         reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
         assert!(reopened.avatar_style == AvatarStyle::Flat);
@@ -25580,6 +26103,230 @@ mod task_board_tests {
         assert!(!reopened.motion_allowed(true));
         assert!(State::default().motion_allowed(false));
         assert!(!State::default().motion_allowed(true));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_look_pref_reads_legacy_keys_when_no_object_is_stored() {
+        let (dir, mut prefs) = temp_prefs("look-legacy");
+        prefs.set(PREFS_THEME, "dark").expect("write pref");
+        prefs.set(PREFS_AVATAR, "flat").expect("write pref");
+        prefs.set(PREFS_MOTION, "off").expect("write pref");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        assert_eq!(state.theme, Theme::Dark);
+        assert!(state.avatar_style == AvatarStyle::Flat);
+        assert!(state.reduce_motion);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_draft_is_kept_across_a_restart() {
+        let (dir, prefs) = temp_prefs("drafts-restart");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        state.connection = Connection::Online;
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.start_draft(None);
+        state.composer = TextEdit::new("draft text");
+        state.composer_changed();
+        state.poll_clock(1.0);
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        let raw = saved.get::<String>(PREFS_DRAFTS).expect("drafts saved");
+        let drafts: StoredDraft = serde_json::from_str::<BTreeMap<String, StoredDraft>>(&raw)
+            .expect("drafts JSON")
+            .remove("new")
+            .expect("the new draft");
+        assert_eq!(drafts.t, "draft text");
+        assert!(drafts.at > 0);
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        reopened.connection = Connection::Online;
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        reopened.commands = Some(sender);
+        reopened.start_draft(None);
+        assert_eq!(reopened.composer.text, "draft text");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn switching_conversations_swaps_the_draft_and_its_staged_files() {
+        let (dir, prefs) = temp_prefs("drafts-switch");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        state.connection = Connection::Online;
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.start_draft(None);
+        state.composer = TextEdit::new("new draft");
+        state.attachments.push(ComposerAttachment {
+            name: "a.txt".into(),
+            path: "/w/a.txt".into(),
+            uploading: false,
+            size: Some(2),
+        });
+        state.composer_changed();
+        state.draft = None;
+        state.apply(
+            Update::Opened {
+                session: Session::new("demo:a".into(), "A"),
+                messages: Vec::new(),
+                knowledge: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.composer.text, "");
+        assert!(state.attachments.is_empty());
+        state.composer = TextEdit::new("draft A");
+        state.attachments.push(ComposerAttachment {
+            name: "b.txt".into(),
+            path: "/w/b.txt".into(),
+            uploading: false,
+            size: Some(3),
+        });
+        state.composer_changed();
+        state.apply(
+            Update::Opened {
+                session: Session::new("demo:b".into(), "B"),
+                messages: Vec::new(),
+                knowledge: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.composer.text, "");
+        state.apply(
+            Update::Opened {
+                session: Session::new("demo:a".into(), "A"),
+                messages: Vec::new(),
+                knowledge: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.composer.text, "draft A");
+        assert_eq!(state.attachments.len(), 1);
+        assert_eq!(state.attachments[0].name, "b.txt");
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        let raw = saved.get::<String>(PREFS_DRAFTS).expect("drafts saved");
+        let drafts: BTreeMap<String, StoredDraft> = serde_json::from_str(&raw).expect("JSON");
+        assert_eq!(drafts["new"].t, "new draft");
+        assert_eq!(drafts["demo:a"].t, "draft A");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_deleted_conversation_drops_its_draft() {
+        let (dir, prefs) = temp_prefs("drafts-delete");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        state.draft_store.insert(
+            "demo:a".into(),
+            StoredDraft {
+                t: "gone".into(),
+                at: 1,
+            },
+        );
+        state.save_drafts_pref();
+        state.apply(
+            Update::Deleted {
+                session: "demo:a".into(),
+                still_on_disk: false,
+            },
+            &mut Tx::default(),
+        );
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        let raw = saved.get::<String>(PREFS_DRAFTS).expect("drafts saved");
+        let drafts: BTreeMap<String, StoredDraft> = serde_json::from_str(&raw).expect("JSON");
+        assert!(!drafts.contains_key("demo:a"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sending_the_draft_drops_its_persisted_text() {
+        let (dir, prefs) = temp_prefs("drafts-send");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        state.connection = Connection::Online;
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.start_draft(None);
+        while actions.try_recv().is_ok() {}
+        state.composer = TextEdit::new("hello");
+        state.composer_changed();
+        state.send();
+        assert!(
+            std::iter::from_fn(|| actions.try_recv().ok())
+                .any(|action| matches!(action, Action::New { .. }))
+        );
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        let raw = saved.get::<String>(PREFS_DRAFTS).expect("drafts saved");
+        let drafts: BTreeMap<String, StoredDraft> = serde_json::from_str(&raw).expect("JSON");
+        assert!(drafts.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_open_with_choice_and_project_dir_are_kept_between_runs() {
+        let (dir, prefs) = temp_prefs("open-with-project");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        state.open_file_with("/tmp/notes.md".into(), "TextEdit".into());
+        state.select_project_dir(Some("/work/notes".into()));
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        assert_eq!(
+            saved.get::<String>(PREFS_OPEN_WITH).as_deref(),
+            Some(r#"{"md":"TextEdit"}"#)
+        );
+        assert_eq!(
+            saved.get::<String>(PREFS_PROJECT_DIR).as_deref(),
+            Some("/work/notes")
+        );
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        assert_eq!(
+            reopened.app_for("/tmp/other.md").as_deref(),
+            Some("TextEdit")
+        );
+        assert_eq!(reopened.project_dir.as_deref(), Some("/work/notes"));
+        reopened.select_project_dir(None);
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        assert!(saved.get::<String>(PREFS_PROJECT_DIR).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_language_notifications_and_recent_models_are_kept() {
+        let (dir, prefs) = temp_prefs("language-ntf-recent");
+        let mut state = State::default();
+        state.adopt_prefs(prefs);
+        state.apply(
+            Update::LanguageSet {
+                language: "zh".into(),
+            },
+            &mut Tx::default(),
+        );
+        state.set_notifications_enabled(true);
+        state.remember_model_use("acme-chat-1", "acme");
+        state.remember_model_use("acme-chat-2", "acme");
+        state.remember_model_use("acme-chat-1", "acme");
+        state.remember_model_use("acme-chat-3", "acme");
+        state.remember_model_use("acme-chat-4", "acme");
+        let saved = rune::prefs::Prefs::at(dir.join("prefs.json"));
+        assert_eq!(saved.get::<String>(PREFS_LANG).as_deref(), Some("zh"));
+        assert_eq!(
+            saved.get::<String>(PREFS_NOTIFICATIONS).as_deref(),
+            Some(r#"{"on":true}"#)
+        );
+        let mut reopened = State::default();
+        reopened.adopt_prefs(rune::prefs::Prefs::at(dir.join("prefs.json")));
+        assert_eq!(reopened.language, "zh");
+        assert!(reopened.notifications_on);
+        let names: Vec<&str> = reopened
+            .model_recent
+            .iter()
+            .map(|recent| recent.model.as_str())
+            .collect();
+        assert_eq!(names, ["acme-chat-4", "acme-chat-3", "acme-chat-1"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -27242,6 +27989,7 @@ mod global_key_tests {
         assert!(state.global_key(&command('k'), &mut tx));
         assert!(state.rail_open);
         assert!(!state.memory_open);
+        state.close_find();
         state.settings_open = true;
         assert!(state.global_key(&command('f'), &mut tx));
         assert!(!state.settings_open);

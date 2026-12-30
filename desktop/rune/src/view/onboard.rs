@@ -82,6 +82,7 @@ fn provider_form(
                 row()
                     .key("onboard-oauth-open")
                     .role("button")
+                    .label(oauth.uri.as_str())
                     .focusable(true)
                     .child(label(&oauth.uri, 13.0, 500.0, GOLD).wrap_anywhere())
                     .on_press(State::open_provider_oauth_uri),

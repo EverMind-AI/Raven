@@ -17216,6 +17216,19 @@
     "Vendor": "服务",
     "Everything installed": "全部已安装",
     "Skills view": "技能视图",
-    "Market": "市场"
+    "Market": "市场",
+    "{a} · {b}": "{a} · {b}",
+    "{a} - {b}": "{a} - {b}",
+    "{a}: {b}": "{a}：{b}",
+    "{title} ({count})": "{title}（{count}）",
+    "({count})": "（{count}）",
+    "{label}, {value}": "{label}，{value}",
+    "{from} to {to}": "{from} 至 {to}",
+    "in {value}m": "{value} 分钟后",
+    "in {value}h": "{value} 小时后",
+    "in {value}d": "{value} 天后",
+    "{name}:": "{name}：",
+    "{a} {b}": "{a} {b}",
+    "{a} {b} {c}": "{a} {b} {c}"
   }
 }

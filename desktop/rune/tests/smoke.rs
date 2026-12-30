@@ -277,17 +277,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 52] = [
         &[],
     ),
     ("8.08", &["dag-page", "dag-close"], &[]),
-    (
-        "8.68",
-        &[
-            "subagents-page",
-            "ws-close",
-            "subagents-tabs",
-            "subagents-tab-calls",
-            "subagents-tab-instances",
-        ],
-        &[],
-    ),
+    ("8.68", &["subagents-page", "ws-close"], &[]),
     (
         "8.94",
         &["raven-window", "session-rail"],
@@ -748,10 +738,6 @@ fn the_scripted_run_opens_and_closes_every_surface() {
                 !keys.iter().any(|found| found == key),
                 "the tree at {time}s still has {key}: {keys:?}"
             );
-        }
-        if *time == "8.68" {
-            assert!(control_checked(&tree, "subagents-tab-instances"));
-            assert!(!control_checked(&tree, "subagents-tab-calls"));
         }
         if *time == "0.75" {
             let reading =
@@ -1365,7 +1351,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
     let script = dir.join("instances.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.00, "type": "tap", "key": "instance-mode-toggle"}, {"t": 1.45, "type": "tap", "key": "instance-back"}, {"t": 1.70, "type": "tap", "key": "instance-new-toggle"}, {"t": 2.10, "type": "tap", "key": "instance-forget-hermes-hermes-1"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "instance-back"}, {"t": 0.90, "type": "tap", "key": "instance-new-toggle"}, {"t": 1.35, "type": "tap", "key": "instance-forget-hermes-hermes-1"}]}"#,
     )
     .expect("write the instances script");
     App::new(raven_rune::headless_spec())
@@ -1375,7 +1361,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.35,0.80,1.20,1.60,1.95,2.35".to_owned(),
+            "0.35,0.80,1.20,1.70".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -1386,18 +1372,10 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             .expect("read the instances tree");
         serde_json::from_str(&raw).expect("the instances tree is valid JSON")
     };
-    let calls_tree = read(0);
-    let calls_keys = tree_keys(&calls_tree);
-    for key in ["subagents-page", "subagents-tabs", "subagents-tab-calls"] {
-        assert!(
-            calls_keys.iter().any(|found| found == key),
-            "the subagents tree has no {key}: {calls_keys:?}"
-        );
-    }
-    let detail_tree = read(1);
+    let detail_tree = read(0);
     let detail_keys = tree_keys(&detail_tree);
     for key in [
-        "subagents-tab-instances",
+        "subagents-page",
         "instance-detail",
         "instance-header",
         "instance-back",
@@ -1408,29 +1386,30 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
         "instance-input",
         "instance-send",
         "instance-handoff",
-        "instance-field-mode",
-        "instance-mode-toggle",
-        "instance-field-model",
-        "instance-model-toggle",
     ] {
         assert!(
             detail_keys.iter().any(|found| found == key),
             "the instance detail has no {key}: {detail_keys:?}"
         );
     }
-    let mode_tree = read(2);
-    let mode_keys = tree_keys(&mode_tree);
-    for key in [
-        "instance-mode-list",
-        "instance-mode-fast",
-        "instance-mode-careful",
-    ] {
+    for key in ["subagents-tabs", "subagents-tab-calls"] {
         assert!(
-            mode_keys.iter().any(|found| found == key),
-            "the mode tree has no {key}: {mode_keys:?}"
+            !detail_keys.iter().any(|found| found == key),
+            "the subagents page still has {key}: {detail_keys:?}"
         );
     }
-    let list_tree = read(3);
+    for key in [
+        "instance-field-mode",
+        "instance-field-model",
+        "instance-mode-toggle",
+        "instance-model-toggle",
+    ] {
+        assert!(
+            !detail_keys.iter().any(|found| found == key),
+            "the instance detail still has {key}: {detail_keys:?}"
+        );
+    }
+    let list_tree = read(1);
     let list_keys = tree_keys(&list_tree);
     for key in [
         "subagent-instances",
@@ -1449,7 +1428,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
         !list_keys.iter().any(|found| found == "instance-detail"),
         "the list is its own view: {list_keys:?}"
     );
-    let new_tree = read(4);
+    let new_tree = read(2);
     let new_keys = tree_keys(&new_tree);
     for key in [
         "instance-new",
@@ -1462,7 +1441,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             "the new instance tree has no {key}: {new_keys:?}"
         );
     }
-    let gone_tree = read(5);
+    let gone_tree = read(3);
     let gone_keys = tree_keys(&gone_tree);
     assert!(
         !gone_keys
@@ -1529,7 +1508,7 @@ fn a_file_can_be_sent_to_an_instance() {
     let script = dir.join("instance-file.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.20, "type": "tap", "key": "instance-attach"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 1.20, "type": "tap", "key": "instance-attach"}]}"#,
     )
     .expect("write the instance file script");
     App::new(raven_rune::headless_spec())
@@ -1574,7 +1553,7 @@ fn an_instance_can_be_watched_in_the_desk() {
     let script = dir.join("desk-instance.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.05, "type": "tap", "key": "instance-open-desk"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.60, "type": "tap", "key": "instance-open-desk"}, {"t": 1.10, "type": "tap", "key": "instance-mode-toggle-hermes-hermes-1"}, {"t": 1.60, "type": "tap", "key": "instance-model-toggle-hermes-hermes-1"}]}"#,
     )
     .expect("write the desk instance script");
     App::new(raven_rune::headless_spec())
@@ -1584,19 +1563,53 @@ fn an_instance_can_be_watched_in_the_desk() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.60".to_owned(),
+            "1.00,1.50,2.00".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the scripted desk instance run must finish");
-    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the desk tree");
-    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the desk tree is valid JSON");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .expect("read the desk tree");
+        serde_json::from_str(&raw).expect("the desk tree is valid JSON")
+    };
+    let tree = read(0);
     let keys = tree_keys(&tree);
     for key in ["desk-panes", "instance-turn-0", "instance-turn-1"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the desk tree has no {key}: {keys:?}"
+        );
+    }
+    for prefix in [
+        "instance-mode-toggle-hermes-hermes-1",
+        "instance-model-toggle-hermes-hermes-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == prefix),
+            "the desk tree has no {prefix}: {keys:?}"
+        );
+    }
+    let mode_keys = tree_keys(&read(1));
+    for key in [
+        "instance-mode-list",
+        "instance-mode-fast",
+        "instance-mode-careful",
+    ] {
+        assert!(
+            mode_keys.iter().any(|found| found == key),
+            "the mode menu has no {key}: {mode_keys:?}"
+        );
+    }
+    let model_keys = tree_keys(&read(2));
+    for key in [
+        "instance-model-list",
+        "instance-model-anthropic/claude-sonnet",
+    ] {
+        assert!(
+            model_keys.iter().any(|found| found == key),
+            "the model menu has no {key}: {model_keys:?}"
         );
     }
     // The pane's own keys carry its number, which the demo's own panes may
@@ -2064,7 +2077,7 @@ fn an_instance_can_be_told_what_to_do() {
     let script = dir.join("chat.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 0.95, "focus_key": "instance-input"}, {"t": 1.15, "type": "type", "text": "Any blockers?"}, {"t": 1.80, "type": "tap", "key": "instance-send"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "ws-tab-agents"}, {"t": 0.95, "focus_key": "instance-input"}, {"t": 1.15, "type": "type", "text": "Any blockers?"}, {"t": 1.80, "type": "tap", "key": "instance-send"}]}"#,
     )
     .expect("write the instance chat script");
     App::new(raven_rune::headless_spec())
