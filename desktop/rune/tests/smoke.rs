@@ -12345,3 +12345,49 @@ fn a_double_tap_on_a_trajectory_row_resets_the_zoom() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_workspace_grip_drags_the_column_inside_its_bounds() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-ws-grip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the workspace grip directory");
+    let script = dir.join("grip.json");
+    std::fs::write(
+        &script,
+        r#"{"events":[{"t":0.20,"type":"tap","key":"ws-toggle"},{"t":0.70,"type":"drag","key":"ws-grip","dx":-80,"dy":0,"dur":0.2}]}"#,
+    )
+    .expect("write the workspace grip script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--size".to_owned(),
+            "1400x900".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.50,1.30".to_owned(),
+            "--tree".to_owned(),
+            dir.join("tree.json").to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the workspace grip run must finish");
+    let before: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("tree.0.json")).unwrap()).unwrap();
+    let after: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("tree.1.json")).unwrap()).unwrap();
+    let initial = element_rect(&before, "ws-pane").expect("the workspace pane has a box");
+    assert!(
+        (initial[2] - 420.0).abs() < 1.0,
+        "the workspace pane does not open at 420: {initial:?}"
+    );
+    assert!(
+        tree_keys(&before).iter().any(|key| key == "ws-grip"),
+        "the workspace seam has no grip"
+    );
+    let wider = element_rect(&after, "ws-pane").expect("the workspace pane still has a box");
+    assert!(
+        (wider[2] - 500.0).abs() < 1.5,
+        "dragging the grip left does not widen the pane to 500: {wider:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

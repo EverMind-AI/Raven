@@ -270,7 +270,7 @@ pub(super) fn machines_module(state: &State, width: f32) -> El {
         ));
     };
     if rows.is_empty() {
-        body = body.child(
+        body = body.child(panel_entrance(
             label(
                 shared_word(
                     "gui.machine.none",
@@ -283,7 +283,7 @@ pub(super) fn machines_module(state: &State, width: f32) -> El {
             )
             .key("machines-empty")
             .mb(12.0),
-        );
+        ));
     }
     let mut grid = el()
         .key("machines-grid")
@@ -322,7 +322,7 @@ pub(super) fn machines_module(state: &State, width: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(grid);
+        .child(panel_entrance(grid));
     body.child(scroll.scroll_bar_styled(overlay_bar()))
 }
 

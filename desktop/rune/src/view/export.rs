@@ -1952,12 +1952,5 @@ pub(super) fn export_page(state: &State, layout: Layout) -> El {
     panel = panel
         .child(el().w_full().h(1.0).fill(color(RULE)))
         .child(footer.fill(color(PANEL)));
-    el().key("export-veil")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(color(SCRIM_DETAIL))
-        .backdrop_blur(3.0)
-        .center()
-        .child(panel)
+    dialog_veil("export-veil", panel)
 }

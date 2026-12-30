@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Anim, Beat, Color, Curve, Cx, Easing, El, Family, GrowthSpec, HasPopup, Icon, LoopSpec, Pixels,
-    ScrollSpec, Sequence, SurfaceFit, TextEdit, TextStyle, Transition, col, el, row, text,
+    Anim, Beat, Color, Curve, Cx, Easing, Effect, El, Family, GrowthSpec, HasPopup, Icon, LoopSpec,
+    Pixels, ScrollSpec, Sequence, SurfaceFit, TextEdit, TextStyle, Transition, col, el, row, text,
     text_input,
 };
 use rune_kit::{CodeFrame, Kit, Markdown, ScrollBar};
@@ -141,14 +141,21 @@ impl Layout {
             0.0
         };
         let pane_max = crate::app::ws_pane_max(self.width, rail);
-        let mut width = state.ws_width.clamp(crate::app::WS_MIN, pane_max);
-        if !state.desk_panes.is_empty() {
+        let mut width = if state.ws_width.is_finite() {
+            state.ws_width
+        } else {
+            crate::app::WS_WIDTH
+        };
+        if width > pane_max {
+            width = pane_max;
+        }
+        if state.desk_open && !state.desk_panes.is_empty() {
             let available = crate::app::ws_available_width(split, self.width);
             if width > available {
                 width = available;
             }
         }
-        width
+        width.max(0.0)
     }
 
     fn chat_width(self, state: &State) -> f32 {
@@ -454,6 +461,38 @@ fn segmented_tab(
     control.on_press(action)
 }
 
+fn workspace_tab(
+    key: &str,
+    title: &str,
+    selected: bool,
+    icon: &'static Icon,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let ink = if selected { TEXT } else { MUTED };
+    let mut control = row()
+        .key(key)
+        .role("tab")
+        .label(title)
+        .checked(selected)
+        .focusable(true)
+        .h(28.0)
+        .px(7.0)
+        .gap(5.0)
+        .center()
+        .radius(7.0)
+        .fill(if selected {
+            color(RAISED)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(RAISED))
+        .child(glyph(icon, 15.0, ink));
+    if selected {
+        control = control.child(label(title, 12.5, 400.0, ink));
+    }
+    control.on_press(action)
+}
+
 fn provider_monogram(name: &str, slug: &str) -> String {
     name.chars()
         .find(|ch| ch.is_alphanumeric())
@@ -684,12 +723,72 @@ fn spinner(size: f32, ink: Tone) -> El {
     }
 }
 
+const PULSE_160: &[Beat] = &[
+    Beat::new(0.0).opacity(1.0).scale(1.0),
+    Beat::new(0.8)
+        .opacity(0.3)
+        .scale(0.75)
+        .easing(Easing::EASE_IN_OUT),
+    Beat::new(1.6)
+        .opacity(1.0)
+        .scale(1.0)
+        .easing(Easing::EASE_IN_OUT),
+];
+
+const BREATHE_140: &[Beat] = &[
+    Beat::new(0.0).opacity(1.0).scale(1.0),
+    Beat::new(0.7)
+        .opacity(0.25)
+        .scale(0.8)
+        .easing(Easing::EASE_IN_OUT),
+    Beat::new(1.4)
+        .opacity(1.0)
+        .scale(1.0)
+        .easing(Easing::EASE_IN_OUT),
+];
+
 fn appear() -> Transition {
     if motion_allowed() {
         Transition::offset(0.0, -4.0).combined(Transition::opacity())
     } else {
         Transition::none()
     }
+}
+
+/// An anchored composer popover arriving from its lower-right corner: the
+/// React pop entrance (170 ms fade, 360 ms bounce), with Rune's uniform scale
+/// standing in for the CSS two-axis squash.
+fn pop_overlay(el: El) -> El {
+    if !motion_allowed() {
+        return el.transition(Transition::none());
+    }
+    let origin = rune::Vec2::new(1.0, 1.0);
+    let enter = Transition::scale_anchor(0.86, origin)
+        .combined(Transition::offset(0.0, 6.0))
+        .combined(Transition::opacity());
+    let bounce = Easing::cubic(0.2, 1.45, 0.35, 1.0);
+    el.transition(Transition::asymmetric(enter, enter))
+        .transition_motion(
+            Curve::tween(0.36, bounce),
+            Curve::tween(0.15, Easing::EASE_IN),
+        )
+        .transition_opacity_motion(
+            Curve::tween(0.17, Easing::EASE),
+            Curve::tween(0.15, Easing::EASE_IN),
+        )
+}
+
+/// A tab panel or page section arriving: 8 points up and a fade on the shared
+/// 240 ms ease-out curve, the React panel entrance.
+fn panel_entrance(el: El) -> El {
+    if !motion_allowed() {
+        return el.transition(Transition::none());
+    }
+    let ease = Easing::cubic(0.22, 1.0, 0.36, 1.0);
+    let enter = Transition::offset(0.0, 8.0).combined(Transition::opacity());
+    el.transition(Transition::asymmetric(enter, Transition::none()))
+        .transition_motion(Curve::tween(0.24, ease), Anim::INSTANT)
+        .transition_opacity_motion(Curve::tween(0.24, ease), Anim::INSTANT)
 }
 
 /// A square button that carries only its mark: the name and the tooltip keep
@@ -936,10 +1035,19 @@ fn session_row(state: &State, entry: &Session) -> El {
                 .size(6.0, 6.0)
                 .radius(3.0)
                 .fill(color(SKY))
-                .border_sides([2.0; 4], color(SKY).alpha(0.30)),
+                .box_shadow(shadow(0.0, 0.0, 2.5, color(SKY).alpha(0.30))),
         };
-        let dot = if matches!(signal, "run" | "ask") && motion_allowed() {
-            dot.looping(LoopSpec::opacity(1.6, 0.0, 0.35, 1.0))
+        let dot = if matches!(signal, "run" | "ask") {
+            if motion_allowed() {
+                dot.looping(LoopSpec::sequence(Sequence::new(PULSE_160).repeating()))
+            } else {
+                dot
+            }
+        } else if matches!(signal, "err" | "done") && motion_allowed() {
+            let ease = Easing::EASE;
+            dot.transition(Transition::scale(0.4))
+                .transition_motion(Curve::tween(0.5, ease), Anim::INSTANT)
+                .transition_opacity_motion(Curve::tween(0.5, ease), Anim::INSTANT)
         } else {
             dot
         };
@@ -1495,14 +1603,7 @@ fn search_dialog(state: &State, layout: Layout) -> El {
             card = card.child(list);
         }
     }
-    el().key("find-veil")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(color(SCRIM_DETAIL))
-        .backdrop_blur(3.0)
-        .center()
-        .child(card)
+    dialog_veil("find-veil", card)
 }
 
 /// The rail's import row: one line saying what the import is doing, the
@@ -1562,9 +1663,9 @@ fn import_row(state: &State) -> Option<El> {
         .h_full()
         .fill(color(accent));
     if motion_allowed() && (running || entry.kind == ImportRowKind::Scan) {
-        led = led.looping(LoopSpec::opacity(1.4, 0.0, 0.35, 1.0));
+        led = led.looping(LoopSpec::sequence(Sequence::new(BREATHE_140).repeating()));
         if entry.kind == ImportRowKind::Scan {
-            bar = bar.looping(LoopSpec::opacity(1.4, 0.0, 0.35, 1.0));
+            bar = bar.looping(LoopSpec::sequence(Sequence::new(BREATHE_140).repeating()));
         }
     }
     // A row that can be acted on is named by the action, the way a button is;
@@ -9047,20 +9148,20 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
         dock = dock.child(quick_tasks(dock_width));
     }
     if state.plus_menu_open {
-        dock = dock.child(plus_menu().anchored(
+        dock = dock.child(pop_overlay(plus_menu().anchored(
             "plus-toggle",
             rune::Side::Top,
             rune::Align::Start,
             6.0,
-        ));
+        )));
     }
     if state.knowledge_menu_open {
-        dock = dock.child(knowledge_menu(state).anchored(
+        dock = dock.child(pop_overlay(knowledge_menu(state).anchored(
             "knowledge-toggle",
             rune::Side::Top,
             rune::Align::Start,
             6.0,
-        ));
+        )));
     }
     dock
 }
@@ -10531,44 +10632,45 @@ fn workspace_pane(state: &State, layout: Layout) -> El {
     let tabs = segmented_control(
         "workspace-tabs",
         vec![
-            segmented_tab(
+            workspace_tab(
                 "workspace-tab-changes",
                 changes_label.as_str(),
                 state.workspace_open && state.workspace_tab == "changes",
-                Some(&icons::DIFF),
+                &icons::DIFF,
                 |s: &mut State| {
                     s.open_workspace();
                     s.workspace_show_tab("changes");
                 },
             ),
-            segmented_tab(
+            workspace_tab(
                 "workspace-tab-files",
                 files_label.as_str(),
                 state.workspace_open && state.workspace_tab != "changes",
-                Some(&icons::FOLDER),
+                &icons::FOLDER,
                 |s: &mut State| {
                     s.open_workspace();
                     s.workspace_show_tab("files");
                 },
             ),
-            segmented_tab(
+            workspace_tab(
                 "ws-tab-browser",
                 browser_label.as_str(),
                 state.browser_open,
-                Some(&icons::BROWSER),
+                &icons::BROWSER,
                 State::open_browser,
             ),
-            segmented_tab(
+            workspace_tab(
                 "ws-tab-agents",
                 agents_label.as_str(),
                 state.subagents_open,
-                Some(&icons::AGENTS),
+                &icons::AGENTS,
                 State::open_subagents,
             ),
         ],
     )
     .role("tablist")
-    .grow(1.0);
+    .grow(1.0)
+    .min_w(0.0);
     let close_label = shared_word("gui.collapse_ws", "Collapse workspace");
     let close = row()
         .key("ws-close")
@@ -10927,13 +11029,24 @@ fn notice_layer(state: &State, light: bool) -> Vec<El> {
     let kit = raven_kit(light);
     let mut region = rune_kit::ToastRegion::new();
     for notice in &state.notices {
-        region = region.toast(
-            rune_kit::Toast::new(
-                format!("notice-{}", notice.id),
-                crate::i18n::localize(notice.text.clone()),
-            )
-            .build(&kit),
-        );
+        let toast = rune_kit::Toast::new(
+            format!("notice-{}", notice.id),
+            crate::i18n::localize(notice.text.clone()),
+        )
+        .build(&kit);
+        let toast = if motion_allowed() {
+            let spring = Easing::cubic(0.2, 0.9, 0.3, 1.3);
+            let enter = Transition::scale(0.96)
+                .combined(Transition::offset(0.0, 12.0))
+                .combined(Transition::opacity());
+            toast
+                .transition(Transition::asymmetric(enter, Transition::none()))
+                .transition_motion(Curve::tween(0.27, spring), Anim::INSTANT)
+                .transition_opacity_motion(Curve::tween(0.27, spring), Anim::INSTANT)
+        } else {
+            toast.transition(Transition::none())
+        };
+        region = region.toast(toast);
     }
     layer.push(region.build(&kit));
     layer
@@ -12953,7 +13066,7 @@ fn settings_nav(state: &State, stacked: bool, height: f32) -> El {
 }
 
 fn settings_content(state: &State) -> El {
-    match state.settings_tab {
+    let panel = match state.settings_tab {
         SettingsTab::General => general_page(state),
         SettingsTab::Usage => usage_page(state),
         SettingsTab::Cron => cron_page(state),
@@ -12961,7 +13074,8 @@ fn settings_content(state: &State) -> El {
         SettingsTab::Model => settings(state),
         SettingsTab::Providers => providers_page(state),
         SettingsTab::About => about_page(state),
-    }
+    };
+    panel_entrance(panel)
 }
 
 fn settings_modal(state: &State, layout: Layout) -> El {
@@ -17923,15 +18037,82 @@ fn skills_dialog_card(
         .modal(true, close)
 }
 
-fn skills_veil(key: &str, card: El) -> El {
-    el().key(key)
+fn lift_transition(scale: f32, offset: [f32; 2]) -> Transition {
+    let absent = Effect {
+        scale,
+        anchor: rune::Vec2::new(0.5, 0.5),
+        offset: rune::Vec2::new(offset[0], offset[1]),
+        ..Effect::IDENTITY
+    };
+    Transition {
+        insertion: absent,
+        removal: absent,
+        ..Transition::identity()
+    }
+}
+
+fn detail_veil(key: &str, card: El) -> El {
+    let mut veil = el()
+        .key(key)
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .fill(color(SCRIM_DETAIL))
-        .backdrop_blur(2.0)
-        .center()
-        .child(card)
+        .center();
+    if motion_allowed() {
+        let lift = lift_transition(0.985, [0.0, 10.0]);
+        let ease = Easing::cubic(0.22, 0.61, 0.36, 1.0);
+        let card = card
+            .transition(lift)
+            .transition_motion(Curve::tween(0.3, ease), Curve::tween(0.3, ease));
+        veil = veil
+            .transition(Transition::opacity())
+            .transition_opacity_motion(
+                Curve::tween(0.22, Easing::EASE),
+                Curve::tween(0.22, Easing::EASE),
+            )
+            .child(card);
+    } else {
+        veil = veil
+            .transition(Transition::none())
+            .child(card.transition(Transition::none()));
+    }
+    veil
+}
+
+fn dialog_veil(key: &str, card: El) -> El {
+    let mut veil = el()
+        .key(key)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(color(SCRIM_DETAIL))
+        .backdrop_blur(3.0)
+        .center();
+    if motion_allowed() {
+        let lift = lift_transition(0.94, [0.0, 8.0]);
+        let spring = Easing::cubic(0.18, 1.32, 0.32, 1.0);
+        let card = card.transition(lift).transition_motion(
+            Curve::tween(0.18, spring),
+            Curve::tween(0.15, Easing::EASE_IN),
+        );
+        veil = veil
+            .transition(Transition::opacity())
+            .transition_opacity_motion(
+                Curve::tween(0.17, Easing::EASE),
+                Curve::tween(0.15, Easing::EASE_IN),
+            )
+            .child(card);
+    } else {
+        veil = veil
+            .transition(Transition::none())
+            .child(card.transition(Transition::none()));
+    }
+    veil
+}
+
+fn skills_veil(key: &str, card: El) -> El {
+    detail_veil(key, card)
 }
 
 fn skill_detail_modal(state: &State, layout: Layout) -> El {
@@ -20738,7 +20919,11 @@ fn skills_page(state: &State, layout: Layout) -> El {
                 .wrap_anywhere(),
         );
     }
-    panel = panel.child(skills_tab_panel(state, layout).grow(1.0).min_h(0.0));
+    panel = panel.child(
+        panel_entrance(skills_tab_panel(state, layout))
+            .grow(1.0)
+            .min_h(0.0),
+    );
     if let Some(status) = &state.ext_status {
         panel = panel.child(
             plain(status.as_str(), 12.0, 500.0, MUTED)

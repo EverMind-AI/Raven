@@ -982,7 +982,7 @@ pub(super) fn sheet(state: &State, layout: Layout, cx: &Cx<State>) -> Option<El>
     }
     inner = inner.child(body);
     let height = layout.height - layout.keyboard.max(layout.safe_bottom) - layout.safe_top;
-    let dialog = col()
+    let mut dialog = col()
         .key("knowledge-sheet")
         .role("dialog")
         .label(kb_word(word))
@@ -1003,16 +1003,33 @@ pub(super) fn sheet(state: &State, layout: Layout, cx: &Cx<State>) -> Option<El>
         .box_shadows_slice(&modal_shadow(light_mode()))
         .scroll(ScrollSpec::default())
         .child(inner);
-    Some(
-        el().key("knowledge-scrim")
-            .transition(appear())
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .pt(layout.safe_top)
-            .pb(layout.keyboard.max(layout.safe_bottom))
-            .fill(color(SCRIM_DETAIL))
-            .center()
-            .child(dialog),
-    )
+    let mut scrim = el()
+        .key("knowledge-scrim")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .pt(layout.safe_top)
+        .pb(layout.keyboard.max(layout.safe_bottom))
+        .fill(color(SCRIM_DETAIL))
+        .center();
+    if motion_allowed() {
+        let sheet = Transition::scale_anchor(0.94, rune::Vec2::new(0.5, 0.5))
+            .combined(Transition::offset(0.0, 8.0));
+        let spring = Easing::cubic(0.18, 1.32, 0.32, 1.0);
+        let fade = Easing::cubic(0.22, 1.0, 0.36, 1.0);
+        dialog = dialog
+            .transition(Transition::asymmetric(sheet, Transition::none()))
+            .transition_motion(Curve::tween(0.18, spring), Anim::INSTANT)
+            .transition_opacity_motion(Curve::tween(0.10, fade), Anim::INSTANT);
+        scrim = scrim
+            .transition(Transition::asymmetric(
+                Transition::opacity(),
+                Transition::none(),
+            ))
+            .transition_opacity_motion(Curve::tween(0.10, fade), Anim::INSTANT);
+    } else {
+        dialog = dialog.transition(Transition::none());
+        scrim = scrim.transition(Transition::none());
+    }
+    Some(scrim.child(dialog))
 }

@@ -190,11 +190,7 @@ pub(super) fn phone_tabs(state: &State, layout: Layout) -> El {
         .on_unmount(|s: &mut State, _| s.phone_bar = Default::default())
         .role("navigation")
         .label(crate::i18n::localize("Views".into()))
-        .radius(if folded {
-            20.0
-        } else {
-            PHONE_TAB_BAR_HEIGHT / 2.0
-        })
+        .radius(999.0)
         .fill(color(PANEL).alpha(0.82))
         .backdrop_blur(rune::BackdropBlur::new(18.0).saturate(1.4))
         .border_sides([1.0; 4], color(RULE).alpha(0.7))

@@ -1712,6 +1712,7 @@ fn workspace_column_transitions_match_the_web_desk() {
     );
 
     let mut state = State::default();
+    state.show_desk_panes();
     state.sync_workspace_layout(1830.0, 0.0);
     assert_eq!(state.ws_width, 420.0);
     let first = state.desk_push(desk_pane_of(1, DeskPaneKind::File));

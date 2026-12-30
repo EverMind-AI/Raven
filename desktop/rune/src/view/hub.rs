@@ -55,14 +55,7 @@ pub(super) fn drawer_width(layout: Layout) -> f32 {
 }
 
 pub(super) fn hub_veil(card: El) -> El {
-    el().key("hub-veil")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(color(SCRIM_DETAIL))
-        .backdrop_blur(3.0)
-        .center()
-        .child(card)
+    super::detail_veil("hub-veil", card)
 }
 
 pub(super) fn icon_square(
@@ -551,11 +544,11 @@ fn agents_module(state: &State, width: f32) -> El {
             AgentFilter::Avail => ("gui.agent.none_avail", "Nothing left to connect."),
             AgentFilter::Missing => ("gui.agent.none_missing", "Everything is installed."),
         };
-        body = body.child(
+        body = body.child(panel_entrance(
             label(shared_word(key, fallback).as_str(), 12.5, 450.0, FAINT)
                 .py(28.0)
                 .key("agents-empty"),
-        );
+        ));
         return body;
     }
     let mut grid = el()
@@ -580,7 +573,7 @@ fn agents_module(state: &State, width: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(grid);
+        .child(panel_entrance(grid));
     body.child(scroll.scroll_bar_styled(overlay_bar()))
 }
 
@@ -3209,13 +3202,13 @@ fn channels_module(state: &State, width: f32) -> El {
             ChannelTab::On => ("gui.conn.none_on", "No channel connected yet"),
             ChannelTab::Off => ("gui.conn.none_off", "Every channel is connected"),
         };
-        return body.child(
+        return body.child(panel_entrance(
             label(shared_word(key, fallback).as_str(), 13.0, 450.0, FAINT)
                 .key("channels-empty")
                 .wrap_anywhere()
                 .py(18.0)
                 .px(16.0),
-        );
+        ));
     }
     let mut grid = el()
         .key("channels-grid")
@@ -3232,7 +3225,7 @@ fn channels_module(state: &State, width: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(grid);
+        .child(panel_entrance(grid));
     body.child(scroll.scroll_bar_styled(overlay_bar()))
 }
 

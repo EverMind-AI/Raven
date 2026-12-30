@@ -12611,7 +12611,7 @@ impl State {
                 .clamp(WS_MIN, ws_pane_max(window, rail))
                 .round();
         }
-        if (window_changed || rail_changed) && !self.desk_panes.is_empty() {
+        if (window_changed || rail_changed) && self.desk_open && !self.desk_panes.is_empty() {
             let available = ws_available_width(split, window);
             if self.ws_width > available {
                 self.ws_width = available;
@@ -12651,7 +12651,12 @@ impl State {
     /// Apply the desk's column transition after its panes or orientation
     /// change, once the layout that holds them is known.
     pub(crate) fn sync_desk_columns(&mut self) {
-        let next = ws_column_count(self.desk_panes.len(), self.desk_duo_cols);
+        let count = if self.desk_open {
+            self.desk_panes.len()
+        } else {
+            0
+        };
+        let next = ws_column_count(count, self.desk_duo_cols);
         if next == 0 {
             self.desk_columns = 0;
             return;
