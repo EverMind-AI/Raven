@@ -6866,6 +6866,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::AttachmentRejected { name, message } => {
                 (self.notify)(Update::AttachmentFailed { name, message });
             }
+            Action::ImportRejected { message } => {
+                (self.notify)(Update::ImportRejected(message));
+            }
             Action::LoadTemplates => {
                 let reply: DeckTemplatesListReply = match self
                     .rpc

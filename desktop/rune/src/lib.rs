@@ -745,6 +745,7 @@ fn dag_scene(state: &mut State) {
         messages: vec![crate::protocol::SubagentMessage {
             role: "user".into(),
             text: "Read the release notes.".into(),
+            ..Default::default()
         }],
     });
     state.open_dag();
@@ -1076,6 +1077,7 @@ fn agent_hub_scene(state: &mut State) {
         reason: String::new(),
         method: Some("npm".into()),
         prepared: Some(false),
+        candidate_version: None,
         operation: None,
     });
     let rows = vec![

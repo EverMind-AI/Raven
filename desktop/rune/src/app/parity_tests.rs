@@ -2633,3 +2633,86 @@ fn a_notice_row_unfolds_its_whole_text() {
     state.toggle_notice(9);
     assert!(!state.notice_open.contains(&9));
 }
+
+#[test]
+fn a_report_start_waits_for_the_receiver_check_and_a_lost_action_stays_applied() {
+    let mut state = online_state();
+    let (send, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    state.commands = Some(send);
+    let mut tx = Tx::default();
+    state.open_export_flow("report");
+    let _ = actions.try_recv();
+    let _ = actions.try_recv();
+    state.apply(
+        Update::ExportTurns {
+            title: "Bug".into(),
+            turns: serde_json::from_value(serde_json::json!([{"trace_id":"only"}])).unwrap(),
+        },
+        &mut tx,
+    );
+    state.export_description = TextEdit::new("Unexpected result");
+    state.export_selected = vec!["only".into()];
+    state.report_start();
+    assert!(state.export_probe_waiting);
+    assert!(actions.try_recv().is_err());
+    state.apply(
+        Update::BugProbe(
+            serde_json::from_value(serde_json::json!({
+                "reachable": true, "target": "https://example.test", "reason": ""
+            }))
+            .unwrap(),
+        ),
+        &mut tx,
+    );
+    assert!(!state.export_probe_waiting);
+    assert!(matches!(actions.try_recv(), Ok(Action::StartReport { .. })));
+    state.apply(
+        Update::ReportStarted {
+            report_id: "report".into(),
+        },
+        &mut tx,
+    );
+    state.apply(
+        Update::ReportStatus(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "report_id": "report", "phase": "deciding",
+                "items": [{"id": "one", "kind": "suspected"}]
+            }))
+            .unwrap(),
+        )),
+        &mut tx,
+    );
+    let _ = actions.try_recv();
+    state.report_decide();
+    assert!(state.export_acting);
+    let _ = actions.try_recv();
+    state.apply(Update::ReportLost("offline".into()), &mut tx);
+    assert!(state.export_acting);
+    state.apply(
+        Update::ReportStatus(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "report_id": "report", "phase": "ready", "summary": {"classification": "clean"}
+            }))
+            .unwrap(),
+        )),
+        &mut tx,
+    );
+    assert!(!state.export_acting);
+}
+
+#[test]
+fn an_import_rejection_is_said_and_an_empty_search_key_is_refused_where_the_reader_looks() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.apply(
+        Update::ImportRejected("package is too big".into()),
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        Some("package is too big")
+    );
+    state.onboard_open = true;
+    state.submit_web_key("web_search", false);
+    assert_eq!(state.onboard_status.as_deref(), Some("Enter the key first"));
+}

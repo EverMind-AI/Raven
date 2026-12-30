@@ -40,8 +40,8 @@ pub use agents::{
     agent_installation_running, agent_installation_view, agent_is_own, agent_kind_label,
     agent_last_test_title, agent_local_installation, agent_model_menu, agent_model_menuless,
     agent_one_line, agent_pending, agent_pending_label, agent_quiet, agent_quiet_of,
-    agent_refused_label, agent_refused_write, agent_route_no_picture, agent_short, agent_shown,
-    agent_shown_model, agent_sign_in_note, agent_tab_entries, agent_test_age,
+    agent_refused_label, agent_refused_write, agent_route_no_picture, agent_row_say, agent_short,
+    agent_shown, agent_shown_model, agent_sign_in_note, agent_tab_entries, agent_test_age,
     agent_test_press_label, agent_testing, agent_verdict, agent_what_failed, agent_why,
     remedy_command, remedy_lead, remedy_why,
 };
@@ -2046,6 +2046,7 @@ pub fn apply_subagent_status(
                 started_at: started,
                 ended_at: ended,
                 nodes: vec![node],
+                ..TaskRow::default()
             }
         }
         None => TaskRow {
@@ -2058,6 +2059,7 @@ pub fn apply_subagent_status(
             started_at: node.started_at,
             ended_at: node.ended_at,
             nodes: vec![node],
+            ..TaskRow::default()
         },
     };
     match at {
@@ -2093,6 +2095,7 @@ pub fn apply_dag_started(rows: &mut Vec<TaskRow>, run_id: &str, started: &[DagSt
             started_at: start_of_run_id(run_id),
             ended_at: None,
             nodes,
+            ..TaskRow::default()
         },
     );
 }
@@ -4239,6 +4242,9 @@ pub enum Action {
         name: String,
         message: String,
     },
+    ImportRejected {
+        message: String,
+    },
     LoadHistory,
     AppendHistory {
         text: String,
@@ -5151,6 +5157,7 @@ pub enum Update {
         name: String,
         message: String,
     },
+    ImportRejected(String),
     /// A document added to a knowledge base.
     KnowledgeDocumentAdded(KnowledgeDocument),
     /// The gateway would not take the document.
@@ -8093,8 +8100,10 @@ pub struct State {
     pub export_probe: Option<BugReportProbe>,
     pub export_probe_done: bool,
     pub export_probe_busy: bool,
+    pub export_probe_waiting: bool,
     pub export_probe_accepted: bool,
     pub export_probe_failed: Option<Option<String>>,
+    pub export_acting: bool,
     pub export_description: TextEdit,
     pub export_expected: TextEdit,
     pub export_actual: TextEdit,
@@ -8944,8 +8953,10 @@ impl Default for State {
             export_probe: None,
             export_probe_done: false,
             export_probe_busy: false,
+            export_probe_waiting: false,
             export_probe_accepted: false,
             export_probe_failed: None,
+            export_acting: false,
             export_description: TextEdit::new(""),
             export_expected: TextEdit::new(""),
             export_actual: TextEdit::new(""),
@@ -12869,21 +12880,29 @@ impl State {
             return;
         };
         if row.kind == "dag" {
-            self.dispatch(Action::InterruptDag {
+            if self.dispatch(Action::InterruptDag {
                 session_key: session,
                 run_id: row.id.clone(),
                 task_epoch: Some(self.task_epoch),
-            });
+            }) {
+                let said = crate::i18n::shared("gui.tasks.stop_requested")
+                    .unwrap_or_else(|| "Stop requested.".into());
+                self.notify(&said);
+            }
             return;
         }
         let (Some(agent), Some(handle)) = (row.agent.clone(), row.handle.clone()) else {
             return;
         };
-        self.dispatch(Action::CancelTask {
+        if self.dispatch(Action::CancelTask {
             session_key: session,
             agent,
             handle,
-        });
+        }) {
+            let said = crate::i18n::shared("gui.tasks.stop_requested")
+                .unwrap_or_else(|| "Stop requested.".into());
+            self.notify(&said);
+        }
     }
 
     pub fn set_group_status(&mut self, session: &str, group: &str, completed: bool) {
@@ -18063,6 +18082,7 @@ impl State {
             Update::ExportNotice(message) => {
                 self.export_fault = Some(ExportFault::Error(message));
                 self.export_busy = false;
+                self.export_acting = false;
                 self.export_starting = false;
                 self.export_report_starting = false;
             }
@@ -18071,11 +18091,18 @@ impl State {
                 self.export_probe_failed = None;
                 self.export_probe_done = true;
                 self.export_probe_busy = false;
+                if self.export_probe_waiting {
+                    self.export_probe_waiting = false;
+                    if !self.export_probe_refused() {
+                        self.report_start();
+                    }
+                }
             }
             Update::BugProbeFailed(detail) => {
                 self.export_probe_failed = Some(detail);
                 self.export_probe_done = true;
                 self.export_probe_busy = false;
+                self.export_probe_waiting = false;
             }
             Update::ReportStarted { report_id } => {
                 if !self.export_open || !self.export_report_starting {
@@ -18134,6 +18161,7 @@ impl State {
                 self.export_report_lost = None;
                 self.export_report_starting = false;
                 self.export_busy = false;
+                self.export_acting = false;
                 self.export_status = None;
                 self.export_list_page_first();
                 if phase == "deciding"
@@ -18154,6 +18182,8 @@ impl State {
                 self.export_report_id = None;
                 self.export_report_lost = None;
                 self.export_report_starting = false;
+                self.export_acting = false;
+                self.export_probe_waiting = false;
                 self.export_choices.clear();
                 self.export_acknowledged.clear();
                 self.export_marked.clear();
@@ -20649,6 +20679,9 @@ impl State {
                     self.ask_picture(path);
                 }
             }
+            Update::ImportRejected(message) => {
+                self.notify(&message);
+            }
             Update::KnowledgePicked(skipped) => {
                 self.knowledge_add_file_busy = false;
                 if skipped > 0 {
@@ -22925,6 +22958,7 @@ mod orb_tests {
             started_at,
             ended_at: None,
             nodes,
+            ..TaskRow::default()
         }
     }
 
@@ -22993,6 +23027,7 @@ mod orb_tests {
                     node("n2", "worker", "completed", Some(80)),
                     node("n3", "Raven-Research", "running", None),
                 ],
+                ..TaskRow::default()
             },
         ];
         let roster = vec![
@@ -25114,12 +25149,15 @@ mod task_board_tests {
                         title: "Checked the release notes".into(),
                         summary: String::new(),
                         questions: vec!["Which fix should I apply?".into()],
+                        ..TaskStepRow::default()
                     }],
                 }],
+                ..TaskBoardData::default()
             },
             updating: false,
             change_seq: Some(1),
             board_epoch: None,
+            ..TaskBoardReply::default()
         }
     }
 
@@ -25179,9 +25217,11 @@ mod task_board_tests {
                         title: "Checked the release notes".into(),
                         summary: String::new(),
                         questions: Vec::new(),
+                        ..TaskStepRow::default()
                     }],
                 }],
                 removed_groups: Vec::new(),
+                ..TaskBoardDelta::default()
             }),
             &mut Tx::default(),
         );
@@ -26100,6 +26140,7 @@ mod trajectory_live_tests {
                 started_at: Some(0),
                 ended_at: None,
                 nodes: Vec::new(),
+                ..TaskRow::default()
             }
         }
 

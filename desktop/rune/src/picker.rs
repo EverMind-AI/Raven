@@ -19,6 +19,14 @@ fn over_limit_message(name: &str, size: u64) -> String {
     )
 }
 
+fn rejected_action(purpose: Option<&PickPurpose>, name: String, message: String) -> Action {
+    if matches!(purpose, Some(PickPurpose::Imported)) {
+        Action::ImportRejected { message }
+    } else {
+        Action::AttachmentRejected { name, message }
+    }
+}
+
 fn read_failed_message(error: &impl std::fmt::Display) -> String {
     crate::i18n::fill(
         "cannot read the file: {error}",
@@ -103,17 +111,19 @@ fn send_bytes(
 ) {
     let size = reported.unwrap_or(bytes.len() as u64);
     if bytes.len() > MAX_UPLOAD_BYTES {
-        let _ = sender.send(Action::AttachmentRejected {
-            message: over_limit_message(&name, bytes.len() as u64),
-            name,
-        });
+        let _ = sender.send(rejected_action(
+            Some(purpose),
+            name.clone(),
+            over_limit_message(&name, bytes.len() as u64),
+        ));
         return;
     }
     if bytes.is_empty() {
-        let _ = sender.send(Action::AttachmentRejected {
-            name,
-            message: crate::i18n::localize("The file is empty.".into()),
-        });
+        let _ = sender.send(rejected_action(
+            Some(purpose),
+            name.clone(),
+            crate::i18n::localize("The file is empty.".into()),
+        ));
         return;
     }
     let content_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -144,7 +154,7 @@ mod host {
 
     use rune::FileHandle;
 
-    use super::{MAX_UPLOAD_BYTES, PickPurpose, UnboundedSender, upload_bytes};
+    use super::{MAX_UPLOAD_BYTES, PickPurpose, UnboundedSender, over_limit_message, upload_bytes};
     use crate::app::Action;
 
     fn spawn_uploader<F>(sender: UnboundedSender<Action>, label: &'static str, work: F)
@@ -172,10 +182,8 @@ mod host {
         if let Some(size) = handle.size()
             && size as usize > MAX_UPLOAD_BYTES
         {
-            let _ = sender.send(Action::AttachmentRejected {
-                message: super::over_limit_message(&name, size),
-                name,
-            });
+            let message = over_limit_message(&name, size);
+            let _ = sender.send(Action::AttachmentRejected { name, message });
             return;
         }
         match handle.read_bytes() {
@@ -214,6 +222,7 @@ mod host {
 
     pub fn pick(purpose: PickPurpose, sender: UnboundedSender<Action>) {
         let spare = sender.clone();
+        let purpose_for_spawn_error = purpose.clone();
         let spawned = std::thread::Builder::new()
             .name("raven-picker".into())
             .spawn(move || {
@@ -225,10 +234,11 @@ mod host {
                 } {
                     Ok(paths) => paths,
                     Err(message) => {
-                        let _ = sender.send(Action::AttachmentRejected {
-                            name: "file picker".into(),
-                            message: crate::i18n::localize(message),
-                        });
+                        let _ = sender.send(super::rejected_action(
+                            Some(&purpose),
+                            "file picker".into(),
+                            crate::i18n::localize(message),
+                        ));
                         return;
                     }
                 };
@@ -246,18 +256,15 @@ mod host {
                     let size = match std::fs::metadata(&path) {
                         Ok(meta) => meta.len(),
                         Err(error) => {
-                            let _ = sender.send(Action::AttachmentRejected {
-                                name,
-                                message: super::read_failed_message(&error),
-                            });
+                            let message = super::read_failed_message(&error);
+                            let _ =
+                                sender.send(super::rejected_action(Some(&purpose), name, message));
                             continue;
                         }
                     };
                     if size as usize > MAX_UPLOAD_BYTES {
-                        let _ = sender.send(Action::AttachmentRejected {
-                            message: super::over_limit_message(&name, size),
-                            name,
-                        });
+                        let message = over_limit_message(&name, size);
+                        let _ = sender.send(super::rejected_action(Some(&purpose), name, message));
                         continue;
                     }
                     match std::fs::read(&path) {
@@ -279,16 +286,14 @@ mod host {
                             }
                         }
                         Ok(_) => {
-                            let _ = sender.send(Action::AttachmentRejected {
-                                name,
-                                message: crate::i18n::localize("The file is empty.".into()),
-                            });
+                            let message = crate::i18n::localize("The file is empty.".into());
+                            let _ =
+                                sender.send(super::rejected_action(Some(&purpose), name, message));
                         }
                         Err(error) => {
-                            let _ = sender.send(Action::AttachmentRejected {
-                                name,
-                                message: super::read_failed_message(&error),
-                            });
+                            let message = super::read_failed_message(&error);
+                            let _ =
+                                sender.send(super::rejected_action(Some(&purpose), name, message));
                         }
                     }
                 }
@@ -297,10 +302,11 @@ mod host {
                 }
             });
         if spawned.is_err() {
-            let _ = spare.send(Action::AttachmentRejected {
-                name: "file picker".into(),
-                message: crate::i18n::localize("Could not start the file picker.".into()),
-            });
+            let _ = spare.send(super::rejected_action(
+                Some(&purpose_for_spawn_error),
+                "file picker".into(),
+                crate::i18n::localize("Could not start the file picker.".into()),
+            ));
         }
     }
 
@@ -494,7 +500,7 @@ mod host {
     use wasm_bindgen::closure::Closure;
     use web_sys::{Blob, FileReader, HtmlInputElement};
 
-    use super::{MAX_UPLOAD_BYTES, PickPurpose, UnboundedSender, upload_bytes};
+    use super::{MAX_UPLOAD_BYTES, PickPurpose, UnboundedSender, over_limit_message, upload_bytes};
     use crate::app::Action;
 
     thread_local! {
@@ -558,10 +564,8 @@ mod host {
                 if let Some(size) = handle.size()
                     && size as usize > MAX_UPLOAD_BYTES
                 {
-                    let _ = sender.send(Action::AttachmentRejected {
-                        message: super::over_limit_message(&name, size),
-                        name,
-                    });
+                    let message = over_limit_message(&name, size);
+                    let _ = sender.send(Action::AttachmentRejected { name, message });
                     return;
                 }
                 match handle.read().await {
@@ -587,10 +591,8 @@ mod host {
                 let name = file.name().to_owned();
                 let size = file.size();
                 if size as usize > MAX_UPLOAD_BYTES {
-                    let _ = sender.send(Action::AttachmentRejected {
-                        message: super::over_limit_message(&name, size),
-                        name,
-                    });
+                    let message = over_limit_message(&name, size);
+                    let _ = sender.send(Action::AttachmentRejected { name, message });
                     return;
                 }
                 match file.read(MAX_UPLOAD_BYTES).await {
@@ -709,10 +711,8 @@ mod host {
                     }
                     let size = file.size() as u64;
                     if size as usize > MAX_UPLOAD_BYTES {
-                        send(Action::AttachmentRejected {
-                            message: super::over_limit_message(&name, size),
-                            name,
-                        });
+                        let message = over_limit_message(&name, size);
+                        send(super::rejected_action(purpose.as_ref(), name, message));
                         continue;
                     }
                     let Ok(reader) = FileReader::new() else {
@@ -734,12 +734,13 @@ mod host {
                             .map(|(_, rest)| rest.to_owned())
                             .unwrap_or_default();
                         if content_b64.is_empty() {
-                            send(Action::AttachmentRejected {
-                                name: name_for_load.clone(),
-                                message: crate::i18n::localize(
-                                    "The file is empty or unreadable.".into(),
-                                ),
-                            });
+                            let message =
+                                crate::i18n::localize("The file is empty or unreadable.".into());
+                            send(super::rejected_action(
+                                purpose_for_load.as_ref(),
+                                name_for_load.clone(),
+                                message,
+                            ));
                             return;
                         }
                         send_upload(
@@ -849,6 +850,27 @@ mod tests {
         assert!(picker.accepts("plan.pdf"));
         assert!(!picker.accepts("plan.pdf.exe"));
         assert!(purpose(vec![]).accepts("unknown.bin"));
+    }
+
+    #[test]
+    fn an_imported_package_refusal_is_sent_as_an_import_notice() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        upload_bytes(
+            &sender,
+            &PickPurpose::Imported,
+            "package.tar.gz".into(),
+            Vec::new(),
+            None,
+        );
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::ImportRejected { .. })
+        ));
+        let message = super::over_limit_message("big.tar.gz", 50 * 1024 * 1024);
+        assert_eq!(
+            message,
+            "big.tar.gz is 50.0 MB; this connection carries at most 100.0 MB"
+        );
     }
 
     #[test]

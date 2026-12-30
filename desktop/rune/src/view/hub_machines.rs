@@ -954,8 +954,7 @@ pub(super) fn machine_form_drawer(state: &State, layout: Layout) -> El {
     let sub = if busy {
         shared_word("gui.machine.adding", "Reaching the machine")
     } else if let Some(reason) = &state.machine_add_reason {
-        crate::i18n::shared(&format!("gui.machine.why_{reason}"))
-            .unwrap_or_else(|| machine_reason_line(reason).to_owned())
+        machine_add_sub(reason)
     } else {
         shared_word(
             "gui.machine.add_hint",
@@ -1895,4 +1894,42 @@ pub(super) fn machine_connect_drawer(state: &State, machine: &MachineRow, layout
         .child(header)
         .child(body)
         .child(foot)
+}
+
+fn machine_add_sub(reason: &str) -> String {
+    let known = matches!(
+        reason,
+        "unreachable"
+            | "login"
+            | "prompt"
+            | "hostkey"
+            | "timeout"
+            | "nossh"
+            | "platform"
+            | "duplicate"
+            | "invalid"
+            | "registry"
+    );
+    if known {
+        if let Some(text) = crate::i18n::shared(&format!("gui.machine.why_{reason}")) {
+            return text;
+        }
+    }
+    shared_word("gui.machine.add_bad", "Not registered")
+}
+
+#[cfg(test)]
+mod machine_add_tests {
+    use super::machine_add_sub;
+
+    #[test]
+    fn a_register_refusal_names_its_reason_or_says_not_registered() {
+        crate::i18n::set_language("en");
+        assert_eq!(
+            machine_add_sub("login"),
+            "The machine refused the login. With a key: check the user name and the private key path, and that the key's public half is on the machine. With a password: check it, and that the machine accepts password logins at all."
+        );
+        assert_eq!(machine_add_sub(""), "Not registered");
+        assert_eq!(machine_add_sub("surprise"), "Not registered");
+    }
 }

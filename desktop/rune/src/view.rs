@@ -2249,14 +2249,16 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
         ));
     let more_title = shared_word("gui.nav.more", "More");
     let more_current = state.knowledge_open;
+    let more_busy = state.import_upload_name.is_some();
     let mut more = row()
         .key("rail-more")
         .role("button")
         .label(more_title.as_str())
-        .expanded(state.rail_more_open)
+        .expanded(state.rail_more_open || more_busy)
         .has_popup(rune::HasPopup::Menu)
         .controls("rail-more-panel")
-        .focusable(true)
+        .focusable(!more_busy)
+        .disabled(more_busy)
         .w_full()
         .h(32.0)
         .px(8.0)
@@ -2292,7 +2294,7 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
             .border_sides([0.0, 0.0, 0.0, 3.0], color(FOCUS_WARM));
     }
     nav = nav.child(more);
-    if state.rail_more_open {
+    if state.rail_more_open || more_busy {
         nav = nav.child(rail_more_panel(state));
     }
 
@@ -17761,6 +17763,7 @@ fn duplicate_package(session: &crate::app::ImportedSession) -> El {
         .key("import-duplicate")
         .role("dialog")
         .label(&title)
+        .modal(true, State::dismiss_duplicate)
         .w_full()
         .max_w(460.0)
         .gap(14.0)
@@ -30059,32 +30062,6 @@ fn agent_models(state: &State, agent: &ExtAgentRow, current: &str) -> Vec<AgentM
 
 /// Why a machine was not registered, as the page says it: the reader's own
 /// words for the kind, with the server's sentence under it.
-fn machine_reason_line(reason: &str) -> &'static str {
-    match reason {
-        "unreachable" => {
-            "The machine could not be reached: check the address and port, and that the machine is on."
-        }
-        "login" => "The machine refused the login: check the user name and the key or password.",
-        "prompt" => {
-            "The machine asked for something the kept password does not answer, so the password was not sent."
-        }
-        "hostkey" => {
-            "The machine's host key differs from the one on record: check the machine, then take the old line out of ~/.ssh/known_hosts."
-        }
-        "timeout" => {
-            "The machine did not answer in time: check that it is on and that the port is open."
-        }
-        "nossh" => "ssh is not installed on this computer: install OpenSSH, then try again.",
-        "platform" => {
-            "This computer is Windows, where registering with a password is not available: pick a key instead."
-        }
-        "duplicate" => {
-            "That id is taken: pick another, or remove the machine listed under it first."
-        }
-        "registry" => "The registry file cannot be changed: fix it first, as the line below says.",
-        _ => "A field is missing or cannot be used: see the line below.",
-    }
-}
 
 #[cfg(test)]
 mod composer_tests;

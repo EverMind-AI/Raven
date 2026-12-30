@@ -17289,6 +17289,7 @@
     "Signing in {name}...": "正在登录 {name}…",
     "The file is {size} MB; the limit is 100 MB.": "文件有 {size} MB，上限是 100 MB。",
     "cannot read the file: {error}": "无法读取文件：{error}",
-    "could not open the file picker: {error}": "无法打开文件选择器：{error}"
+    "could not open the file picker: {error}": "无法打开文件选择器：{error}",
+    "Select the package again.": "请重新选择一次安装包。"
   }
 }

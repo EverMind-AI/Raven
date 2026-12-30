@@ -473,6 +473,7 @@ impl State {
                     reason: String::new(),
                     method: Some("npx".into()),
                     prepared: None,
+                    candidate_version: None,
                     operation: None,
                 }),
                 model: None,
@@ -733,6 +734,7 @@ impl State {
             messages: vec![SubagentMessage {
                 role: "user".into(),
                 text: "Read the release notes.".into(),
+                ..SubagentMessage::default()
             }],
         });
         self.local_keys = vec!["~/.ssh/id_ed25519".into(), "~/.ssh/id_rsa".into()];
@@ -1427,6 +1429,7 @@ impl State {
                 started_at: Some(now - 45_000),
                 ended_at: None,
                 nodes: Vec::new(),
+                ..TaskRow::default()
             },
             TaskRow {
                 id: "call-2".into(),
@@ -1438,6 +1441,7 @@ impl State {
                 started_at: Some(now - 120_000),
                 ended_at: Some(now - 60_000),
                 nodes: Vec::new(),
+                ..TaskRow::default()
             },
             // A run that delegated steps of its own, so the board of a task's
             // steps has something to draw.
@@ -1461,6 +1465,7 @@ impl State {
                         instance: Some("worker-1".into()),
                         depends_on: Vec::new(),
                         tool_call_count: Some(3),
+                        ..TaskNode::default()
                     },
                     TaskNode {
                         node_id: "plan".into(),
@@ -1472,6 +1477,7 @@ impl State {
                         instance: Some("worker-1".into()),
                         depends_on: vec!["read-notes".into()],
                         tool_call_count: Some(2),
+                        ..TaskNode::default()
                     },
                     TaskNode {
                         node_id: "build".into(),
@@ -1483,6 +1489,7 @@ impl State {
                         instance: Some("worker-2".into()),
                         depends_on: vec!["plan".into()],
                         tool_call_count: Some(5),
+                        ..TaskNode::default()
                     },
                     TaskNode {
                         node_id: "check".into(),
@@ -1494,8 +1501,10 @@ impl State {
                         instance: Some("worker-3".into()),
                         depends_on: vec!["build".into()],
                         tool_call_count: None,
+                        ..TaskNode::default()
                     },
                 ],
+                ..TaskRow::default()
             },
         ];
         // A picture waiting to go with the next message, so the composer
@@ -1596,8 +1605,10 @@ impl State {
                                 "Which fix should I apply?".into(),
                                 "Which day should it go out?".into(),
                             ],
+                            ..TaskStepRow::default()
                         }],
                     }],
+                    ..TaskBoardData::default()
                 },
                 updating: false,
                 ..Default::default()

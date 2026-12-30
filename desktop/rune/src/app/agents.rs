@@ -156,6 +156,25 @@ pub fn remedy_lead(kind: &str, remedy: &Remedy, agent: &str, button: &str) -> St
     let button = crate::i18n::localize(button.to_owned());
     let command = !remedy_command(kind, remedy).is_empty();
     let then = command && !remedy.then.is_empty();
+    if matches!(kind, "sign_in" | "setup") && !command {
+        return crate::i18n::shared_fill(
+            "gui.agent.fix_sign_in_bare",
+            &[("agent", agent), ("button", button.as_str())],
+        );
+    }
+    if kind == "plan" {
+        return crate::i18n::shared_fill(
+            if command {
+                "gui.agent.fix_plan"
+            } else {
+                "gui.agent.fix_plan_bare"
+            },
+            &[("button", button.as_str())],
+        );
+    }
+    if kind == "runtime" && (remedy.needs.is_empty() || remedy.found.is_empty()) {
+        return crate::i18n::shared_fill("gui.agent.fix_exited", &[("button", button.as_str())]);
+    }
     let template = match kind {
         "sign_in" if command => "Run the command below to sign in, then press {button}.",
         "sign_in" => "Sign in to {agent} first, then press {button}.",
@@ -163,7 +182,7 @@ pub fn remedy_lead(kind: &str, remedy: &Remedy, agent: &str, button: &str) -> St
             "Set up a provider and key in the two steps below, then press {button}."
         }
         "setup" if command => "Run the command below to choose a provider, then press {button}.",
-        "setup" => "Set up a model provider and key, then press {button}.",
+        "setup" => "Sign in to {agent} first, then press {button}.",
         "api_key" => "Enter a valid key, then press {button}.",
         "download" if command => {
             "It needs to be downloaded on first connect. Check your network or proxy, then press {button}; on a slow network, run the command below first (press Ctrl-C when it finishes downloading)."
@@ -197,7 +216,7 @@ pub fn remedy_lead(kind: &str, remedy: &Remedy, agent: &str, button: &str) -> St
         "runtime" => {
             "It needs Node.js {needs} or newer (this machine has {found}). Install it from nodejs.org, then press {button}."
         }
-        "plan" if command => "Open the link below to upgrade your plan, then press {button}.",
+        "plan" if command => "Get a plan that includes it, then press {button}.",
         "plan" => "Get a plan that includes it, then press {button}.",
         "config" if command => {
             "Run the command below to see what's wrong, fix it, then press {button}."
@@ -532,6 +551,69 @@ impl State {
             );
         }
     }
+
+    pub fn cancel_agent_upgrade(&mut self) {
+        self.agent_upgrade_ask = None;
+    }
+}
+
+/// The line a row without a sheet shows under its name: its verdict word and,
+/// when there is one, what to do about it -- the same sentence the web row
+/// draws with the command called out.
+pub fn agent_row_say(state: &State, row: &ExtAgentRow) -> Option<(String, String)> {
+    let shown = agent_shown(state, row);
+    if shown == AgentShown::Pending {
+        return Some((agent_pending_label(state, row), String::new()));
+    }
+    let verdict = agent_verdict(state, row, shown, false)?;
+    if verdict.quiet || verdict.busy {
+        return None;
+    }
+    let kind = verdict
+        .remedy
+        .as_ref()
+        .and_then(|remedy| remedy.known_kind());
+    let command = match (kind, verdict.remedy.as_ref()) {
+        (Some(kind), Some(remedy)) if kind != "api_key" && kind != "download" => {
+            remedy_command(kind, remedy).to_owned()
+        }
+        _ => String::new(),
+    };
+    let why = if !command.is_empty() {
+        let then = verdict
+            .remedy
+            .as_ref()
+            .map(|remedy| remedy.then.as_str())
+            .unwrap_or("");
+        let key = if kind == Some("plan") {
+            "gui.agent.row_open"
+        } else if !then.is_empty() {
+            "gui.agent.row_run_then"
+        } else if matches!(kind, Some("network" | "silent" | "config")) {
+            "gui.agent.row_run_diagnose"
+        } else {
+            "gui.agent.row_run"
+        };
+        shared_say_fill(
+            key,
+            "",
+            &[
+                ("why", verdict.why.as_str()),
+                ("command", command.as_str()),
+                ("then", then),
+                ("button", verdict.act.as_str()),
+            ],
+        )
+    } else if kind == Some("download") {
+        shared_say_fill(
+            "gui.agent.row_download",
+            "",
+            &[("button", verdict.act.as_str())],
+        )
+    } else {
+        verdict.why.clone()
+    };
+    Some((verdict.label, why))
 }
 
 /// One catalogue entry: what a row is in a sentence, who makes it, and how it
@@ -2334,6 +2416,7 @@ mod tests {
             reason: String::new(),
             method: Some("npx".into()),
             prepared: None,
+            candidate_version: None,
             operation: None,
         });
         let view = agent_installation_view(&state, &row).expect("local install");
@@ -2347,6 +2430,7 @@ mod tests {
                 detail: String::new(),
                 error_code: None,
                 retryable: false,
+                ..Default::default()
             });
         let view = agent_installation_view(&state, &row).expect("local install");
         assert!(view.busy);
@@ -2358,6 +2442,7 @@ mod tests {
                 detail: "npm refused".into(),
                 error_code: Some("npm_upgrade_required".into()),
                 retryable: false,
+                ..Default::default()
             });
         let view = agent_installation_view(&state, &row).expect("local install");
         assert!(view.failed);
@@ -2472,5 +2557,86 @@ mod tests {
             })
             .collect();
         assert!(agent_effort_rungs(&row).is_none());
+    }
+    #[test]
+    fn the_bare_remedy_leads_match_the_shared_copy() {
+        let setup = Remedy {
+            kind: "setup".into(),
+            ..Remedy::default()
+        };
+        assert_eq!(
+            remedy_lead("setup", &setup, "Hermes", "Connect"),
+            "Sign in to Hermes first, then press Connect."
+        );
+        let plan = Remedy {
+            kind: "plan".into(),
+            command: "https://example.test/plans".into(),
+            ..Remedy::default()
+        };
+        assert_eq!(
+            remedy_lead("plan", &plan, "Codex", "Retry"),
+            "Get a plan that includes it, then press Retry."
+        );
+        let bare_plan = Remedy {
+            command: String::new(),
+            ..plan.clone()
+        };
+        assert_eq!(
+            remedy_lead("plan", &bare_plan, "Codex", "Retry"),
+            "Get a plan that includes it, then press Retry."
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_sheet_says_its_verdict_and_the_command_to_run() {
+        let mut row = agent_row_for("codex");
+        row.enabled = true;
+        let mut state = State::default();
+        state.extagents_rows = Some(vec![row.clone()]);
+        state.agent_failed.insert(
+            "codex".into(),
+            AgentFailure {
+                kind: AgentFailureKind::Connect,
+                detail: "no route".into(),
+                remedy: Some(Remedy {
+                    kind: "network".into(),
+                    command: "curl https://example.test".into(),
+                    ..Remedy::default()
+                }),
+            },
+        );
+        let (label_text, said) = agent_row_say(&state, &row).expect("the failure is said");
+        assert_eq!(label_text, "Could not connect");
+        assert_eq!(
+            said,
+            "Can't reach its provider; run curl https://example.test in a terminal to see why, then press Retry"
+        );
+        let mut download = row.clone();
+        download.last_test_ok = Some(false);
+        download.last_test_remedy = Some(Remedy {
+            kind: "download".into(),
+            ..Remedy::default()
+        });
+        state.agent_failed.clear();
+        let (label_text, said) = agent_row_say(&state, &download).expect("the fail is said");
+        assert_eq!(label_text, "Test failed");
+        assert_eq!(
+            said,
+            "Download failed; check the network, the npm registry or the proxy, then press Retest"
+        );
+    }
+
+    #[test]
+    fn cancelling_an_upgrade_clears_the_question() {
+        let mut state = State::default();
+        let mut row = agent_row_for("legacy");
+        row.upgrade_to = Some("acp".into());
+        row.enabled = false;
+        state.extagents_rows = Some(vec![row.clone()]);
+        state.open_agent("legacy");
+        state.ask_agent_upgrade();
+        assert!(state.agent_upgrade_ask.is_some());
+        state.cancel_agent_upgrade();
+        assert!(state.agent_upgrade_ask.is_none());
     }
 }

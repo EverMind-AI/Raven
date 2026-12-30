@@ -486,7 +486,6 @@ fn export_package_step(state: &State) -> El {
     .px(10.0)
     .py(8.0)
     .color(color(TEXT))
-    .placeholder(crate::i18n::localize("package.tar.gz".into()), color(MUTED))
     .on_edit(|s: &mut State| &mut s.export_file_name)
     .on_submit(|s: &mut State, _| s.export_start());
     if locked {
@@ -654,6 +653,29 @@ fn export_package_step(state: &State) -> El {
     body
 }
 
+fn export_wait(rows: usize) -> El {
+    let mut wait = col()
+        .key("export-wait")
+        .role("status")
+        .label(shared_word("gui.settings.loading", "Loading"))
+        .w_full()
+        .gap(10.0);
+    for index in 0..rows {
+        let width = 0.46 + ((index * 23) % 38) as f32 / 100.0;
+        wait = wait.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .padding(10.0)
+                .radius(8.0)
+                .fill(color(WASH))
+                .child(el().w_frac(width).h(11.0).radius(4.0).fill(color(RAISED)))
+                .child(el().w_full().h(54.0).radius(6.0).fill(color(RAISED))),
+        );
+    }
+    wait
+}
+
 fn export_state_line(text: &str, ink: Tone, spin: bool) -> El {
     let mut line = row().center_y().gap(6.0);
     if spin {
@@ -691,7 +713,7 @@ fn export_probe_notice(state: &State) -> Option<El> {
         );
         return Some(export_probe_card(state, text));
     }
-    if state.export_probe_busy {
+    if state.export_probe_waiting {
         return Some(
             col()
                 .key("export-probe-checking")
@@ -1077,12 +1099,12 @@ fn export_report_item_detail(state: &State, item: &BugReportItem) -> El {
                 .key(format!("report-ack-{}", item.id))
                 .role("checkbox")
                 .checked(acknowledged)
-                .focusable(!state.export_busy)
-                .disabled(state.export_busy)
+                .focusable(!state.export_acting)
+                .disabled(state.export_acting)
                 .label(shared_word("gui.export.acknowledge", "I understand"))
                 .center_y()
                 .gap(6.0)
-                .child(export_check_box(acknowledged, false, state.export_busy))
+                .child(export_check_box(acknowledged, false, state.export_acting))
                 .child(label(
                     shared_word("gui.export.acknowledge", "I understand").as_str(),
                     13.0,
@@ -1154,24 +1176,14 @@ fn export_report_item_detail(state: &State, item: &BugReportItem) -> El {
             ctxs = ctxs.child(label(more.as_str(), 13.0, 450.0, MUTED).wrap_anywhere());
         }
     } else {
-        ctxs = ctxs.child(label(
-            shared_word("gui.export.loading", "Loading the turns...").as_str(),
-            12.5,
-            450.0,
-            FAINT,
-        ));
+        ctxs = ctxs.child(export_wait(3));
     }
     col().w_full().gap(12.0).child(head).child(ctxs)
 }
 
 fn export_decide_step(state: &State, narrow: bool) -> El {
     let Some(report) = &state.export_report else {
-        return label(
-            shared_word("gui.export.loading", "Loading the turns...").as_str(),
-            13.0,
-            500.0,
-            MUTED,
-        );
+        return export_wait(3);
     };
     let items = report.items.as_deref().unwrap_or(&[]);
     let mut body = col().w_full().gap(10.0).grow(1.0).min_h(0.0);
@@ -1234,7 +1246,7 @@ fn export_decide_step(state: &State, narrow: bool) -> El {
                 )),
         );
     }
-    let locked = state.export_busy;
+    let locked = state.export_acting;
     let focused = state
         .export_focus
         .as_deref()
@@ -1428,11 +1440,10 @@ fn export_decide_step(state: &State, narrow: bool) -> El {
 
 fn export_upload_step(state: &State) -> El {
     let Some(report) = &state.export_report else {
-        return label(
+        return export_state_line(
             shared_word("gui.export.finishing", "Freezing the report...").as_str(),
-            13.0,
-            500.0,
             MUTED,
+            true,
         );
     };
     let phase = report.phase.as_str();
@@ -1679,7 +1690,7 @@ fn export_primary(state: &State) -> El {
             }
         }
         "problem" => {
-            if state.export_probe_busy || !state.export_probe_done {
+            if state.export_probe_waiting {
                 button(
                     "report-start-main",
                     &shared_word(
@@ -1694,7 +1705,7 @@ fn export_primary(state: &State) -> El {
                 let blocked = busy
                     || state.export_description.text.trim().is_empty()
                     || state.export_selected.is_empty();
-                if state.export_probe_refused() {
+                if state.export_probe_refused() && !state.export_probe_accepted {
                     button(
                         "report-continue-main",
                         &shared_word("gui.export.probe_continue", "Continue anyway"),
@@ -1720,13 +1731,13 @@ fn export_primary(state: &State) -> El {
         }
         "decide" => button(
             "report-decide-main",
-            &if state.export_busy {
+            &if state.export_acting {
                 shared_word("gui.export.applying", "Applying...")
             } else {
                 shared_word("gui.export.next", "Next")
             },
             true,
-            !state.export_busy
+            !state.export_acting
                 && state
                     .export_report
                     .as_ref()
@@ -1755,14 +1766,14 @@ fn export_primary(state: &State) -> El {
                     "report-retry-main",
                     &shared_word("gui.export.retry", "Try again"),
                     true,
-                    !state.export_busy,
+                    !state.export_acting && !state.export_busy,
                     State::report_retry,
                 ),
                 "ready" => button(
                     "report-upload-main",
                     &shared_word("gui.export.upload", "Upload"),
                     true,
-                    !state.export_busy && (!review || state.export_risk),
+                    !state.export_acting && !state.export_busy && (!review || state.export_risk),
                     State::report_upload,
                 ),
                 _ => button(
@@ -1918,13 +1929,15 @@ pub(super) fn export_page(state: &State, layout: Layout) -> El {
         } else {
             "gui.export.stop_label"
         };
+        let title = shared_word(title_key, "Stop the export?");
         footer = footer.child(
             row()
                 .key("export-close-confirm")
                 .role("dialog")
-                .label(shared_word(title_key, "Stop the export?"))
+                .label(title.as_str())
                 .center_y()
                 .gap(8.0)
+                .child(label(title.as_str(), 13.0, 600.0, TEXT).key("export-close-title"))
                 .child(label(
                     shared_word(body_key, "The package being written will be discarded.").as_str(),
                     12.5,

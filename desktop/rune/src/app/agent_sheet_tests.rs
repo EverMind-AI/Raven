@@ -501,6 +501,7 @@ fn a_preset_this_computer_can_install_is_offered_the_install() {
         reason: String::new(),
         method: Some("npx".into()),
         prepared: None,
+        candidate_version: None,
         operation: None,
     });
     assert!(agent_can_install(&agent));
@@ -526,6 +527,7 @@ fn an_agent_that_is_not_installable_is_not_offered_the_install() {
         reason: "excluded".into(),
         method: None,
         prepared: None,
+        candidate_version: None,
         operation: None,
     });
     assert!(!agent_can_install(&agent));

@@ -276,11 +276,16 @@ impl State {
 
     pub(super) fn board_updated(&mut self, update: BoardUpdate) {
         match update {
-            BoardUpdate::Snapshot { session_key, board } if self.owns_session(&session_key) => {
+            BoardUpdate::Snapshot {
+                session_key,
+                board,
+                lineage,
+            } if self.owns_session(&session_key) => {
                 self.task_boards.insert(
                     session_key,
                     TaskBoardReply {
                         board,
+                        lineage,
                         updating: self.realtime.board_updating,
                         ..Default::default()
                     },
@@ -310,7 +315,10 @@ impl State {
         }
         if board.board_epoch != delta.board_epoch
             || board.change_seq.and_then(|seq| seq.checked_add(1)) != Some(delta.change_seq)
-            || (delta.upserted_groups.is_empty() && delta.removed_groups.is_empty())
+            || (delta.upserted_groups.is_empty()
+                && delta.removed_groups.is_empty()
+                && delta.unassigned.is_none()
+                && delta.lineage.is_none())
         {
             self.read_board(key);
             return true;
@@ -324,6 +332,12 @@ impl State {
             }
         }
         groups.retain(|row| !delta.removed_groups.contains(&row.id));
+        if let Some(unassigned) = delta.unassigned {
+            board.board.unassigned = unassigned;
+        }
+        if let Some(lineage) = delta.lineage {
+            board.lineage = lineage;
+        }
         board.change_seq = Some(delta.change_seq);
         true
     }
@@ -677,5 +691,41 @@ mod tests {
         state.poll_realtime();
         assert!(matches!(rx.try_recv(), Ok(Action::LoadExt)));
         assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn a_board_delta_that_only_moves_unassigned_and_lineage_is_applied_in_place() {
+        let (mut state, mut rx) = connected();
+        state.accept_board(
+            "s1".into(),
+            serde_json::from_value(json!({
+                "change_seq": 4,
+                "board_epoch": "one",
+                "lineage": {},
+                "board": {"groups": [], "unassigned": []}
+            }))
+            .unwrap(),
+        );
+        emit(
+            &mut state,
+            "tasks.board_updated",
+            json!({
+                "session_key": "s1",
+                "change_seq": 5,
+                "board_epoch": "one",
+                "upserted_groups": [],
+                "removed_groups": [],
+                "unassigned": [{"handle": "h1", "summary": "Read", "turn_at": "2026-12-30T10:00:00Z"}],
+                "lineage": {"run-2": "run-1"}
+            }),
+        );
+        let board = &state.task_boards["s1"];
+        assert_eq!(board.change_seq, Some(5));
+        assert_eq!(board.board.unassigned[0].handle, "h1");
+        assert_eq!(
+            board.lineage.get("run-2").map(String::as_str),
+            Some("run-1")
+        );
+        state.poll_realtime();
+        assert!(!matches!(rx.try_recv(), Ok(Action::LoadTaskBoard { .. })));
     }
 }

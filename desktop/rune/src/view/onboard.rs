@@ -67,28 +67,78 @@ fn provider_form(
     );
     if p.auth_type == "oauth" {
         let id = slug.clone();
-        body = body.child(button(
-            "onboard-sign-in",
-            &shared_word("gui.settings.providers.auth_browser", "Sign in"),
-            false,
-            !state.provider_busy,
-            move |s: &mut State| {
-                s.provider = Some(id.clone());
-                s.start_provider_oauth();
-            },
-        ));
+        let auth_label = shared_word("gui.settings.providers.auth", "Authorization");
+        let subscription = shared_word("gui.settings.providers.subscription", "Subscription");
+        body = body.child(
+            col()
+                .key("onboard-provider-oauth")
+                .w_full()
+                .gap(8.0)
+                .child(label(auth_label.as_str(), 13.0, 500.0, TEXT))
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(button(
+                            "onboard-sign-in",
+                            &shared_word("gui.settings.providers.auth_browser", "Sign in"),
+                            false,
+                            !state.provider_busy,
+                            move |s: &mut State| {
+                                s.provider = Some(id.clone());
+                                s.start_provider_oauth();
+                            },
+                        ))
+                        .child(
+                            row()
+                                .key("onboard-oauth-subscription")
+                                .px(7.0)
+                                .py(2.0)
+                                .radius(6.0)
+                                .fill(color(WASH))
+                                .border_sides([1.0; 4], color(RULE))
+                                .child(label(subscription.as_str(), 11.5, 500.0, MUTED)),
+                        ),
+                ),
+        );
         if let Some(oauth) = state.provider_oauth.as_ref().filter(|v| v.slug == p.slug) {
-            body = body.child(label(&oauth.code, 14.0, 600.0, TEXT)).child(
-                row()
-                    .key("onboard-oauth-open")
-                    .role("button")
-                    .label(oauth.uri.as_str())
-                    .focusable(true)
-                    .child(label(&oauth.uri, 13.0, 500.0, GOLD).wrap_anywhere())
-                    .on_press(State::open_provider_oauth_uri),
-            );
+            if oauth.expired {
+                body = body.child(
+                    label(
+                        shared_word(
+                            "gui.settings.providers.oauth_expired",
+                            "The code expired before the sign-in finished. Start again.",
+                        )
+                        .as_str(),
+                        13.0,
+                        450.0,
+                        ERROR,
+                    )
+                    .key("onboard-oauth-expired")
+                    .wrap_anywhere(),
+                );
+            } else {
+                let code = shared_fill(
+                    "gui.settings.providers.oauth_code",
+                    "Enter code {code} at",
+                    &[("code", &oauth.code)],
+                );
+                body = body
+                    .child(label(code.as_str(), 13.0, 500.0, TEXT).key("onboard-oauth-code"))
+                    .child(
+                        row()
+                            .key("onboard-oauth-open")
+                            .role("button")
+                            .label(oauth.uri.as_str())
+                            .focusable(true)
+                            .child(label(&oauth.uri, 13.0, 500.0, GOLD).wrap_anywhere())
+                            .on_press(State::open_provider_oauth_uri),
+                    );
+            }
         }
     } else {
+        let local_kind = matches!(p.auth_type.as_str(), "local" | "endpoint");
         if p.accepts_api_key {
             let id = slug.clone();
             let key = shared_word("gui.settings.providers.api_key", "API key");
@@ -97,16 +147,26 @@ fn provider_form(
                 .gap(6.0)
                 .child(label(&key, 13.0, 500.0, TEXT));
             if let Some(url) = p.key_url.clone() {
+                let get_key = shared_word("gui.settings.get_key", "Get a key");
                 caption = caption.child(
                     row()
                         .key("onboard-provider-help")
                         .role("button")
+                        .help(get_key.clone())
                         .focusable(true)
-                        .label(crate::i18n::tr("Open link"))
+                        .label(get_key.as_str())
                         .child(glyph(&icons::LINK_SQUARE, 14.0, MUTED))
                         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(&url, tx)),
                 );
             }
+            let placeholder = if local_kind {
+                shared_word(
+                    "gui.settings.providers.key_optional_ph",
+                    "API key, if the server wants one",
+                )
+            } else {
+                shared_word("gui.settings.providers.paste_key", "API key")
+            };
             body = body.child(caption).child(
                 text_input(&state.provider_key, TextStyle::new(13.0, 450.0))
                     .key("provider-key")
@@ -119,36 +179,39 @@ fn provider_form(
                     .radius(CTL_R)
                     .fill(color(BASE))
                     .border_sides([1.0; 4], color(RULE))
-                    .placeholder(
-                        shared_word("gui.settings.providers.paste_key", "API key"),
-                        color(MUTED),
-                    )
+                    .placeholder(placeholder, color(MUTED))
                     .disabled(state.provider_busy)
                     .on_edit(|s: &mut State| &mut s.provider_key)
                     .on_submit(move |s: &mut State, _| s.onboard_connect(&id)),
             );
         }
-        let title = shared_word("gui.settings.providers.base", "Service address");
-        body = body.child(label(&title, 13.0, 500.0, TEXT)).child(
-            text_input(&state.provider_base, TextStyle::new(13.0, 450.0))
-                .key("provider-base")
-                .label(title)
-                .w_full()
-                .h(34.0)
-                .px(9.0)
-                .color(color(TEXT))
-                .radius(CTL_R)
-                .fill(color(BASE))
-                .border_sides([1.0; 4], color(RULE))
-                .placeholder(
-                    p.default_api_base.clone().unwrap_or_else(|| {
-                        shared_word("gui.settings.providers.base_default", "Default")
-                    }),
-                    color(MUTED),
-                )
-                .disabled(state.provider_busy)
-                .on_edit(|s: &mut State| &mut s.provider_base),
-        );
+        if local_kind || p.needs_api_base {
+            let title = shared_word("gui.settings.providers.base", "Service address");
+            let placeholder = if local_kind {
+                "http://localhost:11434".to_owned()
+            } else if p.needs_api_base {
+                "https://".to_owned()
+            } else {
+                p.default_api_base.clone().unwrap_or_else(|| {
+                    shared_word("gui.settings.providers.base_default", "Default")
+                })
+            };
+            body = body.child(label(&title, 13.0, 500.0, TEXT)).child(
+                text_input(&state.provider_base, TextStyle::new(13.0, 450.0))
+                    .key("provider-base")
+                    .label(title)
+                    .w_full()
+                    .h(34.0)
+                    .px(9.0)
+                    .color(color(TEXT))
+                    .radius(CTL_R)
+                    .fill(color(BASE))
+                    .border_sides([1.0; 4], color(RULE))
+                    .placeholder(placeholder, color(MUTED))
+                    .disabled(state.provider_busy)
+                    .on_edit(|s: &mut State| &mut s.provider_base),
+            );
+        }
     }
     let mut actions = row().w_full().justify_end().gap(8.0);
     if cancel {
@@ -379,12 +442,14 @@ fn web_card(state: &State, tool: &'static str, layer: &mut Vec<El>) -> El {
         .gap(6.0)
         .child(label(&title, 13.0, 500.0, TEXT));
     if let Some(url) = web_vendor_url(&vendor) {
+        let get_key = shared_word("gui.settings.get_key", "Get a key");
         key_label = key_label.child(
             row()
                 .key(format!("onboard-{id}-help"))
                 .role("button")
+                .help(get_key.clone())
                 .focusable(true)
-                .label(crate::i18n::tr("Open link"))
+                .label(get_key.as_str())
                 .child(glyph(&icons::LINK_SQUARE, 14.0, MUTED))
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(url, tx)),
         );
@@ -395,7 +460,9 @@ fn web_card(state: &State, tool: &'static str, layer: &mut Vec<El>) -> El {
     } else {
         shared_word("gui.settings.key_ph", "API key")
     };
-    let save = if saved {
+    let save = if state.ext_busy {
+        shared_word("gui.set.checking", "Checking...")
+    } else if saved {
         shared_word("gui.settings.update", "Update")
     } else {
         shared_word("gui.save", "Save")
@@ -517,32 +584,121 @@ fn agents_step(state: &State) -> El {
         }
         for a in rows {
             let name = a.name.clone();
-            let enabled = a.enabled;
-            let action = if enabled {
-                shared_word("gui.agent.disconnect", "Disconnect")
-            } else {
-                shared_word("gui.agent.connect", "Connect")
-            };
-            group = group.child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(10.0)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(label(&a.name, 14.0, 600.0, TEXT))
-                            .child(label(&a.description, 12.0, 450.0, MUTED).wrap_anywhere()),
-                    )
-                    .child(button(
-                        &format!("onboard-agent-{name}"),
-                        &action,
-                        false,
-                        state.agent_busy.is_none(),
-                        move |s: &mut State| s.toggle_agent(&name, !enabled),
-                    )),
-            );
+            let shown = crate::app::agent_shown(state, a);
+            let install = crate::app::agent_installation_view(state, a);
+            let mut info = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(label(&a.name, 14.0, 600.0, TEXT));
+            if let Some(view) = install.as_ref().filter(|view| !view.label.is_empty()) {
+                info = info.child(
+                    label(view.label.as_str(), 12.0, 450.0, MUTED)
+                        .key(format!("onboard-agent-line-{name}"))
+                        .wrap_anywhere(),
+                );
+            } else if let Some((label_text, why)) = crate::app::agent_row_say(state, a) {
+                let said = if why.is_empty() {
+                    label_text
+                } else {
+                    format!("{label_text} \u{b7} {why}")
+                };
+                info = info.child(
+                    label(said.as_str(), 12.0, 450.0, MUTED)
+                        .key(format!("onboard-agent-line-{name}"))
+                        .wrap_anywhere(),
+                );
+            } else if !a.description.is_empty() {
+                info = info.child(label(&a.description, 12.0, 450.0, MUTED).wrap_anywhere());
+            }
+            let mut control: Option<El> = None;
+            if let Some(view) = install.as_ref().filter(|view| {
+                view.action
+                    && !state
+                        .agent_where
+                        .get(&name)
+                        .is_some_and(|(machine, _)| !machine.is_empty())
+            }) {
+                let label_text = if view.busy {
+                    view.label.clone()
+                } else if view.failed {
+                    shared_word("gui.retry", "Retry")
+                } else {
+                    shared_word("gui.plug.install", "Install")
+                };
+                let owner = name.clone();
+                control = Some(button(
+                    &format!("onboard-agent-{name}"),
+                    &label_text,
+                    false,
+                    !view.busy && state.agent_busy.is_none(),
+                    move |s: &mut State| s.install_agent(&owner),
+                ));
+            }
+            if control.is_none() {
+                control = match shown {
+                    crate::app::AgentShown::Pending => None,
+                    crate::app::AgentShown::Failed => {
+                        let owner = name.clone();
+                        Some(button(
+                            &format!("onboard-agent-{name}"),
+                            &shared_word("gui.retry", "Retry"),
+                            false,
+                            state.agent_busy.is_none(),
+                            move |s: &mut State| s.retry_agent(&owner),
+                        ))
+                    }
+                    crate::app::AgentShown::Missing => {
+                        let owner = name.clone();
+                        Some(button(
+                            &format!("onboard-agent-{name}"),
+                            &shared_word("gui.agent.go_install", "Go install"),
+                            false,
+                            state.agent_busy.is_none(),
+                            move |s: &mut State| s.open_agent(&owner),
+                        ))
+                    }
+                    crate::app::AgentShown::On => {
+                        if a.builtin {
+                            None
+                        } else {
+                            let owner = name.clone();
+                            Some(button(
+                                &format!("onboard-agent-{name}"),
+                                &shared_word("gui.agent.disconnect", "Disconnect"),
+                                false,
+                                state.agent_busy.is_none(),
+                                move |s: &mut State| s.toggle_agent(&owner, false),
+                            ))
+                        }
+                    }
+                    _ if crate::app::agent_stage(a) == "unauthorized" => {
+                        let text = shared_word("gui.agent.unauthorized", "Sign-in needed");
+                        let control = button(
+                            &format!("onboard-agent-{name}"),
+                            &text,
+                            false,
+                            false,
+                            |_s: &mut State| {},
+                        );
+                        Some(control)
+                    }
+                    _ => {
+                        let owner = name.clone();
+                        Some(button(
+                            &format!("onboard-agent-{name}"),
+                            &shared_word("gui.agent.connect", "Connect"),
+                            false,
+                            state.agent_busy.is_none(),
+                            move |s: &mut State| s.connect_agent_row(&owner),
+                        ))
+                    }
+                };
+            }
+            let mut row_el = row().w_full().center_y().gap(10.0).child(info);
+            if let Some(control) = control {
+                row_el = row_el.child(control);
+            }
+            group = group.child(row_el);
         }
         body = body.child(group);
     }
@@ -779,6 +935,40 @@ fn footer(state: &State) -> El {
         .child(line)
 }
 
+fn onboard_web_wait() -> El {
+    let label_text = shared_word("gui.settings.loading", "Loading");
+    let mut wait = col()
+        .key("onboard-web-wait")
+        .role("status")
+        .label(label_text)
+        .w_full()
+        .gap(16.0);
+    for card_index in 0..2 {
+        let mut card = col()
+            .key(format!("onboard-wait-card-{card_index}"))
+            .w_full()
+            .radius(12.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .padding(16.0)
+            .gap(12.0)
+            .child(el().w(140.0).h(13.0).radius(4.0).fill(color(RAISED)));
+        for row_index in 0..2 {
+            let width = 0.44 + ((row_index * 23) % 38) as f32 / 100.0;
+            card = card.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(el().w_frac(width).h(11.0).radius(4.0).fill(color(RAISED)))
+                    .child(el().w(190.0).h(22.0).radius(6.0).fill(color(RAISED))),
+            );
+        }
+        wait = wait.child(card);
+    }
+    wait
+}
+
 pub(super) fn onboard_page(state: &State, layout: Layout) -> (El, Vec<El>) {
     let (lang, mut layer) = onboard_lang(state);
     let narrow = layout.width < if state.onboard_full { 820.0 } else { 600.0 };
@@ -803,12 +993,7 @@ pub(super) fn onboard_page(state: &State, layout: Layout) -> (El, Vec<El>) {
     });
     let step = match state.onboard_step {
         0 => model_step(state, &mut layer),
-        1 if state.roles_busy && state.settings_raw.is_empty() => label(
-            shared_word("gui.onb.loading", "Loading..."),
-            14.0,
-            450.0,
-            MUTED,
-        ),
+        1 if state.roles_busy && state.settings_raw.is_empty() => onboard_web_wait(),
         1 => col()
             .w_full()
             .gap(16.0)

@@ -1146,7 +1146,12 @@ impl State {
             self.web_key_input.text.trim().to_owned()
         };
         if !clear && value.is_empty() {
-            self.ext_status = Some("Enter the key first.".into());
+            let said = crate::i18n::shared("gui.settings.tools.key_first")
+                .unwrap_or_else(|| "Enter the key first".into());
+            self.ext_status = Some(said.clone());
+            if self.onboard_open {
+                self.onboard_status = Some(said);
+            }
             return;
         }
         let mut writes = Vec::new();
@@ -1177,7 +1182,6 @@ impl State {
         });
         if self.onboard_open && self.ext_busy {
             self.onboard_status = None;
-            *self.onboard_web_key(tool) = TextEdit::new("");
         }
     }
 

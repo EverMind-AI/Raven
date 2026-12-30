@@ -152,8 +152,10 @@ impl State {
         self.export_probe = None;
         self.export_probe_done = false;
         self.export_probe_busy = false;
+        self.export_probe_waiting = false;
         self.export_probe_accepted = false;
         self.export_probe_failed = None;
+        self.export_acting = false;
         let reporter = self
             .prefs
             .as_ref()
@@ -212,8 +214,10 @@ impl State {
         self.export_starting = false;
         self.export_report_starting = false;
         self.export_probe_busy = false;
+        self.export_probe_waiting = false;
         self.export_probe_accepted = false;
         self.export_probe_failed = None;
+        self.export_acting = false;
         self.export_job_lost = None;
         self.export_report_lost = None;
         self.export_context_loading.clear();
@@ -423,6 +427,7 @@ impl State {
             return;
         }
         self.export_probe_accepted = true;
+        self.export_probe_waiting = false;
         self.report_start();
     }
 
@@ -430,11 +435,8 @@ impl State {
         if !self.export_open
             || self.export_flow != "report"
             || self.export_step != "problem"
-            || self.export_probe_busy
             || self.export_busy
             || self.export_working()
-            || !self.export_probe_done
-            || self.export_probe_refused()
         {
             return;
         }
@@ -443,6 +445,13 @@ impl State {
         };
         let description = self.export_description.text.trim().to_owned();
         if description.is_empty() || self.export_selected.is_empty() {
+            return;
+        }
+        if self.export_probe_busy || (!self.export_probe_done && !self.export_probe_accepted) {
+            self.export_probe_waiting = true;
+            return;
+        }
+        if self.export_probe_refused() && !self.export_probe_accepted {
             return;
         }
         let reporter = self.export_reporter.text.trim().to_owned();
@@ -589,7 +598,7 @@ impl State {
     }
 
     pub fn report_decide(&mut self) {
-        if self.export_busy || !self.report_acknowledged_all() {
+        if self.export_busy || self.export_acting || !self.report_acknowledged_all() {
             return;
         }
         let Some(report_id) = self.export_report_id.clone() else {
@@ -625,6 +634,9 @@ impl State {
             decisions,
             acknowledged,
         });
+        if self.export_busy {
+            self.export_acting = true;
+        }
     }
 
     pub fn report_toggle_risk(&mut self) {
@@ -632,7 +644,7 @@ impl State {
     }
 
     pub fn report_upload(&mut self) {
-        if self.export_busy {
+        if self.export_busy || self.export_acting {
             return;
         }
         let review = self
@@ -651,10 +663,13 @@ impl State {
             report_id,
             risk_accepted: self.export_risk,
         });
+        if self.export_busy {
+            self.export_acting = true;
+        }
     }
 
     pub fn report_retry(&mut self) {
-        if self.export_busy {
+        if self.export_busy || self.export_acting {
             return;
         }
         let retryable = self
@@ -670,6 +685,9 @@ impl State {
         };
         self.export_fault = None;
         self.export_busy = self.dispatch(Action::RetryUpload { report_id });
+        if self.export_busy {
+            self.export_acting = true;
+        }
     }
 
     pub fn report_cancel(&mut self) {
@@ -699,6 +717,8 @@ impl State {
         self.export_risk = false;
         self.export_fault = None;
         self.export_status = None;
+        self.export_acting = false;
+        self.export_probe_waiting = false;
         self.export_step = "problem".into();
     }
 

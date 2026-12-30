@@ -34,6 +34,9 @@ impl State {
     }
 
     pub fn toggle_rail_more(&mut self) {
+        if self.import_upload_name.is_some() {
+            return;
+        }
         self.rail_more_open = !self.rail_more_open;
     }
 

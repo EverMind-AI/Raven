@@ -1469,6 +1469,8 @@ pub struct TrajectoryBlockReply {
 
 #[derive(Clone, Default, Deserialize)]
 pub struct TrajectoryDetail {
+    #[serde(default)]
+    pub session_key: String,
     pub entry_id: String,
     #[serde(default)]
     pub entry_revision: u64,
@@ -1655,6 +1657,8 @@ pub struct AgentInstallation {
     #[serde(default)]
     pub prepared: Option<bool>,
     #[serde(default)]
+    pub candidate_version: Option<String>,
+    #[serde(default)]
     pub operation: Option<AgentInstallOperation>,
 }
 
@@ -1669,8 +1673,10 @@ pub struct AgentInstallReply {
 }
 
 /// One install, as the row reports it while it runs and after it ends.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct AgentInstallOperation {
+    #[serde(default)]
+    pub id: String,
     #[serde(default)]
     pub state: String,
     #[serde(default)]
@@ -1681,6 +1687,10 @@ pub struct AgentInstallOperation {
     pub error_code: Option<String>,
     #[serde(default)]
     pub retryable: bool,
+    #[serde(default)]
+    pub started_at_ms: u64,
+    #[serde(default)]
+    pub finished_at_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1885,12 +1895,30 @@ pub struct AgentTest {
     pub cancelled: bool,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct SubagentMessage {
     #[serde(default)]
     pub role: String,
     #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tool_call_id: String,
+    #[serde(default)]
+    pub reasoning_content: String,
+    #[serde(default)]
+    pub tool_calls: Vec<SubagentToolCall>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct SubagentToolCall {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub arguments: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -2557,6 +2585,105 @@ pub struct TaskNode {
     /// How many tools the step called.
     #[serde(default)]
     pub tool_call_count: Option<i64>,
+    #[serde(default)]
+    pub instance_auto: bool,
+    /// The agents that tried this step, in order, once it was reassigned.
+    #[serde(default)]
+    pub attempt_agents: Option<Vec<String>>,
+    /// Why it failed, capped by the server.
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub tokens_in: Option<i64>,
+    #[serde(default)]
+    pub tokens_out: Option<i64>,
+    #[serde(default)]
+    pub has_output: Option<bool>,
+    #[serde(default)]
+    pub prompt_template: Option<String>,
+    #[serde(default)]
+    pub inputs: Option<Map<String, Value>>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub mcps: Vec<String>,
+    /// Why a branch left this step out.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// What a decision step selected, once it has decided.
+    #[serde(default)]
+    pub selected_routes: Option<Vec<String>>,
+    #[serde(default)]
+    pub route_evidence: Option<String>,
+    #[serde(default)]
+    pub routes: Option<Vec<String>>,
+    #[serde(default)]
+    pub select: Option<String>,
+    #[serde(default)]
+    pub when: Option<String>,
+    #[serde(default)]
+    pub files: Vec<TaskFile>,
+    #[serde(default)]
+    pub carried_into: Option<String>,
+}
+
+/// One file a task step wrote, edited or removed.
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskFile {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub op: String,
+    #[serde(default)]
+    pub add: i64,
+    #[serde(default)]
+    pub del: i64,
+    #[serde(default)]
+    pub size: Option<i64>,
+}
+
+/// How many steps of a task sit in each state.
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskCounts {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub pending: u64,
+    #[serde(default)]
+    pub running: u64,
+    #[serde(default)]
+    pub completed: u64,
+    #[serde(default)]
+    pub failed: u64,
+    #[serde(default)]
+    pub skipped: u64,
+    #[serde(default)]
+    pub cancelled: u64,
+    #[serde(default)]
+    pub interrupted: u64,
+    #[serde(default)]
+    pub exception: u64,
+    #[serde(default)]
+    pub not_executed: u64,
+    #[serde(default)]
+    pub carried: u64,
+}
+
+/// Where a replanned run went on.
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskReplan {
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub from_node: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub started: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub carried: Option<Vec<String>>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -2578,6 +2705,10 @@ pub struct TaskRow {
     pub started_at: Option<i64>,
     #[serde(default)]
     pub ended_at: Option<i64>,
+    #[serde(default)]
+    pub replan: Option<TaskReplan>,
+    #[serde(default)]
+    pub counts: TaskCounts,
     #[serde(default)]
     pub nodes: Vec<TaskNode>,
 }
@@ -2616,6 +2747,17 @@ pub struct TaskBoards {
     pub needs_you_count: u64,
 }
 
+/// A Task as a progress step names it.
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskLinkRef {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
 /// One step of a task group, with the questions it waits on.
 #[derive(Clone, Default, Deserialize)]
 pub struct TaskStepRow {
@@ -2631,6 +2773,8 @@ pub struct TaskStepRow {
     pub summary: String,
     #[serde(default)]
     pub questions: Vec<String>,
+    #[serde(default)]
+    pub tasks: Vec<TaskLinkRef>,
 }
 
 /// One task group on a session's board.
@@ -2652,6 +2796,19 @@ pub struct TaskGroupRow {
     pub steps: Vec<TaskStepRow>,
 }
 
+/// A dispatch on a conversation's board that no task group places yet.
+#[derive(Clone, Default, Deserialize)]
+pub struct PendingDispatch {
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub turn_at: String,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+}
+
 /// The groups of one session's board.
 #[derive(Clone, Default, Deserialize)]
 pub struct TaskBoardData {
@@ -2659,6 +2816,8 @@ pub struct TaskBoardData {
     pub version: u64,
     #[serde(default)]
     pub groups: Vec<TaskGroupRow>,
+    #[serde(default)]
+    pub unassigned: Vec<PendingDispatch>,
 }
 
 /// One session's task board, read in full.
@@ -2668,6 +2827,8 @@ pub struct TaskBoardReply {
     pub board: TaskBoardData,
     pub change_seq: Option<i64>,
     pub board_epoch: Option<String>,
+    #[serde(default)]
+    pub lineage: BTreeMap<String, String>,
     #[serde(default)]
     pub updating: bool,
 }
@@ -2682,6 +2843,10 @@ pub struct TaskBoardDelta {
     pub upserted_groups: Vec<TaskGroupRow>,
     #[serde(default)]
     pub removed_groups: Vec<String>,
+    #[serde(default)]
+    pub unassigned: Option<Vec<PendingDispatch>>,
+    #[serde(default)]
+    pub lineage: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -2690,6 +2855,8 @@ pub enum BoardUpdate {
     Snapshot {
         session_key: String,
         board: TaskBoardData,
+        #[serde(default)]
+        lineage: BTreeMap<String, String>,
     },
     Delta(TaskBoardDelta),
 }
@@ -4697,5 +4864,167 @@ mod trajectory_protocol_tests {
             detail.blocks[0].related_operation.as_deref(),
             Some("llm.call")
         );
+    }
+    #[test]
+    fn task_board_and_node_records_keep_the_fields_the_web_client_reads() {
+        let reply: TaskBoardReply = serde_json::from_value(json!({
+            "board": {
+                "version": 2,
+                "groups": [{
+                    "id": "g1",
+                    "title": "Cut the release",
+                    "summary": "",
+                    "status": "needs_you",
+                    "created_at": 1,
+                    "updated_at": 2,
+                    "steps": [{
+                        "id": "s1",
+                        "turn_at": "2026-12-30T10:00:00Z",
+                        "title": "Checked the release notes",
+                        "summary": "Which fix?",
+                        "questions": ["Which fix?"],
+                        "tasks": [{"kind": "dag", "id": "run-1", "summary": "Release"}]
+                    }]
+                }],
+                "unassigned": [{
+                    "handle": "h1",
+                    "summary": "Read the notes",
+                    "turn_at": "2026-12-30T10:00:00Z",
+                    "turn_id": "t1"
+                }]
+            },
+            "lineage": {"run-2": "run-1"},
+            "change_seq": 4,
+            "updating": false
+        }))
+        .expect("the board reply parses");
+        assert_eq!(
+            reply.lineage.get("run-2").map(String::as_str),
+            Some("run-1")
+        );
+        assert_eq!(reply.board.unassigned.len(), 1);
+        assert_eq!(reply.board.unassigned[0].handle, "h1");
+        assert_eq!(reply.board.unassigned[0].turn_id.as_deref(), Some("t1"));
+        assert_eq!(reply.board.groups[0].steps[0].tasks[0].id, "run-1");
+
+        let delta: TaskBoardDelta = serde_json::from_value(json!({
+            "session_key": "s1",
+            "change_seq": 5,
+            "upserted_groups": [],
+            "removed_groups": [],
+            "unassigned": [],
+            "lineage": {"run-3": "run-1"}
+        }))
+        .expect("the delta parses");
+        assert_eq!(
+            delta.lineage.unwrap().get("run-3").map(String::as_str),
+            Some("run-1")
+        );
+        assert!(delta.unassigned.is_some());
+
+        let list: TaskList = serde_json::from_value(json!({
+            "tasks": [{
+                "id": "run-1",
+                "kind": "dag",
+                "status": "failed",
+                "replan": {"run_id": "run-2", "started": true, "carried": ["n1"]},
+                "counts": {"total": 2, "completed": 1, "failed": 1, "not_executed": 0},
+                "nodes": [{
+                    "node_id": "n1",
+                    "agent": "planner",
+                    "status": "completed",
+                    "depends_on": [],
+                    "files": [{"path": "out.md", "op": "write", "add": 3, "del": 0, "size": 12}],
+                    "selected_routes": ["a", "b"],
+                    "tool_call_count": 2,
+                    "tokens_in": 10,
+                    "tokens_out": 20,
+                    "reason": "when_false",
+                    "when": "ok",
+                    "route_evidence": "chose a",
+                    "attempt_agents": ["planner", "planner"],
+                    "has_output": true
+                }]
+            }]
+        }))
+        .expect("the task list parses");
+        let row = &list.tasks[0];
+        assert_eq!(
+            row.replan.as_ref().and_then(|r| Some(r.run_id.as_str())),
+            Some("run-2")
+        );
+        assert_eq!(row.counts.total, 2);
+        let node = &row.nodes[0];
+        assert_eq!(node.files[0].path, "out.md");
+        assert_eq!(
+            node.selected_routes.as_deref(),
+            Some(&["a".to_owned(), "b".to_owned()][..])
+        );
+        assert_eq!(node.attempt_agents.as_ref().map(Vec::len), Some(2));
+        assert_eq!(node.tool_call_count, Some(2));
+
+        let context: SubagentContext = serde_json::from_value(json!({
+            "id": "c1",
+            "messages": [{
+                "role": "assistant",
+                "text": "done",
+                "reasoning_content": "thinking",
+                "tool_calls": [{"id": "t1", "name": "read", "arguments": "{}"}]
+            }]
+        }))
+        .expect("the context parses");
+        assert_eq!(context.messages[0].reasoning_content, "thinking");
+        assert_eq!(context.messages[0].tool_calls[0].name, "read");
+
+        let detail: TrajectoryDetail = serde_json::from_value(json!({
+            "session_key": "s1",
+            "entry_id": "e1",
+            "epoch": "ep",
+            "kind": "tool_call",
+            "span_name": "tool.run",
+            "slot": "main",
+            "operation_status": "ok",
+            "status_evidence": [],
+            "failure_entry": false,
+            "integrity": [],
+            "notes": [],
+            "blocks": [],
+            "revision_changed": false,
+            "truncated": false
+        }))
+        .expect("the trajectory detail parses");
+        assert_eq!(detail.session_key, "s1");
+    }
+
+    #[test]
+    fn an_install_operation_keeps_its_identity_and_clock() {
+        let reply: AgentInstallReply = serde_json::from_value(json!({
+            "started": true,
+            "installation": {
+                "availability": "auto",
+                "reason": "",
+                "method": "npx",
+                "candidate_version": "2.1.0",
+                "prepared": false,
+                "operation": {
+                    "id": "op-1",
+                    "state": "running",
+                    "phase": "install",
+                    "detail": "downloading",
+                    "error_code": null,
+                    "retryable": true,
+                    "started_at_ms": 100,
+                    "finished_at_ms": null
+                }
+            }
+        }))
+        .expect("the install reply parses");
+        let op = reply
+            .installation
+            .and_then(|install| install.operation)
+            .expect("the operation is kept");
+        assert_eq!(op.id, "op-1");
+        assert_eq!(op.started_at_ms, 100);
+        assert_eq!(op.finished_at_ms, None);
     }
 }
