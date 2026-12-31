@@ -391,7 +391,10 @@ pub(super) fn controls(state: &State, task: &TaskRow, id: u64) -> Vec<El> {
             &icons::STOP,
             &name,
             &name,
-            true,
+            !state
+                .task_desk
+                .stopping
+                .contains(&format!("{}:{}", task.kind, task.id)),
             move |s: &mut State| s.stop_task(&held),
         ));
     }
@@ -423,19 +426,21 @@ pub(super) fn body(
         .grow(1.)
         .min_h(0.)
         .gap(6.);
-    if let Some(why) = banner(task, state, id) {
-        frame = frame.child(why);
-    }
-    if let Some(files) = chips(state, id, task, slot[2]) {
-        frame = frame.child(files);
-    }
     let node = picked(state, task, id);
+    if node.is_none() || solo {
+        if let Some(why) = banner(task, state, id) {
+            frame = frame.child(why);
+        }
+        if let Some(files) = chips(state, id, task, slot[2]) {
+            frame = frame.child(files);
+        }
+    }
     let mut work = row()
         .key(format!("task-fork-{id}"))
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .gap(10.);
+        .gap(14.);
     if node.is_none() || solo {
         let key = format!("task-canvas-{id}");
         let size = cx
@@ -527,7 +532,6 @@ pub(super) fn body(
             } else {
                 format!("task-record-{id}")
             })
-            .grow(1.)
             .min_w(0.)
             .h_full()
             .scroll(ScrollSpec {
@@ -541,7 +545,11 @@ pub(super) fn body(
             })
             .child(content);
         work = work.child(if solo {
-            panel.w_frac(0.46)
+            panel
+                .w(((slot[2] - 32.) * 0.42).min(440.))
+                .radius(14.)
+                .border_sides([1.; 4], color(LINE))
+                .fill(color(INK))
         } else {
             panel.w_full()
         });
@@ -658,7 +666,7 @@ fn context(state: &State, id: u64, task: &TaskRow, node: &TaskNode, mut body: El
         .chain(messages)
         .enumerate()
     {
-        if m.role == "console" {
+        if m.role == "console" || m.role == "tool" {
             continue;
         }
         let turn = DirectTurn {
@@ -668,22 +676,62 @@ fn context(state: &State, id: u64, task: &TaskRow, node: &TaskNode, mut body: El
             at_ms: None,
             reasoning_content: Some(m.reasoning_content.clone()),
             tool_call_id: Some(m.tool_call_id.clone()),
-            tool_calls: m
-                .tool_calls
-                .iter()
-                .map(|c| crate::protocol::InstanceToolCall {
-                    id: c.id.clone(),
-                    name: c.name.clone(),
-                    arguments: c.arguments.clone(),
-                })
-                .collect(),
+            tool_calls: Vec::new(),
             live: false,
             steer: false,
             interrupted: false,
         };
-        body = body.child(
-            instance_turn_row(state, &turn, index).key(format!("task-message-{id}-{index}")),
-        );
+        if !turn.content.is_empty() || !m.reasoning_content.is_empty() {
+            body = body.child(
+                instance_turn_row(state, &turn, index).key(format!("task-message-{id}-{index}")),
+            );
+        }
+        for (i, call) in m.tool_calls.iter().enumerate() {
+            let key = format!("task-tool-{id}-{index}-{i}");
+            let open = pane.tools.contains(&key);
+            let reply = record.messages.iter().find(|msg| {
+                msg.role == "tool" && !call.id.is_empty() && msg.tool_call_id == call.id
+            });
+            let mut line = col().w_full().gap(4.).child(
+                row()
+                    .key(key.clone())
+                    .w_full()
+                    .center_y()
+                    .gap(5.)
+                    .focusable(true)
+                    .role("button")
+                    .expanded(open)
+                    .label(call.name.clone())
+                    .hover_fill(color(HOVER))
+                    .child(glyph(tool_call_icon(&call.name, true), 14., MUTED))
+                    .child(label(&call.name, 12., 500., MUTED).grow(1.).truncate())
+                    .child(
+                        glyph(&icons::CHEVRON_DOWN, 12., MUTED).icon_rotation(if open {
+                            0.
+                        } else {
+                            -std::f32::consts::FRAC_PI_2
+                        }),
+                    )
+                    .on_press(move |s: &mut State| {
+                        if let Some(p) = s.task_desk.panes.get_mut(&id)
+                            && !p.tools.remove(&key)
+                        {
+                            p.tools.insert(key.clone());
+                        }
+                    }),
+            );
+            if open {
+                line = line.child(
+                    mono_label(&call.arguments, 11., 450., MUTED)
+                        .wrap_anywhere()
+                        .selectable(true),
+                );
+                if let Some(msg) = reply {
+                    line = line.child(detail(&msg.text, TEXT));
+                }
+            }
+            body = body.child(line);
+        }
     }
     if record.messages.iter().any(|m| m.role == "console") {
         body = body.child(detail(&word("gui.tasks.ctx_console"), MUTED));
@@ -1091,7 +1139,7 @@ pub(super) fn transcript_link(
     if let Some(status) = status {
         text.push_str(&format!(" \u{b7} {}", task_state_word(status)));
     }
-    let mut link = row()
+    let link = row()
         .key(format!("delegation-open-{entry}"))
         .w_full()
         .gap(6.)
@@ -1106,8 +1154,5 @@ pub(super) fn transcript_link(
         .help(word("gui.deleg.open_hint"))
         .child(label(&text, 12., 500., TEXT).grow(1.).truncate())
         .child(glyph(&icons::ARROW_RIGHT_02, 12., MUTED));
-    if !state.reads_imported() {
-        link = link.on_press(move |s: &mut State| s.open_task(kind, &id));
-    }
-    link
+    link.on_press(move |s: &mut State| s.open_task(kind, &id))
 }

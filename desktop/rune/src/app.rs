@@ -3745,6 +3745,8 @@ pub enum Action {
     /// Stop the work behind one task of the conversation.
     CancelTask {
         session_key: String,
+        task_id: String,
+        epoch: u64,
         agent: String,
         handle: String,
     },
@@ -4590,8 +4592,20 @@ pub enum Update {
     TaskBoardDelta(TaskBoardDelta),
     /// The answer to a stop: whether the work was still there to stop.
     TaskStopped {
+        session: String,
+        key: String,
         found: bool,
     },
+    TaskStopFailed {
+        session: String,
+        key: String,
+        message: String,
+    },
+    ThreadRows {
+        session: String,
+        rows: Vec<TaskRow>,
+    },
+    TasksFailed(String),
     TaskResult(TaskLookup, Option<Box<TaskRow>>, bool),
     TaskRecord(NodeRead, Option<NodeRecord>),
     Tasks {
@@ -9672,6 +9686,7 @@ impl State {
         self.template_pages = None;
         self.templates_status = None;
         self.task_rows.clear();
+        self.task_desk = TaskDesk::default();
         self.reset_dag();
         self.task_epoch += 1;
         self.error = None;
@@ -9874,6 +9889,11 @@ impl State {
             None
         };
         self.selected = Some(session);
+        if let Some((session, group)) = self.task_desk.focus.take()
+            && self.update_belongs_here(&session)
+        {
+            self.focus_task_group(&session, &group);
+        }
         self.revision += 1;
         self.update_session_row();
         self.refile_questions();
@@ -12863,28 +12883,31 @@ impl State {
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
-        if row.kind == "dag" {
-            if self.dispatch(Action::InterruptDag {
+        let key = format!("{}:{}", row.kind, row.id);
+        if self.task_desk.stopping.contains(&key) {
+            return;
+        }
+        let action = if row.kind == "dag" {
+            Action::InterruptDag {
                 session_key: session,
                 run_id: row.id.clone(),
                 task_epoch: Some(self.task_epoch),
-            }) {
-                let said = crate::i18n::shared("gui.tasks.stop_requested")
-                    .unwrap_or_else(|| "Stop requested.".into());
-                self.notify(&said);
             }
-            return;
-        }
-        let (Some(agent), Some(handle)) = (row.agent.clone(), row.handle.clone()) else {
-            return;
+        } else {
+            let (Some(agent), Some(handle)) = (row.agent.clone(), row.handle.clone()) else {
+                return;
+            };
+            Action::CancelTask {
+                session_key: session,
+                agent,
+                handle,
+                task_id: row.id.clone(),
+                epoch: self.task_epoch,
+            }
         };
-        if self.dispatch(Action::CancelTask {
-            session_key: session,
-            agent,
-            handle,
-        }) {
-            let said = crate::i18n::shared("gui.tasks.stop_requested")
-                .unwrap_or_else(|| "Stop requested.".into());
+        if self.dispatch(action) {
+            self.task_desk.stopping.insert(key);
+            let said = crate::i18n::shared("gui.tasks.stop_requested").unwrap_or_default();
             self.notify(&said);
         }
     }
@@ -13077,7 +13100,12 @@ impl State {
             return;
         }
         self.board_cards_open.insert(key);
-        if !self.task_boards.contains_key(session) {
+        let missing_rows = !self.update_belongs_here(session)
+            && !self.task_desk.threads.contains_key(session)
+            && self
+                .board_group(session, group)
+                .is_some_and(|g| g.steps.iter().any(|s| !s.tasks.is_empty()));
+        if !self.task_boards.contains_key(session) || missing_rows {
             self.read_board(session);
         }
     }
@@ -13102,19 +13130,14 @@ impl State {
             title: title.to_owned(),
             summary: summary.to_owned(),
         });
-        self.focus_task_group(session, group);
+        if self.tasks_open {
+            self.focus_task_group(session, group);
+        }
         self.tasks_open = false;
         if self.update_belongs_here(session) {
             return;
         }
-        if let Some(entry) = self
-            .sessions
-            .iter()
-            .find(|entry| entry.id == session)
-            .cloned()
-        {
-            self.open(Action::Open(entry));
-        }
+        self.open_board_conversation(session);
     }
 
     /// Put the held group away: the next message is about something else.
@@ -13162,6 +13185,11 @@ impl State {
         let Some(group) = self.board_group(session, group_id).cloned() else {
             return;
         };
+        if !self.update_belongs_here(session) && self.commands.is_some() {
+            self.task_desk.answer = Some((session.into(), group_id.into()));
+            self.hold_move_on(session, group_id, &group.title, &group.summary);
+            return;
+        }
         let (draft, caret) = Self::answer_draft(&group);
         let typed = self.composer.text.trim_end().to_owned();
         let before = if typed.is_empty() {
@@ -17493,6 +17521,12 @@ impl State {
             Update::Connecting => {
                 self.connection = Connection::Connecting;
                 self.task_desk.delegations.reset_connection();
+                self.task_desk.reading = false;
+                self.task_desk.stopping.clear();
+                for pane in self.task_desk.panes.values_mut() {
+                    pane.loading = false;
+                    pane.status.clear();
+                }
                 if self.sending {
                     self.error = Some("Connection lost before send was confirmed. Check the conversation before retrying.".into());
                 }
@@ -18872,6 +18906,9 @@ impl State {
                     self.tasks_session_menu_open = false;
                 }
                 self.boards = Some(boards);
+                if self.tasks_open {
+                    self.refresh_open_threads();
+                }
                 self.boards_busy = false;
                 self.boards_error = false;
             }
@@ -18892,7 +18929,35 @@ impl State {
                 self.finish_board_read(&session);
                 self.boards_error = true;
             }
-            Update::TaskStopped { found } => {
+            Update::ThreadRows { session, rows } => {
+                if self.tasks_open {
+                    self.task_desk.threads.insert(session, rows);
+                }
+            }
+            Update::TasksFailed(session) => {
+                if self.update_belongs_here(&session) {
+                    self.task_desk.reading = false;
+                }
+            }
+            Update::TaskStopFailed {
+                session,
+                key,
+                message,
+            } => {
+                if self.update_belongs_here(&session) {
+                    self.task_desk.stopping.remove(&key);
+                    self.notify(&message);
+                }
+            }
+            Update::TaskStopped {
+                session,
+                key,
+                found,
+            } => {
+                if !self.update_belongs_here(&session) {
+                    return;
+                }
+                self.task_desk.stopping.remove(&key);
                 self.boards_status = Some(if found {
                     "The work was stopped.".into()
                 } else {
@@ -18906,12 +18971,19 @@ impl State {
             Update::TaskResult(req, row, failed) => self.receive_task(req, row.map(|r| *r), failed),
             Update::TaskRecord(req, record) => {
                 let id = req.pane;
+                let live = req.file.is_none()
+                    && self
+                        .task_desk
+                        .panes
+                        .get(&id)
+                        .is_some_and(|p| p.version == req.version && p.status == "running");
                 self.receive_record(req, record);
-                if self
-                    .task_desk
-                    .panes
-                    .get(&id)
-                    .is_some_and(|p| !p.away && p.order != Some(true))
+                if live
+                    && self
+                        .task_desk
+                        .panes
+                        .get(&id)
+                        .is_some_and(|p| !p.away && p.order != Some(true))
                 {
                     tx.scroll_to_bottom_instant(format!("task-record-{id}"));
                 }
@@ -18924,6 +18996,7 @@ impl State {
                 if !self.update_belongs_here(&session) {
                     return;
                 }
+                self.task_desk.reading = false;
                 self.task_desk.loaded = true;
                 if epoch == self.task_epoch {
                     self.task_rows = rows;
@@ -18938,6 +19011,7 @@ impl State {
                         }
                     }
                 }
+                self.refresh_picked_nodes(false);
                 self.ensure_roster();
             }
             Update::Roster(rows) => {
@@ -21283,7 +21357,9 @@ impl State {
         else {
             return;
         };
-        self.focus_task_group(session, group);
+        if self.tasks_open {
+            self.focus_task_group(session, group);
+        }
         self.close_tasks();
         self.turn_reveal = Some(TurnReveal {
             session: session.to_owned(),
@@ -21297,14 +21373,7 @@ impl State {
             self.reveal_turn(tx);
             return;
         }
-        if let Some(entry) = self
-            .sessions
-            .iter()
-            .find(|entry| entry.id == session)
-            .cloned()
-        {
-            self.open(Action::Open(entry));
-        }
+        self.open_board_conversation(session);
     }
 
     /// Ask the host to draw a picture. A picture is asked for once: a row
@@ -26134,6 +26203,7 @@ mod trajectory_live_tests {
                     session_key,
                     agent,
                     handle,
+                    ..
                 }) => {
                     assert_eq!(session_key, "s1");
                     assert_eq!(agent, "Raven-Code");

@@ -1984,6 +1984,34 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
+    async fn finish_task_stop(
+        &mut self,
+        session: String,
+        key: String,
+        epoch: u64,
+        result: Result<bool>,
+    ) -> Result<()> {
+        match result {
+            Ok(found) => {
+                (self.notify)(Update::TaskStopped {
+                    session,
+                    key,
+                    found,
+                });
+                self.load_tasks(epoch).await
+            }
+            Err(e @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::TaskStopFailed {
+                    session,
+                    key,
+                    message: e.message(),
+                });
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     async fn load_tasks(&mut self, epoch: u64) -> Result<()> {
         let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
             (self.notify)(Update::Tasks {
@@ -4370,21 +4398,25 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::CancelTask {
                 session_key,
+                task_id,
                 agent,
                 handle,
+                epoch,
             } => {
-                let reply: SubagentStopReply = self
-                    .rpc
-                    .call(
-                        "subagent.cancel_instance",
-                        json!({
-                            "session_key": session_key,
-                            "agent": agent,
-                            "handle": handle,
-                        }),
-                    )
-                    .await?;
-                (self.notify)(Update::TaskStopped { found: reply.found });
+                if active == Some(&session_key) {
+                    let result = self
+                        .rpc
+                        .call::<SubagentStopReply>(
+                            "subagent.cancel_instance",
+                            json!({
+                                "session_key":session_key,"agent":agent,"handle":handle
+                            }),
+                        )
+                        .await
+                        .map(|reply| reply.found);
+                    self.finish_task_stop(session_key, format!("spawn:{task_id}"), epoch, result)
+                        .await?;
+                }
             }
             Action::LookupTask(req) => {
                 if active == Some(&req.session) {
@@ -4406,9 +4438,14 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::ReadTaskNode(req) => {
                 if active == Some(&req.session) {
                     let rec = if req.kind == "dag" {
-                        self.rpc.call::<DagNodeReply>("dag.node",json!({"session_key":req.session,"run_id":req.task,"node":req.node})).await.ok()
-                            .filter(|r|r.node.run_id==req.task && r.node.node==req.node)
-                            .map(|r|crate::app::NodeRecord::from_dag(r.node))
+                        let params =
+                            json!({"session_key":req.session,"run_id":req.task,"node":req.node});
+                        self.rpc
+                            .call::<DagNodeReply>("dag.node", params)
+                            .await
+                            .ok()
+                            .filter(|r| r.node.run_id == req.task && r.node.node == req.node)
+                            .map(|r| crate::app::NodeRecord::from_dag(r.node))
                     } else {
                         self.rpc
                             .call::<SubagentContext>(
@@ -4437,6 +4474,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     rows: Vec::new(),
                     epoch,
                 }),
+                Err(Failure::Rejected { .. }) => (self.notify)(Update::TasksFailed(
+                    self.current
+                        .as_ref()
+                        .map(|s| s.id.clone())
+                        .unwrap_or_default(),
+                )),
                 Err(error) => return Err(error),
             },
             Action::LoadRoster => match self.load_roster().await {
@@ -4471,7 +4514,20 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call::<TaskBoardReply>("tasks.board", json!({"session_key":session_key}))
                     .await
                 {
-                    Ok(board) => (self.notify)(Update::TaskBoard { session_key, board }),
+                    Ok(board) => {
+                        if self.current.as_ref().is_none_or(|r| r.id != session_key)
+                            && let Ok(list) = self
+                                .rpc
+                                .call::<TaskList>("tasks.list", json!({"session_key":session_key}))
+                                .await
+                        {
+                            (self.notify)(Update::ThreadRows {
+                                session: session_key.clone(),
+                                rows: list.tasks,
+                            });
+                        }
+                        (self.notify)(Update::TaskBoard { session_key, board });
+                    }
                     Err(Failure::Rejected { .. }) => {
                         (self.notify)(Update::TaskBoardReadFailed(session_key))
                     }
@@ -4532,11 +4588,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 run_id,
                 task_epoch,
             } if active == Some(session_key.as_str()) => {
-                let found = self.interrupt(&session_key, &run_id).await?;
+                let result = self.interrupt(&session_key, &run_id).await;
                 if let Some(epoch) = task_epoch {
-                    (self.notify)(Update::TaskStopped { found });
-                    self.load_tasks(epoch).await?;
+                    self.finish_task_stop(session_key, format!("dag:{run_id}"), epoch, result)
+                        .await?;
                 } else {
+                    let found = result?;
                     (self.notify)(Update::DagStopped {
                         session: session_key,
                         run_id: run_id.clone(),

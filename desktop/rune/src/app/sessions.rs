@@ -140,13 +140,20 @@ impl State {
             self.task_rows.clear();
             self.reset_dag();
             self.task_desk.loaded = false;
+            self.task_desk.stopping.clear();
             self.task_desk.delegations = Default::default();
             if self.subagent_roster.is_none() {
                 self.roster_requested = false;
             }
         }
         let epoch = self.task_epoch;
-        let _ = self.dispatch(Action::LoadTasks { epoch });
+        self.task_desk.reading = self.dispatch(Action::LoadTasks { epoch });
+        if let Some(session) = self.selected.as_ref().map(|s| s.id.clone())
+            && !self.reads_imported()
+            && !self.task_boards.contains_key(&session)
+        {
+            self.read_board(&session);
+        }
         self.model_busy = self.dispatch(Action::LoadModels);
         self.session_options_busy = self.dispatch(Action::LoadSessionOptions { model: None });
         self.permission_busy = self.dispatch(Action::LoadPermission);
@@ -162,6 +169,11 @@ impl State {
                 && self.update_belongs_here(&session)
             {
                 self.focus_task_group(&session, &group);
+            }
+            if let Some((session, group)) = self.task_desk.answer.take()
+                && self.update_belongs_here(&session)
+            {
+                self.answer_task_group(&session, &group, tx);
             }
         }
         self.drain_queue();

@@ -20,6 +20,7 @@ impl State {
             pane.loading = false;
             pane.failed = false;
             pane.away = false;
+            pane.tools.clear();
             pane.version += 1;
         }
         match node_id {

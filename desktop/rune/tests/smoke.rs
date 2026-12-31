@@ -12583,3 +12583,35 @@ fn the_workspace_grip_drags_the_column_inside_its_bounds() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_task_orb_opens_its_running_step_and_back_keeps_the_graph() {
+    run_scene_script(
+        "demo",
+        r#"[
+        {"t":0.1,"type":"tap","key":"subagent-orb-run-1:build"},
+        {"t":0.7,"type":"tap","key":"task-back-3"},
+        {"t":1.3,"type":"tap","key":"desk-pane-3-solo"},
+        {"t":1.9,"type":"tap","key":"task-step-3-check"},
+        {"t":2.5,"type":"tap","key":"task-context-3"}
+    ]"#,
+        "0.5,1.1,2.3,2.9",
+        &[
+            &["task-record-3", "task-stop-3", "task-back-3"],
+            &[
+                "task-canvas-3",
+                "task-zoom-fit-3",
+                "task-zoom-in-3",
+                "task-zoom-out-3",
+            ],
+            &["task-canvas-3", "task-spec-3", "task-instruction-3"],
+            &["task-canvas-3", "task-record-3"],
+        ],
+        &[
+            &["tasks-page", "dag-page", "task-file-3-0", "task-canvas-3"],
+            &["task-tabs-3"],
+            &["task-record-3", "task-stop-3"],
+            &["task-spec-3", "task-message-3-0", "task-retry-3"],
+        ],
+    );
+}

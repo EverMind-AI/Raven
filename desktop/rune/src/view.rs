@@ -25658,7 +25658,7 @@ fn task_card_row(state: &State, card: &TaskBoardCard) -> El {
 fn board_step_state(state: &State, card: &TaskBoardCard, step: &TaskStepRow) -> String {
     let find = |kind: &str, id: &str| {
         state
-            .task_rows
+            .thread_rows(&card.session_key)
             .iter()
             .find(|row| row.kind == kind && row.id == id)
     };

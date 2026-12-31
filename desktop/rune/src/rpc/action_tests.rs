@@ -97,7 +97,7 @@ async fn stopping_a_task_refreshes_the_same_task_list() {
     assert!(matches!(
         updates.as_slice(),
         [
-            Update::TaskStopped { found: true },
+            Update::TaskStopped { found: true, .. },
             Update::Tasks { epoch: 7, .. }
         ]
     ));
@@ -1942,4 +1942,57 @@ async fn delegated_calls_are_read_by_session_id_not_the_instance_key() {
     );
     let stale = run_action(Action::LoadDelegations("s2".into()), async |_| {}).await;
     assert!(stale.is_empty());
+}
+
+#[tokio::test]
+async fn stopping_a_spawn_reloads_the_conversation_and_releases_its_button() {
+    let updates = run_action(
+        Action::CancelTask {
+            session_key: "s1".into(),
+            task_id: "node".into(),
+            agent: "worker".into(),
+            handle: "review".into(),
+            epoch: 18,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "subagent.cancel_instance",
+                    json!({"session_key":"s1","agent":"worker","handle":"review"}),
+                )
+                .await;
+            gateway.answer(id, json!({"found":true}));
+            let read = gateway
+                .request("tasks.list", json!({"session_key":"s1"}))
+                .await;
+            gateway.answer(read, json!({"tasks":[]}));
+        },
+    )
+    .await;
+    assert!(
+        matches!(updates.as_slice(),[Update::TaskStopped{key,found:true,..},Update::Tasks{epoch:18,..}] if key=="spawn:node")
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_group_reads_the_tasks_of_its_own_session() {
+    let updates = run_action(
+        Action::LoadTaskBoard {
+            session_key: "other".into(),
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request("tasks.board", json!({"session_key":"other"}))
+                .await;
+            gateway.answer(id, json!({"board":{"groups":[]}}));
+            let read = gateway
+                .request("tasks.list", json!({"session_key":"other"}))
+                .await;
+            gateway.answer(read, json!({"tasks":[{"kind":"dag","id":"run"}]}));
+        },
+    )
+    .await;
+    assert!(
+        matches!(updates.as_slice(),[Update::ThreadRows{session,rows},Update::TaskBoard{session_key,..}] if session=="other" && session_key==session && rows[0].id=="run")
+    );
 }

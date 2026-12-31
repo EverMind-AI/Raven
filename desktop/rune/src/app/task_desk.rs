@@ -9,6 +9,10 @@ pub struct TaskDesk {
     pub loose: bool,
     pub done: bool,
     pub loaded: bool,
+    pub(super) reading: bool,
+    pub(super) answer: Option<(String, String)>,
+    pub(super) threads: BTreeMap<String, Vec<TaskRow>>,
+    pub stopping: BTreeSet<String>,
     pub focus: Option<(String, String)>,
     pub panes: BTreeMap<u64, TaskPane>,
     retry_at: f64,
@@ -25,8 +29,9 @@ pub struct TaskPane {
     pub failed: bool,
     pub expanded: bool,
     pub away: bool,
+    pub tools: BTreeSet<String>,
     pub(super) version: u64,
-    status: String,
+    pub(super) status: String,
     next_read: f64,
 }
 
@@ -42,6 +47,55 @@ impl TaskDesk {
 }
 
 impl State {
+    pub fn thread_rows(&self, session: &str) -> &[TaskRow] {
+        if self.update_belongs_here(session) {
+            &self.task_rows
+        } else {
+            self.task_desk
+                .threads
+                .get(session)
+                .map_or(&[], Vec::as_slice)
+        }
+    }
+
+    pub(super) fn open_board_conversation(&mut self, session: &str) {
+        let entry = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session)
+            .cloned()
+            .unwrap_or_else(|| {
+                let title = self
+                    .boards
+                    .as_ref()
+                    .and_then(|b| b.cards.iter().find(|c| c.session_key == session))
+                    .map(|c| c.session_title.as_str())
+                    .unwrap_or(session);
+                Session::new(session.into(), title)
+            });
+        self.open(Action::Open(entry));
+    }
+
+    pub(super) fn refresh_open_threads(&mut self) {
+        if self.commands.is_none() {
+            return;
+        }
+        let sessions = self
+            .boards
+            .iter()
+            .flat_map(|b| &b.cards)
+            .filter(|c| {
+                self.board_cards_open
+                    .contains(&Self::board_card_key(&c.session_key, &c.group_id))
+            })
+            .map(|c| c.session_key.clone())
+            .collect::<BTreeSet<_>>();
+        self.task_desk.threads.retain(|id, _| sessions.contains(id));
+        for session in sessions {
+            self.read_board(&session);
+        }
+    }
+
     pub fn current_board(&self) -> Option<&TaskBoardReply> {
         self.task_boards.get(&self.selected.as_ref()?.id)
     }
@@ -55,6 +109,9 @@ impl State {
     }
 
     pub fn open_tasks_tab(&mut self) {
+        if !self.desk_panes.is_empty() {
+            self.show_desk_panes();
+        }
         self.desk_open = true;
         self.desk_solo = None;
         self.desk_palette_open = true;
@@ -80,8 +137,8 @@ impl State {
         let Some(session) = self.selected.as_ref().map(|s| s.id.clone()) else {
             return;
         };
-        if !self.task_desk.loaded {
-            self.dispatch(Action::LoadTasks {
+        if !self.task_desk.loaded && !self.task_desk.reading && self.commands.is_some() {
+            self.task_desk.reading = self.dispatch(Action::LoadTasks {
                 epoch: self.task_epoch,
             });
         }
@@ -118,6 +175,7 @@ impl State {
     }
 
     pub fn open_task(&mut self, kind: &str, id: &str) {
+        self.task_desk.retry = None;
         let Some(task) = self
             .task_rows
             .iter()
@@ -448,7 +506,7 @@ impl State {
                 open,
                 attempt,
             };
-            if self.dispatch(Action::LookupTask(request)) {
+            if self.commands.is_some() && self.dispatch(Action::LookupTask(request)) {
                 return;
             }
         }
@@ -478,7 +536,14 @@ impl State {
             }
             self.refresh_picked_nodes(false);
         } else if req.open {
-            if !failed && req.kind == "spawn" && req.attempt < 4 {
+            if let Some(row) = self
+                .task_rows
+                .iter()
+                .find(|row| row.kind == req.kind && row.id == req.id)
+                .cloned()
+            {
+                self.open_task_row(row);
+            } else if !failed && req.kind == "spawn" && req.attempt < 4 {
                 self.task_desk.retry = Some((self.clock_s + 0.7, req));
             } else {
                 self.open_tasks_tab();
@@ -493,7 +558,7 @@ impl State {
         self.refresh_picked_nodes(false);
     }
 
-    fn refresh_picked_nodes(&mut self, beat: bool) {
+    pub(super) fn refresh_picked_nodes(&mut self, beat: bool) {
         let due = self
             .desk_task_nodes
             .iter()
