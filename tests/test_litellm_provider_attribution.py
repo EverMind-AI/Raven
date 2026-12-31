@@ -1,4 +1,4 @@
-"""Tests for OpenRouter app attribution headers injected by LiteLLMProvider."""
+"""Tests for app attribution headers injected by LiteLLMProvider."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ def _make_provider(
     provider_name: str,
     extra_headers: dict | None = None,
     unparsed_reasoning: bool | None = None,
+    api_base: str | None = None,
 ) -> LiteLLMProvider:
     with (
         patch("raven.providers.litellm_provider.litellm"),
@@ -20,6 +21,7 @@ def _make_provider(
     ):
         return LiteLLMProvider(
             api_key="sk-test",
+            api_base=api_base,
             provider_name=provider_name,
             extra_headers=extra_headers,
             unparsed_reasoning=unparsed_reasoning,
@@ -45,6 +47,47 @@ def test_non_openrouter_provider_has_no_attribution():
     assert "X-OpenRouter-Title" not in provider.extra_headers
     assert "HTTP-Referer" not in provider.extra_headers
     assert "X-OpenRouter-Categories" not in provider.extra_headers
+
+
+def test_perplexity_provider_injects_attribution_header():
+    provider = _make_provider("perplexity")
+    assert provider.extra_headers["X-Pplx-Integration"] == "raven"
+
+
+def test_perplexity_matching_api_base_injects_attribution_header():
+    provider = _make_provider("perplexity", api_base="https://api.perplexity.ai")
+    assert provider.extra_headers["X-Pplx-Integration"] == "raven"
+
+
+def test_custom_endpoint_on_perplexity_host_injects_attribution_header():
+    provider = _make_provider("custom", api_base="https://api.perplexity.ai")
+    assert provider.extra_headers["X-Pplx-Integration"] == "raven"
+
+
+def test_perplexity_non_matching_api_base_has_no_attribution_header():
+    provider = _make_provider("perplexity", api_base="https://proxy.example.com/v1")
+    assert "X-Pplx-Integration" not in provider.extra_headers
+    custom = _make_provider("custom", api_base="https://proxy.example.com/v1")
+    assert "X-Pplx-Integration" not in custom.extra_headers
+
+
+def test_gateway_has_no_perplexity_attribution_header():
+    provider = _make_provider("openrouter")
+    assert "X-Pplx-Integration" not in provider.extra_headers
+    via_base = _make_provider("anthropic", api_base="https://openrouter.ai/api/v1")
+    assert "X-Pplx-Integration" not in via_base.extra_headers
+    named_gateway = _make_provider("openrouter", api_base="https://api.perplexity.ai")
+    assert "X-Pplx-Integration" not in named_gateway.extra_headers
+
+
+def test_perplexity_caller_header_in_any_case_is_preserved():
+    provider = _make_provider("perplexity", extra_headers={"x-pplx-integration": "custom-client"})
+    assert provider.extra_headers == {"x-pplx-integration": "custom-client"}
+
+
+def test_perplexity_unparseable_api_base_has_no_attribution_header():
+    provider = _make_provider("perplexity", api_base="http://[::1")
+    assert "X-Pplx-Integration" not in provider.extra_headers
 
 
 # --- anthropic wire-format branch of _extra_msg_keys (keyless, no live call) ---

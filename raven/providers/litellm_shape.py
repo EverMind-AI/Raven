@@ -48,7 +48,8 @@ _PERPLEXITY_ATTRIBUTION: dict[str, str] = {
 
 
 def _is_perplexity_destination(addressed_spec: Any, api_base: str | None, gateway: Any) -> bool:
-    if gateway is not None:
+    # "custom" is the generic OpenAI-compatible passthrough, not a proxy: its api_base is the destination.
+    if gateway is not None and gateway.name != "custom":
         return False
     if api_base:
         try:
