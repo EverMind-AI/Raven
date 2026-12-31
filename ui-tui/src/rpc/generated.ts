@@ -2170,7 +2170,7 @@ export interface SessionTitledEvent {
   };
 }
 /**
- * The naming call for this session finished without publishing a title. The other half of `session.titled`: exactly one of the two follows a turn whose `turn.send` reported `naming: true`, so a client parking a placeholder where the title goes can stop waiting on either instead of waiting out a grace period. `reason` is for the log and the bug report rather than for the reader -- 'timeout' the call outran its budget, 'no_title' it came back with nothing usable (for example, the model did not call the naming tool, its title was rejected (such as for containing basic Han characters), or the provider failed and generate_title swallowed it), 'error' the naming code itself raised, 'renamed' a person named the session while the call ran.
+ * The naming call for this session finished without publishing a title. The other half of `session.titled`: exactly one of the two follows a turn whose `turn.send` reported `naming: true`, so a client parking a placeholder where the title goes can stop waiting on either instead of waiting out a grace period. `reason` is for the log and the bug report rather than for the reader -- 'timeout' the call outran its budget, 'no_title' it came back with nothing usable (for example, the model did not call the naming tool, its title was rejected (such as for containing non-English script characters), or the provider failed and generate_title swallowed it), 'error' the naming code itself raised, 'renamed' a person named the session while the call ran.
  *
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "SessionNamingEndedEvent".

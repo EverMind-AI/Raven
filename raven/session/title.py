@@ -24,7 +24,6 @@ from loguru import logger
 
 from raven.i18n import zh_lexicon
 from raven.observability.purpose import purpose as _llm_purpose
-from raven.utils.text import CJK_RE
 
 TITLE_BUDGET = 24
 """Codepoints a generated title is asked (and clamped) to fit."""
@@ -59,6 +58,43 @@ _WRAPPING_PAIRS = (
     ("**", "**"),
     ("*", "*"),
 )
+# Non-English script blocks rejected by the English-title policy. Greek is
+# allowed on purpose: Greek letters are common notation in English technical
+# titles.
+_NON_ENGLISH_SCRIPT_RE = re.compile(
+    "["
+    "\u0400-\u052f"  # Cyrillic and Cyrillic Supplement
+    "\u0530-\u058f"  # Armenian
+    "\u0590-\u05ff"  # Hebrew
+    "\u0600-\u08ff"  # Arabic, Syriac, Thaana, NKo and related blocks
+    "\u0900-\u0dff"  # Indic scripts
+    "\u0e00-\u0eff"  # Thai and Lao
+    "\u0f00-\u0fff"  # Tibetan
+    "\u1000-\u109f"  # Myanmar
+    "\u10a0-\u10ff"  # Georgian
+    "\u1100-\u11ff"  # Hangul Jamo
+    "\u1200-\u137f"  # Ethiopic
+    "\u1780-\u17ff"  # Khmer
+    "\u1800-\u18af"  # Mongolian
+    "\u1c80-\u1c8f"  # Cyrillic Extended-C
+    "\u1c90-\u1cbf"  # Georgian Extended
+    "\u2de0-\u2dff"  # Cyrillic Extended-A
+    "\u2e80-\u31ff"  # CJK radicals, punctuation, kana, bopomofo and Hangul Jamo
+    "\u3400-\u4dbf"  # CJK Unified Ideographs Extension A
+    "\u4e00-\u9fff"  # CJK Unified Ideographs
+    "\ua640-\ua69f"  # Cyrillic Extended-B
+    "\ua960-\ua97f"  # Hangul Jamo Extended-A
+    "\uac00-\ud7af"  # Hangul Syllables
+    "\ud7b0-\ud7ff"  # Hangul Jamo Extended-B
+    "\uf900-\ufaff"  # CJK Compatibility Ideographs
+    "\ufb1d-\ufdff"  # Hebrew and Arabic presentation forms
+    "\ufe30-\ufe4f"  # CJK Compatibility Forms
+    "\ufe70-\ufefc"  # Arabic Presentation Forms-B
+    "\uff00-\uffef"  # Halfwidth and Fullwidth Forms
+    "\U00020000-\U000323af"  # CJK Unified Ideographs Extensions B-H
+    "\U0002f800-\U0002fa1f"  # CJK Compatibility Ideographs Supplement
+    "]+"
+)
 
 
 def collapse_to_line(text: str) -> str:
@@ -88,9 +124,12 @@ def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
     """A model's answer as a storable title, or ``None`` to keep the fallback.
 
     Strips the label and the wrapping quotes a model adds around an otherwise
-    good title, then clamps to ``budget``. Returns ``None`` for an empty answer
-    and for one past ``budget * TITLE_DISCARD_FACTOR`` -- see
-    ``TITLE_DISCARD_FACTOR`` for why that case is dropped rather than cut.
+    good title, then clamps to ``budget``. Returns ``None`` for an empty answer,
+    for one past ``budget * TITLE_DISCARD_FACTOR`` -- see
+    ``TITLE_DISCARD_FACTOR`` for why that case is dropped rather than cut --
+    and for one containing characters from a non-English script (Greek is
+    allowed for technical notation), since the prompt asks for an English
+    title.
     """
     text = collapse_to_line(raw)
     text = _unwrap(_LABEL.sub("", text).strip())
@@ -104,8 +143,8 @@ def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
     if len(text) > budget * TITLE_DISCARD_FACTOR:
         logger.debug("session title: model answered {} chars, past the discard line; keeping fallback", len(text))
         return None
-    if CJK_RE.search(text):
-        logger.debug("session title: model answered with basic Han characters; keeping fallback")
+    if _NON_ENGLISH_SCRIPT_RE.search(text):
+        logger.debug("session title: model answered in a non-English script; keeping fallback")
         return None
     return text[:budget]
 

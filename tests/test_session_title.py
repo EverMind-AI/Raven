@@ -68,6 +68,39 @@ def test_answer_over_budget_is_clamped() -> None:
     assert clean_model_title("y" * (TITLE_BUDGET + 4)) == "y" * TITLE_BUDGET
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Fix \u4fee\u590d login",
+        "Fix \u3400 login",
+        "Fix \U00020000 login",
+        "Fix \uf900 login",
+        "Fix \u306e login",
+        "Fix \u30ab login",
+        "Fix \ud55c login",
+        "Fix \u0416 login",
+        "Fix \u0627 login",
+        "\uff26\uff49\uff58 login",
+        "Fix \u3002 login",
+    ],
+)
+def test_non_english_scripts_are_refused(raw: str) -> None:
+    assert clean_model_title(raw) is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Fix Caf\u00e9 M\u00fcller",
+        "Fix \u0141\u00f3d\u017a routing",
+        "Fix \u03b1-synuclein assay",
+        "Don't break \u201cquoted\u201d text",
+    ],
+)
+def test_latin_names_and_symbols_are_kept(raw: str) -> None:
+    assert clean_model_title(raw, budget=40) == raw
+
+
 def test_answer_past_the_discard_line_is_refused_rather_than_clamped() -> None:
     """Past the discard line the model plainly ignored the instruction.
 
@@ -77,13 +110,13 @@ def test_answer_past_the_discard_line_is_refused_rather_than_clamped() -> None:
     assert clean_model_title("z" * (TITLE_BUDGET * TITLE_DISCARD_FACTOR + 1)) is None
 
 
-def test_rejected_basic_han_title_is_logged_without_the_title(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rejected_script_title_is_logged_without_the_title(monkeypatch: pytest.MonkeyPatch) -> None:
     messages: list[str] = []
     monkeypatch.setattr("raven.session.title.logger.debug", messages.append)
     raw = "Sensitive title \u4e2d"
 
     assert clean_model_title(raw) is None
-    assert messages == ["session title: model answered with basic Han characters; keeping fallback"]
+    assert messages == ["session title: model answered in a non-English script; keeping fallback"]
 
 
 @pytest.mark.parametrize("raw", ["", "   ", "\n\n", '""', "Title:"])
