@@ -87,7 +87,7 @@ use `shared()` or `shared_fill()`.
 After editing the catalogue, run `node ui-tui/scripts/gen-i18n.mjs` from
 the repository root to regenerate the terminal client messages.
 
-The catalogue has 3,728 shared UI keys and 1,980 Rune entries. Composed
+The catalogue has 3,728 shared UI keys and 1,990 Rune entries. Composed
 labels use whole templates so each language controls word order and
 punctuation. Run
 `python3 desktop/rune/scripts/check_i18n_parity.py` from the repository
@@ -301,8 +301,8 @@ cargo test --locked --lib
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 ```
 
-On Linux, `cargo test --locked --lib` runs 1,081 unit tests for the shared
-state machine, protocol and view helpers. To include all 208 smoke tests
+On Linux, `cargo test --locked --lib` runs 1,089 unit tests for the shared
+state machine, protocol and view helpers. To include all 213 smoke tests
 and six virtualization tests, run `cargo test --locked -- --test-threads=1`.
 
 The snapshot uses built-in data and runs without a Gateway or a display
@@ -338,7 +338,7 @@ conversation when available. Pins last until the app closes or the browser
 page reloads. The two waterfall scenes show overlapping workers and a
 300-turn scroll test.
 
-The 208 smoke tests drive the window headlessly. Run them serially because
+The 213 smoke tests drive the window headlessly. Run them serially because
 each starts its own graphics context. They check that hovering or focusing
 an attachment reveals its remove button, Escape closes focused Trajectory
 details, Enter and Space activate controls, and dragging the workspace
