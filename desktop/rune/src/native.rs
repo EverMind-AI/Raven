@@ -10,42 +10,50 @@ use crate::gateway;
 pub(crate) const MACOS_MENU_SHORTCUTS: [&str; 4] = ["mod+n", "mod+k", "mod+backslash", "mod+comma"];
 
 #[cfg(any(target_os = "macos", test))]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn macos_menus(app: App<crate::app::State>) -> App<crate::app::State> {
+fn macos_menu_items() -> [rune::MenuItem<crate::app::State>; 5] {
+    let title = |key| crate::i18n::shared(key).expect("native menu title");
     let shortcut = |source: &str| {
         rune::Shortcut::parse_on(source, rune::KeyPlatform::Mac)
             .expect("a macOS menu shortcut parses")
     };
-    app.standard_menus()
-        .menu_item(
-            rune::MenuItem::new("New Conversation", crate::app::State::menu_new_conversation)
-                .id("file-new")
-                .menu("File")
-                .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[0]))
-                .keys_first(),
+    [
+        rune::MenuItem::new(
+            title("gui.new_task"),
+            crate::app::State::menu_new_conversation,
         )
-        .menu_item(rune::MenuItem::separator().menu("File"))
-        .menu_item(
-            rune::MenuItem::new("Search...", crate::app::State::menu_search)
-                .id("view-search")
-                .menu("View")
-                .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[1]))
-                .keys_first(),
+        .id("file-new")
+        .menu("File")
+        .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[0]))
+        .keys_first(),
+        rune::MenuItem::separator().menu("File"),
+        rune::MenuItem::new(title("gui.search"), crate::app::State::menu_search)
+            .id("view-search")
+            .menu("View")
+            .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[1]))
+            .keys_first(),
+        rune::MenuItem::new(
+            title("gui.set.kbd.rail"),
+            crate::app::State::menu_toggle_rail,
         )
-        .menu_item(
-            rune::MenuItem::new("Toggle Sidebar", crate::app::State::menu_toggle_rail)
-                .id("view-toggle-sidebar")
-                .menu("View")
-                .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[2]))
-                .keys_first(),
+        .id("view-toggle-sidebar")
+        .menu("View")
+        .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[2]))
+        .keys_first(),
+        rune::MenuItem::new(
+            title("gui.nav.set"),
+            crate::app::State::menu_toggle_settings,
         )
-        .menu_item(
-            rune::MenuItem::new("Settings...", crate::app::State::menu_toggle_settings)
-                .id("app-settings")
-                .menu("File")
-                .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[3]))
-                .keys_first(),
-        )
+        .id("app-settings")
+        .menu("File")
+        .key_equivalent(shortcut(MACOS_MENU_SHORTCUTS[3]))
+        .keys_first(),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_macos_menus(handle: &rune::AppHandle<crate::app::State>, language: &str) {
+    crate::i18n::set_language(language);
+    let _ = handle.set_menu(macos_menu_items());
 }
 
 pub fn run() {
@@ -64,11 +72,21 @@ pub fn run() {
 
     let app = App::new(crate::spec()).app_id(crate::app::PREFS_APP_ID);
     #[cfg(target_os = "macos")]
-    let app = macos_menus(app);
+    let app = {
+        rune::set_labels(|label| match label {
+            rune::Label::Menu(name @ ("File" | "View")) => {
+                Some(crate::i18n::localize(name.to_owned()))
+            }
+            _ => None,
+        });
+        app.standard_menus()
+    };
     let handle = app.handle();
     app.on_ready(move |_| {
         let worker = handle.clone();
         handle.update(move |state, tx| {
+            #[cfg(target_os = "macos")]
+            refresh_macos_menus(&worker, &state.language);
             if state.connection == Connection::Demo || state.commands.is_some() {
                 return;
             }
@@ -76,7 +94,19 @@ pub fn run() {
             let task = std::thread::Builder::new()
                 .name("raven-gateway".into())
                 .spawn(move || {
-                    let update = |event| worker.update(move |state, tx| state.apply(event, tx));
+                    let update = |event| {
+                        #[cfg(target_os = "macos")]
+                        let menus =
+                            matches!(&event, Update::General { .. } | Update::LanguageSet { .. })
+                                .then(|| worker.clone());
+                        worker.update(move |state, tx| {
+                            state.apply(event, tx);
+                            #[cfg(target_os = "macos")]
+                            if let Some(handle) = menus {
+                                refresh_macos_menus(&handle, &state.language);
+                            }
+                        })
+                    };
                     match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
@@ -102,6 +132,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_macos_menu_uses_the_current_language() {
+        crate::i18n::set_language("zh");
+        let items = super::macos_menu_items();
+        crate::i18n::set_language("en");
+        for index in [0, 2, 3, 4] {
+            assert!(!items[index].title().is_ascii());
+        }
+        assert_eq!(super::macos_menu_items()[0].title(), "New session");
+    }
+
     #[test]
     fn the_macos_menu_shortcuts_parse() {
         for source in super::MACOS_MENU_SHORTCUTS {

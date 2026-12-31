@@ -60,6 +60,16 @@ pub enum PickPurpose {
 }
 
 impl PickPurpose {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn file_title(&self) -> String {
+        let key = match self {
+            Self::Attachment => "gui.plus.upload",
+            Self::Imported => "gui.nav.import",
+            Self::Knowledge { .. } => "gui.knowledge.add_file",
+        };
+        crate::i18n::shared(key).unwrap_or_else(|| crate::i18n::tr("Open"))
+    }
+
     fn accepts(&self, name: &str) -> bool {
         let name = name.to_ascii_lowercase();
         match self {
@@ -230,7 +240,10 @@ mod host {
                 let paths = match if directory {
                     choose_folder()
                 } else {
-                    choose_files(matches!(purpose, PickPurpose::Imported))
+                    choose_files(
+                        matches!(purpose, PickPurpose::Imported),
+                        &purpose.file_title(),
+                    )
                 } {
                     Ok(paths) => paths,
                     Err(message) => {
@@ -339,11 +352,12 @@ mod host {
         #[cfg(not(any(unix, target_os = "windows")))]
         let selection: std::io::Result<std::process::Output> =
             Err(std::io::ErrorKind::Unsupported.into());
-        let output = selection.map_err(|e| e.to_string())?;
+        let output = selection.map_err(|e| super::picker_failed_message(&e))?;
         if !output.status.success() {
             return Ok(vec![]);
         }
-        let selected = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+        let selected =
+            String::from_utf8(output.stdout).map_err(|e| super::read_failed_message(&e))?;
         let dir = selected.trim_end_matches(['\r', '\n']);
         if dir.is_empty() {
             return Ok(vec![]);
@@ -355,9 +369,11 @@ mod host {
         let mut files = vec![];
         let mut pending = vec![root];
         while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                let kind = entry.file_type().map_err(|e| e.to_string())?;
+            for entry in std::fs::read_dir(dir).map_err(|e| super::read_failed_message(&e))? {
+                let entry = entry.map_err(|e| super::read_failed_message(&e))?;
+                let kind = entry
+                    .file_type()
+                    .map_err(|e| super::read_failed_message(&e))?;
                 if kind.is_dir() {
                     pending.push(entry.path());
                 } else if kind.is_file() {
@@ -370,12 +386,12 @@ mod host {
     }
 
     #[cfg(target_os = "macos")]
-    fn choose_files(imported: bool) -> Result<Vec<PathBuf>, String> {
+    fn choose_files(imported: bool, title: &str) -> Result<Vec<PathBuf>, String> {
         let script = if imported {
-            "POSIX path of (choose file with prompt \"Import session\" of type {\"gz\", \"tgz\"})"
+            "POSIX path of (choose file with prompt (system attribute \"RAVEN_PICKER_TITLE\") of type {\"gz\", \"tgz\"})"
         } else {
             concat!(
-                "set chosen to choose file with prompt \"Attach files to Raven\" ",
+                "set chosen to choose file with prompt (system attribute \"RAVEN_PICKER_TITLE\") ",
                 "with multiple selections allowed\n",
                 "set out to \"\"\n",
                 "repeat with f in chosen\n",
@@ -385,6 +401,7 @@ mod host {
             )
         };
         let output = Command::new("osascript")
+            .env("RAVEN_PICKER_TITLE", title)
             .args(["-e", script])
             .output()
             .map_err(|error| super::picker_failed_message(&error))?;
@@ -395,21 +412,13 @@ mod host {
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn choose_files(imported: bool) -> Result<Vec<PathBuf>, String> {
+    fn choose_files(imported: bool, title: &str) -> Result<Vec<PathBuf>, String> {
         match Command::new("zenity")
+            .arg(format!("--title={title}"))
             .args(if imported {
-                &[
-                    "--file-selection",
-                    "--title=Import session",
-                    "--file-filter=*.tar.gz *.tgz",
-                ][..]
+                &["--file-selection", "--file-filter=*.tar.gz *.tgz"][..]
             } else {
-                &[
-                    "--file-selection",
-                    "--multiple",
-                    "--separator=\n",
-                    "--title=Attach files to Raven",
-                ]
+                &["--file-selection", "--multiple", "--separator=\n"]
             })
             .output()
         {
@@ -422,13 +431,7 @@ mod host {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match Command::new("kdialog")
                     .args(if imported {
-                        &[
-                            "--getopenfilename",
-                            ".",
-                            "*.tar.gz *.tgz",
-                            "--title",
-                            "Import session",
-                        ][..]
+                        &["--getopenfilename", ".", "*.tar.gz *.tgz"][..]
                     } else {
                         &[
                             "--getopenfilename",
@@ -436,10 +439,9 @@ mod host {
                             "*",
                             "--multiple",
                             "--separate-output",
-                            "--title",
-                            "Attach files to Raven",
                         ]
                     })
+                    .args(["--title", title])
                     .output()
                 {
                     Ok(output) => {
@@ -460,10 +462,11 @@ mod host {
     }
 
     #[cfg(target_os = "windows")]
-    fn choose_files(imported: bool) -> Result<Vec<PathBuf>, String> {
+    fn choose_files(imported: bool, title: &str) -> Result<Vec<PathBuf>, String> {
         let script = concat!(
             "Add-Type -AssemblyName System.Windows.Forms; ",
             "$d = New-Object System.Windows.Forms.OpenFileDialog; ",
+            "$d.Title = $env:RAVEN_PICKER_TITLE; ",
             "$d.Multiselect = $true; ",
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ",
             "$d.FileNames -join \"`n\" }"
@@ -471,12 +474,17 @@ mod host {
         let script = if imported {
             script.replace(
                 "$d.Multiselect = $true;",
-                "$d.Filter = 'Session package|*.tar.gz;*.tgz';",
+                "$d.Filter = $env:RAVEN_PICKER_FILTER;",
             )
         } else {
             script.to_owned()
         };
         let output = Command::new("powershell")
+            .env("RAVEN_PICKER_TITLE", title)
+            .env(
+                "RAVEN_PICKER_FILTER",
+                format!("{}|*.tar.gz;*.tgz", crate::i18n::tr("Session packages")),
+            )
             .args(["-NoProfile", "-Command", &script])
             .output()
             .map_err(|error| super::picker_failed_message(&error))?;
@@ -487,7 +495,7 @@ mod host {
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
-    fn choose_files(_imported: bool) -> Result<Vec<PathBuf>, String> {
+    fn choose_files(_imported: bool, _title: &str) -> Result<Vec<PathBuf>, String> {
         Err("No file chooser is available on this platform; use Path.".into())
     }
 }
@@ -780,6 +788,20 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_file_titles_follow_the_action_and_language() {
+        crate::i18n::set_language("zh");
+        let upload = PickPurpose::Attachment.file_title();
+        let import = PickPurpose::Imported.file_title();
+        let package = crate::i18n::tr("Session packages");
+        crate::i18n::set_language("en");
+        assert!(!upload.is_ascii() && !import.is_ascii() && !package.is_ascii());
+        assert_ne!(upload, import);
+        assert_eq!(PickPurpose::Imported.file_title(), "Import session");
+        assert_eq!(PickPurpose::Attachment.file_title(), "Upload files");
+    }
 
     #[test]
     fn a_file_picked_for_the_message_is_an_attachment() {
