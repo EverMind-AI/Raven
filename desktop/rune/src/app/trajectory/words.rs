@@ -291,6 +291,14 @@ pub fn reason_key(code: &str) -> Option<&'static str> {
     lookup(REASONS, code)
 }
 
+pub fn unavailable_label(reason: Option<&str>, availability: &str) -> String {
+    reason
+        .and_then(reason_key)
+        .or_else(|| availability_key(availability))
+        .and_then(crate::i18n::shared)
+        .unwrap_or_else(|| reason.unwrap_or(availability).to_owned())
+}
+
 pub fn integrity_key(code: &str) -> Option<&'static str> {
     lookup(INTEGRITY, code)
 }
@@ -482,6 +490,20 @@ pub fn tool_label(name: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unavailable_items_prefer_the_reason_then_the_availability() {
+        assert_eq!(
+            unavailable_label(Some("artifact_missing"), "missing"),
+            crate::i18n::shared("gui.trajectory.reason.artifact_missing").unwrap()
+        );
+        assert_eq!(
+            unavailable_label(Some("new_reason"), "missing"),
+            crate::i18n::shared("gui.trajectory.avail.missing").unwrap()
+        );
+        assert_eq!(unavailable_label(None, ""), "");
+        assert_eq!(unavailable_label(Some("new_reason"), ""), "new_reason");
+    }
 
     #[test]
     fn every_block_id_has_a_catalogue_word() {

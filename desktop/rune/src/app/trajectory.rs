@@ -2135,18 +2135,10 @@ impl State {
                     .and_then(Value::as_array)
                     .and_then(|items| items.first())
                     .cloned();
-                match item {
-                    Some(item) => {
-                        self.trajectory_file_bodies.insert(index, item);
-                        self.trajectory_file_released.remove(&index);
-                        self.trajectory_file_faults.remove(&index);
-                    }
-                    None => {
-                        let fallback = reason
-                            .or_else(|| (!availability.is_empty()).then_some(availability))
-                            .unwrap_or_else(|| "This file has nothing to show.".into());
-                        self.trajectory_file_faults.insert(index, fallback);
-                    }
+                if let Some(item) = item {
+                    self.trajectory_file_bodies.insert(index, item);
+                    self.trajectory_file_released.remove(&index);
+                    self.trajectory_file_faults.remove(&index);
                 }
                 self.trajectory_detail_version_note();
                 let _ = (renderer, integrity, truncated);
@@ -3212,7 +3204,7 @@ mod parity_tests {
         state.toggle_trajectory_file(0);
         assert!(!state.trajectory_file_open(0));
         state.toggle_trajectory_file(0);
-        let request = match actions.try_recv() {
+        let mut next_file_read = || match actions.try_recv() {
             Ok(Action::LoadTrajectoryResource {
                 request,
                 resource: TrajectoryResource::File(0),
@@ -3220,6 +3212,43 @@ mod parity_tests {
             }) => request,
             other => panic!("expected a file read: {:?}", other.is_ok()),
         };
+        let request = next_file_read();
+        state.apply_trajectory_resource(
+            request,
+            TrajectoryResource::File(0),
+            "e1".into(),
+            1,
+            "ep".into(),
+            "json".into(),
+            "missing".into(),
+            Some("artifact_missing".into()),
+            Some(json!({"items": []})),
+            None,
+            None,
+            Vec::new(),
+            false,
+        );
+        assert!(!state.trajectory_file_loading.contains(&0));
+        assert!(
+            !state
+                .trajectory_block_loading
+                .contains(&TrajectoryResource::File(0).mark())
+        );
+        assert!(!state.trajectory_file_bodies.contains_key(&0));
+        assert!(!state.trajectory_file_faults.contains_key(&0));
+
+        state.reload_trajectory_file(0);
+        let request = next_file_read();
+        state.apply_trajectory_resource_failure(
+            request,
+            TrajectoryResource::File(0),
+            "disk".into(),
+        );
+        assert_eq!(state.trajectory_file_faults[&0], "disk");
+        state.reload_trajectory_file(0);
+        assert!(!state.trajectory_file_faults.contains_key(&0));
+        assert!(state.trajectory_file_loading.contains(&0));
+        let request = next_file_read();
         state.apply_trajectory_resource(
             request,
             TrajectoryResource::File(0),

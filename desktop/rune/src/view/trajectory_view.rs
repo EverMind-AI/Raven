@@ -1146,18 +1146,7 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
             .gap(0.0)
             .child(heading);
         if block.availability != "available" {
-            let reason = block
-                .reason
-                .as_deref()
-                .and_then(words::reason_key)
-                .or_else(|| words::availability_key(&block.availability))
-                .and_then(|key| crate::i18n::shared(key))
-                .unwrap_or_else(|| {
-                    block
-                        .reason
-                        .clone()
-                        .unwrap_or_else(|| block.availability.clone())
-                });
+            let reason = words::unavailable_label(block.reason.as_deref(), &block.availability);
             section = section.child(
                 label(reason.as_str(), 11.5, 400.0, MUTED)
                     .font(TextStyle::new(11.5, 400.0).lh(17.25))
@@ -1265,11 +1254,7 @@ fn block_toolbar(state: &State, block: &TrajectoryBlockDescriptor) -> Option<El>
         .or(block.reason.as_deref());
     let mut notes = Vec::new();
     if availability != "available" {
-        let said = reason
-            .and_then(words::reason_key)
-            .or_else(|| words::availability_key(availability))
-            .and_then(|key| crate::i18n::shared(key))
-            .unwrap_or_else(|| reason.or(Some(availability)).unwrap_or("").to_owned());
+        let said = words::unavailable_label(reason, availability);
         notes.push(note_key_label("trajectory-note-avail", &said));
     }
     let partial = block_partial(state, block);
@@ -1825,11 +1810,12 @@ fn files_view(state: &State) -> El {
             } else if let Some(item) = state.trajectory_file_bodies.get(&file.index) {
                 let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
                 if kind == "none" {
-                    let reason = item
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .map(|reason| word_or_code(words::reason_key(reason), reason))
-                        .unwrap_or_default();
+                    let reason = words::unavailable_label(
+                        item.get("reason").and_then(Value::as_str),
+                        item.get("availability")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                    );
                     body = body.child(label(reason.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
                 } else {
                     if let Some(note) = file_cut_note(item) {
