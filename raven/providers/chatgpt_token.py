@@ -261,7 +261,7 @@ def clear_abandoned_device_code() -> bool:
         ):
             return False
         try:
-            if not change_credential_file(tmp, write_copy, unchanged=lambda: _file_identity(tmp) is None) or newer_copy:
+            if not change_credential_file(tmp, write_copy, unchanged=lambda: not tmp.is_file()) or newer_copy:
                 return False
             if not change_credential_file(path, lambda: os.replace(tmp, path), unchanged=unchanged):
                 return False
