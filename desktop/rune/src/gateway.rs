@@ -20,7 +20,10 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use url::Url;
 
 use crate::app::{Action, Update};
-use crate::rpc::{Client, Failure, PreviewPage, Result, Rpc, Wire, WireMessage};
+use crate::rpc::{
+    Client, Failure, PreviewPage, Result, RootProbe, Rpc, UpgradeStatus, Wire, WireMessage,
+    parse_upgrade_status,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
@@ -227,6 +230,54 @@ impl Wire for NativeWire {
             error,
             gone: false,
         })
+    }
+
+    async fn upgrade_status(&mut self) -> Option<UpgradeStatus> {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()?;
+        let reply = http
+            .get(format!("{}/upgrade/status", self.origin))
+            .send()
+            .await
+            .ok()?;
+        if !reply.status().is_success() {
+            return None;
+        }
+        parse_upgrade_status(&reply.text().await.ok()?)
+    }
+
+    async fn probe_root(&mut self) -> RootProbe {
+        let Ok(http) = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+        else {
+            return RootProbe::Unreachable;
+        };
+        match http
+            .head(format!("{}/", self.origin))
+            .header(COOKIE, &self.cookie)
+            .header(ORIGIN, &self.origin)
+            .send()
+            .await
+        {
+            Ok(reply) => {
+                let status = reply.status().as_u16();
+                if (200..300).contains(&status) {
+                    RootProbe::Ready
+                } else if status == 401 || status == 403 {
+                    RootProbe::Unauthorized
+                } else {
+                    RootProbe::Unavailable
+                }
+            }
+            Err(_) => RootProbe::Unreachable,
+        }
     }
 }
 

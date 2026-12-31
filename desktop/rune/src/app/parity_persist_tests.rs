@@ -140,7 +140,7 @@ fn an_upgrade_mark_restores_the_card_and_clears_on_its_outcomes() {
     reopened.latest_version = Some("1.5".into());
     reopened.ask_upgrade();
     assert!(
-        !reopened.confirm_upgrade,
+        reopened.app_confirm.is_none(),
         "a running upgrade is not offered again"
     );
     assert!(reopened.upgrade_card.is_some());
@@ -157,6 +157,7 @@ fn an_upgrade_mark_restores_the_card_and_clears_on_its_outcomes() {
     flow.adopt_prefs(flow_prefs);
     flow.upgrade_card = Some(UpgradeCard {
         text: "Upgrading Raven...".into(),
+        progress: None,
         failure: None,
     });
     flow.apply(

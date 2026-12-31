@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use rune::Pixels;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -464,6 +465,189 @@ pub struct BrowserFramePacket {
     pub jpeg: Vec<u8>,
 }
 
+/// What the upgrade helper reports on the gateway's port while it installs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpgradeStatus {
+    pub phase: String,
+    pub done: f64,
+    pub total: f64,
+    pub rate: f64,
+    pub message: Option<String>,
+}
+
+/// What a HEAD request against the gateway root says about the restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootProbe {
+    Ready,
+    Unauthorized,
+    Unavailable,
+    Unreachable,
+}
+
+pub fn parse_upgrade_status(body: &str) -> Option<UpgradeStatus> {
+    #[derive(Deserialize)]
+    struct Wire {
+        #[serde(default)]
+        upgrading: bool,
+        #[serde(default)]
+        phase: String,
+        #[serde(default)]
+        done: f64,
+        #[serde(default)]
+        total: f64,
+        #[serde(default)]
+        rate: f64,
+        #[serde(default)]
+        message: Option<String>,
+    }
+    let wire: Wire = serde_json::from_str(body).ok()?;
+    wire.upgrading.then(|| UpgradeStatus {
+        phase: wire.phase,
+        done: wire.done,
+        total: wire.total,
+        rate: wire.rate,
+        message: wire.message,
+    })
+}
+
+fn shared_or(key: &str, fallback: &str) -> String {
+    crate::i18n::shared(key).unwrap_or_else(|| fallback.to_owned())
+}
+
+pub fn describe_upgrade_status(status: &UpgradeStatus) -> (String, Option<f32>) {
+    if status.phase == "downloading" {
+        let mib = |n: f64| format!("{:.1}", n / 1_048_576.0);
+        let amount = if status.total > 0.0 {
+            format!("{} / {} MiB", mib(status.done), mib(status.total))
+        } else {
+            format!("{} MiB", mib(status.done))
+        };
+        let rate = if status.rate > 0.0 {
+            let speed = if status.rate >= 1_048_576.0 {
+                format!("{:.1} MB/s", status.rate / 1_048_576.0)
+            } else {
+                format!("{} KB/s", (status.rate / 1024.0).round() as i64)
+            };
+            format!(" \u{b7} {speed}")
+        } else {
+            String::new()
+        };
+        let progress = format!("{amount}{rate}");
+        let text = crate::i18n::shared_fill("gui.upg.phase.download", &[("progress", &progress)]);
+        let fraction = (status.total > 0.0).then(|| (status.done / status.total) as f32);
+        return (text, fraction);
+    }
+    if status.phase == "installing" {
+        return (
+            shared_or("gui.upg.phase.install", "Installing the new version..."),
+            None,
+        );
+    }
+    (shared_or("gui.upg.working", "Upgrading Raven..."), None)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum WatchStep {
+    Wait(u64),
+    Measure {
+        text: String,
+        progress: Option<f32>,
+        moved: bool,
+        wait: u64,
+    },
+    Done,
+    Failed {
+        text: String,
+        detail: String,
+    },
+}
+
+/// The upgrade watcher's timing and progress rules, kept apart from the
+/// network so the ceiling and phase transitions can be exercised directly.
+pub struct UpgradeWatch {
+    t0: u64,
+    moved: Option<u64>,
+    last: Option<(String, f64)>,
+    helper_seen: bool,
+}
+
+impl UpgradeWatch {
+    pub const FIRST_DELAY_MS: u64 = 2500;
+    pub const CEILING_MS: u64 = 20 * 60 * 1000;
+
+    pub fn new(t0: u64) -> Self {
+        Self {
+            t0,
+            moved: None,
+            last: None,
+            helper_seen: false,
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        now: u64,
+        status: Option<UpgradeStatus>,
+        root: Option<RootProbe>,
+    ) -> WatchStep {
+        if now.saturating_sub(self.moved.unwrap_or(self.t0)) > Self::CEILING_MS {
+            return WatchStep::Failed {
+                text: shared_or("gui.upg.failed", "The upgrade did not finish"),
+                detail: shared_or(
+                    "gui.upg.gave_up",
+                    "It has been 20 minutes with no answer from Raven.",
+                ),
+            };
+        }
+        if let Some(status) = status {
+            self.helper_seen = true;
+            let moved = match &self.last {
+                Some((phase, done)) => *phase != status.phase || status.done > *done,
+                None => true,
+            };
+            if moved {
+                self.moved = Some(now);
+                self.last = Some((status.phase.clone(), status.done));
+            }
+            if status.phase == "failed" {
+                return WatchStep::Failed {
+                    text: shared_or("gui.upg.failed", "The upgrade did not finish"),
+                    detail: status.message.unwrap_or_default(),
+                };
+            }
+            let (text, progress) = describe_upgrade_status(&status);
+            return WatchStep::Measure {
+                text,
+                progress,
+                moved,
+                wait: 1000,
+            };
+        }
+        match root.unwrap_or(RootProbe::Unreachable) {
+            RootProbe::Ready => WatchStep::Done,
+            RootProbe::Unauthorized => WatchStep::Failed {
+                text: shared_or(
+                    "gui.upg.reauth",
+                    "Raven restarted but this page is no longer signed in. Reopen Raven.",
+                ),
+                detail: String::new(),
+            },
+            RootProbe::Unavailable | RootProbe::Unreachable => {
+                if self.helper_seen {
+                    WatchStep::Measure {
+                        text: shared_or("gui.upg.phase.restart", "Restarting Raven..."),
+                        progress: None,
+                        moved: false,
+                        wait: 1500,
+                    }
+                } else {
+                    WatchStep::Wait(1500)
+                }
+            }
+        }
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Wire {
     async fn send_text(&mut self, text: String) -> Result<()>;
@@ -488,6 +672,14 @@ pub trait Wire {
         Err(Failure::Download(
             "Pages are not supported on this transport.".into(),
         ))
+    }
+    /// Read the upgrade helper's progress report on the gateway's port.
+    async fn upgrade_status(&mut self) -> Option<UpgradeStatus> {
+        None
+    }
+    /// Probe the gateway root to tell an upgraded server from a helper.
+    async fn probe_root(&mut self) -> RootProbe {
+        RootProbe::Unreachable
     }
 }
 
@@ -677,6 +869,14 @@ impl<W: Wire> Rpc<'_, W> {
 
     pub async fn fetch_page(&mut self, url: &str) -> Result<PreviewPage> {
         self.wire.fetch_page(url).await
+    }
+
+    pub async fn upgrade_status(&mut self) -> Option<UpgradeStatus> {
+        self.wire.upgrade_status().await
+    }
+
+    pub async fn probe_root(&mut self) -> RootProbe {
+        self.wire.probe_root().await
     }
 
     /// The handshake, and what the host says about itself: the capabilities
@@ -2404,6 +2604,45 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         }
     }
 
+    async fn watch_upgrade(&mut self, since_ms: u64) -> Result<()> {
+        let mut watch = UpgradeWatch::new(since_ms);
+        let mut wait = UpgradeWatch::FIRST_DELAY_MS;
+        loop {
+            delay_ms(wait).await;
+            let now = crate::clock::now_ms();
+            let status = self.rpc.upgrade_status().await;
+            let root = if status.is_none() {
+                Some(self.rpc.probe_root().await)
+            } else {
+                None
+            };
+            match watch.tick(now, status, root) {
+                WatchStep::Wait(ms) => wait = ms,
+                WatchStep::Measure {
+                    text,
+                    progress,
+                    moved,
+                    wait: ms,
+                } => {
+                    (self.notify)(Update::UpgradeProgress {
+                        text,
+                        progress,
+                        moved,
+                    });
+                    wait = ms;
+                }
+                WatchStep::Done => {
+                    (self.notify)(Update::UpgradeDone);
+                    return Err(Failure::Connection("The upgrade restarted the gateway."));
+                }
+                WatchStep::Failed { text, detail } => {
+                    (self.notify)(Update::UpgradeStopped { text, detail });
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     async fn act(&mut self, action: Action) -> Result<()> {
         // Replay and write acknowledgements must reach the view before their
         // buffered events. Long unrelated calls must not stall a live turn.
@@ -3673,10 +3912,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     server: reply.server_version,
                     schema: reply.schema_version,
                 });
+                let update_available = reply.update_available.unwrap_or(false);
                 (self.notify)(Update::UpdateInfo {
-                    latest_version: reply
-                        .latest_version
-                        .filter(|_| reply.update_available.unwrap_or(false)),
+                    update_available,
+                    latest_version: if update_available {
+                        reply
+                            .latest_version
+                            .filter(|value| !value.trim().is_empty())
+                    } else {
+                        None
+                    },
                 });
             }
             Action::LoadSettingsInfo => self.load_settings_info().await?,
@@ -3690,13 +3935,20 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     server: reply.server_version,
                     schema: reply.schema_version,
                 });
+                let update_available = reply.update_available.unwrap_or(false);
                 (self.notify)(Update::UpdateInfo {
-                    latest_version: reply
-                        .latest_version
-                        .filter(|_| reply.update_available.unwrap_or(false)),
+                    update_available,
+                    latest_version: if update_available {
+                        reply
+                            .latest_version
+                            .filter(|value| !value.trim().is_empty())
+                    } else {
+                        None
+                    },
                 });
             }
             Action::Upgrade { to } => {
+                let mut watch_from = None;
                 match self
                     .rpc
                     .call::<SystemUpgrade>("system.upgrade", json!({}))
@@ -3714,6 +3966,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                             message: working,
                             to: target,
                         });
+                        watch_from = Some(crate::clock::now_ms());
                     }
                     // The refusal is the card's business: it says what went
                     // wrong and how to recover by hand.
@@ -3735,6 +3988,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                                     message: working,
                                     to: to.unwrap_or_default(),
                                 });
+                                watch_from = Some(crate::clock::now_ms());
                             }
                             Some("busy") => {
                                 (self.notify)(Update::UpgradeBusy);
@@ -3755,6 +4009,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }
                     Err(error) => return Err(error),
                 }
+                if let Some(since) = watch_from {
+                    return self.watch_upgrade(since).await;
+                }
+            }
+            Action::WatchUpgrade { since_ms } => {
+                return self.watch_upgrade(since_ms).await;
             }
             Action::LoadExt => self.load_ext().await?,
             Action::ToggleTool {
@@ -7248,5 +7508,232 @@ mod tests {
         let (width, height, rgba) = decode_browser_jpeg(jpeg).expect("jpeg decodes");
         assert_eq!((width, height), (2, 1));
         assert_eq!(rgba.len(), 8);
+    }
+}
+
+#[cfg(test)]
+mod upgrade_watch_tests {
+    use super::*;
+
+    fn report(fields: &[(&str, f64)], phase: &str, message: Option<&str>) -> UpgradeStatus {
+        let mut status = UpgradeStatus {
+            phase: phase.into(),
+            message: message.map(str::to_owned),
+            ..Default::default()
+        };
+        for (name, value) in fields {
+            match *name {
+                "done" => status.done = *value,
+                "total" => status.total = *value,
+                "rate" => status.rate = *value,
+                _ => {}
+            }
+        }
+        status
+    }
+
+    #[test]
+    fn the_helper_report_says_how_much_the_download_has_and_how_fast() {
+        let seen = describe_upgrade_status(&report(
+            &[
+                ("done", 18.4 * 1_048_576.0),
+                ("total", 71.6 * 1_048_576.0),
+                ("rate", 52.0 * 1024.0),
+            ],
+            "downloading",
+            None,
+        ));
+        assert_eq!(
+            seen.0,
+            crate::i18n::shared_fill(
+                "gui.upg.phase.download",
+                &[("progress", "18.4 / 71.6 MiB \u{b7} 52 KB/s")]
+            )
+        );
+        assert!((seen.1.expect("fraction") - 18.4 / 71.6).abs() < 0.0001);
+
+        let unknown =
+            describe_upgrade_status(&report(&[("done", 3.0 * 1_048_576.0)], "downloading", None));
+        assert_eq!(
+            unknown.0,
+            crate::i18n::shared_fill("gui.upg.phase.download", &[("progress", "3.0 MiB")])
+        );
+        assert!(unknown.1.is_none());
+
+        let installing = describe_upgrade_status(&report(
+            &[("done", 9.0), ("total", 9.0)],
+            "installing",
+            None,
+        ));
+        assert_eq!(
+            installing.0,
+            crate::i18n::shared("gui.upg.phase.install").expect("install phrase")
+        );
+        assert!(installing.1.is_none());
+
+        let starting = describe_upgrade_status(&report(&[], "starting", None));
+        assert_eq!(
+            starting.0,
+            crate::i18n::shared("gui.upg.working").expect("working phrase")
+        );
+        assert!(starting.1.is_none());
+    }
+
+    #[test]
+    fn the_status_parser_only_trusts_a_helper_report() {
+        assert!(parse_upgrade_status("not json").is_none());
+        assert!(parse_upgrade_status(r#"{"upgrading":false,"phase":"downloading"}"#).is_none());
+        let parsed = parse_upgrade_status(
+            r#"{"upgrading":true,"phase":"downloading","done":50,"total":100,"rate":7,"message":null}"#,
+        )
+        .expect("the helper report parses");
+        assert_eq!(parsed.phase, "downloading");
+        assert_eq!((parsed.done, parsed.total, parsed.rate), (50.0, 100.0, 7.0));
+        assert!(parsed.message.is_none());
+        let failed = parse_upgrade_status(
+            r#"{"upgrading":true,"phase":"failed","message":"uv exited with status 1."}"#,
+        )
+        .expect("the failed report parses");
+        assert_eq!(failed.message.as_deref(), Some("uv exited with status 1."));
+    }
+
+    #[test]
+    fn the_watcher_reports_progress_and_only_moves_the_ceiling_on_change() {
+        let mut watch = UpgradeWatch::new(0);
+        let downloading = report(&[("done", 5.0), ("total", 100.0)], "downloading", None);
+        match watch.tick(10, Some(downloading.clone()), None) {
+            WatchStep::Measure {
+                progress,
+                moved,
+                wait,
+                ..
+            } => {
+                assert_eq!(progress, Some(0.05));
+                assert!(moved);
+                assert_eq!(wait, 1000);
+            }
+            other => panic!("expected a measurement, got {other:?}"),
+        }
+        match watch.tick(1010, Some(downloading.clone()), None) {
+            WatchStep::Measure { moved, .. } => assert!(!moved, "the same bytes do not move"),
+            other => panic!("expected a measurement, got {other:?}"),
+        }
+        let more = report(&[("done", 6.0), ("total", 100.0)], "downloading", None);
+        match watch.tick(2010, Some(more), None) {
+            WatchStep::Measure { moved, .. } => assert!(moved, "more bytes move the deadline"),
+            other => panic!("expected a measurement, got {other:?}"),
+        }
+        let installing = report(&[("done", 100.0), ("total", 100.0)], "installing", None);
+        match watch.tick(3010, Some(installing), None) {
+            WatchStep::Measure {
+                text,
+                progress,
+                moved,
+                ..
+            } => {
+                assert_eq!(
+                    text,
+                    crate::i18n::shared("gui.upg.phase.install").expect("install phrase")
+                );
+                assert!(progress.is_none());
+                assert!(
+                    moved,
+                    "a new phase is progress even when the bytes stay put"
+                );
+            }
+            other => panic!("expected a measurement, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_watcher_surfaces_a_helper_failure() {
+        let mut watch = UpgradeWatch::new(0);
+        let failed = report(&[], "failed", Some("uv exited with status 1."));
+        assert_eq!(
+            watch.tick(10, Some(failed), None),
+            WatchStep::Failed {
+                text: crate::i18n::shared("gui.upg.failed").expect("failed phrase"),
+                detail: "uv exited with status 1.".into(),
+            }
+        );
+        let mut blank = UpgradeWatch::new(0);
+        assert_eq!(
+            blank.tick(10, Some(report(&[], "failed", None)), None),
+            WatchStep::Failed {
+                text: crate::i18n::shared("gui.upg.failed").expect("failed phrase"),
+                detail: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_watcher_waits_out_a_restart_and_reads_the_gateway_root() {
+        let mut watch = UpgradeWatch::new(0);
+        assert_eq!(
+            watch.tick(10, None, Some(RootProbe::Unreachable)),
+            WatchStep::Wait(1500)
+        );
+        assert_eq!(
+            watch.tick(20, None, Some(RootProbe::Ready)),
+            WatchStep::Done
+        );
+        assert_eq!(
+            watch.tick(30, None, Some(RootProbe::Unauthorized)),
+            WatchStep::Failed {
+                text: crate::i18n::shared("gui.upg.reauth").expect("reauth phrase"),
+                detail: String::new(),
+            }
+        );
+        let mut seen = UpgradeWatch::new(0);
+        let status = report(&[("done", 1.0), ("total", 2.0)], "downloading", None);
+        assert!(matches!(
+            seen.tick(10, Some(status), None),
+            WatchStep::Measure { .. }
+        ));
+        assert_eq!(
+            seen.tick(20, None, Some(RootProbe::Unavailable)),
+            WatchStep::Measure {
+                text: crate::i18n::shared("gui.upg.phase.restart").expect("restart phrase"),
+                progress: None,
+                moved: false,
+                wait: 1500,
+            }
+        );
+        assert_eq!(seen.tick(30, None, Some(RootProbe::Ready)), WatchStep::Done);
+    }
+
+    #[test]
+    fn the_watcher_gives_up_only_after_twenty_minutes_without_movement() {
+        let mut silent = UpgradeWatch::new(0);
+        assert_eq!(
+            silent.tick(1_000, None, Some(RootProbe::Unreachable)),
+            WatchStep::Wait(1500)
+        );
+        assert!(matches!(
+            silent.tick(UpgradeWatch::CEILING_MS + 1, None, None),
+            WatchStep::Failed { .. }
+        ));
+
+        let mut moving = UpgradeWatch::new(0);
+        let first = report(&[("done", 1.0), ("total", 10.0)], "downloading", None);
+        assert!(matches!(
+            moving.tick(10, Some(first), None),
+            WatchStep::Measure { .. }
+        ));
+        let later = report(&[("done", 2.0), ("total", 10.0)], "downloading", None);
+        // Fifteen minutes later the download moved, so the ceiling starts over.
+        assert!(matches!(
+            moving.tick(15 * 60 * 1000, Some(later), None),
+            WatchStep::Measure { moved: true, .. }
+        ));
+        let stalled = report(&[("done", 2.0), ("total", 10.0)], "downloading", None);
+        assert!(matches!(
+            moving.tick(
+                15 * 60 * 1000 + UpgradeWatch::CEILING_MS + 1,
+                Some(stalled),
+                None
+            ),
+            WatchStep::Failed { .. }
+        ));
     }
 }

@@ -19,6 +19,16 @@ pub enum AppConfirmAction {
     DeleteSession(String),
     DeleteArchive(String),
     DeleteCron(String),
+    Upgrade,
+    Notice,
+}
+
+/// What the confirmation's button says about the consequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmTone {
+    Danger,
+    Primary,
+    Notice,
 }
 
 /// The shared confirmation sheet: a question, its body and the yes label.
@@ -27,6 +37,7 @@ pub struct AppConfirm {
     pub title: String,
     pub body: String,
     pub label: String,
+    pub tone: ConfirmTone,
     pub action: AppConfirmAction,
 }
 
@@ -59,13 +70,63 @@ impl State {
         label: String,
         action: AppConfirmAction,
     ) {
+        self.ask_app_confirm_tone(title, body, label, ConfirmTone::Danger, action);
+    }
+
+    pub fn ask_app_confirm_tone(
+        &mut self,
+        title: String,
+        body: String,
+        label: String,
+        tone: ConfirmTone,
+        action: AppConfirmAction,
+    ) {
         self.app_confirm = Some(AppConfirm {
             title,
             body,
             label,
+            tone,
             action,
         });
         self.app_confirm_focus = true;
+    }
+
+    pub fn ask_upgrade_confirm(&mut self) {
+        let title = shared_word("gui.upg.title", "Upgrade Raven?");
+        let from = format!(
+            "v{}",
+            self.version
+                .as_ref()
+                .map(|(raven, _, _)| raven.trim())
+                .filter(|version| !version.is_empty())
+                .unwrap_or("?")
+        );
+        let to = format!("v{}", self.upgrade_latest().unwrap_or("?"));
+        let body = shared_fill(
+            "gui.upg.body",
+            "{from} to {to}. The Raven service restarts.",
+            &[("from", &from), ("to", &to)],
+        );
+        let label = shared_word("gui.upg.go", "Upgrade");
+        self.ask_app_confirm_tone(
+            title,
+            body,
+            label,
+            ConfirmTone::Primary,
+            AppConfirmAction::Upgrade,
+        );
+    }
+
+    pub fn ask_upgrade_notice(&mut self, body: String) {
+        let title = shared_word("gui.upg.title", "Upgrade Raven?");
+        let label = shared_word("gui.upg.close", "Close");
+        self.ask_app_confirm_tone(
+            title,
+            body,
+            label,
+            ConfirmTone::Notice,
+            AppConfirmAction::Notice,
+        );
     }
 
     pub fn answer_app_confirm(&mut self, ok: bool) {
@@ -94,14 +155,21 @@ impl State {
                 self.cron_status = None;
                 self.cron_busy = self.dispatch(Action::DeleteCron { id });
             }
+            AppConfirmAction::Upgrade => self.confirm_upgrade_request(),
+            AppConfirmAction::Notice => {}
         }
     }
 
     pub fn poll_confirm(&mut self, tx: &mut Tx) -> bool {
         if self.app_confirm_focus {
             self.app_confirm_focus = false;
-            if self.app_confirm.is_some() {
-                tx.focus("confirm-sheet-cancel", true);
+            if let Some(dialog) = &self.app_confirm {
+                let focus = if dialog.tone == ConfirmTone::Notice {
+                    "confirm-sheet-ok"
+                } else {
+                    "confirm-sheet-cancel"
+                };
+                tx.focus(focus, true);
                 return true;
             }
         }

@@ -31,8 +31,8 @@ use crate::app::ClarifyForm;
 use crate::app::knowledge::{BaseMark, BaseTab, PAGE_SIZE};
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, AgentGridEntry, AvatarStyle, ChannelEdit, ChannelQrPhase,
-    ChannelShown, ChannelTab, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
-    DeskPaneKind, Entry, ExtAgentsTab, HUB_CATEGORIES, HubScope, HubSort, ImportRowKind,
+    ChannelShown, ChannelTab, ConfirmTone, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange,
+    DeskPane, DeskPaneKind, Entry, ExtAgentsTab, HUB_CATEGORIES, HubScope, HubSort, ImportRowKind,
     KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MachineConnectStopped, MoveOn, NoticeAction,
     PERMISSION_TIERS, ProjectPickerOwner, ProvFilter, Role, RoleValue, SavedRule, SearchMatch,
     SettingsTab, SkillFilter, SkillsTab, SkillsView, State, SubagentOrb, TaskBoardView, Theme,
@@ -2041,9 +2041,16 @@ fn rail_grip(state: &State) -> El {
 /// The notice in the rail's foot: a newer Raven is out, and the row says so
 /// and offers the upgrade, the way the web client's foot does.
 fn update_note(state: &State) -> Option<El> {
-    let latest = state.latest_version.as_ref()?;
-    let version = format!("v{latest}");
-    let text = shared_fill("gui.upg.note", "New version {v}", &[("v", &version)]);
+    if !state.upgrade_known() {
+        return None;
+    }
+    let text = match state.upgrade_latest() {
+        Some(latest) => {
+            let version = format!("v{latest}");
+            shared_fill("gui.upg.note", "New version {v}", &[("v", &version)])
+        }
+        None => shared_word("gui.upg.note_bare", "New version available"),
+    };
     Some(
         row()
             .key("update-note")
@@ -3191,156 +3198,176 @@ fn failure_bar(state: &State) -> Option<El> {
 /// card stands in the middle of it, the way the web client's does.
 fn upgrade_shade(state: &State, width: f32) -> Option<El> {
     let card = state.upgrade_card.as_ref()?;
+    let shade = el()
+        .key("upgrade-shade")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(color(Tone::rgba(0xffffff, 0.72, 0x1a1713, 0.72)));
+    let shade = if motion_allowed() {
+        shade.backdrop_blur(3.0)
+    } else {
+        shade
+    };
     Some(
-        el().key("upgrade-shade")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .fill(color(Tone::fixed(0x000000)).alpha(0.55))
+        shade
             .center()
+            .modal_trap()
             .child(upgrade_card(state, card, width)),
     )
+}
+
+/// The progress bar: a measured fill while the helper reports bytes, the
+/// sweeping segment while it cannot, and the calm strip under reduced motion.
+fn upgrade_bar(progress: Option<f32>) -> El {
+    let track = el()
+        .key("upgrade-bar")
+        .w_full()
+        .h(2.0)
+        .radius(2.0)
+        .fill(color(PANEL))
+        .clip_rounded(2.0);
+    let fill = match progress {
+        Some(fraction) => el()
+            .key("upgrade-bar-fill")
+            .h_full()
+            .w_frac(fraction.clamp(0.0, 1.0))
+            .radius(2.0)
+            .fill(color(GOLD)),
+        None if motion_allowed() => el()
+            .key("upgrade-bar-fill")
+            .h_full()
+            .w_frac(0.34)
+            .radius(2.0)
+            .fill(color(GOLD))
+            .looping(LoopSpec::slide(1.1, [-1.1, 0.0], [4.0, 0.0])),
+        None => el()
+            .key("upgrade-bar-fill")
+            .h_full()
+            .w_full()
+            .radius(2.0)
+            .fill(color(GOLD))
+            .opacity(0.45),
+    };
+    track.child(fill)
 }
 
 /// The card the upgrade stands over the window with: what it says, the bar
 /// that shows the install running, and the command the reader can run by
 /// hand when the upgrade was refused.
 fn upgrade_card(state: &State, card: &UpgradeCard, width: f32) -> El {
-    let kit = raven_kit(light_mode());
+    let _ = state;
     let card_width = (width - 48.0).max(0.0).min(420.0);
     let mut body = col()
         .key("upgrade-card")
         .w(card_width)
         .py(18.0)
         .px(20.0)
-        .gap(12.0)
         .radius(14.0)
-        .fill(color(PANEL))
-        .box_shadows_slice(&kit.elevation.overlay)
-        .border_sides([1.0; 4], color(RULE))
-        .child(label(card.text.as_str(), 14.0, 600.0, TEXT).wrap_anywhere());
-    let Some(failure) = &card.failure else {
-        // Nothing has gone wrong yet: the bar says the install is running.
-        return body.child(rune_kit::Progress::new(None).build(&kit));
+        .fill(color(BASE))
+        .box_shadow(popover_shadow(light_mode()))
+        .border_sides([1.0; 4], color(RULE));
+    let heading = |value: String| {
+        text(value)
+            .key("upgrade-text")
+            .font(TextStyle::new(14.0, 400.0).lh(20.0))
+            .color(color(TEXT))
+            .wrap_anywhere()
+            .mt(14.0)
     };
-    body = body.child(label(failure.detail.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
-    if let Some(command) = &failure.command {
-        body = body.child(
-            label(
-                shared_word("gui.upg.manual", "Run this in a terminal instead:").as_str(),
-                12.0,
-                500.0,
-                MUTED,
-            )
-            .wrap_anywhere(),
-        );
-        body = body.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .padding(9.0)
-                        .radius(8.0)
-                        .fill(color(BASE))
-                        .child(
-                            text(command.as_str())
-                                .font(TextStyle::new(12.0, 500.0).mono().lh(18.0))
-                                .color(color(GOLD))
-                                .wrap_anywhere(),
-                        ),
-                )
-                .child(upgrade_copy_button(command.clone(), state.upgrade_copied)),
+    if let Some(failure) = &card.failure {
+        body = body.child(heading(card.text.clone()));
+        let mut detail = failure.detail.clone();
+        if failure.command.is_some() {
+            let manual = shared_word("gui.upg.manual", "Run this in a terminal instead:");
+            if detail.is_empty() {
+                detail = manual;
+            } else {
+                detail.push('\n');
+                detail.push_str(&manual);
+            }
+        }
+        if !detail.is_empty() {
+            let mut sub = col().key("upgrade-sub").w_full().mt(8.0).gap(0.0);
+            for line in detail.split('\n') {
+                sub = sub.child(
+                    text(line.to_owned())
+                        .font(TextStyle::new(12.5, 400.0).lh(20.0))
+                        .color(color(MUTED))
+                        .wrap_anywhere(),
+                );
+            }
+            body = body.child(sub);
+        }
+        if let Some(command) = &failure.command {
+            let mut code = col().grow(1.0).min_w(0.0).gap(0.0);
+            for line in command.split('\n') {
+                code = code.child(
+                    text(line.to_owned())
+                        .font(TextStyle::new(11.5, 400.0).mono().lh(17.0))
+                        .color(color(TEXT))
+                        .truncate(),
+                );
+            }
+            body = body.child(
+                row()
+                    .key("upgrade-cmd")
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .px(10.0)
+                    .py(7.0)
+                    .mt(10.0)
+                    .radius(8.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(code)
+                    .child(upgrade_copy_button(command.clone())),
+            );
+        }
+        let close = shared_word("gui.upg.close", "Close");
+        return body.child(
+            row().w_full().justify_end().mt(14.0).child(
+                row()
+                    .key("upgrade-close")
+                    .role("button")
+                    .label(close.clone())
+                    .focusable(true)
+                    .h(34.0)
+                    .px(15.0)
+                    .center()
+                    .radius(7.0)
+                    .border_sides([1.0; 4], color(RULE))
+                    .hover_border(color(FAINT))
+                    .press_scale(0.97)
+                    .child(
+                        text(close)
+                            .font(TextStyle::new(13.0, 400.0).lh(19.0))
+                            .color(color(TEXT)),
+                    )
+                    .on_press(State::close_upgrade_card),
+            ),
         );
     }
-    body.child(row().w_full().justify_end().child(button(
-        "upgrade-close",
-        shared_word("gui.upg.close", "Close").as_str(),
-        false,
-        true,
-        State::close_upgrade_card,
-    )))
+    body = body.child(upgrade_bar(card.progress));
+    body.child(heading(card.text.clone()))
 }
 
-/// The notice that an upgrade waited on a running turn: a title, what the
-/// wait is for, and the one button that puts it down.
-fn upgrade_notice_shade(state: &State) -> Option<El> {
-    let body = state.upgrade_notice.as_ref()?;
-    let kit = raven_kit(light_mode());
-    let card = col()
-        .key("upgrade-notice")
-        .role("dialog")
-        .label(shared_word("gui.upg.title", "Upgrade Raven?"))
-        .w(380.0)
-        .padding(18.0)
-        .gap(10.0)
-        .radius(MODAL_R)
-        .fill(color(PANEL))
-        .box_shadows_slice(&kit.elevation.overlay)
-        .border_sides([1.0; 4], color(RULE))
-        .child(label(
-            shared_word("gui.upg.title", "Upgrade Raven?").as_str(),
-            14.0,
-            600.0,
-            TEXT,
-        ))
-        .child(label(body.as_str(), 12.5, 500.0, MUTED).wrap_anywhere())
-        .child(row().w_full().justify_end().child(button(
-            "upgrade-notice-close",
-            shared_word("gui.upg.close", "Close").as_str(),
-            false,
-            true,
-            State::close_upgrade_notice,
-        )));
-    Some(
-        el().key("upgrade-notice-shade")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .fill(color(Tone::fixed(0x000000)).alpha(0.55))
-            .center()
-            .child(card),
-    )
-}
-
-/// The card's copy button: the command the reader can run by hand, and the
-/// word that says it was copied.
-fn upgrade_copy_button(command: String, copied: bool) -> El {
-    let title = if copied { "Copied" } else { "Copy" };
-    let ink = if copied { GREEN } else { MUTED };
+/// The card's copy button: the command the reader can run by hand.
+fn upgrade_copy_button(command: String) -> El {
+    let title = shared_word("gui.dtl.copy", "Copy");
     row()
         .key("upgrade-copy")
         .role("button")
-        .label(crate::i18n::localize(title.into()))
+        .label(title.clone())
         .focusable(true)
-        .h(26.0)
-        .px(9.0)
-        .gap(5.0)
-        .radius(CTL_R)
-        .hover_fill(color(WASH))
-        .child(glyph(
-            if copied { &icons::TICK } else { &icons::COPY },
-            12.0,
-            ink,
-        ))
-        .child(label(title, 11.5, 550.0, ink))
+        .child(
+            text(title)
+                .font(TextStyle::new(11.5, 400.0).mono().lh(17.0))
+                .color(color(FAINT)),
+        )
         .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
-            let text = command.clone();
-            tx.copy_then(
-                text,
-                move |s: &mut State, res: Result<(), rune::CopyError>, tx: &mut rune::Tx| {
-                    if res.is_ok() {
-                        s.upgrade_copied = true;
-                        s.upgrade_copied_at = Some(s.clock_s);
-                        tx.wake_after_key(
-                            rune::WakeKey::new(1),
-                            std::time::Duration::from_millis(2100),
-                        );
-                    }
-                },
-            );
+            tx.copy(command.clone());
         })
 }
 
@@ -10524,11 +10551,6 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     if state.find_open && state.upgrade_card.is_none() {
         layer.push(search_dialog(state, layout));
     }
-    if state.upgrade_card.is_none()
-        && let Some(shade) = upgrade_notice_shade(state)
-    {
-        layer.push(shade);
-    }
     if let Some(dialog) = app_confirm_dialog(state, layout.width) {
         layer.push(dialog);
     }
@@ -14187,12 +14209,12 @@ fn about_page(state: &State) -> El {
         !state.checking_update,
         State::check_update,
     ));
-    if let Some(latest) = &state.latest_version {
-        let upgrade_title = format!(
-            "{} {}",
-            shared_word("gui.settings.about.upgrade", "Upgrade to"),
-            latest
-        );
+    if state.upgrade_known() {
+        let upgrade_word = shared_word("gui.settings.about.upgrade", "Upgrade to");
+        let upgrade_title = match state.upgrade_latest() {
+            Some(latest) => format!("{upgrade_word} {latest}"),
+            None => upgrade_word,
+        };
         update_controls = update_controls.child(button(
             "about-upgrade",
             upgrade_title.as_str(),
@@ -14290,77 +14312,6 @@ fn about_page(state: &State) -> El {
         "workspace",
     ));
 
-    if state.confirm_upgrade {
-        panel = panel.child(
-            col()
-                .key("about-upgrade-confirm")
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .radius(9.0)
-                .fill(color(WASH))
-                .border_sides([1.0; 4], color(AMBER_DP))
-                .child(label(
-                    shared_word("gui.upg.title", "Upgrade Raven?").as_str(),
-                    13.0,
-                    650.0,
-                    GOLD,
-                ))
-                .child(
-                    label(
-                        shared_fill(
-                            "gui.upg.body",
-                            "{from} to {to}. The Raven service restarts.",
-                            &[
-                                (
-                                    "from",
-                                    &format!(
-                                        "v{}",
-                                        state
-                                            .version
-                                            .as_ref()
-                                            .map(|(raven, _, _)| raven.as_str())
-                                            .unwrap_or("?")
-                                    ),
-                                ),
-                                (
-                                    "to",
-                                    &format!("v{}", state.latest_version.as_deref().unwrap_or("?")),
-                                ),
-                            ],
-                        )
-                        .as_str(),
-                        12.5,
-                        500.0,
-                        TEXT,
-                    )
-                    .wrap_anywhere(),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .justify_end()
-                        .gap(8.0)
-                        .child(button(
-                            "about-upgrade-cancel",
-                            shared_word("gui.cancel", "Cancel").as_str(),
-                            false,
-                            true,
-                            State::cancel_upgrade,
-                        ))
-                        .child(button(
-                            "about-upgrade-confirm-go",
-                            shared_word("gui.upg.go", "Upgrade").as_str(),
-                            true,
-                            !state.upgrade_busy,
-                            State::confirm_upgrade_request,
-                        )),
-                ),
-        );
-    }
-    if let Some(status) = &state.upgrade_status {
-        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
-    }
     panel
 }
 
@@ -16915,22 +16866,43 @@ fn dialog_veil(key: &str, card: El) -> El {
     veil
 }
 
-fn danger_button(key: &str, title: &str, action: impl Fn(&mut State) + 'static) -> El {
-    let title = crate::i18n::localize(title.to_owned());
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfirmButtonStyle {
+    Neutral,
+    Primary,
+    Danger,
+}
+
+fn confirm_sheet_button(
+    key: &str,
+    title: &str,
+    style: ConfirmButtonStyle,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let (fill, hover, ink, border, hover_border, weight) = match style {
+        ConfirmButtonStyle::Neutral => (PANEL, RAISED, TEXT, RULE, FAINT, 400.0),
+        ConfirmButtonStyle::Primary => (TEXT, TEXT, INK, TEXT, TEXT, 600.0),
+        ConfirmButtonStyle::Danger => (CLAY, CLAY, INK_ON_ACCENT, CLAY, CLAY, 600.0),
+    };
     row()
         .key(key)
         .role("button")
-        .label(title.as_str())
+        .label(title.to_owned())
         .focusable(true)
-        .h(36.0)
+        .h(33.0)
         .px(14.0)
         .center()
-        .radius(CTL_R)
-        .fill(color(CLAY))
-        .hover_fill(color(ERROR))
-        .press_fill(color(CLAY))
+        .radius(8.0)
+        .fill(color(fill))
+        .hover_fill(color(hover))
+        .hover_border(color(hover_border))
+        .border_sides([1.0; 4], color(border))
         .press_scale(0.97)
-        .child(label(title.as_str(), FS_CTL, 600.0, INK_ON_ACCENT))
+        .child(
+            text(title.to_owned())
+                .font(TextStyle::new(13.0, weight).lh(19.5))
+                .color(color(ink)),
+        )
         .on_press(action)
 }
 
@@ -16942,6 +16914,32 @@ fn app_confirm_dialog(state: &State, width: f32) -> Option<El> {
     let title = dialog.title.clone();
     let body = dialog.body.clone();
     let confirm_label = dialog.label.clone();
+    let (ok_style, cancel_hidden) = match dialog.tone {
+        ConfirmTone::Danger => (ConfirmButtonStyle::Danger, false),
+        ConfirmTone::Primary => (ConfirmButtonStyle::Primary, false),
+        ConfirmTone::Notice => (ConfirmButtonStyle::Neutral, true),
+    };
+    let mut foot = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .px(20.0)
+        .pt(20.0)
+        .pb(18.0);
+    if !cancel_hidden {
+        foot = foot.child(confirm_sheet_button(
+            "confirm-sheet-cancel",
+            cancel.as_str(),
+            ConfirmButtonStyle::Neutral,
+            |s: &mut State| s.answer_app_confirm(false),
+        ));
+    }
+    foot = foot.child(confirm_sheet_button(
+        "confirm-sheet-ok",
+        confirm_label.as_str(),
+        ok_style,
+        |s: &mut State| s.answer_app_confirm(true),
+    ));
     let card = col()
         .key("confirm-sheet")
         .role("dialog")
@@ -16951,7 +16949,7 @@ fn app_confirm_dialog(state: &State, width: f32) -> Option<El> {
         .radius(14.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .box_shadows_slice(&modal_shadow(light_mode()))
+        .box_shadow(popover_shadow(light_mode()))
         .modal(true, |s: &mut State| s.answer_app_confirm(false))
         .child(
             col().w_full().px(20.0).pt(18.0).child(
@@ -16962,32 +16960,14 @@ fn app_confirm_dialog(state: &State, width: f32) -> Option<El> {
         )
         .child(
             col().w_full().px(20.0).pt(8.0).child(
-                label(body, 13.5, 450.0, MUTED)
+                text(body)
                     .key("confirm-sheet-body")
+                    .font(TextStyle::new(13.5, 450.0).lh(21.6))
+                    .color(color(MUTED))
                     .wrap_anywhere(),
             ),
         )
-        .child(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .px(20.0)
-                .pt(20.0)
-                .pb(18.0)
-                .child(button(
-                    "confirm-sheet-cancel",
-                    cancel.as_str(),
-                    false,
-                    true,
-                    |s: &mut State| s.answer_app_confirm(false),
-                ))
-                .child(danger_button(
-                    "confirm-sheet-ok",
-                    confirm_label.as_str(),
-                    |s: &mut State| s.answer_app_confirm(true),
-                )),
-        );
+        .child(foot);
     Some(dialog_veil("confirm-veil", card))
 }
 

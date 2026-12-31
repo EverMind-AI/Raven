@@ -2043,6 +2043,7 @@ fn an_update_check_says_up_to_date_and_failure() {
     assert!(matches!(actions.try_recv(), Ok(Action::CheckUpdate)));
     state.apply(
         Update::UpdateInfo {
+            update_available: false,
             latest_version: None,
         },
         &mut Tx::default(),
@@ -2065,6 +2066,7 @@ fn an_update_check_says_up_to_date_and_failure() {
     assert!(matches!(actions.try_recv(), Ok(Action::CheckUpdate)));
     state.apply(
         Update::UpdateInfo {
+            update_available: true,
             latest_version: Some("2.0".into()),
         },
         &mut Tx::default(),
@@ -2505,6 +2507,7 @@ fn a_refused_upgrade_names_the_reason_in_the_catalogue() {
     let mut state = State::default();
     state.upgrade_card = Some(UpgradeCard {
         text: "Upgrading Raven...".into(),
+        progress: None,
         failure: None,
     });
     state.apply(
@@ -2531,19 +2534,23 @@ fn an_upgrade_waits_on_a_running_turn_with_a_notice() {
     let mut state = State::default();
     state.apply(Update::UpgradeBusy, &mut Tx::default());
     assert!(state.upgrade_card.is_none());
+    let notice = state.app_confirm.as_ref().expect("the notice sheet");
+    assert_eq!(notice.tone, ConfirmTone::Notice);
+    assert_eq!(notice.title, "Upgrade Raven?");
+    assert_eq!(notice.label, "Close");
     assert_eq!(
-        state.upgrade_notice.as_deref(),
-        Some(
-            "Raven is still working on a turn, a sub-agent or a question waiting for an answer, possibly in an IM channel. Upgrading restarts Raven and would cut that off, so let it finish first."
-        )
+        notice.body,
+        "Raven is still working on a turn, a sub-agent or a question waiting for an answer, possibly in an IM channel. Upgrading restarts Raven and would cut that off, so let it finish first."
     );
+    state.app_confirm = None;
     state.latest_version = Some("1.5".into());
     state.running = true;
     state.ask_upgrade();
-    assert!(!state.confirm_upgrade);
+    let notice = state.app_confirm.as_ref().expect("the notice sheet");
+    assert_eq!(notice.tone, ConfirmTone::Notice);
     assert_eq!(
-        state.upgrade_notice.as_deref(),
-        Some("A turn is still running. Let it finish before upgrading.")
+        notice.body,
+        "A turn is still running. Let it finish before upgrading."
     );
 }
 
@@ -2553,6 +2560,7 @@ fn an_upgrade_with_no_answer_gives_up_after_twenty_minutes() {
     let mut state = State::default();
     state.upgrade_card = Some(UpgradeCard {
         text: "Upgrading Raven...".into(),
+        progress: None,
         failure: None,
     });
     state.upgrade_started_at = Some(100.0);

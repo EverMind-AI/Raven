@@ -9,7 +9,7 @@ mod copy;
 mod desk;
 mod task_desk;
 pub use clarify::ClarifyForm;
-pub use confirm::{AppConfirm, AppConfirmAction};
+pub use confirm::{AppConfirm, AppConfirmAction, ConfirmTone};
 pub use task_desk::*;
 mod machine_connect;
 mod persist_state;
@@ -3483,6 +3483,9 @@ pub enum Action {
     Upgrade {
         to: Option<String>,
     },
+    WatchUpgrade {
+        since_ms: u64,
+    },
     LoadExt,
     ToggleTool {
         name: String,
@@ -4452,6 +4455,7 @@ pub enum Update {
         schema: String,
     },
     UpdateInfo {
+        update_available: bool,
         latest_version: Option<String>,
     },
     AboutSettings {
@@ -4473,6 +4477,19 @@ pub enum Update {
         detail: String,
         command: Option<String>,
     },
+    /// The upgrade helper reported where the install has got to.
+    UpgradeProgress {
+        text: String,
+        progress: Option<f32>,
+        moved: bool,
+    },
+    /// The upgrade watch ended without a successful restart.
+    UpgradeStopped {
+        text: String,
+        detail: String,
+    },
+    /// The upgraded gateway answered again.
+    UpgradeDone,
     /// Work is running that the page cannot see, so the upgrade waits.
     UpgradeBusy,
     SkillDetail(SkillDetail),
@@ -6278,6 +6295,8 @@ pub enum Command {
 pub struct UpgradeCard {
     /// What the card says while the upgrade runs.
     pub text: String,
+    /// How far the download has got, when the helper reports it.
+    pub progress: Option<f32>,
     /// What went wrong, when it did.
     pub failure: Option<UpgradeFailure>,
 }
@@ -7615,24 +7634,19 @@ pub struct State {
     pub about_config_path: Option<String>,
     pub about_workspace: Option<String>,
     pub latest_version: Option<String>,
+    /// Whether the gateway says a newer release exists, named or not.
+    pub update_available: bool,
     pub checking_update: bool,
     pub update_check_note: Option<&'static str>,
     pub update_check_note_until: f64,
-    pub confirm_upgrade: bool,
     pub upgrade_busy: bool,
     pub upgrade_status: Option<String>,
-    /// The notice that says an upgrade waited on a running turn.
-    pub upgrade_notice: Option<String>,
-    /// When the working card was raised, for the ceiling on no answer.
+    /// When the working card was last known to move, for the ceiling on no answer.
     pub upgrade_started_at: Option<f64>,
     /// The card the upgrade stands over the window with.
     pub upgrade_card: Option<UpgradeCard>,
     /// The upgrade marker read from prefs, kept while the install runs.
     pub upgrade_mark: Option<UpgradeMark>,
-    /// Whether the card's command was copied, so the button says so.
-    pub upgrade_copied: bool,
-    /// When the card's command was copied, so the word does not last.
-    pub upgrade_copied_at: Option<f64>,
     pub about_busy: bool,
     pub skills_open: bool,
     pub skill_detail: Option<SkillDetail>,
@@ -8596,18 +8610,15 @@ impl Default for State {
             about_config_path: None,
             about_workspace: None,
             latest_version: None,
+            update_available: false,
             checking_update: false,
             update_check_note: None,
             update_check_note_until: 0.0,
-            confirm_upgrade: false,
             upgrade_busy: false,
             upgrade_status: None,
-            upgrade_notice: None,
             upgrade_started_at: None,
             upgrade_card: None,
             upgrade_mark: None,
-            upgrade_copied: false,
-            upgrade_copied_at: None,
             about_busy: false,
             skills_open: false,
             skill_detail: None,
@@ -10333,14 +10344,6 @@ impl State {
             active = true;
         }
         if self
-            .upgrade_copied_at
-            .is_some_and(|at| seconds - at > COPIED_FLASH_SECONDS)
-        {
-            self.upgrade_copied = false;
-            self.upgrade_copied_at = None;
-            active = true;
-        }
-        if self
             .trajectory_copied_at
             .is_some_and(|at| seconds - at > COPIED_FLASH_SECONDS)
         {
@@ -10370,10 +10373,11 @@ impl State {
         {
             card.text = crate::i18n::shared("gui.upg.failed")
                 .unwrap_or_else(|| "The upgrade did not finish".into());
+            card.progress = None;
             card.failure = Some(UpgradeFailure {
                 detail: crate::i18n::shared("gui.upg.gave_up")
                     .unwrap_or_else(|| "It has been 20 minutes with no answer from Raven.".into()),
-                command: None,
+                command: Some(DEFAULT_UPGRADE_COMMAND.into()),
             });
             self.upgrade_busy = false;
             self.upgrade_started_at = None;
@@ -12045,10 +12049,24 @@ impl State {
         if self.connection == Connection::Demo {
             // The preview has no server to ask, so it answers with the
             // release it would have found.
+            self.update_available = true;
             self.latest_version = Some(PREVIEW_VERSION.into());
             return;
         }
         self.checking_update = self.dispatch(Action::CheckUpdate);
+    }
+
+    /// The latest release name, when the update notice carries one.
+    pub fn upgrade_latest(&self) -> Option<&str> {
+        self.latest_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|version| !version.is_empty())
+    }
+
+    /// Whether the page knows a newer release exists, named or bare.
+    pub fn upgrade_known(&self) -> bool {
+        self.update_available || self.latest_version.is_some()
     }
 
     fn resume_upgrade(&mut self, started_ms: u64) {
@@ -12056,16 +12074,20 @@ impl State {
         self.upgrade_started_at = Some(self.clock_s - elapsed);
         self.upgrade_card = Some(UpgradeCard {
             text: confirm::shared_word("gui.upg.working", "Upgrading Raven..."),
+            progress: None,
             failure: None,
         });
     }
 
     pub fn ask_upgrade(&mut self) {
-        if self.latest_version.is_none() || self.upgrade_busy {
-            return;
-        }
         if let Some(mark) = self.upgrade_mark_active() {
             self.resume_upgrade(mark.t0);
+            if !self.upgrade_busy && self.connection == Connection::Online {
+                self.upgrade_busy = self.dispatch(Action::WatchUpgrade { since_ms: mark.t0 });
+            }
+            return;
+        }
+        if self.upgrade_busy || !self.upgrade_known() {
             return;
         }
         let busy =
@@ -12074,33 +12096,25 @@ impl State {
             let body = crate::i18n::shared("gui.upg.body_busy").unwrap_or_else(|| {
                 "A turn is still running. Let it finish before upgrading.".into()
             });
-            self.upgrade_notice = Some(body);
+            self.ask_upgrade_notice(body);
             return;
         }
-        self.confirm_upgrade = true;
+        self.ask_upgrade_confirm();
     }
 
-    /// Take the upgrade the rail's notice offers: the page that names the
-    /// newer release and asks whether to install it.
+    /// Take the upgrade the rail's notice offers: ask whether to install it,
+    /// the way the web client's notice does.
     pub fn ask_upgrade_from_rail(&mut self) {
-        if self.latest_version.is_none() || self.upgrade_busy {
+        if self.upgrade_busy {
             return;
         }
-        self.open_settings();
-        self.settings_tab = SettingsTab::About;
         self.ask_upgrade();
-    }
-
-    pub fn cancel_upgrade(&mut self) {
-        self.confirm_upgrade = false;
     }
 
     pub fn confirm_upgrade_request(&mut self) {
         if self.upgrade_busy {
             return;
         }
-        self.confirm_upgrade = false;
-        self.clear_upgrade_mark();
         let working =
             crate::i18n::shared("gui.upg.working").unwrap_or_else(|| "Upgrading Raven...".into());
         self.upgrade_status = None;
@@ -12115,6 +12129,7 @@ impl State {
             });
             self.upgrade_card = Some(UpgradeCard {
                 text: failed,
+                progress: None,
                 failure: Some(UpgradeFailure {
                     detail: reason,
                     command: Some(DEFAULT_UPGRADE_COMMAND.into()),
@@ -12124,11 +12139,12 @@ impl State {
         }
         self.upgrade_card = Some(UpgradeCard {
             text: working,
+            progress: None,
             failure: None,
         });
         self.upgrade_started_at = Some(self.clock_s);
         self.upgrade_busy = self.dispatch(Action::Upgrade {
-            to: self.latest_version.clone(),
+            to: self.upgrade_latest().map(str::to_owned),
         });
         if !self.upgrade_busy {
             self.upgrade_status = Some(
@@ -12143,7 +12159,6 @@ impl State {
     /// Put the card down: the reader has read what it had to say.
     pub fn close_upgrade_card(&mut self) {
         self.upgrade_card = None;
-        self.upgrade_copied = false;
         self.upgrade_started_at = None;
         self.clear_upgrade_mark();
     }
@@ -17085,10 +17100,6 @@ impl State {
             }
             return true;
         }
-        if self.upgrade_notice.is_some() {
-            self.close_upgrade_notice();
-            return true;
-        }
         if self.credential.is_some() {
             self.skip_credential();
             return true;
@@ -17553,10 +17564,24 @@ impl State {
             Update::Connected => {
                 self.connection = Connection::Online;
                 self.drain_queue();
-                // The gateway is back: the upgrade it was installing is done.
-                self.upgrade_card = None;
-                self.upgrade_started_at = None;
-                self.clear_upgrade_mark();
+                // A working card belongs to an install that has now landed; a
+                // failure card is the reader's to close.
+                let working_card = self
+                    .upgrade_card
+                    .as_ref()
+                    .is_some_and(|card| card.failure.is_none());
+                if working_card {
+                    self.upgrade_card = None;
+                    self.upgrade_busy = false;
+                    self.upgrade_started_at = None;
+                }
+                if self.upgrade_card.is_none() || working_card {
+                    self.upgrade_started_at = None;
+                    self.upgrade_busy = false;
+                    if self.upgrade_mark.is_some() {
+                        self.clear_upgrade_mark();
+                    }
+                }
                 // And the failure that stood over the window is gone with it.
                 self.failure_bar = None;
                 if let Some(route) = self.web_route.take() {
@@ -17599,7 +17624,8 @@ impl State {
                 };
             }
             Update::UpdateAvailable { latest_version } => {
-                self.latest_version = Some(latest_version);
+                self.update_available = true;
+                self.latest_version = (!latest_version.trim().is_empty()).then_some(latest_version);
                 self.checking_update = false;
             }
             Update::Failed(message) => {
@@ -18460,12 +18486,20 @@ impl State {
                 self.version = Some((raven, server, schema));
                 self.version_busy = false;
             }
-            Update::UpdateInfo { latest_version } => {
+            Update::UpdateInfo {
+                update_available,
+                latest_version,
+            } => {
                 let was_checking = self.checking_update;
-                self.latest_version = latest_version;
+                if update_available {
+                    self.update_available = true;
+                    if let Some(latest) = latest_version.filter(|value| !value.trim().is_empty()) {
+                        self.latest_version = Some(latest);
+                    }
+                }
                 self.checking_update = false;
                 self.version_busy = false;
-                if was_checking && self.latest_version.is_none() {
+                if was_checking && !update_available {
                     self.update_check_note = Some("latest");
                     self.update_check_note_until = self.clock_s + 2.2;
                     tx.wake_after(std::time::Duration::from_secs_f64(2.2));
@@ -28053,17 +28087,35 @@ mod update_notice_tests {
             &mut Tx::default(),
         );
         assert_eq!(state.latest_version.as_deref(), Some("1.5"));
+        assert!(state.update_available);
         assert!(!state.checking_update);
     }
 
     #[test]
-    fn the_rail_s_notice_takes_the_reader_to_the_upgrade() {
+    fn a_newer_release_without_a_name_still_counts_as_known() {
+        let mut state = State::default();
+        state.apply(
+            Update::UpdateInfo {
+                update_available: true,
+                latest_version: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.upgrade_known());
+        assert!(state.upgrade_latest().is_none());
+    }
+
+    #[test]
+    fn the_rail_s_notice_asks_to_upgrade_without_opening_settings() {
         let mut state = State::default();
         state.latest_version = Some("1.5".into());
         state.ask_upgrade_from_rail();
-        assert!(state.settings_open);
-        assert!(state.settings_tab == SettingsTab::About);
-        assert!(state.confirm_upgrade);
+        assert!(!state.settings_open);
+        let dialog = state.app_confirm.as_ref().expect("the upgrade question");
+        assert_eq!(dialog.tone, ConfirmTone::Primary);
+        assert_eq!(dialog.action, AppConfirmAction::Upgrade);
+        assert_eq!(dialog.title, "Upgrade Raven?");
+        assert_eq!(dialog.label, "Upgrade");
     }
 
     #[test]
@@ -28071,7 +28123,7 @@ mod update_notice_tests {
         let mut state = State::default();
         state.ask_upgrade_from_rail();
         assert!(!state.settings_open);
-        assert!(!state.confirm_upgrade);
+        assert!(state.app_confirm.is_none());
     }
 }
 
@@ -28084,6 +28136,7 @@ mod upgrade_card_tests {
         let mut state = State::default();
         state.upgrade_card = Some(UpgradeCard {
             text: "Upgrading Raven...".into(),
+            progress: None,
             failure: None,
         });
         state.apply(
@@ -28103,14 +28156,112 @@ mod upgrade_card_tests {
     }
 
     #[test]
-    fn the_gateway_coming_back_puts_the_card_down() {
+    fn the_gateway_coming_back_puts_the_working_card_down() {
         let mut state = State::default();
         state.upgrade_card = Some(UpgradeCard {
             text: "Upgrading Raven...".into(),
+            progress: None,
             failure: None,
         });
         state.apply(Update::Connected, &mut Tx::default());
         assert!(state.upgrade_card.is_none());
+    }
+
+    #[test]
+    fn the_gateway_coming_back_keeps_a_failure_card_for_the_reader() {
+        let mut state = State::default();
+        state.upgrade_card = Some(UpgradeCard {
+            text: "The upgrade did not finish".into(),
+            progress: None,
+            failure: Some(UpgradeFailure {
+                detail: "uv failed".into(),
+                command: Some(DEFAULT_UPGRADE_COMMAND.into()),
+            }),
+        });
+        state.apply(Update::Connected, &mut Tx::default());
+        let card = state.upgrade_card.as_ref().expect("the failure card stays");
+        assert!(card.failure.is_some());
+    }
+
+    #[test]
+    fn the_helper_progress_moves_the_ceiling_and_clamps_the_bar() {
+        let mut state = State::default();
+        state.clock_s = 12.0;
+        state.upgrade_started_at = Some(2.0);
+        state.upgrade_card = Some(UpgradeCard {
+            text: "Upgrading Raven...".into(),
+            progress: None,
+            failure: None,
+        });
+        state.apply(
+            Update::UpgradeProgress {
+                text: "Downloading".into(),
+                progress: Some(1.7),
+                moved: false,
+            },
+            &mut Tx::default(),
+        );
+        let card = state.upgrade_card.as_ref().expect("the card stands");
+        assert_eq!(card.text, "Downloading");
+        assert_eq!(card.progress, Some(1.0));
+        assert_eq!(state.upgrade_started_at, Some(2.0));
+        state.apply(
+            Update::UpgradeProgress {
+                text: "Installing".into(),
+                progress: None,
+                moved: true,
+            },
+            &mut Tx::default(),
+        );
+        let card = state.upgrade_card.as_ref().expect("the card stands");
+        assert_eq!(card.progress, None);
+        assert_eq!(state.upgrade_started_at, Some(12.0));
+    }
+
+    #[test]
+    fn the_watcher_failures_put_the_default_command_on_the_card() {
+        crate::i18n::set_language("en");
+        let mut state = State::default();
+        state.save_upgrade_mark(Some("1.5"));
+        state.upgrade_busy = true;
+        state.upgrade_card = Some(UpgradeCard {
+            text: "Upgrading Raven...".into(),
+            progress: None,
+            failure: None,
+        });
+        state.apply(
+            Update::UpgradeStopped {
+                text: "Raven restarted but this page is no longer signed in. Reopen Raven.".into(),
+                detail: String::new(),
+            },
+            &mut Tx::default(),
+        );
+        let card = state.upgrade_card.as_ref().expect("the card stands");
+        let failure = card.failure.as_ref().expect("the failure is on the card");
+        assert_eq!(
+            card.text,
+            "Raven restarted but this page is no longer signed in. Reopen Raven."
+        );
+        assert_eq!(failure.detail, "");
+        assert_eq!(failure.command.as_deref(), Some(DEFAULT_UPGRADE_COMMAND));
+        assert!(!state.upgrade_busy);
+        assert!(state.upgrade_mark_active().is_none());
+    }
+
+    #[test]
+    fn a_finished_upgrade_clears_the_card_and_the_mark() {
+        let mut state = State::default();
+        state.save_upgrade_mark(Some("1.5"));
+        state.upgrade_busy = true;
+        state.upgrade_card = Some(UpgradeCard {
+            text: "Restarting Raven...".into(),
+            progress: None,
+            failure: None,
+        });
+        state.apply(Update::UpgradeDone, &mut Tx::default());
+        assert!(state.upgrade_card.is_none());
+        assert!(!state.upgrade_busy);
+        assert!(state.upgrade_mark_active().is_none());
     }
 
     #[test]
@@ -28119,8 +28270,9 @@ mod upgrade_card_tests {
         state.demo();
         state.latest_version = Some(PREVIEW_VERSION.into());
         state.ask_upgrade();
-        assert!(state.confirm_upgrade);
-        state.confirm_upgrade_request();
+        let dialog = state.app_confirm.as_ref().expect("the upgrade question");
+        assert_eq!(dialog.tone, ConfirmTone::Primary);
+        state.answer_app_confirm(true);
         let card = state.upgrade_card.as_ref().expect("the card stands");
         let failure = card.failure.as_ref().expect("the upgrade was refused");
         assert_eq!(failure.command.as_deref(), Some(DEFAULT_UPGRADE_COMMAND));

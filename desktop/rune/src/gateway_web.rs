@@ -7,7 +7,10 @@ use rune::Pixels;
 use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
-use crate::rpc::{Client, Failure, PreviewPage, Result, Rpc, Wire, WireMessage};
+use crate::rpc::{
+    Client, Failure, PreviewPage, Result, RootProbe, Rpc, UpgradeStatus, Wire, WireMessage,
+    parse_upgrade_status,
+};
 
 const RECONNECT_DELAY_MS: u32 = 500;
 
@@ -124,6 +127,40 @@ impl Wire for WebWire {
             error,
             gone: false,
         })
+    }
+
+    async fn upgrade_status(&mut self) -> Option<UpgradeStatus> {
+        let response = gloo_net::http::Request::get("/upgrade/status")
+            .cache(web_sys::RequestCache::NoStore)
+            .credentials(web_sys::RequestCredentials::Include)
+            .send()
+            .await
+            .ok()?;
+        if !response.ok() {
+            return None;
+        }
+        parse_upgrade_status(&response.text().await.ok()?)
+    }
+
+    async fn probe_root(&mut self) -> RootProbe {
+        let response = match gloo_net::http::Request::get("/")
+            .method(gloo_net::http::Method::HEAD)
+            .cache(web_sys::RequestCache::NoStore)
+            .credentials(web_sys::RequestCredentials::Include)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(_) => return RootProbe::Unreachable,
+        };
+        let status = response.status();
+        if (200..300).contains(&status) {
+            RootProbe::Ready
+        } else if status == 401 || status == 403 {
+            RootProbe::Unauthorized
+        } else {
+            RootProbe::Unavailable
+        }
     }
 }
 

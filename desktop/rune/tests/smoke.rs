@@ -7939,12 +7939,17 @@ fn the_rail_s_notice_offers_the_newer_release() {
     )
     .expect("the taken tree is valid JSON");
     let keys = tree_keys(&taken);
-    for key in ["about-check-update", "about-upgrade-confirm"] {
+    for key in ["confirm-sheet", "confirm-sheet-cancel", "confirm-sheet-ok"] {
         assert!(
             keys.iter().any(|found| found == key),
-            "the notice did not take the reader to the upgrade: {keys:?}"
+            "the notice did not ask to upgrade: {keys:?}"
         );
     }
+    assert!(
+        tree_has_name(&taken, "Upgrade Raven?") && tree_has_name(&taken, "Upgrade"),
+        "the upgrade question does not name what it asks: {:?}",
+        tree_names(&taken)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -8012,7 +8017,7 @@ fn the_upgrade_stands_a_card_over_the_window() {
     let script = dir.join("upgrade-card.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.30, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-about"}, {"t": 0.90, "type": "tap", "key": "about-check-update"}, {"t": 1.30, "type": "tap", "key": "about-upgrade"}, {"t": 1.70, "type": "tap", "key": "about-upgrade-confirm-go"}, {"t": 2.30, "type": "tap", "key": "upgrade-close"}]}"#,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-about"}, {"t": 0.90, "type": "tap", "key": "about-check-update"}, {"t": 1.30, "type": "tap", "key": "about-upgrade"}, {"t": 1.70, "type": "tap", "key": "confirm-sheet-ok"}, {"t": 2.30, "type": "tap", "key": "upgrade-close"}]}"#,
     )
     .expect("write the upgrade card script");
     App::new(raven_rune::headless_spec())
@@ -8036,6 +8041,7 @@ fn the_upgrade_stands_a_card_over_the_window() {
     for key in [
         "upgrade-shade",
         "upgrade-card",
+        "upgrade-cmd",
         "upgrade-copy",
         "upgrade-close",
     ] {

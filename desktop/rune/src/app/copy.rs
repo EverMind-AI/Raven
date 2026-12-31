@@ -230,13 +230,53 @@ impl State {
             }
             Update::UpgradeInfo { message, to } => {
                 self.save_upgrade_mark(Some(&to));
-                self.upgrade_status = Some(message.clone());
-                self.upgrade_busy = false;
+                self.upgrade_status = None;
                 if let Some(card) = self.upgrade_card.as_mut() {
                     card.text = message;
+                    card.progress = None;
                 }
                 if self.upgrade_started_at.is_none() {
                     self.upgrade_started_at = Some(self.clock_s);
+                }
+            }
+            Update::UpgradeProgress {
+                text,
+                progress,
+                moved,
+            } => {
+                if let Some(card) = self.upgrade_card.as_mut()
+                    && card.failure.is_none()
+                {
+                    card.text = text;
+                    card.progress = progress.map(|value| value.clamp(0.0, 1.0));
+                }
+                if moved {
+                    self.upgrade_started_at = Some(self.clock_s);
+                }
+            }
+            Update::UpgradeStopped { text, detail } => {
+                self.upgrade_busy = false;
+                self.upgrade_started_at = None;
+                self.upgrade_status = None;
+                self.clear_upgrade_mark();
+                let mut card = self.upgrade_card.take().unwrap_or_default();
+                card.text = text;
+                card.progress = None;
+                card.failure = Some(UpgradeFailure {
+                    detail,
+                    command: Some(DEFAULT_UPGRADE_COMMAND.into()),
+                });
+                self.upgrade_card = Some(card);
+            }
+            Update::UpgradeDone => {
+                self.upgrade_busy = false;
+                self.upgrade_started_at = None;
+                self.upgrade_status = None;
+                self.clear_upgrade_mark();
+                self.upgrade_card = None;
+                #[cfg(target_arch = "wasm32")]
+                if let Some(window) = web_sys::window() {
+                    let _ = window.location().reload();
                 }
             }
             Update::UpgradeFailed {
@@ -246,12 +286,13 @@ impl State {
             } => {
                 self.upgrade_busy = false;
                 self.upgrade_started_at = None;
+                self.upgrade_status = None;
                 self.clear_upgrade_mark();
                 let detail = upgrade_refusal_text(reason.as_deref(), detail);
-                self.upgrade_status = Some(detail.clone());
                 let mut card = self.upgrade_card.take().unwrap_or_default();
                 card.text = crate::i18n::shared("gui.upg.failed")
                     .unwrap_or_else(|| "The upgrade did not finish".into());
+                card.progress = None;
                 card.failure = Some(UpgradeFailure { detail, command });
                 self.upgrade_card = Some(card);
             }
@@ -434,11 +475,11 @@ impl State {
                 self.upgrade_started_at = None;
                 self.clear_upgrade_mark();
                 self.upgrade_card = None;
-                self.upgrade_notice = Some(
+                let body =
                     crate::i18n::shared("gui.upg.why.busy").unwrap_or_else(|| {
                         "Raven is still working on a turn, a sub-agent or a question waiting for an answer, possibly in an IM channel. Upgrading restarts Raven and would cut that off, so let it finish first.".into()
-                    }),
-                );
+                    });
+                self.ask_upgrade_notice(body);
             }
             Update::TemplateFailed {
                 name,
@@ -585,9 +626,5 @@ impl State {
         if !self.cron_busy {
             self.cron_running = false;
         }
-    }
-    /// Put down the notice that says an upgrade waited on a running turn.
-    pub fn close_upgrade_notice(&mut self) {
-        self.upgrade_notice = None;
     }
 }

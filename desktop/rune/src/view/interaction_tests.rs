@@ -618,6 +618,7 @@ fn the_upgrade_card_holds_the_web_width() {
     state.demo();
     state.upgrade_card = Some(crate::app::UpgradeCard {
         text: "Upgrading Raven...".into(),
+        progress: None,
         failure: None,
     });
     let mut rt = runtime(state);
@@ -632,6 +633,7 @@ fn the_upgrade_card_holds_the_web_width() {
     state.demo();
     state.upgrade_card = Some(crate::app::UpgradeCard {
         text: "Upgrading Raven...".into(),
+        progress: None,
         failure: None,
     });
     let mut rt = Runtime::new(
