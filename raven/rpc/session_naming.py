@@ -119,9 +119,8 @@ async def _name_session(
         metadata = session.metadata or {}
         by_hand = bool(metadata.get("title")) and not metadata.get("title_auto")
         logger.debug(
-            "session naming: {} dropped {!r} ({})",
+            "session naming: {} dropped the generated title ({})",
             session_key,
-            title,
             "named by hand while the call ran" if by_hand else "title not storable",
         )
         await _ended("renamed" if by_hand else "no_title")

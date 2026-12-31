@@ -597,6 +597,47 @@ async def test_a_rename_typed_mid_call_is_reported_as_a_rename(tmp_path: Path) -
     assert _ended_reasons(emitter) == ["renamed"]
 
 
+@pytest.mark.asyncio
+async def test_a_dropped_generated_title_is_logged_without_the_title(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.session.manager import TITLE_STORAGE_MAX
+
+    messages: list[str] = []
+    monkeypatch.setattr(
+        "raven.rpc.session_naming.logger.debug",
+        lambda msg, *args: messages.append(msg.format(*args)),
+    )
+    mgr = SessionManager(tmp_path)
+
+    emitter = _Emitter()
+    task = _start(mgr, _Provider(delay=0.05), emitter, session_key="tui:dropped-rename")
+    assert task is not None
+    mgr.get_or_create("tui:dropped-rename").set_title("Release checklist")
+    await task
+
+    assert _ended_reasons(emitter) == ["renamed"]
+    assert messages
+    assert all("Cut a release" not in message for message in messages)
+
+    messages.clear()
+    emitter = _Emitter()
+    long_title = "secret-" + "y" * (TITLE_STORAGE_MAX + 10)
+    task = _start(
+        mgr,
+        _Provider(long_title),
+        emitter,
+        session_key="tui:dropped-long",
+        budget=TITLE_STORAGE_MAX + 50,
+    )
+    assert task is not None
+    await task
+
+    assert _ended_reasons(emitter) == ["no_title"]
+    assert messages
+    assert all(long_title not in message and "secret-" not in message for message in messages)
+
+
 class TestTheQuickPinDecidesWhoNamesTheSession:
     """``sessionTitle.model`` paired with ``sessionTitle.provider``.
 

@@ -84,14 +84,7 @@ def _unwrap(text: str) -> str:
     return text
 
 
-def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
-    """A model's answer as a storable title, or ``None`` to keep the fallback.
-
-    Strips the label and the wrapping quotes a model adds around an otherwise
-    good title, then clamps to ``budget``. Returns ``None`` for an empty answer
-    and for one past ``budget * TITLE_DISCARD_FACTOR`` -- see
-    ``TITLE_DISCARD_FACTOR`` for why that case is dropped rather than cut.
-    """
+def _prepare_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
     text = collapse_to_line(raw)
     text = _unwrap(_LABEL.sub("", text).strip())
     text = text.rstrip("\u3002.!\uff01?\uff1f ,\uff0c;\uff1b:\uff1a")
@@ -104,6 +97,20 @@ def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
     if len(text) > budget * TITLE_DISCARD_FACTOR:
         logger.debug("session title: model answered {} chars, past the discard line; keeping fallback", len(text))
         return None
+    return text
+
+
+def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
+    """A model's answer as a storable title, or ``None`` to keep the fallback.
+
+    Strips the label and the wrapping quotes a model adds around an otherwise
+    good title, then clamps to ``budget``. Returns ``None`` for an empty answer
+    and for one past ``budget * TITLE_DISCARD_FACTOR`` -- see
+    ``TITLE_DISCARD_FACTOR`` for why that case is dropped rather than cut.
+    """
+    text = _prepare_model_title(raw, budget=budget)
+    if text is None:
+        return None
     return clip_auto_title(text, budget) or None
 
 
@@ -112,16 +119,17 @@ def clip_auto_title(text: str, budget: int) -> str:
 
     A space boundary that keeps less than half the budget is skipped in favor
     of the hard cut: a short leading word before a long path or URL would
-    otherwise collapse the title to that word alone.
+    otherwise collapse the title to that word alone. A trailing slash or
+    hyphen separator is dropped from either cut.
     """
     if len(text) <= budget:
         return text
     boundary = text.rfind(" ", 0, budget + 1)
     if boundary > 0:
-        clipped = re.sub(r"(?: [/-])+\Z", "", text[:boundary])
+        clipped = text[:boundary].rstrip(" /-")
         if len(clipped) >= budget // 2:
             return clipped
-    return text[:budget]
+    return text[:budget].rstrip(" /-")
 
 
 def title_tool_schema(budget: int = TITLE_BUDGET) -> list[dict[str, Any]]:
@@ -244,8 +252,8 @@ async def generate_title(
         # without this line there is nothing anywhere saying why.
         logger.debug("session title: the model answered without calling the tool; keeping fallback")
         return None
-    title = clean_model_title(raw, budget=budget)
-    if not title:
+    title = _prepare_model_title(raw, budget=budget)
+    if title is None:
         return None
     if not _matches_request(title, first_message):
         if CJK_RE.search(title):
@@ -253,4 +261,4 @@ async def generate_title(
         else:
             logger.debug("session title: model repeated one word of the request; keeping fallback")
         return None
-    return title
+    return clip_auto_title(title, budget) or None

@@ -96,6 +96,8 @@ def test_answer_over_budget_is_clamped() -> None:
         ("Ship Skylark Build Today safely", TITLE_BUDGET, "Ship Skylark Build Today"),
         ("Check Skylark / Pine status", 17, "Check Skylark"),
         ("Fix checkout timeout", 13, "Fix checkout"),
+        ("Inspect src/features/ layout", 24, "Inspect src/features"),
+        ("Check ABC- DEF ghi", 12, "Check ABC"),
     ],
 )
 def test_clamp_keeps_complete_words(raw: str, budget: int, expected: str) -> None:
@@ -105,7 +107,7 @@ def test_clamp_keeps_complete_words(raw: str, budget: int, expected: str) -> Non
 @pytest.mark.parametrize(
     ("raw", "budget", "expected"),
     [
-        ("Fix https://example.com/very/long/path", TITLE_BUDGET, "Fix https://example.com/"),
+        ("Fix https://example.com/very/long/path", TITLE_BUDGET, "Fix https://example.com"),
         ("Fix src/features/composer/store.ts", TITLE_BUDGET, "Fix src/features/compose"),
         (
             "Please investigate src/features/composer/store.ts error",
@@ -113,6 +115,7 @@ def test_clamp_keeps_complete_words(raw: str, budget: int, expected: str) -> Non
             "Please investigate src/features/composer",
         ),
         ("Fix checkout https://example.com/very/long/path", TITLE_BUDGET, "Fix checkout"),
+        ("Check Skylark-Web latency", 14, "Check Skylark"),
     ],
 )
 def test_clamp_hard_cuts_when_the_word_boundary_keeps_less_than_half_the_budget(
@@ -210,3 +213,20 @@ async def test_rejected_title_is_logged_without_the_title(monkeypatch: pytest.Mo
     assert await generate_title(_Provider("Skylark"), "Why did the Skylark build fail?") is None
     assert messages == ["session title: model repeated one word of the request; keeping fallback"]
     assert "Skylark" not in messages[-1]
+
+
+@pytest.mark.asyncio
+async def test_multi_word_title_is_matched_before_it_is_clipped_to_one_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    messages: list[str] = []
+    monkeypatch.setattr("raven.session.title.logger.debug", lambda msg, *args: messages.append(msg.format(*args)))
+
+    title = await generate_title(
+        _Provider("Internationalization problems"),
+        "Fix internationalization issues",
+        budget=TITLE_BUDGET,
+    )
+
+    assert title == "Internationalization"
+    assert messages == []
