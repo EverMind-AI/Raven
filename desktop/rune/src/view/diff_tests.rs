@@ -1,6 +1,6 @@
 //! Tests for diff behavior.
 
-use super::{DiffKind, diff_rows};
+use super::diff_view::{DiffKind, diff_rows};
 
 #[test]
 fn a_diff_numbers_its_lines_on_both_sides() {

@@ -193,6 +193,8 @@ impl State {
             url: None,
             question: None,
             ask_user_outcome: None,
+            hunk: None,
+            via: false,
             citations: Vec::new(),
         });
         self.add(
@@ -2108,6 +2110,8 @@ impl State {
             url: None,
             question: None,
             ask_user_outcome: None,
+            hunk: None,
+            via: false,
             citations: Vec::new(),
         });
         self.add(
@@ -2132,6 +2136,8 @@ impl State {
             url: None,
             question: None,
             ask_user_outcome: None,
+            hunk: None,
+            via: false,
             citations: Vec::new(),
         });
         // A call that was about a file, so a reader can press the name of
@@ -2159,6 +2165,8 @@ impl State {
             url: None,
             question: None,
             ask_user_outcome: None,
+            hunk: None,
+            via: false,
             citations: Vec::new(),
         });
         // A call that made a picture, so a reader meets the picture the
@@ -2178,6 +2186,8 @@ impl State {
             url: None,
             question: None,
             ask_user_outcome: None,
+            hunk: None,
+            via: false,
             citations: Vec::new(),
         });
         // The picture the call made, drawn, so a reader can open it on its
@@ -2206,6 +2216,8 @@ impl State {
             url: Some("https://raven.evermind.ai/docs/checks".into()),
             question: None,
             ask_user_outcome: None,
+            hunk: None,
+            via: false,
             citations: Vec::new(),
         });
         // A call that read from a knowledge base, so a reader meets the
@@ -2229,6 +2241,8 @@ impl State {
             url: None,
             question: None,
             ask_user_outcome: None,
+            hunk: None,
+            via: false,
             citations: vec![Citation {
                 base_id: "demo".into(),
                 document_id: "doc-1".into(),
@@ -2253,6 +2267,8 @@ impl State {
             url: None,
             question: Some("Which order should the checks run in?".into()),
             ask_user_outcome: Some("partial"),
+            hunk: None,
+            via: false,
             citations: Vec::new(),
         });
         // A graph that came back with two of its nodes failed, so a reader

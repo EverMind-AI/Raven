@@ -3,6 +3,7 @@
 mod agents;
 mod model_settings;
 pub use model_settings::*;
+mod changes;
 mod clarify;
 mod confirm;
 mod copy;
@@ -609,6 +610,14 @@ pub struct DeskChange {
     pub added: u64,
     pub deleted: u64,
     pub diff: String,
+    /// The structured hunks the workspace view draws, with the folded gap
+    /// rows the diff builder chose.
+    pub hunks: Vec<crate::diff::Hunk>,
+    /// The file's text as the turn's own calls left it, for a removal that
+    /// arrives without the contents the runtime captured.
+    pub body: Option<String>,
+    /// Whether the row came from the runtime's listing of a command's writes.
+    pub listed: bool,
     /// The turn the change belongs to, so the list can say which turn a
     /// change came from.
     pub turn: u64,
@@ -1414,12 +1423,15 @@ pub fn tool_path(name: &str, arguments: &Map<String, Value>) -> Option<String> {
     if matches!(name, "list_dir" | "raven_config") {
         return None;
     }
-    arguments
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
+    let read = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+    };
+    read("path").or_else(|| read("file_path"))
 }
 
 /// The address a call read, when it read a page: the URL its arguments
@@ -1833,6 +1845,51 @@ pub fn first_error_line(text: &str, cap: usize) -> String {
 /// The one line that says what a tool call was about, taken from its arguments
 /// the way the page takes it: the file it touched, the pattern it looked for,
 /// the command it ran.
+/// A call the model wrapped in the `tool_call` meta tool runs the inner tool it
+/// names: unwrap that name and its forwarded arguments, and remember the wrap
+/// so the transcript detail can say it came through the meta tool.
+pub fn unwrap_tool_call(
+    name: String,
+    arguments: Map<String, Value>,
+) -> (String, Map<String, Value>, bool) {
+    if name != "tool_call" {
+        return (name, arguments, false);
+    }
+    let Some(inner) = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return (name, arguments, false);
+    };
+    let mut forwarded = arguments.get("arguments").cloned();
+    if let Some(Value::String(text)) = &forwarded {
+        forwarded = serde_json::from_str::<Value>(text).ok();
+    }
+    let forwarded = forwarded
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    (inner.to_owned(), forwarded, true)
+}
+
+/// The hunk an edit or write call carries in its arguments, the way the web
+/// client draws the change before the runtime's diff arrives.
+pub fn tool_hunk(name: &str, arguments: &Map<String, Value>) -> Option<crate::diff::Hunk> {
+    match name {
+        "edit_file" => {
+            let old = arguments.get("old_text").and_then(Value::as_str)?;
+            let new = arguments.get("new_text").and_then(Value::as_str)?;
+            Some(crate::diff::from_edit(old, new))
+        }
+        "write_file" => {
+            let content = arguments.get("content").and_then(Value::as_str)?;
+            Some(crate::diff::from_write(content))
+        }
+        _ => None,
+    }
+}
+
 pub fn tool_label(name: &str, arguments: &Map<String, Value>, display: Option<&str>) -> String {
     if let Some(display) = display.map(str::trim).filter(|text| !text.is_empty()) {
         return display.to_owned();
@@ -6765,10 +6822,12 @@ pub struct ToolCall {
     pub delegation: Option<DelegationTarget>,
     pub name: String,
     pub label: String,
+    pub via: bool,
     pub ok: bool,
     pub truncated: bool,
     pub changes: Vec<ToolChange>,
     pub diff: String,
+    pub hunk: Option<crate::diff::Hunk>,
     pub preview: String,
     /// The pictures the call made, when what it made was a picture.
     pub media: Option<ToolMedia>,
@@ -7558,6 +7617,8 @@ pub struct State {
     pub ask_clip_open: BTreeSet<u64>,
     /// The tool calls whose detail the reader has opened.
     pub tool_open: BTreeSet<u64>,
+    /// The diff gap rows the reader has opened, keyed by their view and row.
+    pub diff_gaps: BTreeSet<String>,
     /// The questions that show every file they carry.
     pub ask_files_open: BTreeSet<u64>,
     /// The row whose menu is open, and where the reader pressed to open it.
@@ -8563,6 +8624,7 @@ impl Default for State {
             delivery_open: BTreeSet::new(),
             ask_clip_open: BTreeSet::new(),
             tool_open: BTreeSet::new(),
+            diff_gaps: BTreeSet::new(),
             ask_files_open: BTreeSet::new(),
             ctx_menu: None,
             ctx_menu_point: None,
@@ -10880,6 +10942,14 @@ impl State {
         if !self.tool_open.remove(&id) {
             self.tool_open.insert(id);
         }
+    }
+
+    /// Fold or unfold the hidden lines of one diff gap.
+    pub fn toggle_diff_gap(&mut self, key: String) {
+        if !self.diff_gaps.remove(&key) {
+            self.diff_gaps.insert(key);
+        }
+        self.revision += 1;
     }
 
     /// Open a long question in full, or fold it back to what the transcript
@@ -16792,7 +16862,11 @@ impl State {
             self.remember_session_view(true);
             return;
         }
-        let body = change.diff;
+        let body = if change.hunks.is_empty() {
+            change.diff.clone()
+        } else {
+            crate::diff::to_unified(path, &change.hunks)
+        };
         let id = self.desk_next_id;
         self.desk_next_id += 1;
         self.desk_push(DeskPane {
@@ -16875,8 +16949,15 @@ impl State {
                     existing.diff.push('\n');
                 }
                 existing.diff.push_str(diff);
+                existing.hunks.push(crate::diff::from_unified(diff));
             }
         } else {
+            let diff = diff.unwrap_or("");
+            let hunks = if diff.is_empty() {
+                Vec::new()
+            } else {
+                vec![crate::diff::from_unified(diff)]
+            };
             self.desk_changes.insert(
                 0,
                 DeskChange {
@@ -16884,7 +16965,10 @@ impl State {
                     kind: kind.to_owned(),
                     added,
                     deleted,
-                    diff: diff.unwrap_or("").to_owned(),
+                    diff: diff.to_owned(),
+                    hunks,
+                    body: None,
+                    listed: false,
                     turn: self.turn_index,
                 },
             );
@@ -21350,19 +21434,26 @@ impl State {
                             .as_ref()
                             .and_then(|id| calls.get(id))
                             .cloned();
-                        let name = call
+                        let raw_name = call
                             .as_ref()
                             .map(|call| call.name.clone())
                             .or_else(|| message.name.clone())
                             .unwrap_or_default();
-                        let arguments = call
+                        let raw_arguments = call
                             .as_ref()
                             .map(|call| parse_arguments(&call.arguments))
                             .unwrap_or_default();
+                        let (name, arguments, via) = unwrap_tool_call(raw_name, raw_arguments);
                         self.record_page(&name, &arguments);
                         let path = tool_path(&name, &arguments);
                         let url = tool_url(&name, &arguments);
                         let question = ask_user_question(&arguments);
+                        let diff_text = message.diff.clone().unwrap_or_default();
+                        let hunk = if diff_text.is_empty() {
+                            tool_hunk(&name, &arguments)
+                        } else {
+                            Some(crate::diff::from_unified(&diff_text))
+                        };
                         let mut entry = ToolCall {
                             delegation: DelegationTarget::new(
                                 &name,
@@ -21376,13 +21467,15 @@ impl State {
                             ok: true,
                             truncated: false,
                             changes: Vec::new(),
-                            diff: message.diff.clone().unwrap_or_default(),
+                            diff: diff_text,
                             preview: message.text.clone().unwrap_or_default(),
                             media: None,
                             path,
                             url,
                             question,
                             ask_user_outcome: None,
+                            hunk,
+                            via,
                             citations: Vec::new(),
                         };
                         for removed in message.file_removed.unwrap_or_default() {
@@ -21749,6 +21842,7 @@ impl State {
             } => {
                 self.finish_thinking();
                 self.live = None;
+                let (name, arguments, via) = unwrap_tool_call(name, arguments);
                 self.record_page(&name, &arguments);
                 let label = tool_label(&name, &arguments, display.as_deref());
                 let path = tool_path(&name, &arguments);
@@ -21761,16 +21855,20 @@ impl State {
                     None,
                     Some(tool_call_id.clone()),
                 );
+                let hunk = tool_hunk(&name, &arguments);
+                self.change_tool_start(&name, &arguments);
                 self.tools.insert(
                     tool_call_id,
                     ToolCall {
                         delegation,
                         name,
                         label,
+                        via,
                         ok: true,
                         truncated: false,
                         changes: Vec::new(),
                         diff: String::new(),
+                        hunk,
                         preview: String::new(),
                         media: None,
                         path,
@@ -21810,11 +21908,19 @@ impl State {
                         url: None,
                         question: None,
                         ask_user_outcome: None,
+                        hunk: None,
+                        via: false,
                         citations: Vec::new(),
                     });
                 call.ok = ok;
                 call.truncated = truncated;
                 call.preview = result_preview;
+                let created_file = file_change.as_ref().map(|change| change.before.is_none());
+                if call.path.is_none()
+                    && let Some(change) = file_change.as_ref()
+                {
+                    call.path = Some(change.path.clone());
+                }
                 // The passages a search found: the metadata the turn
                 // carries names them, and the card shows them.
                 if let Some(metadata) = metadata.as_ref() {
@@ -21833,7 +21939,7 @@ impl State {
                     }
                     call.media = Some(media);
                 }
-                if let Some(change) = file_change {
+                if let Some(change) = file_change.as_ref() {
                     let (added, deleted) = match &change.before {
                         Some(before) => line_delta(before, &change.after),
                         None => (change.after.lines().count() as u64, 0),
@@ -21849,8 +21955,13 @@ impl State {
                         added,
                         removed: deleted,
                     });
-                    self.record_change(&change.path, kind, added, deleted, diff.as_deref());
                 }
+                self.change_tool_done(
+                    &call.name,
+                    call.path.as_deref().unwrap_or(""),
+                    diff.as_deref(),
+                    created_file,
+                );
                 if let Some(removed) = file_removed {
                     for item in removed {
                         let deleted = item
@@ -21863,7 +21974,7 @@ impl State {
                             added: 0,
                             removed: deleted,
                         });
-                        self.record_change(&item.path, "delete", 0, deleted, None);
+                        self.change_removed(&item.path, item.before.as_deref());
                     }
                 }
                 if let Some(written) = file_written {
@@ -21877,11 +21988,14 @@ impl State {
                             added,
                             removed,
                         });
-                        self.record_change(&item.path, kind, added, removed, item.diff.as_deref());
+                        self.change_written(&item);
                     }
                 }
                 if let Some(diff) = diff.as_deref() {
                     call.diff = diff.to_owned();
+                    if !diff.is_empty() {
+                        call.hunk = Some(crate::diff::from_unified(diff));
+                    }
                 }
                 if !call.name.is_empty()
                     || !call.changes.is_empty()
@@ -24040,6 +24154,8 @@ mod fold_tests {
             url: None,
             question: None,
             ask_user_outcome: None,
+            hunk: None,
+            via: false,
             citations: Vec::new(),
         });
         state.add(Role::Raven, "Writing them now.".into());
@@ -24091,6 +24207,8 @@ mod fold_tests {
             url: None,
             question: None,
             ask_user_outcome: None,
+            hunk: None,
+            via: false,
             citations: Vec::new(),
         });
         state.add(Role::Raven, "The diff looks good.".into());

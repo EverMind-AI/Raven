@@ -2870,3 +2870,195 @@ fn a_restored_upgrade_uses_the_original_deadline_and_discards_the_expired_mark()
     assert!(state.escape(&mut Tx::default()));
     assert!(state.upgrade_card.is_none());
 }
+
+#[test]
+fn an_edit_opens_a_change_with_folded_context_and_the_diff_replaces_it() {
+    let mut state = online_state();
+    let old = "1\n2\n3\n4\n5\nold\n6\n7\n8\n9\n10\n";
+    let new = "1\n2\n3\n4\n5\nnew\n6\n7\n8\n9\n10\n";
+    state.event(TurnEvent::Tool {
+        tool_call_id: "call-edit".into(),
+        name: "edit_file".into(),
+        arguments: serde_json::from_value(json!({
+            "path": "/tmp/a.txt",
+            "old_text": old,
+            "new_text": new,
+        }))
+        .expect("the arguments"),
+        display: None,
+    });
+    assert_eq!(state.desk_changes.len(), 1);
+    let change = &state.desk_changes[0];
+    assert_eq!(change.kind, "edit");
+    assert_eq!(change.added, 1);
+    assert_eq!(change.deleted, 1);
+    assert!(matches!(
+        change.hunks[0].rows[0],
+        crate::diff::Row::Gap { .. }
+    ));
+    let call = state.tools.get("call-edit").expect("the call is open");
+    assert_eq!(call.hunk.as_ref(), Some(&change.hunks[0]));
+
+    let diff = "@@ -1,2 +1,2 @@\n keep\n-old\n+new";
+    state.event(TurnEvent::ToolDone {
+        tool_call_id: "call-edit".into(),
+        result_preview: String::new(),
+        truncated: false,
+        ok: true,
+        metadata: None,
+        diff: Some(diff.into()),
+        file_change: Some(crate::protocol::FileChange {
+            path: "/tmp/a.txt".into(),
+            after: new.into(),
+            before: Some(old.into()),
+        }),
+        file_removed: None,
+        file_written: None,
+    });
+    let change = &state.desk_changes[0];
+    assert_eq!(change.added, 1);
+    assert_eq!(change.deleted, 1);
+    assert_eq!(change.hunks[0].rows.len(), 4);
+    assert!(change.hunks.iter().all(|hunk| {
+        hunk.rows
+            .iter()
+            .all(|row| !matches!(row, crate::diff::Row::Gap { .. }))
+    }));
+}
+
+#[test]
+fn a_write_onto_a_missing_file_is_a_new_file_with_folded_lines() {
+    let mut state = online_state();
+    let content = (1..=45)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.event(TurnEvent::Tool {
+        tool_call_id: "call-write".into(),
+        name: "write_file".into(),
+        arguments: serde_json::from_value(json!({
+            "path": "/tmp/new.txt",
+            "content": content,
+        }))
+        .expect("the arguments"),
+        display: None,
+    });
+    state.event(TurnEvent::ToolDone {
+        tool_call_id: "call-write".into(),
+        result_preview: String::new(),
+        truncated: false,
+        ok: true,
+        metadata: None,
+        diff: None,
+        file_change: Some(crate::protocol::FileChange {
+            path: "/tmp/new.txt".into(),
+            after: content,
+            before: None,
+        }),
+        file_removed: None,
+        file_written: None,
+    });
+    let change = &state.desk_changes[0];
+    assert_eq!(change.kind, "add");
+    assert_eq!(change.added, 45);
+    assert!(
+        matches!(change.hunks[0].rows.last(), Some(crate::diff::Row::Gap { lines }) if lines.len() == 5)
+    );
+}
+
+#[test]
+fn a_command_write_joins_the_change_row_and_a_removal_cancels_a_creation() {
+    let mut state = online_state();
+    state.event(TurnEvent::Tool {
+        tool_call_id: "call-exec".into(),
+        name: "exec".into(),
+        arguments: serde_json::from_value(json!({"command": "touch /tmp/x"}))
+            .expect("the arguments"),
+        display: None,
+    });
+    state.event(TurnEvent::ToolDone {
+        tool_call_id: "call-exec".into(),
+        result_preview: String::new(),
+        truncated: false,
+        ok: true,
+        metadata: None,
+        diff: None,
+        file_change: None,
+        file_removed: None,
+        file_written: Some(vec![FileWritten {
+            path: "/tmp/x".into(),
+            created: true,
+            added: Some(2),
+            removed: Some(0),
+            diff: Some("@@ -0,0 +1,2 @@\n+a\n+b".into()),
+        }]),
+    });
+    let change = &state.desk_changes[0];
+    assert_eq!(change.kind, "add");
+    assert_eq!(change.added, 2);
+    assert_eq!(change.hunks.len(), 1);
+
+    state.event(TurnEvent::Tool {
+        tool_call_id: "call-rm".into(),
+        name: "exec".into(),
+        arguments: serde_json::from_value(json!({"command": "rm /tmp/y"})).expect("the arguments"),
+        display: None,
+    });
+    state.event(TurnEvent::ToolDone {
+        tool_call_id: "call-rm".into(),
+        result_preview: String::new(),
+        truncated: false,
+        ok: true,
+        metadata: None,
+        diff: None,
+        file_change: None,
+        file_removed: Some(vec![crate::protocol::FileRemoval {
+            path: "/tmp/thing.md".into(),
+            before: Some("one\ntwo\n".into()),
+        }]),
+        file_written: None,
+    });
+    let removed = state
+        .desk_changes
+        .iter()
+        .find(|change| change.path == "/tmp/thing.md")
+        .expect("the removed file is listed");
+    assert_eq!(removed.kind, "delete");
+    assert_eq!(removed.deleted, 2);
+    assert!(
+        removed.hunks[0]
+            .rows
+            .iter()
+            .any(|row| matches!(row, crate::diff::Row::Removed { .. }))
+    );
+}
+
+#[test]
+fn a_wrapped_tool_call_runs_the_inner_tool_and_marks_how_it_came() {
+    let mut state = online_state();
+    state.event(TurnEvent::Tool {
+        tool_call_id: "call-wrap".into(),
+        name: "tool_call".into(),
+        arguments: serde_json::from_value(json!({
+            "name": "read_file",
+            "arguments": "{\"path\":\"/tmp/wrapped.txt\"}",
+        }))
+        .expect("the arguments"),
+        display: None,
+    });
+    let call = state.tools.get("call-wrap").expect("the call is stored");
+    assert_eq!(call.name, "read_file");
+    assert!(call.via);
+    assert_eq!(call.path.as_deref(), Some("/tmp/wrapped.txt"));
+}
+
+#[test]
+fn a_diff_gap_toggle_opens_and_folds_the_hidden_lines() {
+    let mut state = online_state();
+    let before = state.revision;
+    state.toggle_diff_gap("change:/tmp/a.txt:0:0".into());
+    assert!(state.diff_gaps.contains("change:/tmp/a.txt:0:0"));
+    assert!(state.revision > before);
+    state.toggle_diff_gap("change:/tmp/a.txt:0:0".into());
+    assert!(!state.diff_gaps.contains("change:/tmp/a.txt:0:0"));
+}
