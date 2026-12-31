@@ -232,6 +232,58 @@ pub(super) fn effort_word(value: &str) -> String {
     shared_word(key, fallback)
 }
 
+fn picker_seg_button(
+    key: String,
+    title: String,
+    selected: bool,
+    busy: bool,
+    stretch: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let mut control = row()
+        .key(key)
+        .role("radio")
+        .label(title.clone())
+        .checked(selected)
+        .focusable(!busy)
+        .disabled(busy)
+        .center()
+        .py(2.0)
+        .px(9.0)
+        .radius(5.0)
+        .fill(if selected {
+            color(PAPER)
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(plain(
+            title,
+            11.0,
+            if selected { 600.0 } else { 450.0 },
+            if selected { TEXT } else { MUTED },
+        ));
+    if selected {
+        control = control.box_shadow(shadow(1.0, 2.0, 0.0, Color::BLACK.alpha(0.08)));
+    }
+    if stretch {
+        control = control.grow(1.0).flex_basis(0.0);
+    }
+    control.on_press(action)
+}
+
+fn picker_help(key: &str, note: String) -> El {
+    el().key(key)
+        .role("img")
+        .label(note.clone())
+        .help(note)
+        .size(16.0, 16.0)
+        .center()
+        .ml(1.0)
+        .radius(8.0)
+        .hover_group()
+        .child(glyph(&icons::HELP_RING, 13.0, FAINT).group_color(color(TEXT)))
+}
+
 pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
     let providers: Vec<&ProviderModels> = if let Some(role) = role {
         role_providers(state, role)
@@ -771,37 +823,27 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
     panel = panel.child(models.scroll_bar_styled(overlay_bar()));
     if role.is_none() {
         if !state.tier_options.is_empty() {
-            let mut options = row().w_full().center_y().gap(6.0);
+            let busy = state.session_options_busy;
+            let mut options = row()
+                .flex_wrap()
+                .gap(0.0)
+                .padding(2.0)
+                .radius(7.0)
+                .fill(color(RAISED))
+                .max_w_full()
+                .shrink_by(0.0);
             for option in &state.tier_options {
                 let id = option.id.clone();
                 let selected = state.tier_mode.as_deref() == Some(option.id.as_str());
                 let title = tier_label(option);
-                options = options.child(
-                    row()
-                        .key(format!("tier-{}", option.id))
-                        .role("button")
-                        .label(title.clone())
-                        .checked(selected)
-                        .focusable(!state.session_options_busy)
-                        .disabled(state.session_options_busy)
-                        .h(26.0)
-                        .px(9.0)
-                        .center()
-                        .radius(6.0)
-                        .fill(if selected {
-                            color(PAPER)
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .hover_fill(color(WASH))
-                        .child(plain(
-                            title,
-                            12.0,
-                            if selected { 600.0 } else { 450.0 },
-                            if selected { TEXT } else { MUTED },
-                        ))
-                        .on_press(move |s: &mut State| s.set_tier(&id)),
-                );
+                options = options.child(picker_seg_button(
+                    format!("tier-{}", option.id),
+                    title,
+                    selected,
+                    busy,
+                    false,
+                    move |s: &mut State| s.set_tier(&id),
+                ));
             }
             let ranked = state
                 .tier_options
@@ -829,89 +871,61 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
             };
             let mut head = row()
                 .grow(1.0)
+                .min_w(0.0)
                 .center_y()
-                .gap(4.0)
-                .child(shared_plain(heading, "Mode", 11.5, 450.0, FAINT).grow(1.0));
+                .gap(5.0)
+                .child(glyph(&icons::TIER_BARS, 12.0, FAINT))
+                .child(shared_plain(heading, "Mode", 11.5, 450.0, FAINT).shrink());
             if !note.is_empty() {
-                head = head.child(
-                    glyph(&icons::INFO, 12.0, FAINT)
-                        .key("tier-help")
-                        .role("img")
-                        .label(note.clone())
-                        .help(note),
-                );
+                head = head.child(picker_help("tier-help", note));
             }
             panel = panel.child(
                 row()
                     .w_full()
                     .center_y()
-                    .gap(8.0)
+                    .flex_wrap()
+                    .gaps(6.0, 8.0)
                     .px(12.0)
-                    .py(6.0)
+                    .pt(8.0)
+                    .pb(6.0)
                     .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
                     .child(head)
                     .child(options),
             );
         }
         if !state.effort_options.is_empty() {
-            let mut options = row().w_full().center_y().gap(6.0).flex_wrap();
+            let busy = state.session_options_busy;
+            let mut options = row()
+                .flex_wrap()
+                .gap(0.0)
+                .padding(2.0)
+                .radius(7.0)
+                .fill(color(RAISED))
+                .grow(1.0)
+                .flex_basis_frac(1.0)
+                .shrink()
+                .max_w_full();
             let default_label = shared_word("gui.effort.default", "Default");
-            options = options.child(
-                row()
-                    .key("effort-default")
-                    .role("button")
-                    .label(default_label.clone())
-                    .checked(state.effort.is_none())
-                    .focusable(!state.session_options_busy)
-                    .disabled(state.session_options_busy)
-                    .h(26.0)
-                    .px(9.0)
-                    .center()
-                    .radius(6.0)
-                    .fill(if state.effort.is_none() {
-                        color(PAPER)
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover_fill(color(WASH))
-                    .child(plain(
-                        default_label,
-                        12.0,
-                        if state.effort.is_none() { 600.0 } else { 450.0 },
-                        if state.effort.is_none() { TEXT } else { MUTED },
-                    ))
-                    .on_press(|s: &mut State| s.set_effort(None)),
-            );
+            options = options.child(picker_seg_button(
+                "effort-default".into(),
+                default_label,
+                state.effort.is_none(),
+                busy,
+                true,
+                |s: &mut State| s.set_effort(None),
+            ));
             for option in &state.effort_options {
                 let id = option.clone();
                 let selected = state.effort.as_deref() == Some(option.as_str());
                 let title = effort_label(option);
-                options = options.child(
-                    row()
-                        .key(format!("effort-{option}"))
-                        .role("button")
-                        .label(title.clone())
-                        .checked(selected)
-                        .focusable(!state.session_options_busy)
-                        .disabled(state.session_options_busy)
-                        .h(26.0)
-                        .px(9.0)
-                        .center()
-                        .radius(6.0)
-                        .fill(if selected {
-                            color(PAPER)
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .hover_fill(color(WASH))
-                        .child(plain(
-                            title,
-                            12.0,
-                            if selected { 600.0 } else { 450.0 },
-                            if selected { TEXT } else { MUTED },
-                        ))
-                        .on_press(move |s: &mut State| s.set_effort(Some(id.clone()))),
-                );
+                options = options.child(picker_seg_button(
+                    format!("effort-{option}"),
+                    title,
+                    selected,
+                    busy,
+                    true,
+                    move |s: &mut State| s.set_effort(Some(id.clone())),
+                ));
             }
             let now_name = match state.effort_default.as_deref().filter(|id| !id.is_empty()) {
                 Some(id) => effort_label(id),
@@ -933,36 +947,30 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                     "A pick the current model does not offer is kept, and the provider's own default runs until a model offers it.",
                 )
             );
+            let mut head = row()
+                .grow(1.0)
+                .min_w(0.0)
+                .center_y()
+                .gap(5.0)
+                .child(glyph(&icons::EFFORT_BULB, 12.0, FAINT))
+                .child(
+                    shared_plain("gui.effort.title", "Reasoning effort", 11.5, 450.0, FAINT)
+                        .shrink(),
+                );
+            if !note.is_empty() {
+                head = head.child(picker_help("effort-help", note));
+            }
             panel = panel.child(
-                col()
+                row()
                     .w_full()
-                    .gap(6.0)
+                    .center_y()
+                    .flex_wrap()
+                    .gaps(6.0, 8.0)
                     .px(12.0)
-                    .py(6.0)
+                    .pt(8.0)
+                    .pb(6.0)
                     .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .gap(4.0)
-                            .child(
-                                shared_plain(
-                                    "gui.effort.title",
-                                    "Reasoning effort",
-                                    11.5,
-                                    450.0,
-                                    FAINT,
-                                )
-                                .grow(1.0),
-                            )
-                            .child(
-                                glyph(&icons::INFO, 12.0, FAINT)
-                                    .key("effort-help")
-                                    .role("img")
-                                    .label(note.clone())
-                                    .help(note),
-                            ),
-                    )
+                    .child(head)
                     .child(options),
             );
         }
@@ -1063,9 +1071,9 @@ pub(super) fn chat_params_disc(state: &State) -> El {
         .hover_fill(color(SET_RULE_SOFT))
         .child(glyph(
             if open {
-                &icons::CHEVRON_DOWN
+                &icons::FOLD_CHEVRON_OPEN
             } else {
-                &icons::CHEVRON_RIGHT
+                &icons::FOLD_CHEVRON
             },
             11.0,
             SET_MUTED,
@@ -2977,9 +2985,9 @@ pub(super) fn provider_advanced(state: &State, provider: &ProviderModels) -> El 
     let mut section = col().w_full().mt(19.0).gap(0.0);
     let label = shared_word("gui.settings.providers.advanced", "Advanced");
     let toggle_icon = if open {
-        &icons::CHEVRON_DOWN
+        &icons::FOLD_CHEVRON_OPEN
     } else {
-        &icons::CHEVRON_RIGHT
+        &icons::FOLD_CHEVRON
     };
     section = section.child(
         row()

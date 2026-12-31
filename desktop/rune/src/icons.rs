@@ -741,6 +741,15 @@ mod tests {
             ("eye", &EYE),
             ("eye_off", &EYE_OFF),
             ("filter", &FILTER),
+            ("open_path", &OPEN_PATH),
+            ("fold_chevron", &FOLD_CHEVRON),
+            ("fold_chevron_open", &FOLD_CHEVRON_OPEN),
+            ("tier_bars", &TIER_BARS),
+            ("effort_bulb", &EFFORT_BULB),
+            ("help_ring", &HELP_RING),
+            ("task_file_doc", &TASK_FILE_DOC),
+            ("task_file_diff", &TASK_FILE_DIFF),
+            ("chip_chev", &CHIP_CHEV),
         ]
     }
 
@@ -800,6 +809,69 @@ pub static EXTERNAL: Icon = Icon {
     name: "external",
     view: 24.0,
     body: r#"<path d="M14 5h5v5M19 5l-7.5 7.5M17 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// The open-location mark the settings path rows draw: an arrow leaving a
+/// rounded window, the web dialog's OPEN_PATH glyph.
+pub static OPEN_PATH: Icon = Icon {
+    name: "open-path",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 11.5 12.5"/><path d="M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></g>"#,
+};
+
+/// A fold's chevron: the web client's `.foldcap` path at the same weight,
+/// and the same path turned a quarter turn while the fold is open.
+pub static FOLD_CHEVRON: Icon = Icon {
+    name: "fold-chevron",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></g>"#,
+};
+
+/// The model picker's tier row: three rising bars, the web picker's own mark.
+pub static TIER_BARS: Icon = Icon {
+    name: "tier-bars",
+    view: 24.0,
+    body: r#"<path d="M6 18.5v-4M12 18.5v-9M18 18.5v-14" fill="none" stroke="currentColor" stroke-width="1.8"/>"#,
+};
+
+/// The model picker's effort row: a bulb, how much the model thinks.
+pub static EFFORT_BULB: Icon = Icon {
+    name: "effort-bulb",
+    view: 24.0,
+    body: r#"<path d="M12 3.5c-3.3 0-5.8 2.5-5.8 5.6 0 1.9.9 3.2 1.9 4.2.7.7 1.1 1.4 1.2 2.3h5.4c.1-.9.5-1.6 1.2-2.3 1-1 1.9-2.3 1.9-4.2 0-3.1-2.5-5.6-5.8-5.6ZM9.8 19h4.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
+};
+
+/// The picker row's explanation mark: a ring with a question mark.
+pub static HELP_RING: Icon = Icon {
+    name: "help-ring",
+    view: 24.0,
+    body: r#"<path d="M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 1 0 0-17ZM9.6 9.6a2.4 2.4 0 1 1 3.3 2.2c-.6.3-.9.7-.9 1.3v.5M12 16.6h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+};
+
+/// The task file chips' own glyphs, the web task list's DocGlyph, DiffGlyph
+/// and fold chevron, at the same weight.
+pub static TASK_FILE_DOC: Icon = Icon {
+    name: "task-file-doc",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 3.5h7L18.5 8v12.5h-11z"/><path d="M13.5 3.5V8H18.5"/></g>"#,
+};
+
+pub static TASK_FILE_DIFF: Icon = Icon {
+    name: "task-file-diff",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z"/><path d="M8 12h8"/><path d="M12 8v8"/></g>"#,
+};
+
+pub static CHIP_CHEV: Icon = Icon {
+    name: "chip-chev",
+    view: 24.0,
+    body: r#"<path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2"/>"#,
+};
+
+pub static FOLD_CHEVRON_OPEN: Icon = Icon {
+    name: "fold-chevron-open",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="rotate(90 12 12)"><path d="m9 6 6 6-6 6"/></g>"#,
 };
 
 pub static EYE: Icon = Icon {
