@@ -482,7 +482,13 @@ pub(super) fn body(
         if let Some(why) = banner(task, state, id) {
             frame = frame.child(why);
         }
-        if let Some(files) = chips(state, id, task, slot[2]) {
+        let pad = if solo { 16.0 } else { 11.0 };
+        let chip_width = cx
+            .layout_size(&format!("task-body-{id}"))
+            .map(|size| size[0])
+            .filter(|width| *width > 0.0)
+            .unwrap_or((slot[2] - 2.0 * pad).max(1.0));
+        if let Some(files) = chips(state, id, task, chip_width, slot[3]) {
             frame = frame.child(files);
         }
     }
@@ -1072,27 +1078,94 @@ fn banner(task: &TaskRow, state: &State, id: u64) -> Option<El> {
     Some(banner)
 }
 
-fn size_text(bytes: i64) -> String {
+fn human_size(bytes: i64) -> String {
     if bytes <= 0 {
         return String::new();
     }
-    let mut n = bytes as f64;
-    let mut unit = "B";
-    for next in ["KB", "MB", "GB"] {
-        if n < 1024. {
-            break;
-        }
-        n /= 1024.;
-        unit = next;
+    let units = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit < units.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
     }
-    if unit != "B" && n < 10. {
-        format!(" {n:.1} {unit}")
+    if unit == 0 {
+        format!("{} {}", value.round(), units[unit])
+    } else if value < 10.0 {
+        format!("{value:.1} {}", units[unit])
     } else {
-        format!(" {n:.0} {unit}")
+        format!("{value:.0} {}", units[unit])
     }
 }
 
-fn chips(state: &State, id: u64, task: &TaskRow, width: f32) -> Option<El> {
+const CHIP_H: f32 = 29.2;
+const CHIP_GAP: f32 = 5.0;
+const CHIP_ROWS: usize = 2;
+
+fn chip_name_style() -> TextStyle {
+    TextStyle::new(12.0, 450.0).lh(19.2)
+}
+
+fn chip_small_style() -> TextStyle {
+    TextStyle::new(10.5, 450.0).mono().lh(16.8)
+}
+
+fn chip_stat_style() -> TextStyle {
+    TextStyle::new(10.5, 700.0).mono().lh(16.8)
+}
+
+fn chip_fold_style() -> TextStyle {
+    TextStyle::new(11.0, 450.0).mono().lh(17.6)
+}
+
+fn chip_lines(widths: &[f32], avail: f32, gap: f32) -> usize {
+    let mut lines = 0usize;
+    let mut used = 0.0f32;
+    for width in widths {
+        if lines > 0 && used + gap + width <= avail {
+            used += gap + width;
+        } else {
+            lines += 1;
+            used = *width;
+        }
+    }
+    lines
+}
+
+fn fit_chips(widths: &[f32], avail: f32, gap: f32, more: f32, rows: usize) -> usize {
+    if chip_lines(widths, avail, gap) <= rows {
+        return widths.len();
+    }
+    for k in (1..widths.len()).rev() {
+        let mut probe: Vec<f32> = widths[..k].to_vec();
+        probe.push(more);
+        if chip_lines(&probe, avail, gap) <= rows {
+            return k;
+        }
+    }
+    0
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChipKind {
+    Write,
+    Edit,
+    Delete,
+}
+
+struct TaskChip {
+    node_id: String,
+    file: crate::protocol::TaskFile,
+    kind: ChipKind,
+    name: String,
+    size_text: Option<String>,
+    add: i64,
+    del: i64,
+    width: f32,
+    label: String,
+}
+
+fn chips(state: &State, id: u64, task: &TaskRow, width: f32, height: f32) -> Option<El> {
     let mut files = task
         .nodes
         .iter()
@@ -1110,73 +1183,235 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32) -> Option<El> {
         "delete" => 2,
         _ => 0,
     });
+    let name_style = chip_name_style();
+    let small_style = chip_small_style();
+    let stat_style = chip_stat_style();
+    let mut chips: Vec<TaskChip> = Vec::new();
+    for (node, file) in files {
+        let name = file
+            .path
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&file.path)
+            .to_owned();
+        let kind = match file.op.as_str() {
+            "edit" => ChipKind::Edit,
+            "delete" => ChipKind::Delete,
+            _ => ChipKind::Write,
+        };
+        let name_width = rune::text::advance(&name, name_style);
+        let (size_text, width, label) = match kind {
+            ChipKind::Write => {
+                let size_text = file.size.map(human_size);
+                let mut width = 2.0 + 20.0 + 13.0 + 7.0 + name_width;
+                let mut label = name.clone();
+                if let Some(text) = size_text.as_deref() {
+                    width += 7.0 + 5.0 + rune::text::advance(text, small_style);
+                    label.push_str(text);
+                }
+                (size_text, width, label)
+            }
+            ChipKind::Edit => {
+                let add = format!("+{}", file.add);
+                let del = format!("\u{2212}{}", file.del);
+                let stat = format!("{add} {del}");
+                let width = 2.0
+                    + 20.0
+                    + 13.0
+                    + 7.0
+                    + name_width
+                    + 7.0
+                    + rune::text::advance(&stat, stat_style);
+                let label = format!("{name} {stat}");
+                (None, width, label)
+            }
+            ChipKind::Delete => {
+                let del = format!("\u{2212}{}", file.del);
+                let width = 2.0
+                    + 20.0
+                    + 13.0
+                    + 7.0
+                    + name_width
+                    + 7.0
+                    + rune::text::advance(&del, stat_style);
+                let label = format!("{name} {del}");
+                (None, width, label)
+            }
+        };
+        chips.push(TaskChip {
+            node_id: node.node_id.clone(),
+            file: file.clone(),
+            kind,
+            name,
+            size_text,
+            add: file.add,
+            del: file.del,
+            width,
+            label,
+        });
+    }
     let expanded = state.task_desk.panes[&id].expanded;
+    let avail = width.max(1.0);
+    let widths: Vec<f32> = chips.iter().map(|chip| chip.width).collect();
+    let fold_width = |rest: usize| -> f32 {
+        2.0 + 16.0 + rune::text::advance(&format!("+{rest}"), chip_fold_style()) + 3.0 + 12.0
+    };
+    let shown = if expanded {
+        chips.len()
+    } else {
+        fit_chips(&widths, avail, CHIP_GAP, fold_width(chips.len()), CHIP_ROWS)
+    };
+    let rest = chips.len() - shown;
     let mut strip = row()
-        .key(format!("task-files-{id}"))
+        .key(format!("task-files-strip-{id}"))
         .w_full()
         .flex_wrap()
-        .gap(4.);
-    let mut used = 0.;
-    let mut lines = 1;
-    let mut shown = 0;
-    for (n, file) in files.iter().copied() {
-        let name = file.path.rsplit('/').next().unwrap_or(&file.path);
-        let (icon, stats) = match file.op.as_str() {
-            "edit" => (&icons::DIFF, format!(" +{} \u{2212}{}", file.add, file.del)),
-            "delete" => (&icons::DIFF, format!(" \u{2212}{}", file.del)),
-            _ => (&icons::FILE, size_text(file.size.unwrap_or_default())),
-        };
-        let text = format!("{name}{stats}");
-        let w = (text.chars().count() as f32 * 7. + 34.).min((width - 48.).max(60.));
-        if used > 0. && used + w > width - 48. {
-            lines += 1;
-            used = 0.;
-        }
-        if lines > 2 && !expanded {
-            break;
-        }
-        used += w + 4.;
-        let key = n.node_id.clone();
-        let file = file.clone();
-        strip = strip.child(
-            task_action_button(
-                &format!("task-file-{id}-{shown}"),
-                Some(icon),
-                &text,
-                true,
-                move |s, _| s.task_file(id, &key, &file),
-            )
-            .max_w((width - 32.).max(60.)),
-        );
-        shown += 1;
-    }
-    if shown < files.len() || expanded {
-        let label = if expanded {
-            shared_fill("gui.tasks.files_less", &[("n", &files.len().to_string())])
+        .gap(CHIP_GAP)
+        .scroll(ScrollSpec::default())
+        .max_h(if expanded {
+            6.0 * CHIP_H + 5.0 * CHIP_GAP
         } else {
-            shared_fill(
-                "gui.tasks.files_more",
-                &[("n", &(files.len() - shown).to_string())],
-            )
-        };
-        strip = strip.child(caption_button(
-            &format!("task-more-{id}"),
-            &label,
-            true,
-            move |s| {
-                if let Some(pane) = s.task_desk.panes.get_mut(&id) {
-                    pane.expanded = !expanded;
+            CHIP_ROWS as f32 * CHIP_H + (CHIP_ROWS as f32 - 1.0) * CHIP_GAP
+        });
+    for (index, chip) in chips.iter().take(shown).enumerate() {
+        let node_id = chip.node_id.clone();
+        let file = chip.file.clone();
+        let mut control = row()
+            .key(format!("task-file-{id}-{index}"))
+            .role("button")
+            .label(chip.label.clone())
+            .focusable(true)
+            .w(chip.width)
+            .h(CHIP_H)
+            .px(11.0)
+            .gap(7.0)
+            .center_y()
+            .radius(8.0)
+            .fill(color(SURFACE))
+            .hover_fill(color(RAISED))
+            .focus_ring(1.5, -1.0, color(FOCUS_WARM))
+            .child(glyph(
+                match chip.kind {
+                    ChipKind::Write => &icons::TASK_FILE_DOC,
+                    ChipKind::Edit | ChipKind::Delete => &icons::TASK_FILE_DIFF,
+                },
+                13.0,
+                FAINT,
+            ))
+            .child(
+                plain(chip.name.clone(), 12.0, 450.0, TEXT)
+                    .font(name_style)
+                    .truncate(),
+            );
+        match chip.kind {
+            ChipKind::Write => {
+                if let Some(size_text) = &chip.size_text {
+                    control = control.child(
+                        plain(size_text.clone(), 10.5, 450.0, FAINT)
+                            .font(small_style)
+                            .ml(5.0)
+                            .truncate(),
+                    );
                 }
-            },
-        ));
+            }
+            ChipKind::Edit | ChipKind::Delete => {
+                let mut stats = row().gap(0.0).center_y().shrink_by(0.0);
+                if chip.kind == ChipKind::Edit {
+                    stats = stats
+                        .child(plain(format!("+{}", chip.add), 10.5, 700.0, GREEN).font(stat_style))
+                        .child(el().w(rune::text::advance(" ", stat_style)))
+                        .child(
+                            plain(format!("\u{2212}{}", chip.del), 10.5, 700.0, CLAY)
+                                .font(stat_style),
+                        );
+                } else {
+                    stats = stats.child(
+                        plain(format!("\u{2212}{}", chip.del), 10.5, 700.0, CLAY).font(stat_style),
+                    );
+                }
+                control = control.child(stats);
+            }
+        }
+        strip = strip.child(control.on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.task_file(id, &node_id, &file);
+        }));
     }
-    Some(
-        col()
-            .w_full()
-            .max_h(if expanded { 168. } else { 60. })
-            .scroll(ScrollSpec::default())
-            .child(strip),
-    )
+    if rest > 0 {
+        let more_label = shared_fill("gui.tasks.files_more", &[("n", &rest.to_string())]);
+        let more_width = fold_width(rest);
+        strip = strip.child(
+            row()
+                .key(format!("task-more-{id}"))
+                .role("button")
+                .label(more_label)
+                .focusable(true)
+                .w(more_width)
+                .h(CHIP_H - 1.6)
+                .pl(10.0)
+                .pr(8.0)
+                .gap(3.0)
+                .center_y()
+                .radius(8.0)
+                .fill(Color::TRANSPARENT)
+                .border_sides([1.0; 4], color(LINE_SOFT))
+                .hover_fill(color(RAISED))
+                .hover_border(color(LINE))
+                .hover_group()
+                .focus_ring(1.5, -1.0, color(FOCUS_WARM))
+                .child(
+                    plain(format!("+{rest}"), 11.0, 450.0, MUTED)
+                        .font(chip_fold_style())
+                        .group_color(color(TEXT)),
+                )
+                .child(glyph(&icons::CHIP_CHEV, 12.0, MUTED).group_color(color(TEXT)))
+                .on_press(move |s: &mut State| {
+                    if let Some(pane) = s.task_desk.panes.get_mut(&id) {
+                        pane.expanded = !expanded;
+                    }
+                }),
+        );
+    }
+    strip = strip.scroll_bar_styled(overlay_bar());
+    let mut container = col()
+        .key(format!("task-files-{id}"))
+        .w_full()
+        .mt(8.0)
+        .gap(0.0)
+        .child(strip);
+    if expanded {
+        container = container.max_h((height * 0.45).max(CHIP_H));
+    }
+    if expanded {
+        let less_label = shared_fill("gui.tasks.files_less", &[("n", &chips.len().to_string())]);
+        let less_style = TextStyle::new(11.5, 450.0).lh(17.25);
+        container = container.child(
+            row()
+                .key(format!("task-more-{id}"))
+                .role("button")
+                .label(less_label.clone())
+                .focusable(true)
+                .mt(6.0)
+                .py(2.0)
+                .px(4.0)
+                .gap(3.0)
+                .center_y()
+                .radius(6.0)
+                .hover_group()
+                .child(
+                    plain(less_label, 11.5, 450.0, FAINT)
+                        .font(less_style)
+                        .group_color(color(TEXT)),
+                )
+                .child(glyph(&icons::CHIP_CHEV, 12.0, FAINT).group_color(color(TEXT)))
+                .on_press(move |s: &mut State| {
+                    if let Some(pane) = s.task_desk.panes.get_mut(&id) {
+                        pane.expanded = false;
+                    }
+                }),
+        );
+    }
+    Some(container)
 }
 
 pub(super) fn transcript_link(
@@ -1233,4 +1468,30 @@ pub(super) fn transcript_link(
         .child(label(&text, 12., 500., TEXT).grow(1.).truncate())
         .child(glyph(&icons::ARROW_RIGHT_02, 12., MUTED));
     link.on_press(move |s: &mut State| s.open_task(kind, &id))
+}
+
+#[cfg(test)]
+mod task_chip_tests {
+    use super::{chip_lines, fit_chips, human_size};
+
+    #[test]
+    fn file_sizes_read_like_the_web_client() {
+        assert_eq!(human_size(0), "");
+        assert_eq!(human_size(-4), "");
+        assert_eq!(human_size(512), "512 B");
+        assert_eq!(human_size(1536), "1.5 KB");
+        assert_eq!(human_size(25 * 1024), "25 KB");
+        assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn chips_fold_by_the_width_the_text_needs() {
+        let widths = [100.0, 100.0, 100.0, 100.0, 100.0];
+        assert_eq!(chip_lines(&widths, 520.0, 5.0), 1);
+        assert_eq!(chip_lines(&widths, 310.0, 5.0), 2);
+        assert_eq!(chip_lines(&widths, 205.0, 5.0), 3);
+        assert_eq!(fit_chips(&widths, 205.0, 5.0, 60.0, 2), 3);
+        assert_eq!(fit_chips(&[100.0, 100.0], 150.0, 5.0, 60.0, 1), 0);
+        assert_eq!(fit_chips(&widths, 520.0, 5.0, 60.0, 2), 5);
+    }
 }
