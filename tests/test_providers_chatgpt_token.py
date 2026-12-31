@@ -381,13 +381,19 @@ _STAMPED = b'{"device_code_requested_at": 1.0, "refresh_token": "keep"}'
 
 
 def _refuse_the_copy(monkeypatch: pytest.MonkeyPatch, call: str, winerror: int | None, times: int) -> None:
-    """Fail ``call`` when it starts from ``auth.json.tmp``, the way Windows does.
+    """Fail ``call`` when it works on ``auth.json.tmp``, the way Windows does.
 
     Windows puts the file it was moving in ``filename`` whichever one is held.
     WinError 32 is the copy; an open ``auth.json`` is WinError 5.
     """
-    owner = os if call == "replace" else Path
-    real = getattr(owner, call)
+    if call == "write_copy":
+        owner = chatgpt_token
+        target = "_write_private_file"
+        real = chatgpt_token._write_private_file
+    else:
+        owner = os if call == "replace" else Path
+        target = call
+        real = getattr(owner, call)
     left = [times]
 
     def refused(*args, **kwargs):
@@ -398,7 +404,7 @@ def _refuse_the_copy(monkeypatch: pytest.MonkeyPatch, call: str, winerror: int |
             raise error
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(owner, call, refused)
+    monkeypatch.setattr(owner, target, refused)
     monkeypatch.setattr(time, "sleep", lambda _s: None)
 
 
@@ -441,8 +447,7 @@ def test_a_read_only_copy_is_made_writable_before_windows_deletes_it(
 #: Every step that touches the copy, with what Windows answers when it refuses.
 _COPY_STEPS = [
     pytest.param("unlink", 32, id="delete-the-old-one"),
-    pytest.param("write_text", None, id="write"),
-    pytest.param("chmod", 5, id="chmod"),
+    pytest.param("write_copy", None, id="write"),
     pytest.param("replace", 32, id="move"),
 ]
 
@@ -526,3 +531,86 @@ def test_an_auth_file_neither_encoding_decodes_is_removed(token_dir: Path, monke
     assert chatgpt_token.stored_credentials() is None
     assert chatgpt_token.clear_abandoned_device_code() is False
     assert list(token_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(("call", "raw"), _CHANGES)
+def test_a_record_written_during_a_retry_pause_is_not_deleted(
+    token_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    call: str,
+    raw: bytes,
+) -> None:
+    """Another login can publish a fresh record while a held file is retried;
+    the retry must leave that newer credential in place."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(raw)
+    newer = b'{"access_token": "new", "refresh_token": "new"}'
+    owner = os if call == "replace" else Path
+    real = getattr(owner, call)
+    refused = [False]
+
+    def refused_once(*args, **kwargs):
+        if Path(args[-1]) == auth and not refused[0]:
+            refused[0] = True
+            error = PermissionError(13, "Access is denied", str(auth))
+            error.winerror = 32
+            raise error
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, call, refused_once)
+    monkeypatch.setattr(time, "sleep", lambda _s: auth.write_bytes(newer))
+
+    assert chatgpt_token.clear_abandoned_device_code() is False
+    assert auth.read_bytes() == newer
+    assert sorted(p.name for p in token_dir.iterdir()) == ["auth.json"]
+
+
+def test_a_newer_replacement_copy_is_not_removed_by_the_finished_one(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After this call's replace lands, a new copy at the same path belongs to
+    the next login and must survive the cleanup of this one."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(_STAMPED)
+    other = token_dir / "auth.json.tmp"
+    real_replace = os.replace
+    newer = b'{"access_token": "next"}'
+
+    def replace_then_new_copy(src, dst):
+        real_replace(src, dst)
+        other.write_bytes(newer)
+
+    monkeypatch.setattr(os, "replace", replace_then_new_copy)
+
+    assert chatgpt_token.clear_abandoned_device_code() is True
+    assert json.loads(auth.read_bytes()) == {"refresh_token": "keep"}
+    assert other.read_bytes() == newer
+
+
+def test_the_replacement_is_owner_only_from_its_creation(token_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copy holds the credential from its first byte; creating it under the
+    process umask and narrowing it afterwards exposes a readable window."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(_STAMPED)
+    stale = token_dir / "auth.json.tmp"
+    stale.write_text('{"refresh_token": "old"}', encoding="utf-8")
+    stale.chmod(0o600)
+    old_umask = os.umask(0o022)
+    seen: list[int] = []
+    real_open = os.open
+
+    def inspect_create(path, flags, mode=0o777, *args, **kwargs):
+        fd = real_open(path, flags, mode, *args, **kwargs)
+        if Path(path) == stale and flags & os.O_CREAT:
+            seen.append(stat.S_IMODE(Path(path).stat().st_mode))
+        return fd
+
+    monkeypatch.setattr(os, "open", inspect_create)
+    try:
+        assert chatgpt_token.clear_abandoned_device_code() is True
+    finally:
+        os.umask(old_umask)
+
+    assert seen == [0o600]
+    assert stat.S_IMODE(auth.stat().st_mode) == 0o600
+    assert [p.name for p in token_dir.iterdir()] == ["auth.json"]

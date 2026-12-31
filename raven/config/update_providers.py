@@ -890,9 +890,12 @@ def reset_provider(
 
     2. **OAuth credential files** (``is_oauth=True``) — unlinked from disk so the
        user is effectively logged out. Every file a sign-in can leave behind
-       goes, Copilot's API key and the ``.tmp`` copy a failed replace can leave
-       beside a credential included. Idempotent: ``missing_ok`` so reset can
-       run multiple times without raising.
+       goes, Copilot's API key and the ChatGPT replacement copy (``auth.json.tmp``)
+       a failed replace can leave beside it included. Each owned file is attempted
+       independently; if one cannot be removed the rest still are, and
+       ``RuntimeError`` names the ones left behind so callers report the
+       incomplete sign-out. Idempotent: ``missing_ok`` treats an already-absent
+       file as removed.
 
     Callers don't need to know which case applies — one mental model covers
     both API-key and OAuth providers.
@@ -911,22 +914,29 @@ def reset_provider(
     atomic_update(path, _apply)
 
     if spec and spec.is_oauth:
-        try:
-            if name in {"minimax_global", "minimax_cn"}:
-                from raven.providers.minimax_oauth import delete_token
+        failures: list[str] = []
+        if name in {"minimax_global", "minimax_cn"}:
+            from raven.providers.minimax_oauth import delete_token, token_path
 
-                delete_token("global" if name == "minimax_global" else "cn")
+            region = "global" if name == "minimax_global" else "cn"
+            try:
+                delete_token(region)
+            except (OSError, RuntimeError) as exc:
+                failures.append(f"{token_path(region)} ({exc})")
+        else:
+            owned = list(oauth_credential_files(name))
+            if name == "openai_codex":
+                from raven.providers.chatgpt_token import auth_tmp_file
 
-            for stale in oauth_credential_files(name):
-                stale.unlink(missing_ok=True)
-                # A failed replace can leave its copy of the credential behind.
-                stale.with_suffix(stale.suffix + ".tmp").unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning(
-                "update_providers: failed to unlink OAuth token for {}: {}",
-                name,
-                exc,
-            )
+                owned.append(auth_tmp_file())
+            for stale in owned:
+                try:
+                    stale.unlink(missing_ok=True)
+                except OSError as exc:
+                    failures.append(f"{stale} ({exc})")
+
+        if failures:
+            raise RuntimeError(f"could not clear OAuth credentials for {name}: {'; '.join(failures)}")
 
     logger.info("update_providers: {} reset to defaults", name)
 

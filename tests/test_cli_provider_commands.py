@@ -473,6 +473,22 @@ def test_reset_clears_minimax_oauth_token(
     assert not token_file.exists()
 
 
+def test_reset_reports_incomplete_credential_cleanup(tmp_config: Path) -> None:
+    from raven.config.update_providers import copilot_token_dir
+
+    token_dir = copilot_token_dir()
+    token_dir.mkdir(parents=True, exist_ok=True)
+    (token_dir / "access-token").mkdir()
+    api_key = token_dir / "api-key.json"
+    api_key.write_text('{"token":"k","expires_at":9999999999}')
+
+    r = runner.invoke(app, ["provider", "reset", "github_copilot", "--yes"])
+
+    assert r.exit_code == 1
+    assert "could not clear OAuth credentials" in r.stdout
+    assert not api_key.exists(), "the API key outlived a failure on the first credential file"
+
+
 def test_get_unknown_provider_exits_1(tmp_config: Path) -> None:
     r = runner.invoke(app, ["provider", "get", "no-such-provider"])
     assert r.exit_code == 1
@@ -748,17 +764,17 @@ def test_provider_login_openai_codex_names_a_credential_copy_it_cannot_write(
     opened_urls: list[str],
 ) -> None:
     """The copy written beside ``auth.json`` fails the same way: a message, not a traceback."""
+    from raven.providers import chatgpt_token
+
     auth = tmp_path / "auth.json"
     auth.write_text('{"device_code_requested_at": 1.0, "account_id": "acct"}', encoding="utf-8")
     monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path))
-    real = Path.write_text
 
-    def denied(self: Path, *args, **kwargs) -> int:
-        if self.name == "auth.json.tmp":
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self, *args, **kwargs)
+    def denied(path: Path, payload: bytes) -> None:
+        if path.name == "auth.json.tmp":
+            raise PermissionError(13, "Permission denied", str(path))
 
-    monkeypatch.setattr(Path, "write_text", denied)
+    monkeypatch.setattr(chatgpt_token, "_write_private_file", denied)
     monkeypatch.setattr(time, "sleep", lambda _s: None)
 
     result = runner.invoke(app, ["provider", "login", "openai-codex"])

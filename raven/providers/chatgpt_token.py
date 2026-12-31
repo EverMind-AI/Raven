@@ -49,6 +49,12 @@ def auth_file() -> Path:
     return token_dir() / (os.environ.get("CHATGPT_AUTH_FILE") or "auth.json")
 
 
+def auth_tmp_file() -> Path:
+    """The copy written before it replaces :func:`auth_file`."""
+    path = auth_file()
+    return path.with_suffix(path.suffix + ".tmp")
+
+
 def _decode(raw: bytes) -> str | None:
     """The auth file's text, or None when LiteLLM could not decode it either.
 
@@ -64,14 +70,23 @@ def _decode(raw: bytes) -> str | None:
     return None
 
 
-def _read_auth_file() -> dict[str, Any] | None:
+def _parse_auth(raw: bytes) -> dict[str, Any] | None:
+    text = _decode(raw)
+    if text is None:
+        return None
     try:
-        text = _decode(auth_file().read_bytes())
-        data = json.loads(text) if text is not None else None
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(text)
+    except json.JSONDecodeError:
         return None
 
     return data if isinstance(data, dict) else None
+
+
+def _read_auth_file() -> dict[str, Any] | None:
+    try:
+        return _parse_auth(auth_file().read_bytes())
+    except OSError:
+        return None
 
 
 def stored_credentials() -> dict[str, Any] | None:
@@ -96,7 +111,51 @@ _EXPIRED = (
 _MISSING = "no ChatGPT credentials found -- run `raven provider login openai-codex`"
 
 
-def _change_auth_file(path: Path, change: Callable[[], None]) -> None:
+def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _record_is(path: Path, raw: bytes) -> Callable[[], bool]:
+    """Whether ``path`` still holds the exact bytes the decision was made on."""
+
+    def unchanged() -> bool:
+        try:
+            return path.read_bytes() == raw
+        except OSError:
+            return False
+
+    return unchanged
+
+
+def _write_private_file(path: Path, payload: bytes) -> None:
+    """Create ``path`` owner-only and write ``payload`` without a readable gap."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            with suppress(OSError):
+                os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            handle.write(payload)
+    except BaseException:
+        if fd != -1:
+            os.close(fd)
+        with suppress(OSError):
+            path.unlink()
+        raise
+
+
+def _change_auth_file(
+    path: Path,
+    change: Callable[[], None],
+    *,
+    unchanged: Callable[[], bool] | None = None,
+) -> bool:
     """Run ``change``, which writes, deletes or replaces ``path``, past a Windows refusal.
 
     ``path`` is the auth file or the copy that is about to replace it. Windows
@@ -106,14 +165,22 @@ def _change_auth_file(path: Path, change: Callable[[], None]) -> None:
     mode is only touched on WinError 5: on POSIX a refusal is about the
     directory, and ``S_IWRITE`` alone would leave the file unreadable.
 
+    ``unchanged`` is asked before each attempt, and again before the pause ends:
+    a retry must not act on a record another login wrote over the file while it
+    was held. When it answers false the change is abandoned and this returns
+    false, leaving the newer record alone.
+
     Raises ``RuntimeError`` naming the file when it still cannot be changed. For
     a replace refused with WinError 32 that is the copy being moved, which
     Windows reports in ``filename``.
     """
     pauses = iter(_WRITE_PAUSES_S)
     while True:
+        if unchanged is not None and not unchanged():
+            return False
         try:
-            return change()
+            change()
+            return True
         except OSError as exc:
             pause = next(pauses, None) if isinstance(exc, PermissionError) else None
             if pause is None:
@@ -122,13 +189,15 @@ def _change_auth_file(path: Path, change: Callable[[], None]) -> None:
                     f"could not change {moving or path} ({exc.strerror}) -- close any program "
                     "that has it open or delete it by hand, then sign in again"
                 ) from exc
+            if unchanged is not None and not unchanged():
+                return False
             if getattr(exc, "winerror", None) == _WINERROR_ACCESS_DENIED:
                 with suppress(OSError):
                     os.chmod(path, stat.S_IWRITE)
             time.sleep(pause)
 
 
-def _discard_unreadable_auth_file() -> None:
+def _discard_unreadable_auth_file() -> bool:
     """Remove an auth file LiteLLM cannot decode so a sign-in can open the path.
 
     LiteLLM's ``Authenticator._read_auth_file`` reads the file as text and only
@@ -138,15 +207,20 @@ def _discard_unreadable_auth_file() -> None:
     Invalid JSON stays put: that reader already treats it as absent. The file
     is removed, not renamed: a rename would leave the credential beside the
     path, where ``provider reset`` does not delete it.
+
+    Returns false when another login wrote a new record during a retry pause;
+    the caller leaves that record alone.
     """
     path = auth_file()
     try:
         raw = path.read_bytes()
     except OSError:
-        return
+        return True
 
-    if _decode(raw) is None:
-        _change_auth_file(path, lambda: path.unlink(missing_ok=True))
+    if _decode(raw) is not None:
+        return True
+
+    return _change_auth_file(path, lambda: path.unlink(missing_ok=True), unchanged=_record_is(path, raw))
 
 
 def clear_abandoned_device_code() -> bool:
@@ -160,42 +234,61 @@ def clear_abandoned_device_code() -> bool:
 
     A file LiteLLM cannot decode is removed first, because both sign-in paths
     call this before constructing its ``Authenticator``. That removal alone
-    returns False: no device code was read from the file.
+    returns False: no device code was read from the file. A record another
+    login writes while a retried change is waiting is left alone, and that
+    returns False too.
 
     Raises ``RuntimeError`` naming the file when it, or the copy that replaces it,
     cannot be changed.
     """
-    _discard_unreadable_auth_file()
+    if not _discard_unreadable_auth_file():
+        return False
 
-    data = _read_auth_file()
+    path = auth_file()
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return False
+    data = _parse_auth(raw)
     if not data or "device_code_requested_at" not in data:
         return False
 
     del data["device_code_requested_at"]
-    path = auth_file()
+    unchanged = _record_is(path, raw)
     if data:
         # Written through a temp file: this is the only copy of a credential, and
         # what is left of it after dropping one key is still the whole record. The
-        # mode goes on the replacement, which is a new file under the umask -- the
-        # one this credential had is on the inode being replaced.
-        tmp = path.with_suffix(path.suffix + ".tmp")
+        # replacement is created owner-only before any bytes go into it.
+        tmp = auth_tmp_file()
+        payload = json.dumps(data).encode("utf-8")
+        tmp_identity: tuple[int, int, int, int] | None = None
 
         def write_copy() -> None:
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            tmp.chmod(0o600)
+            nonlocal tmp_identity
+            _write_private_file(tmp, payload)
+            tmp_identity = _file_identity(tmp)
 
         # One left by an interrupted replace may be read-only, which a write
         # does not get past, and it holds a copy of the credential as well.
-        _change_auth_file(tmp, lambda: tmp.unlink(missing_ok=True))
+        stale_identity = _file_identity(tmp)
+        _change_auth_file(
+            tmp,
+            lambda: tmp.unlink(missing_ok=True),
+            unchanged=lambda: _file_identity(tmp) == stale_identity,
+        )
         try:
             _change_auth_file(tmp, write_copy)
-            _change_auth_file(path, lambda: os.replace(tmp, path))
+            if not _change_auth_file(path, lambda: os.replace(tmp, path), unchanged=unchanged):
+                return False
         finally:
-            # Only there after a failure, holding a copy of the credential.
-            with suppress(OSError):
-                tmp.unlink(missing_ok=True)
+            # Only remove the copy this call created; a newer login may have put
+            # its own copy at the same path while this one was running.
+            if tmp_identity is not None and _file_identity(tmp) == tmp_identity:
+                with suppress(OSError):
+                    tmp.unlink(missing_ok=True)
     else:
-        _change_auth_file(path, lambda: path.unlink(missing_ok=True))
+        if not _change_auth_file(path, lambda: path.unlink(missing_ok=True), unchanged=unchanged):
+            return False
 
     return True
 

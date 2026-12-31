@@ -388,6 +388,16 @@ def _ineffective_because(provider: str, model: str) -> list[str]:
     return notes
 
 
+def _reset_provider_or_exit(name: str) -> None:
+    from raven.config.update_providers import reset_provider
+
+    try:
+        reset_provider(name)
+    except RuntimeError as exc:
+        console.print(f"[red]✗[/red] {exc}")
+        raise typer.Exit(1)
+
+
 def _register_config_commands(app: typer.Typer) -> None:
     """Attach config subcommands to ``provider_app``."""
     app.info.no_args_is_help = True
@@ -656,10 +666,7 @@ def _register_config_commands(app: typer.Typer) -> None:
         deleted too, so the user is effectively logged out and must re-run
         ``provider login`` to use it.
         """
-        from raven.config.update_providers import (
-            get_provider_config,
-            reset_provider,
-        )
+        from raven.config.update_providers import get_provider_config
 
         try:
             current = get_provider_config(name, redact_secrets=False)
@@ -695,7 +702,7 @@ def _register_config_commands(app: typer.Typer) -> None:
                 console.print("[yellow]Aborted.[/yellow]")
                 raise typer.Exit(0)
 
-        reset_provider(name)
+        _reset_provider_or_exit(name)
         console.print(f"[green]✓[/green] {name} reset to defaults (key preserved, values cleared)")
         if serves_default:
             # By credential kind, because each kind is set up by a different

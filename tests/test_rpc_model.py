@@ -542,6 +542,21 @@ async def test_disconnect_clears_creds(fake_home: Path) -> None:
     assert _entry(options, "anthropic")["authenticated"] is False
 
 
+async def test_disconnect_surfaces_incomplete_credential_cleanup(fake_home: Path) -> None:
+    from raven.config.update_providers import copilot_token_dir
+
+    token_dir = copilot_token_dir()
+    token_dir.mkdir(parents=True, exist_ok=True)
+    (token_dir / "access-token").mkdir()
+    api_key = token_dir / "api-key.json"
+    api_key.write_text('{"token":"k","expires_at":9999999999}')
+
+    with pytest.raises(ConfigValidationError, match="could not clear OAuth credentials"):
+        await model_disconnect({"slug": "github_copilot"})
+
+    assert not api_key.exists(), "the API key outlived a failure on the first credential file"
+
+
 # ----------------------------------------------------------------------------
 # model.reveal_key
 # ----------------------------------------------------------------------------

@@ -422,6 +422,64 @@ def test_reset_clears_a_leftover_replacement_copy(
     assert list(token_dir.iterdir()) == []
 
 
+def test_reset_clears_the_actual_replacement_copy_for_a_custom_auth_file(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    monkeypatch.setenv("CHATGPT_AUTH_FILE", "account.json")
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    for name in ("account.json", "account.json.tmp"):
+        (token_dir / name).write_text('{"access_token":"X","refresh_token":"R"}')
+
+    reset_provider("openai_codex", config_path=cfg_path)
+
+    assert list(token_dir.iterdir()) == []
+
+
+def test_reset_leaves_unrelated_copilot_files_alone(cfg_path: Path, oauth_home: Path) -> None:
+    """Only the files raven knows a provider writes are removed. A stray
+    ``access-token.tmp`` is not one of them."""
+    token_dir = copilot_token_dir()
+    token_dir.mkdir(parents=True, exist_ok=True)
+    (token_dir / "access-token").write_text("ghu_abc")
+    (token_dir / "api-key.json").write_text('{"token":"k","expires_at":9999999999}')
+    unrelated = token_dir / "access-token.tmp"
+    unrelated.write_text("not a credential")
+    also_unrelated = token_dir / "api-key.json.tmp"
+    also_unrelated.write_text("also not a credential")
+
+    reset_provider("github_copilot", config_path=cfg_path)
+
+    assert not (token_dir / "access-token").exists()
+    assert not (token_dir / "api-key.json").exists()
+    assert unrelated.read_text() == "not a credential"
+    assert also_unrelated.read_text() == "also not a credential"
+
+
+def test_reset_attempts_each_credential_file_and_reports_failures(
+    cfg_path: Path,
+    oauth_home: Path,
+) -> None:
+    """A failure on the first file must not leave the API key behind, and an
+    incomplete sign-out must reach the caller instead of returning success."""
+    token_dir = copilot_token_dir()
+    token_dir.mkdir(parents=True, exist_ok=True)
+    blocked = token_dir / "access-token"
+    blocked.mkdir()
+    (blocked / "keep").write_text("x")
+    api_key = token_dir / "api-key.json"
+    api_key.write_text('{"token":"k","expires_at":9999999999}')
+
+    with pytest.raises(RuntimeError, match="access-token"):
+        reset_provider("github_copilot", config_path=cfg_path)
+
+    assert blocked.is_dir()
+    assert not api_key.exists(), "the API key outlived a failure on the first credential file"
+
+
 def test_reset_oauth_idempotent_when_no_token_file(
     cfg_path: Path,
     tmp_path: Path,
