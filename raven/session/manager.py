@@ -108,12 +108,13 @@ def _message_text(content: Any, cap: int = 120, *, user: bool = False) -> str:
     Content is either a string or a list of blocks whose text blocks carry
     a ``text`` field; anything else contributes nothing.
     """
-    if isinstance(content, list):
+    blocks = isinstance(content, list)
+    if blocks:
         content = " ".join(
             str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") in (None, "text")
         )
     if user and isinstance(content, str):
-        content = _user_body(content)
+        content = _user_body(content, flattened=blocks)
     text = " ".join(str(content or "").split())
     return text[:cap]
 

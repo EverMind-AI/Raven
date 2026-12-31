@@ -44,13 +44,13 @@
    document come back as its own transcript: the document's lines survived the
    strip, the tail after the note was then neither blank nor a path, and the
    reader handed the whole thing back as the question. */
-const FILE_NOTE = /^\[(?:Image|Attachment): .*\(path: .+?\).*\]$/
+export const FILE_NOTE = /^\[(?:Image|Attachment): .*\(path: .+?\).*\]$/
 
 /* The flattening of the image parts, left at the head of a multimodal message.
    One per picture: the runtime writes a text part per inlined image and the
    resume joins them with spaces, so a message that carried two reaches this
    reader as `[image] [image] ...`. The whole run goes, not the first of it. */
-const IMAGE_PART = /^(?:\[image\]\s*)+/
+export const IMAGE_PART = /^(?:\[image\]\s*)+/
 
 /* The absolute path each of those lines names, which is the one thing in them
    worth keeping. The note lists what the composer handed over -- an upload,
@@ -167,6 +167,18 @@ export function stripRuntimeNotes(text: string): string {
   return kept.join('\n').replace(IMAGE_PART, '').replace(/\n+$/, '')
 }
 
+/* Whether the message carries anything the runtime or the composer added: an
+   engine annotation line or an attachment note. That is what tells a leading
+   `[image]` run apart from a person typing the word. */
+function runtimeWritten(text: string, notes: readonly string[]): boolean {
+  return runtimePaths(text).length > 0 || notes.some((note) => !!note && noteSpan(text, note) !== null)
+}
+
+/** Whether a message carries a runtime annotation or composer attachment note. */
+export function hasAttachmentMarks(text: string): boolean {
+  return runtimeWritten(String(text), noteWords())
+}
+
 /* The note and its paths, or the whole text when there is no note.
  *
  * `notes` is every spelling of the note's heading. The last one in the text
@@ -175,12 +187,11 @@ export function stripRuntimeNotes(text: string): string {
 export function splitAttachments(text: string, notes: readonly string[]): Attachments {
   const raw = String(text)
   const absolute = runtimePaths(raw)
-  const carried = notes.some((note) => !!note && noteSpan(raw, note) !== null)
   /* Nothing the runtime wrote, so nothing to take off. Without this the reader
      rewrote a message that carried no files at all: a person who begins a
      sentence with the word in brackets meant to write it, and this helper
      promises such a message back unchanged. */
-  if (!absolute.length && !carried) return { body: raw, atts: [] }
+  if (!runtimeWritten(raw, notes)) return { body: raw, atts: [] }
   /* The same file, named twice: the note's path as the composer handed it over,
      and the engine's as it stands on disk. The second is preferred wherever
      both exist, because it resolves whatever the session is rooted at.

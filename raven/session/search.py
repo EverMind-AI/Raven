@@ -45,14 +45,15 @@ Entry = tuple[int, str, str | None, str]
 
 
 def _flatten(content: object, *, user: bool = False) -> str:
-    if isinstance(content, list):
+    blocks = isinstance(content, list)
+    if blocks:
         content = " ".join(
             str(block.get("text", ""))
             for block in content
             if isinstance(block, dict) and block.get("type") in (None, "text")
         )
     if user and isinstance(content, str):
-        content = user_body(content)
+        content = user_body(content, flattened=blocks)
     return " ".join(str(content or "").split())
 
 

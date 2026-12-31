@@ -53,16 +53,20 @@ def is_attachment_tail(tail: str) -> bool:
     return bool(lines) and all(_is_runtime_note(line) for line in lines)
 
 
-def user_body(text: str) -> str:
+def user_body(text: str, *, flattened: bool = False) -> str:
     """Read the WebUI quote before flattening destroys its paragraph boundary.
 
-    A flattened block list opens with a run of ``[image]`` placeholders, so the
-    placeholders are dropped before matching and with an accepted note.
+    Only a value flattened from a block list opens with a run of ``[image]``
+    placeholders the runtime wrote; a message that is pure user text keeps a
+    literal ``[image]`` at its head.
     """
     if QUOTE_HEAD not in text:
         return text
-    placeholders = _LEADING_IMAGE_PLACEHOLDERS.match(text)
-    candidate = text[placeholders.end() :] if placeholders else text
+    if flattened:
+        placeholders = _LEADING_IMAGE_PLACEHOLDERS.match(text)
+        candidate = text[placeholders.end() :] if placeholders else text
+    else:
+        candidate = text
     body, boundary, note = candidate.rpartition("\n\n" + QUOTE_HEAD)
     if not boundary:
         if not candidate.startswith(QUOTE_HEAD):

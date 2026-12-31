@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { setTranslator } from '../../i18n/t'
+import { withQuote } from '../../lib/quote'
 import { resetSources, setSources } from '../../state/sources'
 import { cleanPreview, okOf } from './source'
 import * as store from './store'
@@ -576,6 +577,18 @@ describe('a mid-turn message on the live path', () => {
     store.askText(lane, 'Q4 only', null, { midTurn: true })
 
     expect(store.turnKept(lane)).toBe(true)
+  })
+})
+
+describe('a question that begins with a literal [image]', () => {
+  it('keeps the prefix in the bubble unless attachment marks say otherwise', () => {
+    const lane = store.newLane('live:q', true)
+    const raw = withQuote('[image] what does this mean?', { answer: 1, text: 'x' })
+    expect(store.askText(lane, raw).body).toBe('[image] what does this mean?')
+    const marked = `${raw}\n\n[attachments, saved in the workspace]\n- uploads/a.png`
+    const asked = store.askText(lane, marked)
+    expect(asked.body).toBe('what does this mean?')
+    expect(asked.atts).toEqual(['uploads/a.png'])
   })
 })
 

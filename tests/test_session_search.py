@@ -339,6 +339,14 @@ def test_a_quoted_user_message_with_an_image_placeholder_hides_the_note(tmp_path
         assert [(hit.role, hit.message_index) for hit in hits] == [("assistant", 1)]
 
 
+def test_a_literal_image_prefix_before_a_quote_stays_in_the_hit(tmp_path: Path) -> None:
+    path = tmp_path / "tui_test.jsonl"
+    raw = "[image] what does this mean?\n\n" + QUOTE_HEAD + '{"answer":1,"text":"First answer"}'
+    _write(path, _conversation([{"role": "user", "content": raw}]))
+    hits, _, _ = search_sessions([_entry(path)], "what does this mean")
+    assert [hit.text for hit in hits] == ["[image] what does this mean?"]
+
+
 def test_an_assistant_message_keeps_the_marker_as_ordinary_text(tmp_path: Path) -> None:
     path = tmp_path / "tui_test.jsonl"
     raw = "example\n\n" + QUOTE_HEAD + '{"answer":1,"text":"First answer"}'

@@ -122,6 +122,20 @@ describe('a quoted answer in a user message', () => {
     expect(userPreview(longAssistant)).toBe(longAssistant)
   })
 
+  it('keeps a literal [image] prefix before a quote unless the message carries attachment marks', () => {
+    const raw = `[image] what does this mean?\n\n${QUOTE_HEAD}{"answer":1,"text":"x"}`
+    expect(quotedMessage(raw)).toEqual({ body: '[image] what does this mean?', quote: { answer: 1, text: 'x' } })
+    expect(userPreview(raw)).toBe('[image] what does this mean?')
+
+    const note = '[attachments, saved in the workspace]'
+    const withNote = `${raw}\n\n${note}\n- uploads/a.txt`
+    expect(quotedMessage(withNote)?.body).toBe('what does this mean?')
+    expect(userPreview(withNote)).toBe('what does this mean?')
+
+    const annotated = `${raw}\n\n[Image: shot.png (path: /w/shot.png) | 1x1px]`
+    expect(quotedMessage(annotated)?.body).toBe('what does this mean?')
+  })
+
   it('reads the attachment tail grammar the server accepts, case for case', () => {
     for (const item of TAIL_CASES) {
       const body = item.body ?? 'follow up'

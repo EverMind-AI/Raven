@@ -2,11 +2,10 @@
 
 The WebUI writes a quoted answer note and reads it back, while the session
 layer strips an accepted note from user previews, titles and search excerpts.
-Each side spells the marker, the selection and excerpt bounds and the tail
-grammar as literals, so an edit on one side would silently leave the other
-reading ordinary text. This test holds the literals equal and runs the shared
-fixture cases through the server reader; the WebUI test runs the same fixture
-through `previewBody`.
+The tail grammar regexes live in `attachments.ts` and `quote.ts` reuses them;
+this test holds the three copies equal and runs the shared fixture cases
+through the server reader. The WebUI test runs the same fixture through
+`previewBody`.
 """
 
 from __future__ import annotations
@@ -21,12 +20,19 @@ from raven.session import quote_note
 
 REPO = Path(__file__).resolve().parents[1]
 QUOTE_TS = REPO / "ui-web" / "src" / "lib" / "quote.ts"
+ATTACHMENTS_TS = REPO / "ui-web" / "src" / "lib" / "attachments.ts"
 TAIL_FIXTURE = REPO / "tests" / "fixtures" / "quote_tail_cases.json"
 
 
 def _source() -> str:
     body = QUOTE_TS.read_text(encoding="utf-8")
     assert body, "the WebUI quote module moved or is empty"
+    return body
+
+
+def _attachments_source() -> str:
+    body = ATTACHMENTS_TS.read_text(encoding="utf-8")
+    assert body, "the WebUI attachments module moved or is empty"
     return body
 
 
@@ -43,8 +49,8 @@ def _number(name: str) -> int:
 
 
 def _regex(name: str) -> str:
-    match = re.search(rf"^const {name} = /(.+)/$", _source(), re.MULTILINE)
-    assert match, f"{name} is no longer a regex literal in quote.ts"
+    match = re.search(rf"^export const {name} = /(.+)/$", _attachments_source(), re.MULTILINE)
+    assert match, f"{name} is no longer an exported regex literal in attachments.ts"
     return match.group(1)
 
 
@@ -62,8 +68,24 @@ def test_the_quote_bounds_match_between_the_webui_and_the_session_layer() -> Non
 
 
 def test_the_quote_tail_grammar_matches_between_the_webui_and_the_session_layer() -> None:
-    assert _regex("RUNTIME_NOTE") == quote_note._RUNTIME_NOTE.pattern
+    assert _regex("FILE_NOTE") == quote_note._RUNTIME_NOTE.pattern
     assert _regex("IMAGE_PART") == quote_note._LEADING_IMAGE_PLACEHOLDERS.pattern
+
+
+def test_the_webui_quote_module_reuses_the_attachment_grammar() -> None:
+    match = re.search(r"import\s*\{([^}]*)\}\s*from\s*'\./attachments'", _source())
+    assert match, "quote.ts no longer imports from attachments.ts"
+    imported = {part.strip() for part in match.group(1).split(",")}
+    assert {"FILE_NOTE", "IMAGE_PART", "hasAttachmentMarks"} <= imported
+    for name in ("FILE_NOTE", "IMAGE_PART"):
+        assert re.search(rf"^const {name}\b", _source(), re.MULTILINE) is None
+
+
+def test_user_body_keeps_a_literal_image_prefix_unless_flattened() -> None:
+    note = quote_note.QUOTE_HEAD + '{"answer":1,"text":"x"}'
+    raw = f"[image] what does this mean?\n\n{note}"
+    assert quote_note.user_body(raw) == "[image] what does this mean?"
+    assert quote_note.user_body(raw, flattened=True) == "what does this mean?"
 
 
 @pytest.mark.parametrize("case", _tail_cases(), ids=lambda case: str(case["name"]))
@@ -71,7 +93,8 @@ def test_the_quote_tail_contract_cases_match_the_server_reader(case: dict[str, o
     body = str(case.get("body", "follow up"))
     note = quote_note.QUOTE_HEAD + '{"answer":1,"text":"x"}' + str(case["after"])
     raw = f"{body}\n\n{note}" if body else note
-    if case.get("placeholder"):
+    flattened = bool(case.get("placeholder"))
+    if flattened:
         raw = "[image] " + raw
     accepted = case["accepted"]
-    assert quote_note.user_body(raw) == (body if accepted else raw)
+    assert quote_note.user_body(raw, flattened=flattened) == (body if accepted else raw)
