@@ -225,7 +225,7 @@ pub const PHONE: f32 = 640.0;
 pub const COMPACT: f32 = 779.0;
 pub const SETTINGS_COMPACT: f32 = 900.0;
 pub const SPLIT_COMPACT: f32 = 1040.0;
-pub const BOARD_COMPACT: f32 = 1140.0;
+pub const BOARD_COMPACT: f32 = 680.0;
 pub const SMALL: f32 = 480.0;
 
 pub(super) fn shadow(y: f32, blur: f32, spread: f32, color: Color) -> rune::Shadow {

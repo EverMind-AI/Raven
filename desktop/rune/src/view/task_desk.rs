@@ -101,12 +101,39 @@ fn group_card(state: &State, board: &TaskBoardReply, group: &TaskGroupRow) -> El
             .values()
             .map(|t| {
                 t.filter(|t| t.kind == "dag")
-                    .map_or(1, |t| t.counts.total.max(1))
+                    .map_or(1, |t| task_row_counts(t).total.max(1))
             })
             .sum(),
     };
     let id = group.id.clone();
     let open = state.task_desk.groups.contains(&id);
+    let tone = match category {
+        "needs_you" => AMBER,
+        "running" => SKY,
+        "idle" => MOSS,
+        _ => MUTED,
+    };
+    let mark = if category == "running" {
+        spinner(9., tone)
+    } else {
+        el().size(6., 6.).radius(3.).fill(color(tone))
+    };
+    let pill = row()
+        .gap(5.)
+        .center_y()
+        .h(18.)
+        .px(8.)
+        .radius(9.)
+        .fill(if category == "completed" {
+            color(RAISED)
+        } else {
+            color(PAPER).mix(
+                color(tone),
+                if category == "needs_you" { 0.14 } else { 0.12 },
+            )
+        })
+        .child(mark)
+        .child(label(&task_category_word(category), 11., 500., tone));
     let mut face = col()
         .key(format!("desk-task-{}-{id}", card.session_key))
         .role("button")
@@ -115,7 +142,9 @@ fn group_card(state: &State, board: &TaskBoardReply, group: &TaskGroupRow) -> El
         .expanded(open)
         .w_full()
         .gap(4.)
-        .padding(8.)
+        .px(12.)
+        .pt(11.)
+        .pb(2.)
         .hover_fill(color(HOVER))
         .on_press(move |s: &mut State| {
             if !s.task_desk.groups.remove(&id) {
@@ -123,17 +152,12 @@ fn group_card(state: &State, board: &TaskBoardReply, group: &TaskGroupRow) -> El
             }
         })
         .child(
-            row()
-                .w_full()
-                .gap(7.)
-                .center_y()
-                .child(label(
-                    &task_category_word(category),
-                    10.5,
-                    550.,
-                    task_words(&card, clock::now_ms() as i64).1,
-                ))
-                .child(label(&group.title, 13., 600., TEXT).grow(1.).truncate()),
+            row().w_full().gap(8.).items_start().child(pill).child(
+                label(&group.title, 13.5, 600., TEXT)
+                    .grow(1.)
+                    .min_w(0.)
+                    .wrap_anywhere(),
+            ),
         );
     if !group.summary.is_empty() {
         face = face.child(
@@ -144,11 +168,12 @@ fn group_card(state: &State, board: &TaskBoardReply, group: &TaskGroupRow) -> El
     }
     let mut foot = row().w_full().gap(6.).px(8.).pb(6.).center_y().flex_wrap();
     let meta = if let Some(dag) = running.iter().find(|t| t.kind == "dag") {
+        let counts = task_row_counts(dag);
         shared_fill(
             "gui.tasks.board.dag",
             &[
-                ("done", &dag.counts.completed.to_string()),
-                ("total", &dag.counts.total.to_string()),
+                ("done", &counts.completed.to_string()),
+                ("total", &counts.total.to_string()),
             ],
         )
     } else if running.is_empty() {
@@ -173,6 +198,11 @@ fn group_card(state: &State, board: &TaskBoardReply, group: &TaskGroupRow) -> El
         .fill(color(INK))
         .child(face)
         .child(foot);
+    if category == "needs_you" {
+        panel = panel
+            .fill(color(PAPER).mix(color(AMBER), 0.04))
+            .border_sides([1.; 4], color(AMBER).alpha(0.4));
+    }
     if open || group.status == "needs_you" {
         panel = panel.child(task_card_thread(state, &card, true, !open));
     }
@@ -187,6 +217,29 @@ pub(super) fn panel(state: &State) -> El {
         list
     }
 }
+fn fold(key: &str, name: &str, open: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .focusable(true)
+        .label(name)
+        .expanded(open)
+        .w_full()
+        .gap(6.)
+        .px(4.)
+        .py(6.)
+        .center_y()
+        .child(
+            glyph(&icons::CHEVRON_DOWN, 13., MUTED).icon_rotation(if open {
+                0.
+            } else {
+                -std::f32::consts::FRAC_PI_2
+            }),
+        )
+        .child(label(name, 12., 450., MUTED))
+        .on_press(on_press)
+}
+
 fn board_list(state: &State) -> El {
     let Some(board) = state.current_board().filter(|b| !b.board.groups.is_empty()) else {
         return task_rows_list(state, &state.task_rows.iter().collect::<Vec<_>>());
@@ -214,12 +267,12 @@ fn board_list(state: &State) -> El {
             word("gui.tasks.board.unassigned"),
             loose.len()
         );
-        panel = panel.child(
-            caption_button("desk-tasks-loose", &name, true, |s| {
-                s.task_desk.loose = !s.task_desk.loose
-            })
-            .expanded(state.task_desk.loose),
-        );
+        panel = panel.child(fold(
+            "desk-tasks-loose",
+            &name,
+            state.task_desk.loose,
+            |s| s.task_desk.loose = !s.task_desk.loose,
+        ));
         if state.task_desk.loose {
             panel = panel.child(task_rows_list(state, &loose));
         }
@@ -230,12 +283,9 @@ fn board_list(state: &State) -> El {
     }
     if done > 0 {
         let name = shared_fill("gui.tasks.board.completed", &[("n", &done.to_string())]);
-        panel = panel.child(
-            caption_button("desk-tasks-done", &name, true, |s| {
-                s.task_desk.done = !s.task_desk.done
-            })
-            .expanded(state.task_desk.done),
-        );
+        panel = panel.child(fold("desk-tasks-done", &name, state.task_desk.done, |s| {
+            s.task_desk.done = !s.task_desk.done
+        }));
         if state.task_desk.done {
             for group in &groups[groups.len() - done..] {
                 panel = panel.child(group_card(state, board, group));
@@ -450,7 +500,7 @@ pub(super) fn body(
         let graph = rune_kit::Canvas::new(
             move |s: &mut State| &mut s.task_desk.panes.entry(id).or_default().zoom,
             layout.size,
-            task_fork_graph(task, id, node.map(|n| n.node_id.as_str()), layout),
+            task_fork_graph(task, id, node.map(|n| n.node_id.as_str()), layout, solo),
         )
         .key(key)
         .label(word("gui.tasks.canvas"))
@@ -458,6 +508,22 @@ pub(super) fn body(
         .min_scale(0.3)
         .max_scale(2.)
         .build(&state.task_desk.panes[&id].zoom, size);
+        let pitch = if solo { 20 } else { 22 };
+        let dot = color(FAINT).alpha(0.42);
+        let mut grid = rune::Shape::new();
+        for y in (0..size[1] as usize).step_by(pitch) {
+            for x in (0..size[0] as usize).step_by(pitch) {
+                grid = grid.rounded_rect([x as f32, y as f32, 2.2, 2.2], 1.1, dot);
+            }
+        }
+        let graph = graph
+            .fill(color(INK))
+            .shape(grid)
+            .radius(if solo { 16. } else { 0. })
+            .border_sides(
+                if solo { [1.; 4] } else { [0., 1., 0., 0.] },
+                color(if solo { LINE } else { LINE_SOFT }),
+            );
         let graph = if node.is_some() {
             graph.on_press(move |s: &mut State| s.desk_pick_task_node(id, None))
         } else {
@@ -466,10 +532,11 @@ pub(super) fn body(
         let mut controls = row()
             .key(format!("task-zoom-{id}"))
             .center_y()
-            .gap(2.)
-            .padding(3.)
-            .fill(color(PANEL))
-            .radius(8.);
+            .gap(1.)
+            .padding(if solo { 2. } else { 1. })
+            .fill(color(INK))
+            .border_sides([1.; 4], color(if solo { LINE } else { LINE_SOFT }))
+            .radius(9.);
         for (key, desc, label_text, by) in [
             ("out", "gui.dag.zoom_out", "\u{2212}".into(), 1. / 1.15),
             (
@@ -491,8 +558,13 @@ pub(super) fn body(
                     .focusable(true)
                     .label(name.clone())
                     .help(name)
-                    .h(24.)
-                    .px(7.)
+                    .h(if solo { 22. } else { 20. })
+                    .w(match (solo, by == 0.) {
+                        (true, true) => 44.,
+                        (false, true) => 36.,
+                        (true, false) => 22.,
+                        _ => 20.,
+                    })
                     .center()
                     .hover_fill(color(HOVER))
                     .radius(5.)
@@ -515,7 +587,12 @@ pub(super) fn body(
                 .min_w(0.)
                 .h_full()
                 .child(graph)
-                .child(controls.pin(None, Some(8.), Some(8.), None)),
+                .child(controls.pin(
+                    None,
+                    None,
+                    Some(if solo { 10. } else { 8. }),
+                    Some(if solo { 10. } else { 8. }),
+                )),
         );
     }
     if let Some(n) = node {

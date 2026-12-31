@@ -25325,14 +25325,12 @@ fn task_card_label(card: &TaskBoardCard) -> String {
     )
 }
 
-/// A card's type as its mark: amber needs the owner, moss still runs or is
-/// idle, grey is done.
 fn task_mark(card: &TaskBoardCard) -> (El, Tone) {
     let ink = match card.category.as_str() {
-        "needs_you" => GOLD,
-        "running" => GREEN,
-        "idle" => GREEN,
-        _ => MUTED,
+        "needs_you" => AMBER,
+        "running" => SKY,
+        "idle" => MOSS,
+        _ => FAINT,
     };
     let mark = if card.category == "running" {
         spinner(12.0, ink)
@@ -26288,6 +26286,7 @@ fn task_fork_graph(
     pane_id: u64,
     selected: Option<&str>,
     layout: task_layout::Layout,
+    solo: bool,
 ) -> El {
     let task_layout::Layout {
         positions,
@@ -26355,7 +26354,8 @@ fn task_fork_graph(
             continue;
         };
         area = area.child(
-            task_fork_card(pane_id, node, selected == Some(node.node_id.as_str())).absolute(x, y),
+            task_fork_card(pane_id, node, selected == Some(node.node_id.as_str()), solo)
+                .absolute(x, y),
         );
     }
     area
@@ -26426,10 +26426,7 @@ fn task_node_cluster(node: &TaskNode) -> El {
     cluster
 }
 
-/// One step of the board: what it was asked to do, the agent that ran it,
-/// the state it ended in and how long it took. Pressing it reads the step
-/// in the run's own page.
-fn task_fork_card(pane_id: u64, node: &TaskNode, selected: bool) -> El {
+fn task_fork_card(pane_id: u64, node: &TaskNode, selected: bool, solo: bool) -> El {
     let title = node
         .node_summary
         .clone()
@@ -26437,7 +26434,7 @@ fn task_fork_card(pane_id: u64, node: &TaskNode, selected: bool) -> El {
         .unwrap_or_else(|| node.node_id.clone());
     let running = node.status == "running";
     let border = if selected {
-        color(SKY)
+        color(FOCUS_WARM)
     } else if running {
         color(LINE).mix(color(AMBER), 0.55)
     } else {
@@ -26484,7 +26481,7 @@ fn task_fork_card(pane_id: u64, node: &TaskNode, selected: bool) -> El {
     let left_out = node.status == "not_executed";
     card = card.child(
         text(title)
-            .font(TextStyle::new(13.0, 500.0).lh(18.0))
+            .font(TextStyle::new(13.0, if selected { 600. } else { 500. }).lh(18.0))
             .color(color(TEXT))
             .max_lines(2)
             .h(36.0)
@@ -26514,7 +26511,7 @@ fn task_fork_card(pane_id: u64, node: &TaskNode, selected: bool) -> El {
                 .truncate(),
         );
     }
-    if let Some(tools) = node.tool_call_count.filter(|count| *count > 0) {
+    if solo && let Some(tools) = node.tool_call_count.filter(|count| *count > 0) {
         line = line.child(
             text(crate::i18n::shared_fill(
                 "gui.tasks.tools_n",
@@ -26720,10 +26717,10 @@ fn task_board_column(state: &State, category: &str, cards: &[&TaskBoardCard]) ->
     let count = in_col.len();
     let head_name = spaced(&word, &count.to_string());
     let ink = match category {
-        "needs_you" => GOLD,
-        "running" => GREEN,
-        "idle" => GREEN,
-        _ => MUTED,
+        "needs_you" => AMBER,
+        "running" => SKY,
+        "idle" => MOSS,
+        _ => FAINT,
     };
     let mut column = col()
         .key(format!("task-col-{category}"))
@@ -26982,16 +26979,26 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         .gap(8.0);
     match state.task_board_view {
         TaskBoardView::Board => {
-            let mut board = if cx.window_size().0 <= BOARD_COMPACT {
-                col()
+            let width = cx
+                .layout_size("task-cards")
+                .map(|size| size[0])
+                .filter(|w| *w > 0.)
+                .unwrap_or(cx.window_size().0 - 56.);
+            let columns = task_board_columns(state.tasks_show_completed);
+            let across = if width <= BOARD_COMPACT {
+                1
+            } else if columns.len() == 4 && width <= 920. {
+                2
             } else {
-                row()
-            }
-            .key("task-board")
-            .w_full()
-            .gap(14.0);
-            for category in task_board_columns(state.tasks_show_completed) {
-                board = board.child(task_board_column(state, category, &visible));
+                columns.len()
+            };
+            let mut board = col().key("task-board").w_full().gap(14.);
+            for categories in columns.chunks(across) {
+                let mut line = row().w_full().items_start().gap(14.);
+                for &category in categories {
+                    line = line.child(task_board_column(state, category, &visible));
+                }
+                board = board.child(line);
             }
             body = body.child(board);
         }

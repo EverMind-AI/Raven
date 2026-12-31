@@ -9419,6 +9419,7 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
     );
     let tasks = read(1);
     let keys = tree_keys(&tasks);
+    assert!(tree_has_name(&tasks, "DAG 2/4"));
     for key in [
         "desk-task-demo:checks-g1",
         "desk-tasks-loose",
