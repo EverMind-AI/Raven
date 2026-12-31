@@ -1,3 +1,14 @@
+/* A quoted answer carried inside a user message: the labeled note the composer
+ * appends, and the reader that recovers it.
+ *
+ * The note is the marker line followed by the quote's JSON (which answer it
+ * names, the passage), label first so the model reads it as untrusted context.
+ * Reading it back accepts a note only when rebuilding the message from the
+ * parsed pair reproduces the same text, so a message that merely resembles one
+ * -- a quote pasted, or an attachment heading inside the selection -- stays
+ * ordinary text. The composer's draft, a queued row and the transcript's replay
+ * all read through here, which is what keeps them one grammar.
+ */
 import { readMessage } from './attachments'
 
 export interface Quote {

@@ -1,3 +1,13 @@
+/* The Quote selection button that floats over a text selection in a completed
+ * assistant answer.
+ *
+ * It offers itself only where the selection stays inside one answer's prose --
+ * never a button, an imported session, or an answer still streaming -- and
+ * keeps itself on screen above or below the selected range. A click re-reads
+ * the selection, so one that changed since the button was offered is not
+ * quoted; quoting stages the excerpt in the composer without touching the
+ * draft.
+ */
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 

@@ -1,3 +1,11 @@
+/* A quoted answer in a user message: the excerpt bounds and the note's own
+ * round trip.
+ *
+ * A message that carried a quote comes back out with the same quote, even when
+ * the selection is itself an example of the quote format, while a note missing
+ * its tail, carrying trailing text or naming an invalid answer is refused and
+ * left as ordinary text.
+ */
 import { describe, expect, it } from 'vitest'
 
 import { excerpt, quotedMessage, withQuote } from './quote'
