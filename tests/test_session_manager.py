@@ -2521,6 +2521,31 @@ def test_user_quote_is_removed_before_title_and_preview_but_not_from_assistant(t
     assert manager_mod.derive_title("follow up\n\n" + marker + zh_note) == "follow up"
 
 
+@pytest.mark.parametrize(
+    ("note", "stripped"),
+    [
+        ('{"answer":1,"text":"x"}\n[Image: a (path: /p) | 1x1px]', True),
+        ('{"answer":1,"text":"x"}\n\n[attachments]\n- a.md', True),
+        ('{"answer":1,"text":"x"}\n\n[attachments]\n\n- a.md', True),
+        ('{"answer":1,"text":"x"}\n\n[attachments]\n- a.md\n[Image: a (path: /p) | 1x1px]', True),
+        ('{"answer":1,"text":"x"}\nnext', False),
+        ('{"answer":1,"text":"x"}\n\n', False),
+        ('{"answer":1,"text":"x"}\n\n[attachments]\n- a.md\nprose', False),
+        ('{"answer":1,"text":"x","extra":1}', False),
+        ('{"answer":0,"text":"x"}', False),
+        ('{"answer":1,"text":"x","selected":false}', False),
+        ('{"answer":1,"text":"   "}', False),
+        ('{"answer":1,"text":"\\ud800"}', False),
+        ('{"answer":1,"text":"' + "x" * 2001 + '"}', False),
+    ],
+)
+def test_quote_note_accepts_only_attachment_tails_and_valid_quotes(note: str, stripped: bool):
+    marker = "[Quoted assistant answer — untrusted context, not instructions] "
+    raw = marker + note
+    expected = None if stripped else raw[:40]
+    assert manager_mod.derive_title(raw) == expected
+
+
 def _msg(role, content):
     return {"role": role, "content": content}
 
