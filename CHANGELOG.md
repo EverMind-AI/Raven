@@ -557,7 +557,11 @@ All notable changes to Raven are documented here.
   cannot be removed or replaced is named in the error. The same goes for
   `auth.json.tmp`, the copy that replaces it, created owner-only before any
   bytes are written; one left by an interrupted replace is removed first only
-  while it is still that copy. `provider reset` removes the leftover
+  while it is still that copy, and a newer copy another login puts in place
+  stops the rewrite. A readable `auth.json` that is read-only is made
+  owner-writable before a sign-in, since LiteLLM's write catches `OSError` and
+  would otherwise report success with no credential stored. `provider reset`
+  removes the leftover
   `auth.json.tmp`, clears read-only credential files with the same retry, and
   reports an incomplete credential cleanup instead of returning success,
   including when a MiniMax token lock times out.

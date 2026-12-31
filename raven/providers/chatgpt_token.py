@@ -187,17 +187,42 @@ def _change_auth_file(
         except OSError as exc:
             pause = next(pauses, None) if isinstance(exc, PermissionError) else None
             if pause is None:
-                moving = getattr(exc, "winerror", None) == _WINERROR_SHARING_VIOLATION and exc.filename
-                raise RuntimeError(
-                    f"could not change {moving or path} ({exc.strerror}) -- close any program "
-                    "that has it open or delete it by hand, then retry"
-                ) from exc
+                winerror = getattr(exc, "winerror", None)
+                moving = winerror == _WINERROR_SHARING_VIOLATION and exc.filename
+                message = f"could not change {moving or path} ({exc.strerror})"
+                if isinstance(exc, PermissionError) or winerror in (
+                    _WINERROR_ACCESS_DENIED,
+                    _WINERROR_SHARING_VIOLATION,
+                ):
+                    message += " -- close any program that has it open or delete it by hand, then retry"
+                raise RuntimeError(message) from exc
             if unchanged is not None and not unchanged():
                 return False
             if getattr(exc, "winerror", None) == _WINERROR_ACCESS_DENIED:
                 with suppress(OSError):
                     os.chmod(path, stat.S_IWRITE)
             time.sleep(pause)
+
+
+def _ensure_owner_writable(path: Path) -> None:
+    """Give ``path`` its owner-write bit so LiteLLM's ``open(..., "w")`` lands.
+
+    Its ``_write_auth_file`` catches ``OSError`` and only logs it, returning the
+    tokens regardless, so a read-only record lets a sign-in announce success with
+    no credential stored. The read bits stay as they are.
+    """
+    try:
+        info = path.stat()
+    except OSError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & stat.S_IWUSR:
+        return
+    try:
+        os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IWUSR)
+    except OSError as exc:
+        raise RuntimeError(
+            f"could not make {path} writable ({exc.strerror}) -- fix its permissions, then retry"
+        ) from exc
 
 
 def _discard_unreadable_auth_file() -> bool:
@@ -237,9 +262,12 @@ def clear_abandoned_device_code() -> bool:
 
     A file LiteLLM cannot decode is removed first, because both sign-in paths
     call this before constructing its ``Authenticator``. That removal alone
-    returns False: no device code was read from the file. A record another
-    login writes while a retried change is waiting is left alone, and that
-    returns False too.
+    returns False: no device code was read from the file. A readable record
+    without the stamp is made owner-writable before returning, because the
+    driver's write catches ``OSError`` and the sign-in would otherwise announce
+    success with no credential stored. A record another login writes while a
+    retried change is waiting is left alone, and that returns False too. So is
+    a newer copy another login puts at ``auth.json.tmp``.
 
     Raises ``RuntimeError`` naming the file when it, or the copy that replaces it,
     cannot be changed.
@@ -254,6 +282,7 @@ def clear_abandoned_device_code() -> bool:
         return False
     data = _parse_auth(raw)
     if not data or "device_code_requested_at" not in data:
+        _ensure_owner_writable(path)
         return False
 
     del data["device_code_requested_at"]
@@ -274,11 +303,12 @@ def clear_abandoned_device_code() -> bool:
         # One left by an interrupted replace may be read-only, which a write
         # does not get past, and it holds a copy of the credential as well.
         stale_identity = _file_identity(tmp)
-        _change_auth_file(
+        if not _change_auth_file(
             tmp,
             lambda: tmp.unlink(missing_ok=True),
             unchanged=lambda: _file_identity(tmp) == stale_identity,
-        )
+        ):
+            return False
         try:
             _change_auth_file(tmp, write_copy)
             if not _change_auth_file(path, lambda: os.replace(tmp, path), unchanged=unchanged):

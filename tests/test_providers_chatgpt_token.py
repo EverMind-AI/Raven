@@ -209,6 +209,44 @@ def test_no_file_at_all_is_not_an_error(token_dir: Path) -> None:
     assert chatgpt_token.clear_abandoned_device_code() is False
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(b'{"refresh_token": "keep"}', id="readable-credential"),
+        pytest.param(b"not json at all", id="invalid-json"),
+    ],
+)
+def test_a_read_only_readable_auth_file_is_made_writable_for_the_driver(token_dir: Path, raw: bytes) -> None:
+    """LiteLLM's _write_auth_file catches OSError and returns the tokens anyway,
+    so a read-only record made a sign-in report success with nothing stored."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(raw)
+    auth.chmod(stat.S_IREAD)
+
+    assert chatgpt_token.clear_abandoned_device_code() is False
+    assert auth.read_bytes() == raw
+    assert auth.stat().st_mode & stat.S_IWUSR
+
+
+def test_a_readable_auth_file_no_sign_in_can_make_writable_is_named(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = token_dir / "auth.json"
+    auth.write_bytes(b"not json at all")
+    auth.chmod(stat.S_IREAD)
+
+    def not_the_owner(*_args, **_kwargs):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "chmod", not_the_owner)
+
+    with pytest.raises(RuntimeError) as caught:
+        chatgpt_token.clear_abandoned_device_code()
+
+    assert f"{auth} " in str(caught.value)
+    assert "Operation not permitted" in str(caught.value)
+
+
 def test_a_stamp_alone_is_not_a_credential(token_dir: Path) -> None:
     """An interrupted sign-in leaves this behind, and reporting it as a credential
     is what makes a provider look connected with no way to authenticate."""
@@ -319,6 +357,7 @@ def test_an_auth_file_that_stays_locked_is_named_in_the_error(
 
     assert f"{auth} " in str(caught.value)
     assert "Access is denied" in str(caught.value)
+    assert "close any program" in str(caught.value)
     assert isinstance(caught.value.__cause__, PermissionError)
     assert 0 < sum(pauses) < 2
     assert [p.name for p in token_dir.iterdir()] == ["auth.json"]
@@ -335,8 +374,40 @@ def test_a_failure_waiting_cannot_fix_is_reported_at_once(token_dir: Path, monke
     monkeypatch.setattr(Path, "unlink", read_only_disk)
     monkeypatch.setattr(time, "sleep", lambda _s: pytest.fail("waited for nothing"))
 
-    with pytest.raises(RuntimeError, match="Read-only file system"):
+    with pytest.raises(RuntimeError, match="Read-only file system") as caught:
         chatgpt_token.clear_abandoned_device_code()
+
+    assert "close any program" not in str(caught.value)
+    assert "delete it by hand" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(FileExistsError(17, "File exists"), id="file-exists"),
+        pytest.param(IsADirectoryError(21, "Is a directory"), id="is-a-directory"),
+        pytest.param(OSError(28, "No space left on device"), id="no-space"),
+    ],
+)
+def test_a_failure_closing_a_program_cannot_fix_names_no_such_advice(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    auth = token_dir / "auth.json"
+    auth.write_bytes(b"\x80\x81\xff")
+
+    def refused(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(Path, "unlink", refused)
+    monkeypatch.setattr(time, "sleep", lambda _s: pytest.fail("waited for nothing"))
+
+    with pytest.raises(RuntimeError) as caught:
+        chatgpt_token.clear_abandoned_device_code()
+
+    assert f"{auth} " in str(caught.value)
+    assert error.strerror in str(caught.value)
+    assert "close any program" not in str(caught.value)
+    assert "delete it by hand" not in str(caught.value)
 
 
 def test_a_mode_that_cannot_be_cleared_still_ends_in_the_named_error(
@@ -406,6 +477,35 @@ def _refuse_the_copy(monkeypatch: pytest.MonkeyPatch, call: str, winerror: int |
 
     monkeypatch.setattr(owner, target, refused)
     monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+
+def test_a_newer_copy_put_in_place_of_the_stale_one_aborts_the_rewrite(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another login's copy is not the stale one this call decided to remove, and
+    recreating the copy would hit O_EXCL over it or drop its credential."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(_STAMPED)
+    stale = token_dir / "auth.json.tmp"
+    stale.write_text('{"refresh_token": "old"}', encoding="utf-8")
+    newer = b'{"access_token": "next"}'
+    real_unlink = Path.unlink
+    refused = [False]
+
+    def refused_once(self: Path, *args, **kwargs) -> None:
+        if self == stale and not refused[0]:
+            refused[0] = True
+            error = PermissionError(13, "Access is denied", str(self))
+            error.winerror = 32
+            raise error
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused_once)
+    monkeypatch.setattr(time, "sleep", lambda _s: stale.write_bytes(newer))
+
+    assert chatgpt_token.clear_abandoned_device_code() is False
+    assert auth.read_bytes() == _STAMPED
+    assert stale.read_bytes() == newer
 
 
 def test_a_read_only_copy_from_an_unfinished_replace_does_not_stop_a_sign_in(token_dir: Path) -> None:

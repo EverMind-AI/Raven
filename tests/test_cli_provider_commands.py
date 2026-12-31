@@ -847,6 +847,40 @@ def test_provider_login_openai_codex_signs_in_over_a_credential_that_stopped_wor
     assert calls == ["get_access_token"], "the sign-in the user asked for never started"
 
 
+def test_provider_login_openai_codex_makes_a_read_only_auth_file_writable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """LiteLLM's write catches OSError and returns the tokens regardless, so a
+    read-only record without a stamp would otherwise become a sign-in that reports
+    success with no credential stored."""
+    import stat
+
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    auth = token_dir / "auth.json"
+    auth.write_bytes(b"not json at all")
+    auth.chmod(stat.S_IREAD)
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(token_dir))
+    monkeypatch.setattr(
+        "raven.providers.chatgpt_token.access_token_and_account",
+        lambda: (_ for _ in ()).throw(RuntimeError("no longer valid")),
+    )
+    writable_when_driver_ran: list[bool] = []
+    _fake_chatgpt_authenticator(
+        monkeypatch,
+        "fresh-token",
+        on_login=lambda: writable_when_driver_ran.append(bool(auth.stat().st_mode & stat.S_IWUSR)),
+    )
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 0, result.stdout
+    assert writable_when_driver_ran == [True]
+    assert auth.read_bytes() == b"not json at all"
+
+
 def test_resetting_the_provider_behind_the_default_model_says_so(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
