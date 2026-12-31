@@ -15029,6 +15029,7 @@ fn about_page(state: &State) -> El {
                     .label(go.as_str())
                     .help(go.clone())
                     .focusable(true)
+                    .focus_ring(2.0, -1.0, color(FOCUS_WARM))
                     .size(24.0, 24.0)
                     .center()
                     .radius(6.0)
@@ -17132,6 +17133,7 @@ fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El 
                                 .role("button")
                                 .label(name.clone())
                                 .focusable(true)
+                                .focus_ring(2.0, -1.0, color(FOCUS_WARM))
                                 .min_w(0.0)
                                 .on_press(move |s: &mut State| {
                                     s.open_skill_detail(&button_name, button_project.as_deref());
@@ -18317,6 +18319,7 @@ fn configurable_tool_card(state: &State, tool: &ExtTool) -> El {
         .role("button")
         .label(name.clone())
         .focusable(true)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .on_press(move |s: &mut State| s.open_tool_detail(&button_name))
         .child(plain_mono(&tool.name, 13.5, 600.0, TEXT).truncate());
     let foot_ink = if needs { CLAY } else { MUTED };
@@ -19192,6 +19195,7 @@ fn mcp_card(state: &State, server: &McpServer) -> El {
         .role("button")
         .label(name.clone())
         .focusable(true)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .on_press(move |s: &mut State| s.open_mcp_detail(&open_name))
         .child(plain_mono(name.as_str(), 13.5, 600.0, TEXT).truncate());
     let mut tags = row().gap(5.0).center_y().flex_wrap();
@@ -19995,6 +19999,7 @@ fn plugin_card(state: &State, package: &AgentPluginRow) -> El {
         .role("button")
         .label(name.clone())
         .focusable(true)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .on_press(move |s: &mut State| s.open_plugin_detail(&open_name))
         .child(plain_mono(name.as_str(), 13.5, 600.0, TEXT).truncate());
     let mut tags = row().gap(5.0).center_y().flex_wrap();
@@ -23573,6 +23578,7 @@ fn task_fork_card(pane_id: u64, node: &TaskNode, selected: bool, solo: bool) -> 
         .label(title.as_str())
         .help(title.clone())
         .focusable(true)
+        .focus_ring(1.0, -2.0, color(FOCUS_WARM))
         .w(FORK_NODE_W)
         .h(FORK_NODE_H)
         .px(14.0)

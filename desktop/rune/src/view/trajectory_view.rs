@@ -1113,6 +1113,7 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
                 .role("button")
                 .label(title.as_str())
                 .focusable(true)
+                .focus_ring(2.0, -1.0, color(FOCUS_WARM))
                 .radius(4.0)
                 .child(
                     label(title.as_str(), 16.0, 600.0, TEXT)
@@ -2423,6 +2424,7 @@ fn tabs_strip(state: &State, detail: &TrajectoryDetail, card_width: f32) -> El {
                             .role("tab")
                             .label(title.as_str())
                             .focusable(true)
+                            .focus_ring(2.0, -2.0, color(FOCUS_WARM))
                             .on_key(tabs_key)
                             .checked(selected)
                             .px(10.0)

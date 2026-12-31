@@ -71,6 +71,7 @@ pub(super) fn icon_square(
         .label(name)
         .help(name.to_owned())
         .focusable(enabled)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .disabled(!enabled)
         .size(24.0, 24.0)
         .center()
