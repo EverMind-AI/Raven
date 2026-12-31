@@ -629,6 +629,7 @@ def test_reset_reports_a_credential_file_it_cannot_unlink(
     assert "could not clear OAuth credentials" in str(caught.value)
     assert str(auth) in str(caught.value)
     assert "Access is denied" in str(caught.value)
+    assert "sign in" not in str(caught.value)
     assert auth.exists()
 
 

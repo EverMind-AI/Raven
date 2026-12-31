@@ -190,7 +190,7 @@ def _change_auth_file(
                 moving = getattr(exc, "winerror", None) == _WINERROR_SHARING_VIOLATION and exc.filename
                 raise RuntimeError(
                     f"could not change {moving or path} ({exc.strerror}) -- close any program "
-                    "that has it open or delete it by hand, then sign in again"
+                    "that has it open or delete it by hand, then retry"
                 ) from exc
             if unchanged is not None and not unchanged():
                 return False
