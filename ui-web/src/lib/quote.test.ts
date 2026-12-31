@@ -4,9 +4,9 @@
  * A message that carried a quote comes back out with the same quote, even when
  * the selection is itself an example of the quote format, while a note missing
  * its tail, carrying trailing text or naming an invalid answer is refused and
- * left as ordinary text. A preview reads a note only at the message head or
- * after a blank line, as the server's `_user_body` does, and keeps a note the
- * server's 120-character cut left short only where that boundary holds.
+ * left as ordinary text. A preview strips only a whole valid note, reading it
+ * at the message head or after a blank line as the server's `_user_body` does;
+ * a cut, over-bound or malformed note stays the text the server kept.
  */
 import { describe, expect, it } from 'vitest'
 
@@ -78,23 +78,30 @@ describe('a quoted answer in a user message', () => {
     }
   })
 
-  it('drops a truncated JSON or label tail only at the preview limit and boundary', () => {
+  it('leaves a cut or refused note as the text the server kept', () => {
     const body = `follow up ${'x'.repeat(90)}`
     const raw = `${body}\n\n${QUOTE_HEAD}{"answer":1,"text":"answer"}`
     const midLabel = raw.slice(0, 120)
     expect(midLabel).toHaveLength(120)
     expect(midLabel.endsWith('Quoted assistant ')).toBe(true)
-    expect(userPreview(midLabel)).toBe(body)
+    expect(userPreview(midLabel)).toBe(midLabel)
     expect(userPreview('assistant explains [Quoted assis')).toBe('assistant explains [Quoted assis')
 
-    const headCut = withQuote('', { answer: 1, text: 'x'.repeat(200) }).slice(0, 120)
+    const headCut = withQuote('', { answer: 1, text: 'x'.repeat(2001) }).slice(0, 120)
     expect(headCut).toHaveLength(120)
     expect(headCut.startsWith(QUOTE_HEAD)).toBe(true)
-    expect(userPreview(headCut)).toBe('')
+    expect(userPreview(headCut)).toBe(headCut)
+
+    const overBound = withQuote('', { answer: 1, text: 'x'.repeat(2001) })
+    expect(userPreview(overBound)).toBe(overBound)
+    const tooLong = withQuote('', { answer: 1, text: 'x'.repeat(4001), selected: true })
+    expect(userPreview(tooLong)).toBe(tooLong)
 
     const note = '[attachments, saved in the workspace]'
-    const attachments = `${withQuote('follow up', { answer: 1, text: 'answer' })}\n\n${note}\n- uploads/a.txt`.slice(0, 120)
-    expect(userPreview(attachments)).toBe('follow up')
+    const complete = `${withQuote('follow up', { answer: 1, text: 'answer' })}\n\n${note}\n- uploads/a.txt`
+    expect(userPreview(complete)).toBe('follow up')
+    const attachments = complete.slice(0, 120)
+    expect(userPreview(attachments)).toBe(attachments)
 
     const longAssistant = `See ${'context '.repeat(20)}${QUOTE_HEAD}{"answer":1,"text":"x"} here`
     expect(userPreview(longAssistant)).toBe(longAssistant)

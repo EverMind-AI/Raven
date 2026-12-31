@@ -57,11 +57,11 @@ describe('archive page', () => {
     expect(screen.getByText('tui:4')).toBeTruthy()
   })
 
-  it('keeps a marker-like suffix in user and assistant previews and drops a note at the head', async () => {
+  it('keeps a marker-like suffix and a cut note in user and assistant previews', async () => {
     const { withQuote } = await import('../../../lib/quote')
     const example = 'Explain: ' + withQuote('', { answer: 1, text: 'x' })
     const assistant = 'See [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"} here'
-    const headCut = withQuote('', { answer: 1, text: 'x'.repeat(200) }).slice(0, 120)
+    const headCut = withQuote('', { answer: 1, text: 'x'.repeat(2001) }).slice(0, 120)
     install(undefined, {
       archived: async () => [
         { ...rows[1]!, id: 'tui:5', preview: example },
@@ -72,7 +72,8 @@ describe('archive page', () => {
     await mount('archive')
     expect(screen.getByText(/Explain: \[Quoted assistant answer/)).toBeTruthy()
     expect(screen.getByText(/See \[Quoted assistant answer/)).toBeTruthy()
-    expect(screen.getByText('tui:7')).toBeTruthy()
+    expect(screen.getByText(/^\[Quoted assistant answer/)).toBeTruthy()
+    expect(screen.queryByText('tui:7')).toBeNull()
   })
 
   it('restore asks the source and reloads the list; delete asks first and then removes', async () => {

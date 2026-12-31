@@ -15,6 +15,7 @@ from threading import Event
 import pytest
 
 from raven.session import search as search_module
+from raven.session.quote_note import QUOTE_HEAD
 from raven.session.search import forget_cached_transcript, search_sessions
 
 
@@ -272,3 +273,44 @@ def test_scanned_names_the_sessions_the_scan_read(tmp_path: Path) -> None:
     _, truncated, scanned = search_sessions([_entry(first), _entry(second)], "needle", total=4)
     assert truncated is True
     assert scanned == 2
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "follow up\n\n" + QUOTE_HEAD + '{"answer":1,"text":"First answer"}',
+        "follow up\n\n" + QUOTE_HEAD + '{"answer":1,"text":"First answer"}\n\n[attachments]\n- uploads/a.txt',
+    ],
+)
+def test_a_quoted_user_message_hit_hides_the_note_and_its_json(tmp_path: Path, raw: str) -> None:
+    path = tmp_path / "tui_test.jsonl"
+    _write(path, _conversation([{"role": "user", "content": raw}]))
+    hits, _, _ = search_sessions([_entry(path)], "follow up")
+    assert [hit.text for hit in hits] == ["follow up"]
+    for hidden in ("untrusted", "answer", "First answer", QUOTE_HEAD):
+        assert search_sessions([_entry(path)], hidden)[0] == []
+
+
+def test_a_quote_only_user_message_is_not_searchable_and_keeps_the_index(tmp_path: Path) -> None:
+    path = tmp_path / "tui_test.jsonl"
+    _write(
+        path,
+        _conversation(
+            [
+                {"role": "user", "content": QUOTE_HEAD + '{"answer":1,"text":"First answer"}'},
+                {"role": "assistant", "content": "the visible answer"},
+            ]
+        ),
+    )
+    assert search_sessions([_entry(path)], "First answer")[0] == []
+    hits, _, _ = search_sessions([_entry(path)], "visible")
+    assert [(hit.role, hit.message_index) for hit in hits] == [("assistant", 1)]
+
+
+def test_an_assistant_message_keeps_the_marker_as_ordinary_text(tmp_path: Path) -> None:
+    path = tmp_path / "tui_test.jsonl"
+    raw = "example\n\n" + QUOTE_HEAD + '{"answer":1,"text":"First answer"}'
+    _write(path, _conversation([{"role": "assistant", "content": raw}]))
+    hits, _, _ = search_sessions([_entry(path)], "untrusted")
+    assert len(hits) == 1
+    assert "First answer" in hits[0].text

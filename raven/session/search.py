@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from raven.session.quote_note import user_body
 from raven.session.transcript import transcript_records
 
 _MAX_CACHE_FILES = 256
@@ -43,13 +44,15 @@ class Hit:
 Entry = tuple[int, str, str | None, str]
 
 
-def _flatten(content: object) -> str:
+def _flatten(content: object, *, user: bool = False) -> str:
     if isinstance(content, list):
         content = " ".join(
             str(block.get("text", ""))
             for block in content
             if isinstance(block, dict) and block.get("type") in (None, "text")
         )
+    if user and isinstance(content, str):
+        content = user_body(content)
     return " ".join(str(content or "").split())
 
 
@@ -89,7 +92,7 @@ def _parse_file(path: Path) -> tuple[Entry, ...]:
                 index += 1
                 if not _searchable(role, row):
                     continue
-                text = _flatten(row.get("content"))
+                text = _flatten(row.get("content"), user=role == "user")
                 if text:
                     rows.append((current, role, _stamp(row.get("timestamp")), text))
     except (OSError, UnicodeDecodeError):
