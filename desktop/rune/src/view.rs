@@ -8,6 +8,7 @@ mod hub_subagents;
 mod onboard;
 mod phone;
 mod skillhub;
+mod task_desk;
 pub mod theme;
 mod trajectory_view;
 mod waterfall;
@@ -32,8 +33,8 @@ use crate::app::{
     DeskPaneKind, Entry, ExtAgentsTab, HUB_CATEGORIES, HubScope, HubSort, ImportRowKind,
     KnowledgeAddKind, KnowledgeMenuPanel, Lightbox, MachineConnectStopped, MoveOn, NoticeAction,
     PERMISSION_TIERS, ProjectPickerOwner, ProvFilter, Role, RoleValue, SavedRule, SearchMatch,
-    SettingsTab, SkillFilter, SkillsTab, SkillsView, State, SubagentOrb, TaskBoardView, TasksView,
-    Theme, UpgradeCard, ask_is_clipped, channel_console_url, channel_scan_login, channel_shown,
+    SettingsTab, SkillFilter, SkillsTab, SkillsView, State, SubagentOrb, TaskBoardView, Theme,
+    UpgradeCard, ask_is_clipped, channel_console_url, channel_scan_login, channel_shown,
     chat_context_pin, chat_effort, chat_iter_cap, current_chat_provider, fmt_count,
     format_token_count, guess_model_kind, hub_dir_name, hub_scope_label, hub_sorted, is_http_url,
     is_image_path, looks_binary, model_bare_id, model_kind_of, model_own_id, model_same,
@@ -52,13 +53,12 @@ use crate::cron::Freq;
 use crate::icons;
 use crate::protocol::{
     AgentPluginRow, Approval, BrowserTab, BugReportItem, ChannelRow, ClarifyQuestion,
-    ConfirmRequest, ConnectProbe, CredentialRequest, CronJob, CtxParts, DagRunRow, DagRunSnapshot,
-    DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
-    FsDirsReply, Grant, HubItem, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
-    KnowledgeHit, MachineRow, McpServer, MemoryItem, MemoryStats, PresetChoice, ProviderModels,
-    Remedy, SearchHit, Session, SessionOrigin, SubagentInstanceModeReply, TaskBoardCard, TaskNode,
-    TaskRow, TaskStepRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel,
-    UsageTotals,
+    ConfirmRequest, ConnectProbe, CredentialRequest, CronJob, CtxParts, Decision, Deliverable,
+    DirectTurn, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, Grant, HubItem, InstanceRow,
+    KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit, MachineRow, McpServer,
+    MemoryItem, MemoryStats, PresetChoice, ProviderModels, Remedy, SearchHit, Session,
+    SessionOrigin, SubagentInstanceModeReply, TaskBoardCard, TaskNode, TaskRow, TaskStepRow,
+    TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 use phone::*;
@@ -218,7 +218,6 @@ fn any_page_open(state: &State) -> bool {
         || state.extagents_open
         || state.knowledge_open
         || state.memory_open
-        || state.dag_open
         || state.tasks_open
         || state.skills_open
         || state.settings_open
@@ -6570,9 +6569,9 @@ fn delivery_title(entry: &crate::app::Entry, delivery: &crate::app::Delivery) ->
         .w_full()
         .on_press(move |s: &mut State| {
             if dag {
-                s.open_dag_run(&id);
+                s.open_task("dag", &id);
             } else {
-                s.open_subagent_record(&id);
+                s.open_task("spawn", &id);
             }
         })
         .child(label(title.as_str(), 13.0, 650.0, TEXT).wrap_anywhere())
@@ -9529,58 +9528,6 @@ fn desk_deliverable_row(file: &Deliverable) -> El {
     row_el
 }
 
-fn desk_task_row(card: &TaskBoardCard) -> El {
-    let session_key = card.session_key.clone();
-    let group_id = card.group_id.clone();
-    let title = if card.title.trim().is_empty() {
-        card.group_id.clone()
-    } else {
-        card.title.clone()
-    };
-    let ink = match card.category.as_str() {
-        "needs_you" => GOLD,
-        "running" => GREEN,
-        "idle" => MUTED,
-        _ => MUTED,
-    };
-    let mark = if card.category == "running" {
-        spinner(12.0, ink)
-    } else {
-        el().size(7.0, 7.0).radius(3.5).fill(color(ink))
-    };
-    let (words, _) = task_words(card, crate::clock::now_ms() as i64);
-    let counters = task_counters(card);
-    let meta = if card.events > 0 || card.sub_agents > 0 {
-        dotted(&words, &counters)
-    } else {
-        words
-    };
-    row()
-        .key(format!("desk-task-{}-{}", card.session_key, card.group_id))
-        .role("button")
-        .label(title.clone())
-        .focusable(true)
-        .press_on_return()
-        .w_full()
-        .hit()
-        .center_y()
-        .gap(9.0)
-        .px(10.0)
-        .py(9.0)
-        .radius(9.0)
-        .hover_fill(color(PANEL))
-        .child(mark)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(label(title, 12.5, 450.0, TEXT).truncate())
-                .child(label(meta, 11.0, 450.0, FAINT).truncate()),
-        )
-        .on_press(move |s: &mut State| s.desk_open_task(&session_key, &group_id))
-}
-
 fn desk_change_row(change: &DeskChange) -> El {
     let path = change.path.clone();
     let (letter, tone) = match change.kind.as_str() {
@@ -9858,23 +9805,7 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
         body = body.fill(color(DESK_BOARD));
     }
     match state.desk_tab.as_str() {
-        "tasks" => {
-            let cards = state
-                .boards
-                .as_ref()
-                .map(|boards| boards.cards.as_slice())
-                .unwrap_or(&[]);
-            if cards.is_empty() {
-                body = body.child(desk_empty(
-                    &icons::BOT,
-                    &shared_word("gui.ws.tasks_none", "No tasks yet"),
-                ));
-            } else {
-                for card in cards {
-                    body = body.child(desk_task_row(card));
-                }
-            }
-        }
+        "tasks" => body = body.child(task_desk::panel(state)),
         "changes" => {
             if state.desk_changes.is_empty() {
                 body = body.child(desk_empty(
@@ -9957,6 +9888,7 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
 }
 
 fn desk_pane_view(
+    cx: &mut Cx<State>,
     state: &State,
     pane: &DeskPane,
     solo: bool,
@@ -10003,6 +9935,11 @@ fn desk_pane_view(
                 .min_w(0.0)
                 .truncate(),
         );
+    if pane.kind == DeskPaneKind::Task
+        && let Some(task) = state.pane_task(pane)
+    {
+        grip = task_desk::grip(state, task, id);
+    }
     if pane.kind == DeskPaneKind::Instance {
         // What the graph it belongs to was dispatched for, and the agent
         // behind it: the pane says which work this is.
@@ -10033,6 +9970,11 @@ fn desk_pane_view(
             .on_drag(move |s: &mut State, d: &mut rune::Drag, tx| grid.drag(s, id, d, tx));
     }
     let mut controls = Vec::new();
+    if pane.kind == DeskPaneKind::Task
+        && let Some(task) = state.pane_task(pane)
+    {
+        controls = task_desk::controls(state, task, id);
+    }
     if pane.kind == DeskPaneKind::Instance {
         if let Some(chip) = instance_model_chip(state, &pane.agent, &pane.handle, id) {
             controls.push(chip);
@@ -10116,7 +10058,9 @@ fn desk_pane_view(
             .hover_fill(color(HOVER)),
         );
     let mut composer: Option<El> = None;
-    let body = if pane.kind == DeskPaneKind::Instance {
+    let body = if pane.kind == DeskPaneKind::Task {
+        task_desk::body(state, pane, solo, cx, slot)
+    } else if pane.kind == DeskPaneKind::Instance {
         let mut conversation = col().w_full().gap(6.0);
         if let Some(menu) = instance_model_menu(state, &pane.agent, &pane.handle) {
             conversation = conversation.child(menu);
@@ -10309,14 +10253,16 @@ fn desk_pane_view(
     if let Some(line) = secondary {
         card = card.child(line);
     }
-    card = card.child(
+    card = card.child(if pane.kind == DeskPaneKind::Task {
+        body
+    } else {
         col()
             .w_full()
-            .grow(1.0)
-            .min_h(0.0)
+            .grow(1.)
+            .min_h(0.)
             .scroll(ScrollSpec::default())
-            .child(body),
-    );
+            .child(body)
+    });
     if let Some(composer) = composer {
         card = card.child(composer);
     }
@@ -10522,8 +10468,6 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         knowledge_page(state, layout, &mut layer, cx)
     } else if state.memory_open {
         memory_page(state, layout)
-    } else if state.dag_open {
-        dag_page(state, cx)
     } else if state.tasks_open {
         tasks_page(state, cx)
     } else if state.skills_open {
@@ -11188,7 +11132,7 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     }
     if state.desk_open {
         if !state.desk_panes.is_empty() {
-            root = root.child(desk::panes(state, layout));
+            root = root.child(desk::panes(state, layout, cx));
         }
         if state.desk_palette_visible() {
             let composer_h = cx
@@ -11218,7 +11162,7 @@ fn workspace_takeover(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     }
     if state.desk_open {
         if !state.desk_panes.is_empty() {
-            root = root.child(desk::panes(state, layout));
+            root = root.child(desk::panes(state, layout, cx));
         }
         if state.desk_palette_visible() {
             let composer_h = cx
@@ -25610,7 +25554,7 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
         .child(face)
         .child(foot);
     if open {
-        panel = panel.child(task_card_thread(state, card));
+        panel = panel.child(task_card_thread(state, card, false, false));
     }
     panel
 }
@@ -25686,7 +25630,7 @@ fn task_card_row(state: &State, card: &TaskBoardCard) -> El {
                 .child(task_move_on_button(state, card)),
         );
     if open {
-        panel = panel.child(task_card_thread(state, card));
+        panel = panel.child(task_card_thread(state, card, false, false));
     }
     panel
 }
@@ -25743,7 +25687,7 @@ fn step_time_text(at: &str) -> String {
     }
 }
 
-fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
+fn task_card_thread(state: &State, card: &TaskBoardCard, desk: bool, folded: bool) -> El {
     let mut thread = col()
         .key(format!(
             "task-thread-{}-{}",
@@ -25845,7 +25789,12 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
         if !step_time.is_empty() {
             step_row = step_row.child(mono_label(step_time.as_str(), 10.5, 450.0, FAINT).pt(4.0));
         }
-        thread = thread.child(step_row);
+        if !folded {
+            thread = thread.child(step_row);
+            if desk {
+                thread = thread.child(task_desk::links(state, step));
+            }
+        }
         if !asks {
             continue;
         }
@@ -25903,6 +25852,11 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
             s.set_group_status(&toggle_session, &toggle_group, !reopen)
         },
     ));
+    if folded {
+        actions = row().w_full().gap(8.).center_y();
+    } else if desk {
+        actions = actions.flex_wrap().child(task_move_on_button(state, card));
+    }
     if asking {
         let questions = group
             .steps
@@ -26144,7 +26098,10 @@ fn task_row_card(state: &State, task: &TaskRow, graph_column: bool) -> El {
                 .truncate(),
         );
     }
-    let open = state.task_fork.as_deref() == Some(task.id.as_str());
+    let open = state.desk_panes.iter().any(|pane| {
+        pane.kind == DeskPaneKind::Task && pane.path == format!("{}:{}", task.kind, task.id)
+    });
+    let kind = task.kind.clone();
     let id = task.id.clone();
     let mut card = rune::row()
         .key(format!("task-open-{id}"))
@@ -26167,7 +26124,7 @@ fn task_row_card(state: &State, task: &TaskRow, graph_column: bool) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
         .child(dot)
         .child(body)
-        .on_press(move |s: &mut State| s.open_task_fork(&id));
+        .on_press(move |s: &mut State| s.open_task(&kind, &id));
     if open {
         card = card.current(rune::Current::True);
     }
@@ -26176,36 +26133,25 @@ fn task_row_card(state: &State, task: &TaskRow, graph_column: bool) -> El {
 
 /// The work of the open conversation: every task it delegated, newest first,
 /// split into the ones still running and the ones already finished.
-fn task_rows_list(state: &State) -> El {
-    let mut list = col()
-        .key("task-rows")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(1.0);
-    if state.task_rows.is_empty() {
+fn task_rows_list(state: &State, tasks: &[&TaskRow]) -> El {
+    let mut list = col().key("task-rows").w_full().gap(1.);
+    if tasks.is_empty() {
         return list.child(
-            label(
-                shared_word("gui.ws.tasks_none", "No tasks yet").as_str(),
-                13.0,
-                500.0,
-                MUTED,
+            desk_empty(
+                &icons::BOT,
+                &shared_word("gui.ws.tasks_none", "No tasks yet"),
             )
             .key("task-rows-empty"),
         );
     }
-    let graph_column = state
-        .task_rows
-        .iter()
-        .any(|row| row.kind == "dag" && row.nodes.len() > 1);
+    let graph_column = tasks.iter().any(|r| r.kind == "dag" && r.nodes.len() > 1);
     for (key, label_key, fallback, running) in [
         ("task-group-running", "gui.tasks.running", "Running", true),
         ("task-group-settled", "gui.tasks.settled", "Finished", false),
     ] {
-        let rows: Vec<&TaskRow> = state
-            .task_rows
+        let rows: Vec<&TaskRow> = tasks
             .iter()
+            .copied()
             .filter(|row| (row.status == "running") == running)
             .collect();
         if rows.is_empty() {
@@ -26224,7 +26170,7 @@ fn task_rows_list(state: &State) -> El {
             list = list.child(task_row_card(state, row, graph_column));
         }
     }
-    page_scroll(list, "task-rows")
+    list
 }
 
 const FORK_NODE_W: f32 = 196.0;
@@ -26358,7 +26304,7 @@ fn task_fork_lanes(
 /// The board of a task's steps: the steps in the layers they belong to, the
 /// lines that say which step waits for which, and a frame around the steps
 /// that share one handle.
-fn task_fork_graph(task: &TaskRow) -> El {
+fn task_fork_graph(task: &TaskRow, pane_id: u64, selected: Option<&str>) -> El {
     let (positions, [width, height]) = task_fork_layout(task);
     let mut area = col().key("task-fork-graph").w(width).h(height);
     for (name, x, y, w, h) in task_fork_lanes(task, &positions) {
@@ -26435,7 +26381,9 @@ fn task_fork_graph(task: &TaskRow) -> El {
         let Some((x, y)) = fork_at(&positions, &node.node_id) else {
             continue;
         };
-        area = area.child(task_fork_card(task, node).absolute(x, y));
+        area = area.child(
+            task_fork_card(pane_id, node, selected == Some(node.node_id.as_str())).absolute(x, y),
+        );
     }
     area
 }
@@ -26508,20 +26456,22 @@ fn task_node_cluster(node: &TaskNode) -> El {
 /// One step of the board: what it was asked to do, the agent that ran it,
 /// the state it ended in and how long it took. Pressing it reads the step
 /// in the run's own page.
-fn task_fork_card(task: &TaskRow, node: &TaskNode) -> El {
+fn task_fork_card(pane_id: u64, node: &TaskNode, selected: bool) -> El {
     let title = node
         .node_summary
         .clone()
         .filter(|summary| !summary.is_empty())
         .unwrap_or_else(|| node.node_id.clone());
     let running = node.status == "running";
-    let border = if running {
+    let border = if selected {
+        color(SKY)
+    } else if running {
         color(LINE).mix(color(AMBER), 0.55)
     } else {
         color(LINE)
     };
     let mut card = col()
-        .key(format!("task-step-{}", node.node_id))
+        .key(format!("task-step-{pane_id}-{}", node.node_id))
         .role("button")
         .label(title.as_str())
         .help(title.clone())
@@ -26546,12 +26496,8 @@ fn task_fork_card(task: &TaskRow, node: &TaskNode) -> El {
         _ => {}
     }
     card = card.on_press({
-        let run = task.id.clone();
         let name = node.node_id.clone();
-        move |s: &mut State| {
-            s.open_dag_run(&run);
-            s.open_dag_node(&run, &name);
-        }
+        move |s: &mut State| s.desk_pick_task_node(pane_id, Some(&name))
     });
     if running {
         card = card.box_shadow(rune::Shadow {
@@ -26627,88 +26573,6 @@ fn task_fork_card(task: &TaskRow, node: &TaskNode) -> El {
     }
     card.child(line)
         .child(task_node_cluster(node).pin(None, Some(9.0), Some(8.0), None))
-}
-
-/// The word a task's ending state is called by, in the reader's language.
-fn task_row_status_word(task: &TaskRow) -> String {
-    task_status_word(&task.status)
-}
-
-/// The steps of one delegated task, on a board of their own: the way the
-/// web client draws a task's steps.
-fn task_fork_view(state: &State, task: &TaskRow, cx: &mut Cx<State>) -> El {
-    let title = task
-        .task_summary
-        .clone()
-        .filter(|summary| !summary.is_empty())
-        .unwrap_or_else(|| task.id.clone());
-    let pane = cx.layout_size("task-fork-canvas").unwrap_or([620.0, 320.0]);
-    let [graph_w, graph_h] = task_fork_layout(task).1;
-    let duration = task_duration(task);
-    let step_line = task_step_line(task);
-    let facts = [task_row_status_word(task), duration, step_line]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
-    let mut head = row()
-        .w_full()
-        .center_y()
-        .gap(10.0)
-        .child(caption_button(
-            "task-fork-back",
-            "Back",
-            true,
-            State::close_task_fork,
-        ))
-        .child(
-            label(title.as_str(), 14.0, 600.0, TEXT)
-                .grow(1.0)
-                .truncate(),
-        )
-        .child(
-            label(facts.as_str(), 11.5, 500.0, MUTED)
-                .key("task-fork-meta")
-                .truncate(),
-        );
-    if task.status == "running" {
-        let held = task.clone();
-        let stop_label = if task.kind == "dag" {
-            shared_word("gui.tasks.stop_title", "Stop the whole graph")
-        } else {
-            shared_word("gui.stop", "Stop")
-        };
-        head = head.child(caption_button(
-            &format!("task-stop-{}", task.id),
-            stop_label.as_str(),
-            true,
-            move |s: &mut State| s.stop_task(&held),
-        ));
-    }
-    col()
-        .key("task-fork")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(10.0)
-        .child(head)
-        .child(
-            col()
-                .h(if task.nodes.is_empty() { 120.0 } else { 320.0 })
-                .child(
-                    rune_kit::Canvas::new(
-                        |s: &mut State| &mut s.task_zoom,
-                        [graph_w, graph_h],
-                        task_fork_graph(task),
-                    )
-                    .key("task-fork-canvas")
-                    .label(crate::i18n::localize("Task steps".into()))
-                    .padding(14.0)
-                    .min_scale(0.3)
-                    .max_scale(2.0)
-                    .build(&state.task_zoom, pane),
-                ),
-        )
 }
 
 /// One segment of the Board / List picker.
@@ -27053,57 +26917,7 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         .padding(28.0)
         .gap(14.0)
         .fill(color(PAGE));
-    let title = shared_word("gui.page.tasks_board", "Task Board");
-    let groups_label = crate::i18n::localize("Groups".into());
-    let tasks_label = crate::i18n::localize("Tasks".into());
-    panel = panel.child(page_bar(
-        title.as_str(),
-        vec![
-            segmented_control(
-                "tasks-view-tabs",
-                vec![
-                    segmented_tab(
-                        "tasks-view-groups",
-                        groups_label.as_str(),
-                        state.tasks_view == TasksView::Groups,
-                        Some(&icons::TASKS),
-                        |s| s.set_tasks_view(TasksView::Groups),
-                    ),
-                    segmented_tab(
-                        "tasks-view-tasks",
-                        tasks_label.as_str(),
-                        state.tasks_view == TasksView::Tasks,
-                        Some(&icons::LIST_VIEW),
-                        |s| s.set_tasks_view(TasksView::Tasks),
-                    ),
-                ],
-            )
-            .role("tablist"),
-        ],
-        "tasks-close",
-        State::close_tasks,
-    ));
-    if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
-    }
-    if state.board_is_updating() {
-        panel = panel.child(board_updating_label());
-    }
-    if state.tasks_view == TasksView::Tasks {
-        let forked = state
-            .task_fork
-            .as_ref()
-            .and_then(|id| state.task_rows.iter().find(|row| &row.id == id));
-        if let Some(row) = forked {
-            panel = panel.child(task_fork_view(state, row, cx));
-            return panel;
-        }
-        panel = panel.child(task_rows_list(state));
-        if let Some(status) = &state.boards_status {
-            panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
-        }
-        return panel;
-    }
+    let title = shared_word("gui.tasks.page.title", "Task Board");
     let sessions: Vec<(String, String)> = {
         let mut seen: Vec<(String, String)> = Vec::new();
         if let Some(boards) = state.boards.as_ref() {
@@ -27148,15 +26962,26 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
                     TaskBoardView::List,
                 )),
         );
+    let close = shared_word("gui.close", "Close");
     panel = panel.child(
         row()
-            .key("tasks-toolbar")
+            .key("page-bar")
             .w_full()
             .center_y()
-            .justify_between()
-            .gap(10.0)
+            .gap(12.0)
+            .flex_wrap()
+            .child(label(title.as_str(), FS_PAGE, 600.0, TEXT))
             .child(picker)
-            .child(right),
+            .child(el().grow(1.))
+            .child(right.key("tasks-toolbar"))
+            .child(ghost_icon(
+                "tasks-close",
+                &icons::CLOSE,
+                &close,
+                &close,
+                true,
+                State::close_tasks,
+            )),
     );
     if state.boards_error {
         let said = crate::i18n::shared("gui.tasks.page.error").unwrap_or_default();
@@ -27167,16 +26992,7 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         );
     }
     let Some(boards) = &state.boards else {
-        return panel.child(label(
-            if state.boards_busy {
-                "Loading task boards..."
-            } else {
-                "No task boards loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
+        return panel;
     };
     let visible = task_visible_cards(
         boards,
@@ -27240,55 +27056,6 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
     panel
 }
 
-/// The colour a node's state wears: the ones that finished are green, the
-/// ones that broke are red, and the rest are dim.
-fn dag_state_ink(status: &str) -> Tone {
-    match status {
-        "completed" => GREEN,
-        "running" => GOLD,
-        "failed" | "cancelled" | "interrupted" | "exception" => ERROR,
-        _ => MUTED,
-    }
-}
-
-const DAG_NODE_W: f32 = 196.0;
-const DAG_NODE_H: f32 = 78.0;
-const DAG_COL_GAP: f32 = 14.0;
-const DAG_ROW_GAP: f32 = 44.0;
-const DAG_PAD: f32 = 12.0;
-
-/// The size the graph of a run takes on its own: as many columns as the
-/// busiest layer holds, and as many rows as the graph has layers.
-fn dag_graph_size(snapshot: &DagRunSnapshot) -> [f32; 2] {
-    let placements = crate::app::dag_layers(&snapshot.files);
-    if placements.is_empty() {
-        return [DAG_PAD * 2.0, DAG_PAD * 2.0];
-    }
-    let cols = placements.iter().map(|place| place.row).max().unwrap_or(0) + 1;
-    let rows = placements
-        .iter()
-        .map(|place| place.layer)
-        .max()
-        .unwrap_or(0)
-        + 1;
-    [
-        DAG_PAD * 2.0 + cols as f32 * DAG_NODE_W + cols.saturating_sub(1) as f32 * DAG_COL_GAP,
-        DAG_PAD * 2.0 + rows as f32 * DAG_NODE_H + rows.saturating_sub(1) as f32 * DAG_ROW_GAP,
-    ]
-}
-
-fn dag_node_at(placements: &[crate::app::DagPlacement], name: &str) -> Option<(f32, f32)> {
-    placements
-        .iter()
-        .find(|place| place.node == name)
-        .map(|place| {
-            (
-                DAG_PAD + place.row as f32 * (DAG_NODE_W + DAG_COL_GAP),
-                DAG_PAD + place.layer as f32 * (DAG_NODE_H + DAG_ROW_GAP),
-            )
-        })
-}
-
 fn dag_vertical_points(from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 2]> {
     let mid = (from[1] + to[1]) / 2.0;
     let first = [from[0], mid];
@@ -27309,946 +27076,6 @@ fn dag_vertical_points(from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 2]> {
             ]
         })
         .collect()
-}
-
-fn dag_node_duration(node: &DagSnapshotNode) -> String {
-    let Some(started) = node.started_at else {
-        return String::new();
-    };
-    let ended = match node.ended_at {
-        Some(ended) => ended,
-        None if node.status == "running" => clock::now_ms() as i64,
-        None => return String::new(),
-    };
-    clock::duration_text(ended.saturating_sub(started).max(0) as u64)
-}
-
-fn dag_node_cluster(node: &DagSnapshotNode) -> El {
-    let ink = match node.status.as_str() {
-        "completed" => GREEN,
-        "running" => AMBER_DP,
-        "failed" => MUTED,
-        _ => FAINT,
-    };
-    let duration = dag_node_duration(node);
-    let mut cluster = row().gap(4.0).center_y();
-    match node.status.as_str() {
-        "completed" => {
-            cluster = cluster.child(glyph(&icons::TICK_02, 11.0, ink));
-            if !duration.is_empty() {
-                cluster = cluster.child(
-                    text(duration)
-                        .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
-                        .color(color(ink)),
-                );
-            }
-        }
-        "running" => {
-            let spin = glyph(&icons::LOADING, 11.0, ink);
-            cluster = cluster.child(if motion_allowed() {
-                spin.looping(LoopSpec::rotation(1.5))
-            } else {
-                spin
-            });
-            if !duration.is_empty() {
-                cluster = cluster.child(
-                    text(duration)
-                        .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
-                        .color(color(ink)),
-                );
-            }
-        }
-        "failed" => {
-            let mut said = task_state_word("failed");
-            if !duration.is_empty() {
-                said.push(' ');
-                said.push_str(&duration);
-            }
-            cluster = cluster.child(
-                text(said)
-                    .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
-                    .color(color(ink)),
-            );
-        }
-        "not_executed" => {
-            cluster = cluster.child(glyph(&icons::NOT_EXECUTED, 11.0, ink)).child(
-                text(task_state_word("not_executed"))
-                    .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
-                    .color(color(ink)),
-            );
-        }
-        status => {
-            cluster = cluster.child(
-                text(task_state_word(status))
-                    .font(TextStyle::new(10.0, 450.0).mono().lh(14.0))
-                    .color(color(ink)),
-            );
-        }
-    }
-    cluster
-}
-
-/// One node of the graph: the two-line title, the agent line and the status
-/// cluster in the corner. Pressing it reads the node in full.
-fn dag_graph_card(run_id: &str, node: &DagSnapshotNode, selected: bool) -> El {
-    let title = node
-        .node_summary
-        .as_deref()
-        .filter(|summary| !summary.trim().is_empty())
-        .unwrap_or(node.node.as_str())
-        .to_owned();
-    let running = node.status == "running";
-    let border = if selected {
-        color(FOCUS_WARM)
-    } else if running {
-        color(LINE).mix(color(AMBER), 0.55)
-    } else {
-        color(LINE)
-    };
-    let mut card = col()
-        .key(format!("dag-graph-node-{}", node.node))
-        .role("button")
-        .label(title.as_str())
-        .help(title.clone())
-        .checked(selected)
-        .focusable(true)
-        .press_on_return()
-        .hit()
-        .w(DAG_NODE_W)
-        .h(DAG_NODE_H)
-        .px(14.0)
-        .py(11.0)
-        .gap(4.0)
-        .radius(10.0)
-        .fill(color(INK))
-        .border_sides([1.0; 4], border)
-        .opacity(match node.status.as_str() {
-            "pending" => 0.62,
-            "skipped" => 0.45,
-            "not_executed" => 0.5,
-            _ => 1.0,
-        });
-    match node.status.as_str() {
-        "pending" | "skipped" => card = card.border_dash(3.0, 3.0),
-        "not_executed" => card = card.border_dash(1.0, 2.0),
-        _ => {}
-    }
-    card = card.on_press({
-        let run = run_id.to_owned();
-        let name = node.node.clone();
-        move |s: &mut State| s.open_dag_node(&run, &name)
-    });
-    if running {
-        card = card.box_shadow(rune::Shadow {
-            inset: true,
-            ..shadow(0.0, 0.0, 2.0, color(AMBER).alpha(0.16))
-        });
-    } else if !selected {
-        let curve = Curve::tween(if motion_allowed() { 0.16 } else { 0.0 }, Easing::EASE);
-        card = card.hover_border(color(FAINT)).hover_motion(curve, curve);
-    }
-    card = card.child(
-        text(title)
-            .font(TextStyle::new(13.0, if selected { 600.0 } else { 500.0 }).lh(18.0))
-            .color(color(TEXT))
-            .max_lines(2)
-            .wrap_anywhere()
-            .pr(48.0),
-    );
-    let mut line = row().w_full().min_w(0.0).gap(6.0).center_y();
-    if !node.subagent.trim().is_empty() {
-        line = line.child(
-            text(node.subagent.clone())
-                .font(TextStyle::new(12.0, 450.0).lh(16.0))
-                .color(color(TEXT_3))
-                .shrink()
-                .truncate(),
-        );
-    }
-    if let Some(instance) = node
-        .instance
-        .as_deref()
-        .filter(|instance| !instance.is_empty())
-    {
-        line = line.child(
-            text(format!("@{instance}"))
-                .font(TextStyle::new(10.5, 450.0).mono().lh(14.0))
-                .color(color(SKY))
-                .shrink()
-                .truncate(),
-        );
-    }
-    if let Some(routes) = node.selected_routes.as_ref() {
-        let said = if routes.is_empty() {
-            shared_word("gui.tasks.node_sel_none", "(none)")
-        } else {
-            routes.join(", ")
-        };
-        line = line.child(
-            text(format!("\u{2192} {said}"))
-                .font(TextStyle::new(10.5, 450.0).mono().lh(14.0))
-                .color(color(GREEN))
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        );
-    }
-    card = card
-        .child(line)
-        .child(dag_node_cluster(node).pin(None, Some(8.0), Some(9.0), None));
-    card
-}
-
-/// The graph of a run: its nodes in the layers they belong to, and the lines
-/// that say which node waits for which.
-fn dag_graph(run_id: &str, snapshot: &DagRunSnapshot, selected: Option<&str>) -> El {
-    let placements = crate::app::dag_layers(&snapshot.files);
-    let [width, height] = dag_graph_size(snapshot);
-    let statuses: BTreeMap<&str, &str> = snapshot
-        .files
-        .iter()
-        .map(|node| (node.node.as_str(), node.status.as_str()))
-        .collect();
-    // The lines first, so the nodes sit on top of them.
-    let mut shape = rune::Shape::new();
-    for node in &snapshot.files {
-        let Some((x, y)) = dag_node_at(&placements, &node.node) else {
-            continue;
-        };
-        for dep in &node.depends_on {
-            let Some((from_x, from_y)) = dag_node_at(&placements, dep) else {
-                continue;
-            };
-            let from = [from_x + DAG_NODE_W / 2.0, from_y + DAG_NODE_H];
-            let to = [x + DAG_NODE_W / 2.0, y];
-            let flowed = statuses.get(dep.as_str()).copied() == Some("completed");
-            let ink = |alpha| {
-                if flowed {
-                    color(LINE_SOFT)
-                } else {
-                    color(FAINT).alpha(alpha)
-                }
-            };
-            shape = shape.stroke(dag_vertical_points(from, to), 1.4, ink(0.6));
-            shape = shape.stroke(
-                vec![[to[0] - 3.5, to[1] - 4.5], [to[0], to[1]]],
-                1.4,
-                ink(0.75),
-            );
-            shape = shape.stroke(
-                vec![[to[0] + 3.5, to[1] - 4.5], [to[0], to[1]]],
-                1.4,
-                ink(0.75),
-            );
-        }
-    }
-    let mut area = col().key("dag-graph").w(width).h(height);
-    area = area.child(el().absolute(0.0, 0.0).w(width).h(height).shape(shape));
-    for node in &snapshot.files {
-        let Some((x, y)) = dag_node_at(&placements, &node.node) else {
-            continue;
-        };
-        let is_selected = selected == Some(node.node.as_str());
-        area = area.child(dag_graph_card(run_id, node, is_selected).absolute(x, y));
-    }
-    area
-}
-
-fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
-    let ink = dag_state_ink(&node.status);
-    let opened = state
-        .dag_node
-        .as_ref()
-        .is_some_and(|detail| detail.node == node.node);
-    let name = node.node.clone();
-    let run = run_id.to_owned();
-    let title = node
-        .node_summary
-        .as_deref()
-        .filter(|summary| !summary.trim().is_empty())
-        .unwrap_or(node.node.as_str())
-        .to_owned();
-    let mut meta = node.subagent.clone();
-    if let Some(instance) = node
-        .instance
-        .as_deref()
-        .filter(|instance| !instance.is_empty())
-    {
-        if !meta.is_empty() {
-            meta.push_str(" \u{b7} ");
-        }
-        meta.push('@');
-        meta.push_str(instance);
-    }
-    let mut panel = col()
-        .w_full()
-        .padding(9.0)
-        .gap(3.0)
-        .radius(CTL_R)
-        .fill(color(if opened { SELECTED } else { PANEL }))
-        .border_sides([1.0; 4], color(if opened { FOCUS_WARM } else { RULE }))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
-                .child(
-                    label(title.as_str(), 12.5, 600.0, TEXT)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(label(
-                    task_state_word(&node.status).as_str(),
-                    11.0,
-                    600.0,
-                    ink,
-                ))
-                .child(caption_button(
-                    &format!("dag-node-open-{}", node.node),
-                    if opened { "Hide" } else { "Read" },
-                    !state.dag_node_busy,
-                    move |s: &mut State| {
-                        if opened {
-                            s.dag_node = None;
-                        } else {
-                            s.open_dag_node(&run, &name);
-                        }
-                    },
-                )),
-        );
-    if !meta.trim().is_empty() {
-        panel = panel.child(
-            text(meta)
-                .font(TextStyle::new(11.0, 450.0).lh(16.0))
-                .color(color(MUTED))
-                .truncate(),
-        );
-    }
-    if let Some(error) = &node.error {
-        panel = panel.child(label(error.as_str(), 11.5, 450.0, ERROR).wrap_anywhere());
-    }
-    panel
-}
-
-fn dag_run_word(status: &str) -> String {
-    let key = match status {
-        "running" => "gui.tasks.running",
-        "completed" => "gui.tasks.st_completed",
-        "failed" => "gui.tasks.st_failed",
-        "cancelled" => "gui.tasks.st_cancelled",
-        "interrupted" => "gui.tasks.st_interrupted",
-        _ => return task_state_word(status),
-    };
-    crate::i18n::shared(key).unwrap_or_else(|| task_state_word(status))
-}
-
-fn dag_run_row(state: &State, run: &DagRunRow) -> El {
-    let selected = state.dag_selected.as_deref() == Some(run.id.as_str());
-    let id = run.id.clone();
-    let ink = if run.status == "running" {
-        GOLD
-    } else if run.status == "completed" {
-        GREEN
-    } else if run.status == "failed" {
-        ERROR
-    } else {
-        RULE
-    };
-    let title = run
-        .task_summary
-        .as_deref()
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or(run.id.as_str())
-        .to_owned();
-    let mut item = row()
-        .key(format!("dag-run-{}", run.id))
-        .role("button")
-        .label(title.as_str())
-        .focusable(true)
-        .press_on_return()
-        .hit()
-        .h(44.0)
-        .center_y()
-        .gap(8.0)
-        .px(9.0)
-        .w_full()
-        .radius(CTL_R)
-        .fill(if selected {
-            color(SELECTED)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(color(WASH))
-        .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    label(
-                        title.as_str(),
-                        12.5,
-                        if selected { 600.0 } else { 500.0 },
-                        if selected { TEXT } else { MUTED },
-                    )
-                    .truncate(),
-                )
-                .child(label(
-                    dag_run_word(&run.status).as_str(),
-                    10.5,
-                    450.0,
-                    MUTED,
-                )),
-        );
-    if selected {
-        item = item.current(rune::Current::True);
-    }
-    item.on_press(move |s: &mut State| s.select_dag(&id))
-}
-
-/// One node of the graph, read in full: what it was asked, what it did
-/// and what it answered.
-fn dag_node_detail_view(state: &State) -> El {
-    let detail = col()
-        .key("dag-node-detail")
-        .grow(1.25)
-        .min_w(0.0)
-        .min_h(0.0)
-        .gap(6.0)
-        .padding(10.0)
-        .radius(CTL_R)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE));
-    let Some(node) = &state.dag_node else {
-        let word = shared_word("gui.tasks.ctx_loading", "Reading this node's record...");
-        return detail.child(col().w_full().grow(1.0).center().child(label(
-            word.as_str(),
-            12.0,
-            450.0,
-            MUTED,
-        )));
-    };
-    let snapshot_node = state
-        .dag_snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.files.iter().find(|entry| entry.node == node.node));
-    let title = snapshot_node
-        .and_then(|entry| entry.node_summary.as_deref())
-        .filter(|summary| !summary.trim().is_empty())
-        .unwrap_or(node.node.as_str())
-        .to_owned();
-    let status = node
-        .status
-        .as_deref()
-        .or_else(|| snapshot_node.map(|entry| entry.status.as_str()));
-    let close_title = shared_word("gui.dag.close", "Dismiss");
-    let heading = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(
-            label(title.as_str(), 14.0, 600.0, TEXT)
-                .grow(1.0)
-                .truncate(),
-        )
-        .child(label(
-            status.map(task_state_word).unwrap_or_default().as_str(),
-            11.0,
-            500.0,
-            MUTED,
-        ))
-        .child(icon_button(
-            "dag-node-close",
-            &icons::CLOSE,
-            close_title.as_str(),
-            false,
-            true,
-            |s: &mut State| s.dag_node = None,
-        ));
-    let mut panel = col()
-        .key("dag-node-content")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(8.0);
-    if let Some(error) = &node.error {
-        panel = panel.child(
-            label(error.as_str(), 11.5, 450.0, ERROR)
-                .key("dag-node-error")
-                .wrap_anywhere(),
-        );
-    }
-    if let Some(entry) = snapshot_node {
-        let deps = crate::i18n::shared("gui.dag.deps").unwrap_or_else(|| "Waits for".into());
-        let value = if entry.depends_on.is_empty() {
-            crate::i18n::shared("gui.dag.deps_none")
-                .unwrap_or_else(|| "nothing - starts with the graph".into())
-        } else {
-            entry.depends_on.join(" \u{b7} ")
-        };
-        panel = panel.child(
-            col()
-                .key("dag-node-deps")
-                .w_full()
-                .gap(2.0)
-                .child(label(deps.as_str(), 10.5, 600.0, MUTED))
-                .child(
-                    text(value)
-                        .font(TextStyle::new(11.5, 450.0).mono().lh(17.0))
-                        .color(color(if entry.depends_on.is_empty() {
-                            MUTED
-                        } else {
-                            TEXT
-                        }))
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
-        );
-    }
-    let id_word = crate::i18n::shared("gui.dag.node_id").unwrap_or_else(|| "Node ID".into());
-    let copy_word = shared_word("gui.answer.copy", "Copy");
-    panel = panel.child(
-        row()
-            .key("dag-node-id")
-            .w_full()
-            .center_y()
-            .gap(6.0)
-            .child(label(id_word.as_str(), 10.5, 600.0, MUTED))
-            .child(
-                text(node.node.clone())
-                    .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
-                    .color(color(TEXT))
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate()
-                    .selectable(true),
-            )
-            .child(
-                row()
-                    .key("dag-node-copy")
-                    .role("button")
-                    .label(copy_word.as_str())
-                    .help(copy_word)
-                    .focusable(true)
-                    .size(22.0, 22.0)
-                    .center()
-                    .radius(6.0)
-                    .hover_fill(color(WASH))
-                    .child(glyph(&icons::COPY, 12.0, MUTED))
-                    .on_press({
-                        let text_value = node.node.clone();
-                        move |_s: &mut State, tx: &mut rune::Tx| {
-                            tx.copy(text_value.clone());
-                        }
-                    }),
-            ),
-    );
-    let prompt = node
-        .prompt
-        .clone()
-        .or_else(|| snapshot_node.and_then(|entry| entry.prompt_template.clone()))
-        .filter(|prompt| !prompt.trim().is_empty());
-    if let Some(prompt) = prompt {
-        let label_word = crate::i18n::shared("gui.dag.tpl").unwrap_or_else(|| "Asked".into());
-        panel = panel.child(
-            col()
-                .key("dag-node-prompt")
-                .w_full()
-                .gap(3.0)
-                .child(label(label_word.as_str(), 10.5, 600.0, MUTED))
-                .child(
-                    text(prompt)
-                        .color(color(TEXT))
-                        .font(TextStyle::new(11.5, 450.0).lh(17.0))
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
-        );
-    }
-    let output_word = crate::i18n::shared("gui.deleg.body_cap_node")
-        .unwrap_or_else(|| "What the node returned".into());
-    let output = node
-        .output
-        .as_deref()
-        .filter(|output| !output.trim().is_empty());
-    let mut output_block = col().key("dag-node-output").w_full().gap(3.0).child(label(
-        output_word.as_str(),
-        10.5,
-        600.0,
-        MUTED,
-    ));
-    match output {
-        Some(output) => {
-            output_block = output_block.child(
-                text(output.to_owned())
-                    .color(color(TEXT))
-                    .font(TextStyle::new(11.5, 450.0).lh(17.0))
-                    .wrap_anywhere()
-                    .selectable(true),
-            );
-        }
-        None => {
-            let empty = crate::i18n::shared("gui.dag.node_empty")
-                .unwrap_or_else(|| "This node has not written anything yet.".into());
-            output_block =
-                output_block.child(label(empty.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
-        }
-    }
-    if node.output_truncated {
-        let cut = crate::i18n::shared("gui.dag.truncated")
-            .unwrap_or_else(|| "Output truncated; the file on disk is complete.".into());
-        output_block = output_block.child(
-            label(cut.as_str(), 10.5, 450.0, MUTED)
-                .key("dag-node-truncated")
-                .wrap_anywhere(),
-        );
-    }
-    panel = panel.child(output_block);
-    for (index, message) in node.messages.iter().enumerate() {
-        let role = if message.role == "user" {
-            crate::i18n::shared("gui.find.role_user").unwrap_or_else(|| "You".into())
-        } else if message.role == "assistant" {
-            crate::i18n::shared("gui.find.role_assistant").unwrap_or_else(|| "Raven".into())
-        } else {
-            message.role.clone()
-        };
-        panel = panel.child(
-            col()
-                .key(format!("dag-node-message-{index}"))
-                .w_full()
-                .gap(2.0)
-                .child(label(role.as_str(), 10.5, 500.0, MUTED))
-                .child(
-                    text(message.text.clone())
-                        .font(TextStyle::new(11.5, 450.0).lh(17.0))
-                        .color(color(TEXT))
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
-        );
-    }
-    detail.child(heading).child(panel)
-}
-
-fn dag_summary(snapshot: &DagRunSnapshot) -> String {
-    let total = if snapshot.summary.total > 0 {
-        snapshot.summary.total
-    } else {
-        snapshot.files.len() as u64
-    };
-    let mut bits = vec![crate::i18n::shared_fill(
-        "gui.dag.done",
-        &[
-            ("n", &snapshot.summary.completed.to_string()),
-            ("t", &total.to_string()),
-        ],
-    )];
-    if snapshot.summary.failed > 0 {
-        bits.push(crate::i18n::shared_fill(
-            "gui.dag.failed",
-            &[("n", &snapshot.summary.failed.to_string())],
-        ));
-    }
-    if snapshot.summary.skipped > 0 {
-        bits.push(crate::i18n::shared_fill(
-            "gui.dag.skipped",
-            &[("n", &snapshot.summary.skipped.to_string())],
-        ));
-    }
-    bits.join(" \u{b7} ")
-}
-
-fn dag_run_state(finalized: bool, status: Option<&str>) -> (String, bool) {
-    match status {
-        Some("cancelled" | "interrupted") => (dag_run_word("cancelled"), false),
-        Some("failed") => (dag_run_word("failed"), false),
-        Some("completed") => (dag_run_word("completed"), false),
-        _ if finalized => (dag_run_word("completed"), false),
-        _ => (dag_run_word("running"), true),
-    }
-}
-
-fn dag_zoom_button(
-    key: &str,
-    caption: String,
-    label: &str,
-    help: Option<String>,
-    wide: bool,
-    action: impl Fn(&mut State, &mut rune::Tx) + 'static,
-) -> El {
-    let tip = help.unwrap_or_else(|| label.to_owned());
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .help(tip)
-        .focusable(true)
-        .h(22.0)
-        .min_w(if wide { 44.0 } else { 22.0 })
-        .px(if wide { 8.0 } else { 0.0 })
-        .center()
-        .radius(6.0)
-        .hover_fill(color(PANEL))
-        .child(mono_label(caption, 10.5, 500.0, MUTED))
-        .on_press(action)
-}
-
-fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
-    let (width, height) = cx.window_size();
-    let stacked = width <= SPLIT_COMPACT;
-    let compact = stacked || height < 620.0;
-    let rail_width = (width * 0.25).clamp(180.0, 340.0);
-    let title_word = shared_word("gui.dag.title", "Orchestration");
-    let mut panel = col()
-        .key("dag-page")
-        .w_full()
-        .h_full()
-        .padding(if compact { 16.0 } else { 28.0 })
-        .gap(if compact { 8.0 } else { 14.0 })
-        .fill(color(PAGE));
-    panel = panel.child(page_bar(
-        title_word.as_str(),
-        Vec::new(),
-        "dag-close",
-        State::close_dag,
-    ));
-    if let Some(error) = &state.error {
-        panel = panel.child(
-            label(error, 13.0, 500.0, ERROR)
-                .wrap_anywhere()
-                .max_lines(2),
-        );
-    }
-    if state.selected.is_none() {
-        return panel.child(label(
-            "Open a session to see its DAG runs.",
-            13.0,
-            500.0,
-            MUTED,
-        ));
-    }
-    let Some(runs) = &state.dag_runs else {
-        return panel.child(label(
-            if state.dag_busy {
-                "Loading DAG runs..."
-            } else {
-                "No DAG runs loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
-    };
-    panel = panel.child(label(
-        crate::i18n::fill("{count} DAG runs", &[("count", &runs.len().to_string())]),
-        12.0,
-        500.0,
-        MUTED,
-    ));
-    let mut list = col()
-        .key("dag-runs")
-        .w(rail_width)
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .gap(2.0);
-    if runs.is_empty() {
-        list = list.child(label("No DAG runs in this session.", 12.0, 450.0, MUTED));
-    }
-    for run in runs {
-        list = list.child(dag_run_row(state, run));
-    }
-    let detail = match &state.dag_snapshot {
-        Some(snapshot) => {
-            let status = runs
-                .iter()
-                .find(|run| run.id == snapshot.run_id)
-                .map(|run| run.status.as_str());
-            let (phase, running) = dag_run_state(snapshot.finalized, status);
-            let heading_title = snapshot
-                .task_summary
-                .as_deref()
-                .filter(|summary| !summary.trim().is_empty())
-                .unwrap_or(&snapshot.run_id);
-            let mut heading = row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(label(heading_title, 15.0, 620.0, TEXT).grow(1.0).truncate());
-            let failed = status.is_some_and(|status| matches!(status, "failed" | "interrupted"));
-            let tone = if running {
-                MOSS
-            } else if failed {
-                MUTED
-            } else {
-                FAINT
-            };
-            let mut dot = el()
-                .key("dag-status-dot")
-                .size(6.0, 6.0)
-                .radius(3.0)
-                .fill(color(tone))
-                .a11y_hidden();
-            if running {
-                const DAG_PULSE: &[Beat] = &[
-                    Beat::new(0.0).opacity(1.0).scale(1.0),
-                    Beat::new(0.9)
-                        .opacity(0.3)
-                        .scale(0.75)
-                        .easing(Easing::EASE_IN_OUT),
-                    Beat::new(1.8)
-                        .opacity(1.0)
-                        .scale(1.0)
-                        .easing(Easing::EASE_IN_OUT),
-                ];
-                dot = dot.box_shadow(shadow(0.0, 0.0, 3.0, color(MOSS).alpha(0.18)));
-                if motion_allowed() {
-                    dot = dot.looping(LoopSpec::sequence(Sequence::new(DAG_PULSE).repeating()));
-                }
-            }
-            heading = heading.child(dot).child(label(
-                phase.as_str(),
-                12.0,
-                500.0,
-                if running { GOLD } else { MUTED },
-            ));
-            if running {
-                heading = heading.child(button(
-                    "dag-interrupt",
-                    "Interrupt",
-                    false,
-                    !state.dag_busy,
-                    State::interrupt_dag,
-                ));
-            }
-            let mut detail = col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .gap(8.0)
-                .child(heading)
-                .child(label(dag_summary(snapshot), 11.5, 450.0, MUTED).wrap_anywhere());
-            let pane = cx.layout_size("dag-canvas").unwrap_or([620.0, 340.0]);
-            let selected_node = state.dag_node.as_ref().map(|node| node.node.as_str());
-            let [graph_w, graph_h] = dag_graph_size(snapshot);
-            let canvas_label = shared_word(
-                "gui.tasks.canvas",
-                "Graph - drag to pan, ctrl and scroll to zoom",
-            );
-            let canvas = rune_kit::Canvas::new(
-                |s: &mut State| &mut s.dag_zoom,
-                [graph_w, graph_h],
-                dag_graph(snapshot.run_id.as_str(), snapshot, selected_node),
-            )
-            .key("dag-canvas")
-            .label(canvas_label.as_str())
-            .padding(14.0)
-            .min_scale(0.3)
-            .max_scale(2.0)
-            .build(&state.dag_zoom, pane);
-            let zoom_out = shared_word("gui.dag.zoom_out", "Zoom out");
-            let zoom_in = shared_word("gui.dag.zoom_in", "Zoom in");
-            let zoom_fit = shared_word("gui.dag.zoom_fit", "Fit the whole graph");
-            let pct = format!("{}%", (state.dag_zoom.scale() * 100.0).round() as i32);
-            let zoom = row()
-                .key("dag-zoom")
-                .gap(1.0)
-                .padding(2.0)
-                .radius(9.0)
-                .fill(color(INK))
-                .border_sides([1.0; 4], color(LINE))
-                .box_shadow(popover_shadow(light_mode()))
-                .pin(None, None, Some(10.0), Some(10.0))
-                .child(dag_zoom_button(
-                    "dag-zoom-out",
-                    "-".into(),
-                    zoom_out.as_str(),
-                    None,
-                    false,
-                    |s: &mut State, tx: &mut rune::Tx| {
-                        s.dag_zoom.zoom_by(1.0 / 1.15, tx);
-                    },
-                ))
-                .child(dag_zoom_button(
-                    "dag-zoom-fit",
-                    pct,
-                    zoom_fit.as_str(),
-                    Some(zoom_fit.clone()),
-                    true,
-                    |s: &mut State, tx: &mut rune::Tx| {
-                        s.dag_zoom.fit(tx);
-                    },
-                ))
-                .child(dag_zoom_button(
-                    "dag-zoom-in",
-                    "+".into(),
-                    zoom_in.as_str(),
-                    None,
-                    false,
-                    |s: &mut State, tx: &mut rune::Tx| {
-                        s.dag_zoom.zoom_by(1.15, tx);
-                    },
-                ));
-            detail = detail.child(
-                col()
-                    .key("dag-canvas-box")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .max_h(360.0)
-                    .child(canvas)
-                    .child(zoom),
-            );
-            let mut nodes = col()
-                .key("dag-nodes")
-                .min_w(0.0)
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .gap(5.0);
-            for node in &snapshot.files {
-                nodes = nodes.child(dag_node_row(state, snapshot.run_id.as_str(), node));
-            }
-            let mut inspector = if stacked { col() } else { row() }
-                .w_full()
-                .grow(if stacked { 2.0 } else { 1.6 })
-                .min_h(0.0)
-                .gap(10.0)
-                .child(nodes);
-            if state.dag_node.is_some() || state.dag_node_busy {
-                inspector = inspector.child(dag_node_detail_view(state));
-            }
-            detail = detail.child(inspector);
-            if let Some(status) = &state.dag_status {
-                detail = detail.child(label(status.as_str(), 12.0, 450.0, MUTED).truncate());
-            }
-            detail
-        }
-        None => col().grow(1.0).center().child(label(
-            if state.dag_snapshot_busy {
-                "Loading run..."
-            } else if let Some(status) = &state.dag_status {
-                status.as_str()
-            } else {
-                "Select a DAG run"
-            },
-            13.0,
-            500.0,
-            MUTED,
-        )),
-    };
-    panel.child(
-        row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(18.0)
-            .child(list)
-            .child(el().w(1.0).h_full().fill(color(RULE)))
-            .child(detail),
-    )
 }
 
 fn memory_kind_label(kind: &str) -> &'static str {
@@ -30822,37 +29649,6 @@ mod task_words_tests {
             events: 0,
             sub_agents: 0,
         }
-    }
-
-    #[test]
-    fn a_run_summary_counts_done_failed_and_skipped_nodes() {
-        crate::i18n::set_language("en");
-        let snapshot = serde_json::from_value(serde_json::json!({
-            "run_id": "run", "finalized": false,
-            "summary": {"total":1,"cancelled":0},
-            "files": [{"node":"step","status":"interrupted"}]
-        }))
-        .unwrap();
-        assert_eq!(super::dag_summary(&snapshot), "0/1 done");
-    }
-
-    #[test]
-    fn a_stopped_dag_without_a_final_manifest_cannot_be_interrupted_again() {
-        crate::i18n::set_language("en");
-        for status in ["interrupted", "cancelled"] {
-            assert_eq!(
-                super::dag_run_state(false, Some(status)),
-                ("Cancelled".to_owned(), false)
-            );
-        }
-        assert_eq!(
-            super::dag_run_state(false, Some("running")),
-            ("Running".to_owned(), true)
-        );
-        assert_eq!(
-            super::dag_run_state(true, Some("running")),
-            ("Completed".to_owned(), false)
-        );
     }
 
     #[test]

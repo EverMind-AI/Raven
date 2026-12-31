@@ -139,9 +139,7 @@ impl State {
         if changed {
             self.task_rows.clear();
             self.reset_dag();
-            if self.dag_open {
-                self.load_dag_runs();
-            }
+            self.task_desk.loaded = false;
             if self.subagent_roster.is_none() {
                 self.roster_requested = false;
             }
@@ -159,6 +157,11 @@ impl State {
         }
         if changed {
             self.restore_session_view(transcript_dag);
+            if let Some((session, group)) = self.task_desk.focus.take()
+                && self.update_belongs_here(&session)
+            {
+                self.focus_task_group(&session, &group);
+            }
         }
         self.drain_queue();
         if !self.reveal_jump(tx) && !self.reveal_turn(tx) {
@@ -235,11 +238,7 @@ impl State {
                 path: pane.path.clone(),
                 agent: pane.agent.clone(),
                 handle: pane.handle.clone(),
-                body: if pane.kind == DeskPaneKind::Task {
-                    pane.body.clone()
-                } else {
-                    String::new()
-                },
+                body: String::new(),
                 x: pane.x,
                 y: pane.y,
                 w: pane.w,
@@ -379,6 +378,7 @@ impl State {
         self.desk_solo = None;
         self.desk_active = None;
         self.desk_task_nodes.clear();
+        self.task_desk.clear_panes();
         let mut restored_ids = Vec::with_capacity(view.desk_panes.len());
         for saved in &view.desk_panes {
             restored_ids.push(self.restore_desk_pane(saved));
@@ -446,22 +446,21 @@ impl State {
                 Some(id)
             }
             "task" => {
-                let group = saved.path.trim();
-                if group.is_empty() {
+                if !matches!(saved.path.split_once(':'), Some(("dag" | "spawn", id)) if !id.is_empty())
+                {
+                    self.task_desk.groups.insert(saved.path.clone());
+                    self.desk_tab = "tasks".into();
+                    self.desk_palette_open = true;
                     return None;
                 }
-                let title = if saved.title.trim().is_empty() {
-                    group.to_owned()
-                } else {
-                    saved.title.clone()
-                };
                 self.desk_next_id += 1;
+                self.task_desk.panes.insert(id, TaskPane::default());
                 self.desk_panes.push(DeskPane {
                     id,
                     kind: DeskPaneKind::Task,
-                    title,
-                    path: group.to_owned(),
-                    body: saved.body.clone(),
+                    title: saved.title.clone(),
+                    path: saved.path.clone(),
+                    body: String::new(),
                     agent: String::new(),
                     handle: String::new(),
                     loading: false,
@@ -569,6 +568,11 @@ impl State {
             }
             _ => None,
         }
+    }
+
+    pub fn select_dag(&mut self, run: &str) {
+        self.restore_dag_selection(Some(run.into()));
+        self.remember_session_view(true);
     }
 
     fn restore_dag_selection(&mut self, selected: Option<String>) {

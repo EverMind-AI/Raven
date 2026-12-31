@@ -187,7 +187,7 @@ pub(super) fn settle() -> Curve {
     Curve::tween(0.22, Easing::cubic(0.2, 0.8, 0.2, 1.0))
 }
 
-pub(super) fn panes(state: &State, layout: Layout) -> El {
+pub(super) fn panes(state: &State, layout: Layout, cx: &mut Cx<State>) -> El {
     let solo = state.desk_solo.is_some();
     let gutter = if solo { 0.0 } else { 8.0 };
     let top = layout.safe_top + gutter;
@@ -235,7 +235,7 @@ pub(super) fn panes(state: &State, layout: Layout) -> El {
             let (pw, ph) = (pane.w.min(w), pane.h.min(h));
             [pane.x.clamp(0.0, w - pw), pane.y.clamp(0.0, h - ph), pw, ph]
         };
-        let mut card = desk_pane_view(state, pane, solo, slot, grid);
+        let mut card = desk_pane_view(cx, state, pane, solo, slot, grid);
         if let Some(drag) = state.desk_pane_drag.filter(|d| d.id == pane.id) {
             card = card
                 .offset(drag.delta[0], drag.delta[1])

@@ -1987,6 +1987,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_tasks(&mut self, epoch: u64) -> Result<()> {
         let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
             (self.notify)(Update::Tasks {
+                session: String::new(),
                 rows: Vec::new(),
                 epoch,
             });
@@ -1997,6 +1998,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             .call("tasks.list", json!({"session_key": session}))
             .await?;
         (self.notify)(Update::Tasks {
+            session,
             rows: reply.tasks,
             epoch,
         });
@@ -4387,6 +4389,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::LoadTasks { epoch } => match self.load_tasks(epoch).await {
                 Ok(()) => {}
                 Err(Failure::Rejected { code: -32601, .. }) => (self.notify)(Update::Tasks {
+                    session: self
+                        .current
+                        .as_ref()
+                        .map(|r| r.id.clone())
+                        .unwrap_or_default(),
                     rows: Vec::new(),
                     epoch,
                 }),

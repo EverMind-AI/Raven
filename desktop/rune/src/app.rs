@@ -7,8 +7,10 @@ mod clarify;
 mod confirm;
 mod copy;
 mod desk;
+mod task_desk;
 pub use clarify::ClarifyForm;
 pub use confirm::{AppConfirm, AppConfirmAction};
+pub use task_desk::*;
 mod machine_connect;
 mod persist_state;
 mod subagent_chat;
@@ -106,15 +108,6 @@ pub const TRAJECTORY_JSON_OPEN_DEPTH: usize = 2;
 pub enum AskKind {
     Credential,
     Confirm,
-}
-
-/// Which of the two things the tasks page shows: the groups every
-/// conversation is pushing, or the work of the open conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum TasksView {
-    #[default]
-    Groups,
-    Tasks,
 }
 
 /// Which shape the task board page draws its groups in: a column per
@@ -4580,6 +4573,7 @@ pub enum Update {
         found: bool,
     },
     Tasks {
+        session: String,
         rows: Vec<TaskRow>,
         epoch: u64,
     },
@@ -7342,8 +7336,7 @@ pub struct State {
     pub turn_started: Option<f64>,
     pub turn_verb_seed: u64,
     pub task_rows: Vec<TaskRow>,
-    /// The task whose steps are open on the board.
-    pub task_fork: Option<String>,
+    pub task_desk: TaskDesk,
     /// The conversation a search hit named and the message it matched: the
     /// reader is taken to that message when the conversation opens.
     pub jump: Option<JumpTarget>,
@@ -7353,8 +7346,6 @@ pub struct State {
     /// The rows the stored messages opened, by the position of the message
     /// in the list the session resumes with.
     pub message_entries: BTreeMap<usize, u64>,
-    /// The view the board of a task's steps is read in.
-    pub task_zoom: ZoomPan,
     pub task_epoch: u64,
     pub subagent_roster: Option<Vec<ExtAgentRow>>,
     pub roster_requested: bool,
@@ -7724,9 +7715,6 @@ pub struct State {
     /// The pictures the client has drawn, by the path they live at: the
     /// ones a tool call made and the ones a question carried.
     pub pictures: BTreeMap<String, Pixels>,
-    /// The view the graph of a run is read in: where it sits and at what
-    /// scale.
-    pub dag_zoom: ZoomPan,
     /// The picture opened on its own, over everything else.
     pub lightbox: Option<Lightbox>,
     /// The zoom the opened picture is shown at.
@@ -7761,8 +7749,6 @@ pub struct State {
     /// The task group the next message moves on, held for the conversation
     /// it was picked in.
     pub move_on: Option<MoveOn>,
-    /// Which of the two things the tasks page shows.
-    pub tasks_view: TasksView,
     /// Whether the task board asks for completed groups as well.
     pub tasks_show_completed: bool,
     /// Whether the task board draws its groups as columns or as one list.
@@ -7787,7 +7773,6 @@ pub struct State {
     pub tasks_session_filter: Option<String>,
     /// Whether the completed cards are unfolded under the board's All view.
     pub tasks_completed_open: bool,
-    pub dag_open: bool,
     pub dag_runs: Option<Vec<DagRunRow>>,
     pub dag_busy: bool,
     pub dag_status: Option<String>,
@@ -8381,11 +8366,10 @@ impl Default for State {
             turn_started: None,
             turn_verb_seed: 0,
             task_rows: Vec::new(),
-            task_fork: None,
+            task_desk: TaskDesk::default(),
             jump: None,
             turn_reveal: None,
             message_entries: BTreeMap::new(),
-            task_zoom: ZoomPan::new(),
             task_epoch: 0,
             subagent_roster: None,
             roster_requested: false,
@@ -8694,7 +8678,6 @@ impl Default for State {
             host_is_local: false,
             pictures: BTreeMap::new(),
             pictures_asked: BTreeSet::new(),
-            dag_zoom: ZoomPan::new(),
             lightbox: None,
             lightbox_zoom: ImageZoom::new(),
             workspace_tab: "files".into(),
@@ -8711,7 +8694,6 @@ impl Default for State {
             boards_busy: false,
             boards_status: None,
             move_on: None,
-            tasks_view: TasksView::default(),
             tasks_show_completed: false,
             task_board_view: TaskBoardView::default(),
             tasks_session_menu_open: false,
@@ -8725,7 +8707,6 @@ impl Default for State {
             tasks_filter: "all".into(),
             tasks_session_filter: None,
             tasks_completed_open: false,
-            dag_open: false,
             dag_runs: None,
             dag_busy: false,
             dag_status: None,
@@ -10184,7 +10165,7 @@ impl State {
         if self.subagent_roster.is_some() || self.roster_requested {
             return;
         }
-        if self.subagent_orbs().is_empty() {
+        if self.subagent_orbs().is_empty() && self.task_desk.panes.is_empty() {
             return;
         }
         if self.dispatch(Action::LoadRoster) {
@@ -11052,7 +11033,6 @@ impl State {
         self.skills_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
-        self.dag_open = false;
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
@@ -12179,7 +12159,6 @@ impl State {
                 self.skills_open = false;
                 self.workspace_open = false;
                 self.tasks_open = false;
-                self.dag_open = false;
                 self.memory_open = false;
                 self.knowledge_open = false;
                 self.subagents_open = false;
@@ -12244,7 +12223,6 @@ impl State {
         self.settings_open = false;
         self.skills_open = false;
         self.tasks_open = false;
-        self.dag_open = false;
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
@@ -12474,7 +12452,6 @@ impl State {
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
-        self.dag_open = false;
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
@@ -12489,7 +12466,6 @@ impl State {
         self.tasks_open = false;
         self.boards_busy = false;
         self.tasks_session_menu_open = false;
-        self.task_fork = None;
     }
 
     /// Take the reader's saved task board choices: whether completed groups
@@ -12836,7 +12812,7 @@ impl State {
     /// a running card's elapsed time moving and reads the cards again the way
     /// the web page's poll does while the page is open.
     pub fn poll_tasks(&mut self, seconds: f64) -> bool {
-        if !self.tasks_open || self.tasks_view != TasksView::Groups {
+        if !self.tasks_open {
             return false;
         }
         if self.connection == Connection::Online && seconds >= self.boards_poll_at {
@@ -12848,31 +12824,6 @@ impl State {
                 .boards
                 .as_ref()
                 .is_some_and(|boards| boards.cards.iter().any(|card| card.category == "running"))
-    }
-
-    /// Open the steps of one delegated task, the way the web client opens
-    /// a task into the board of its steps.
-    pub fn open_task_fork(&mut self, id: &str) {
-        self.task_fork = Some(id.to_owned());
-    }
-
-    /// Put the steps of a task away and leave the list of tasks behind.
-    pub fn close_task_fork(&mut self) {
-        self.task_fork = None;
-    }
-
-    /// Show the groups every conversation is pushing, or the work of the open
-    /// conversation.
-    pub fn set_tasks_view(&mut self, view: TasksView) {
-        self.tasks_view = view;
-        self.tasks_session_menu_open = false;
-        if view == TasksView::Tasks {
-            // The work is the one thing on this page that moves while the
-            // reader is on it, so it is read again.
-            self.task_epoch += 1;
-            let epoch = self.task_epoch;
-            self.dispatch(Action::LoadTasks { epoch });
-        }
     }
 
     /// Stop the work behind one task. A dag is stopped by its run id; a
@@ -13123,7 +13074,11 @@ impl State {
             title: title.to_owned(),
             summary: summary.to_owned(),
         });
+        self.focus_task_group(session, group);
         self.tasks_open = false;
+        if self.update_belongs_here(session) {
+            return;
+        }
         if let Some(entry) = self
             .sessions
             .iter()
@@ -13247,71 +13202,6 @@ impl State {
         self.dag_node_busy = false;
     }
 
-    pub fn open_dag(&mut self) {
-        self.nav_drawer_open = false;
-        self.rail_more_open = false;
-        self.dag_open = true;
-        self.browser_open = false;
-        self.settings_open = false;
-        self.skills_open = false;
-        self.workspace_open = false;
-        self.tasks_open = false;
-        self.memory_open = false;
-        self.knowledge_open = false;
-        self.subagents_open = false;
-        self.extagents_open = false;
-        self.trajectory_open = false;
-        if self.selected.is_none() {
-            self.dag_runs = Some(Vec::new());
-            self.dag_status = Some("Open a session to see its DAG runs.".into());
-            return;
-        }
-        if self.commands.is_some() {
-            self.load_dag_runs();
-            if let Some(id) = self.dag_selected.clone() {
-                self.select_dag(&id);
-            }
-        }
-    }
-
-    pub fn close_dag(&mut self) {
-        self.dag_open = false;
-        self.dag_busy = false;
-        self.dag_snapshot_busy = false;
-    }
-
-    fn load_dag_runs(&mut self) {
-        if self.dag_busy {
-            return;
-        }
-        self.dag_busy = self.dispatch(Action::LoadDagRuns);
-    }
-
-    /// Open the run a result came from: the graph it names, with that run
-    /// the one on show.
-    pub fn open_dag_run(&mut self, run_id: &str) {
-        self.open_dag();
-        if self.dag_selected.as_deref() != Some(run_id) {
-            self.select_dag(run_id);
-        }
-    }
-
-    pub fn select_dag(&mut self, run_id: &str) {
-        self.dag_selected = Some(run_id.to_owned());
-        self.dag_status = None;
-        self.dag_snapshot = None;
-        self.dag_node = None;
-        self.dag_node_busy = false;
-        self.dag_snapshot_busy = true;
-        self.dag_zoom = ZoomPan::new();
-        if !self.dispatch(Action::LoadDag {
-            run_id: run_id.to_owned(),
-        }) {
-            self.dag_snapshot_busy = false;
-        }
-        self.remember_session_view(true);
-    }
-
     /// Read one node of the graph in full: what it was asked and what it
     /// answered. The card says the node's own summary; this is the node's
     /// own account of the work.
@@ -13358,7 +13248,6 @@ impl State {
         self.skills_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
-        self.dag_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
         self.extagents_open = false;
@@ -13578,7 +13467,6 @@ impl State {
         self.skills_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
-        self.dag_open = false;
         self.memory_open = false;
         self.subagents_open = false;
         self.extagents_open = false;
@@ -14308,7 +14196,6 @@ impl State {
         self.skills_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
-        self.dag_open = false;
         self.memory_open = false;
         self.knowledge_open = false;
         self.extagents_open = false;
@@ -14765,7 +14652,6 @@ impl State {
         self.skills_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
-        self.dag_open = false;
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
@@ -16095,16 +15981,10 @@ impl State {
     }
 
     pub fn desk_running_tasks(&self) -> usize {
-        self.boards
-            .as_ref()
-            .map(|boards| {
-                boards
-                    .cards
-                    .iter()
-                    .filter(|card| card.status == "running")
-                    .count()
-            })
-            .unwrap_or(0)
+        self.task_rows
+            .iter()
+            .filter(|row| row.status == "running")
+            .count()
     }
 
     pub fn desk_tab_unseen(&self, tab: &str) -> usize {
@@ -16132,10 +16012,13 @@ impl State {
     /// How many task groups are waiting on the reader: an answer owed is the
     /// one thing on the desk that is the reader's move.
     pub fn desk_needing_you(&self) -> usize {
-        self.boards
-            .as_ref()
-            .map(|boards| boards.needs_you_count as usize)
-            .unwrap_or(0)
+        self.current_board().map_or(0, |b| {
+            b.board
+                .groups
+                .iter()
+                .filter(|g| g.status == "needs_you")
+                .count()
+        })
     }
 
     /// What the desk's button says about the desk: how much work is going,
@@ -16245,6 +16128,7 @@ impl State {
         self.desk_solo = None;
         self.desk_active = None;
         self.desk_task_nodes.clear();
+        self.task_desk.clear_panes();
         self.desk_columns = 0;
         self.desk_panes.clear();
         self.desk_instance_turns.clear();
@@ -16281,6 +16165,9 @@ impl State {
 
     pub fn show_desk_tab(&mut self, tab: &str) {
         self.desk_tab = tab.to_owned();
+        if tab == "tasks" {
+            self.read_desk_tasks();
+        }
         if self.desk_palette_visible() {
             self.mark_desk_tab_seen(tab);
         }
@@ -16720,64 +16607,11 @@ impl State {
         });
     }
 
-    pub fn desk_open_task(&mut self, session_key: &str, group_id: &str) {
-        let Some(card) = self
-            .boards
-            .as_ref()
-            .and_then(|boards| {
-                boards
-                    .cards
-                    .iter()
-                    .find(|card| card.session_key == session_key && card.group_id == group_id)
-            })
-            .cloned()
-        else {
-            return;
-        };
-        self.show_desk_panes();
-        if let Some(existing) = self
-            .desk_panes
-            .iter()
-            .find(|pane| pane.kind == DeskPaneKind::Task && pane.path == group_id)
-            .map(|pane| pane.id)
-        {
-            self.desk_active = Some(existing);
-            self.remember_session_view(true);
-            return;
-        }
-        let title = if card.title.trim().is_empty() {
-            card.group_id.clone()
-        } else {
-            card.title.clone()
-        };
-        let body = format!(
-            "Status: {}\nCategory: {}\nEvents: {}\nSub-agents: {}\n\n{}\n{}",
-            card.status, card.category, card.events, card.sub_agents, card.title, card.summary
-        );
-        let id = self.desk_next_id;
-        self.desk_next_id += 1;
-        self.desk_push(DeskPane {
-            id,
-            kind: DeskPaneKind::Task,
-            title,
-            path: group_id.to_owned(),
-            body,
-            agent: String::new(),
-            handle: String::new(),
-            loading: false,
-            added: 0,
-            deleted: 0,
-            x: 0.0,
-            y: 0.0,
-            w: 624.0,
-            h: 330.0,
-        });
-    }
-
     pub fn desk_close_pane(&mut self, id: u64) {
         self.desk_pane_drag = None;
         self.desk_panes.retain(|pane| pane.id != id);
         self.desk_task_nodes.remove(&id);
+        self.task_desk.panes.remove(&id);
         if self.desk_active == Some(id) {
             self.desk_active = self.desk_panes.last().map(|pane| pane.id);
         }
@@ -16925,7 +16759,6 @@ impl State {
         self.skills_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
-        self.dag_open = false;
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
@@ -17310,10 +17143,6 @@ impl State {
                 return true;
             }
         }
-        if self.dag_open {
-            self.close_dag();
-            return true;
-        }
         if self.preview_page.is_some() {
             self.preview_page = None;
             return true;
@@ -17483,9 +17312,6 @@ impl State {
         }
         if self.memory_open {
             self.close_memory();
-        }
-        if self.dag_open {
-            self.close_dag();
         }
         if self.tasks_open {
             self.close_tasks();
@@ -19028,7 +18854,15 @@ impl State {
                 self.task_board_busy = self.board_read_pending();
                 self.accept_board_delta(delta);
             }
-            Update::Tasks { rows, epoch } => {
+            Update::Tasks {
+                rows,
+                epoch,
+                session,
+            } => {
+                if !self.update_belongs_here(&session) {
+                    return;
+                }
+                self.task_desk.loaded = true;
                 if epoch == self.task_epoch {
                     self.task_rows = rows;
                 } else {
@@ -21371,6 +21205,7 @@ impl State {
         else {
             return;
         };
+        self.focus_task_group(session, group);
         self.close_tasks();
         self.turn_reveal = Some(TurnReveal {
             session: session.to_owned(),
@@ -22302,15 +22137,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn a_task_opens_into_the_board_of_its_steps_and_back_again() {
-        let mut state = State::default();
-        state.open_task_fork("run-1");
-        assert_eq!(state.task_fork.as_deref(), Some("run-1"));
-        state.close_task_fork();
-        assert!(state.task_fork.is_none());
     }
 
     #[test]
@@ -26240,8 +26066,8 @@ mod trajectory_live_tests {
             let mut state = State::default();
             let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
             state.commands = Some(sender);
-            state.set_tasks_view(TasksView::Tasks);
-            assert_eq!(state.tasks_view, TasksView::Tasks);
+            state.selected = Some(Session::new("s1".into(), "One"));
+            state.show_desk_tab("tasks");
             assert!(matches!(actions.try_recv(), Ok(Action::LoadTasks { .. })));
         }
     }
@@ -27602,7 +27428,7 @@ mod rail_tests {
     fn opening_a_page_closes_the_navigation_drawer() {
         let mut state = State::default();
         state.connection = Connection::Demo;
-        let pages: [fn(&mut State); 11] = [
+        let pages: [fn(&mut State); 10] = [
             State::open_memory,
             State::open_tasks,
             State::open_skills,
@@ -27610,7 +27436,6 @@ mod rail_tests {
             State::open_settings,
             State::open_workspace,
             State::open_knowledge,
-            State::open_dag,
             State::open_subagents,
             State::open_trajectory,
             State::open_browser,
@@ -27742,6 +27567,25 @@ mod desk_chip_tests {
             completed_count: 0,
             needs_you_count: 2,
         });
+        state.task_rows.push(TaskRow {
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.selected = Some(Session::new("s".into(), "S"));
+        let group = TaskGroupRow {
+            status: "needs_you".into(),
+            ..Default::default()
+        };
+        state.task_boards.insert(
+            "s".into(),
+            TaskBoardReply {
+                board: TaskBoardData {
+                    groups: vec![group.clone(), group],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
         state.desk_unseen_deliverables.push("/tmp/out.md".into());
         let name = state.desk_button_name();
         assert!(name.contains("1 running"), "{name}");

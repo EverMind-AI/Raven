@@ -24,7 +24,7 @@ pub(super) fn phone_active_tab(state: &State) -> Option<PhoneTab> {
     if state.settings_open || state.onboard_open || state.export_open || state.lightbox.is_some() {
         return None;
     }
-    if state.trajectory_open || state.knowledge_open || state.dag_open {
+    if state.trajectory_open || state.knowledge_open {
         return None;
     }
     if state.extagents_open {

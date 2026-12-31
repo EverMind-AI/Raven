@@ -83,7 +83,6 @@ impl State {
 
     pub fn demo(&mut self) {
         self.connection = Connection::Demo;
-        self.tasks_view = TasksView::default();
         self.tasks_filter = "all".into();
         self.tasks_session_filter = None;
         self.tasks_completed_open = false;
@@ -2457,5 +2456,45 @@ impl State {
                 ..Default::default()
             },
         }
+    }
+}
+
+impl State {
+    pub fn open_demo_graph(&mut self) {
+        let Some(graph) = &self.dag_snapshot else {
+            return;
+        };
+        self.task_rows
+            .retain(|r| r.kind != "dag" || r.id != graph.run_id);
+        self.open_task_row(TaskRow {
+            id: graph.run_id.clone(),
+            kind: "dag".into(),
+            task_summary: graph.task_summary.clone(),
+            status: if graph.finalized {
+                "completed"
+            } else {
+                "running"
+            }
+            .into(),
+            nodes: graph
+                .files
+                .iter()
+                .map(|n| TaskNode {
+                    node_id: n.node.clone(),
+                    agent: n.subagent.clone(),
+                    status: n.status.clone(),
+                    depends_on: n.depends_on.clone(),
+                    instance: n.instance.clone(),
+                    started_at: n.started_at,
+                    ended_at: n.ended_at,
+                    node_summary: n.node_summary.clone(),
+                    prompt_template: n.prompt_template.clone(),
+                    inputs: n.inputs.clone(),
+                    selected_routes: n.selected_routes.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
     }
 }

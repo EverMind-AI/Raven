@@ -12,7 +12,6 @@ impl State {
         self.settings_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
-        self.dag_open = false;
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;

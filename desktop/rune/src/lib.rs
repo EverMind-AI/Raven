@@ -83,6 +83,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active |= state.poll_skills(seconds, tx);
     active |= state.poll_channel_qr(seconds);
     active |= state.poll_tasks(seconds);
+    active |= state.poll_task_desk(seconds);
     active |= state.poll_chunk_search(seconds, tx);
     active |= state.poll_realtime();
     if active {
@@ -663,7 +664,7 @@ fn browser_frame() -> rune::Pixels {
     rune::Pixels::from_rgba(WIDTH, HEIGHT, pixels)
 }
 
-/// The preview scene with the DAG page open on a running graph of three
+/// The preview scene with a desk task open on a running graph of three
 /// layers, so the live summary, interrupt action and node states are shown.
 fn dag_scene(state: &mut State) {
     state.demo();
@@ -748,7 +749,7 @@ fn dag_scene(state: &mut State) {
             ..Default::default()
         }],
     });
-    state.open_dag();
+    state.open_demo_graph();
 }
 
 /// The preview scene with the desk open on a delivered file, the demo file
@@ -844,7 +845,7 @@ fn session_restore_scene(state: &mut State) {
 /// The session restore scene with the restored graph run open.
 fn session_restore_dag_scene(state: &mut State) {
     session_restore_scene(state);
-    state.open_dag();
+    state.open_demo_graph();
 }
 
 /// The preview scene whose browser address opened the connections hub.
