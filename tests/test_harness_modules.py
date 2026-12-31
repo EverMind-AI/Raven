@@ -1128,3 +1128,59 @@ def test_the_proactive_trigger_sizes_new_messages_on_top_of_the_reading():
     result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
 
     assert result.changed and state.compress_retries == 1 and provider.calls == 1
+
+
+def test_an_oversized_new_input_is_set_aside_for_compaction_and_rejoined():
+    """Rows after the last billed reading are held out of the rewrite and come
+    back verbatim: remove the new input, compact the old context, rejoin it."""
+    from raven.utils.tokens import CONTEXT_USED_KEY
+
+    class RecordingProvider(_BriefProvider):
+        def __init__(self):
+            super().__init__()
+            self.requests: list[list[dict[str, Any]]] = []
+
+        async def chat(self, *, messages, tools, model, max_tokens, reasoning_effort):
+            self.requests.append(messages)
+            return await super().chat(
+                messages=messages, tools=tools, model=model, max_tokens=max_tokens, reasoning_effort=reasoning_effort
+            )
+
+    provider = RecordingProvider()
+    memory = _compacting_memory(provider, keep_recent_exchanges=lambda: 0)
+    older = {"role": "user", "content": with_runtime_context(f"{RUNTIME_CONTEXT_TAG}\nChat ID: c1", "older work")}
+    filler = {"role": "assistant", "content": "filler " * 5_000}
+    anchor = {"role": "assistant", "content": "working", CONTEXT_USED_KEY: 4_500}
+    new_input = {"role": "tool", "tool_call_id": "call", "name": "exec", "content": "NEW_INPUT " * 6_000}
+    steer = {"role": "user", "content": "steer: keep going"}
+    messages = [_question(), older, filler, anchor, new_input, steer]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=4_500)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed and state.compress_retries == 1
+    assert result.messages[-2:] == [new_input, steer], "the new input is rejoined unchanged"
+    assert result.messages[-2] is new_input and result.messages[-1] is steer
+    assert all("NEW_INPUT" not in str(row.get("content")) for request in provider.requests for row in request), (
+        "the summary call is sized against the old context alone"
+    )
+
+
+def test_an_overflow_summary_carries_the_new_input_across():
+    from raven.utils.tokens import CONTEXT_USED_KEY
+
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider)
+    older = {"role": "user", "content": with_runtime_context(f"{RUNTIME_CONTEXT_TAG}\nChat ID: c1", "older work")}
+    filler = {"role": "assistant", "content": "filler " * 5_000}
+    anchor = {"role": "assistant", "content": "working", CONTEXT_USED_KEY: 15_500}
+    new_input = {"role": "tool", "tool_call_id": "call", "name": "exec", "content": "NEW_INPUT " * 3_000}
+    steer = {"role": "user", "content": "steer: keep going"}
+    messages = [_question(), older, filler, anchor, new_input, steer]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=15_500)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.OVERFLOW, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed and state.reactive_summary_tried
+    assert result.messages[-2:] == [new_input, steer]
+    assert result.messages[-2] is new_input and result.messages[-1] is steer
