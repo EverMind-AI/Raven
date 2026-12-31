@@ -70,6 +70,101 @@ async fn run_action(action: Action, script: impl AsyncFnOnce(Gateway)) -> Vec<Up
     updates.into_inner()
 }
 
+#[tokio::test]
+async fn workspace_and_download_failures_stay_with_the_request_in_chinese() {
+    crate::i18n::set_language("zh");
+    let picture = run_action(
+        Action::ReadImage {
+            path: "a.png".into(),
+            session: None,
+        },
+        async |_| {},
+    )
+    .await;
+    let page = run_action(
+        Action::ReadFilePage {
+            path: "a.pdf".into(),
+            page: 1,
+            session: None,
+        },
+        async |_| {},
+    )
+    .await;
+    let download = run_action(
+        Action::DownloadFile {
+            url: "/export".into(),
+            file_name: "a.tgz".into(),
+        },
+        async |_| {},
+    )
+    .await;
+    let open = run_action(
+        Action::OpenFile {
+            path: "a.md".into(),
+            app: None,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request("fs.open", json!({"path": "a.md", "session": "s1"}))
+                .await;
+            gateway
+                .replies
+                .send(json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32602, "data": {"detail": "ENOENT"}}}))
+                .unwrap();
+        },
+    )
+    .await;
+    let broken = crate::i18n::shared("gui.ws.img_broken").unwrap();
+    let failed = crate::i18n::shared("gui.ws.render_failed").unwrap();
+    let refused = crate::i18n::shared_fill("gui.ws.open_fail", &[("err", "ENOENT")]);
+    let unsupported = crate::i18n::tr("Downloads are not supported on this transport.");
+    crate::i18n::set_language("en");
+    for text in [&broken, &failed, &refused, &unsupported] {
+        assert!(!text.is_ascii(), "{text}");
+    }
+    assert!(matches!(picture.as_slice(), [Update::WorkspaceImage {
+        image: None, error: Some(detail), ..
+    }] if detail == &broken));
+    assert!(matches!(page.as_slice(), [Update::WorkspacePage {
+        image: None, error: Some(detail), gone: false, ..
+    }] if detail == &failed));
+    assert!(
+        matches!(download.as_slice(), [Update::DownloadFailed(detail)] if detail == &unsupported)
+    );
+    assert!(matches!(open.as_slice(), [Update::WorkspaceNotice(message)] if message == &refused));
+}
+
+#[test]
+fn workspace_preview_errors_distinguish_missing_forbidden_and_oversized_files() {
+    for (status, key) in [
+        (403, "gui.ws.file_denied"),
+        (404, "gui.ws.file_gone"),
+        (413, "gui.ws.file_big"),
+        (500, "gui.ws.img_broken"),
+    ] {
+        assert_eq!(
+            Failure::picture(Some(status)).message(),
+            crate::i18n::shared(key).unwrap()
+        );
+    }
+    let missing = PreviewPage::refused(404, None, "not found");
+    assert!(missing.gone && missing.error.is_none());
+    let failed = PreviewPage::refused(502, Some(2), " ");
+    assert_eq!(failed.pages, Some(2));
+    assert_eq!(failed.error.as_deref(), Some("HTTP 502"));
+    assert_eq!(
+        PreviewPage::refused(500, None, " LibreOffice ")
+            .error
+            .as_deref(),
+        Some("LibreOffice")
+    );
+    assert_eq!(
+        PreviewPage::decode(None, b"invalid").error,
+        crate::i18n::shared("gui.ws.render_failed")
+    );
+}
+
 fn stop(session: &str, task_epoch: Option<u64>) -> Action {
     Action::InterruptDag {
         session_key: session.into(),

@@ -4720,6 +4720,7 @@ pub enum Update {
     WorkspaceImage {
         path: String,
         image: Option<Pixels>,
+        error: Option<String>,
     },
     /// One page of a rendered PDF or Office document, the page count the
     /// gateway reported, or the reason it could not be drawn.

@@ -35,6 +35,7 @@ fn open_download(state: &mut State, requests: Vec<(String, String)>, _tx: &mut r
         {
             let _ = _tx;
             if let Err(message) = download::trigger(&url, &_file_name) {
+                let message = crate::i18n::localize(message);
                 state.error = Some(crate::i18n::fill(
                     "Could not start the download: {message}",
                     &[("message", &message)],

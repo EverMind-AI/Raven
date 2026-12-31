@@ -109,6 +109,23 @@ pub enum Failure {
 }
 
 impl Failure {
+    pub(crate) fn picture(status: Option<u16>) -> Self {
+        let key = match status {
+            Some(403) => "gui.ws.file_denied",
+            Some(404) => "gui.ws.file_gone",
+            Some(413) => "gui.ws.file_big",
+            _ => "gui.ws.img_broken",
+        };
+        Self::Download(shared_or(key, "This picture could not be drawn here."))
+    }
+
+    pub(crate) fn page() -> Self {
+        Self::Download(shared_or(
+            "gui.ws.render_failed",
+            "This file could not be rendered as a PDF.",
+        ))
+    }
+
     pub fn remedy(&self) -> Option<&Remedy> {
         match self {
             Self::Rejected { remedy, .. } => remedy.as_ref(),
@@ -136,8 +153,8 @@ impl Failure {
 
     pub fn message(&self) -> String {
         match self {
-            Self::Connection(message) | Self::Protocol(message) => (*message).into(),
-            Self::Download(message) => message.clone(),
+            Self::Connection(message) | Self::Protocol(message) => crate::i18n::tr(message),
+            Self::Download(message) => crate::i18n::localize(message.clone()),
             Self::Rejected {
                 method: "turn.send",
                 code: -32003,
@@ -215,6 +232,11 @@ impl Failure {
             }
         }
     }
+}
+
+fn workspace_open_failure(error: &Failure) -> String {
+    let detail = crate::i18n::localize(error.message());
+    crate::i18n::shared_fill("gui.ws.open_fail", &[("err", &detail)])
 }
 
 fn invalid_selection(failure: &Failure) -> Vec<(String, String)> {
@@ -446,6 +468,40 @@ pub struct PreviewPage {
     pub gone: bool,
 }
 
+impl PreviewPage {
+    pub(crate) fn refused(status: u16, pages: Option<u32>, detail: &str) -> Self {
+        if status == 404 {
+            return Self {
+                gone: true,
+                ..Self::default()
+            };
+        }
+        let detail = detail.trim();
+        let error = if detail.is_empty() {
+            format!("HTTP {status}")
+        } else {
+            crate::i18n::localize(detail.to_owned())
+        };
+        Self {
+            pages,
+            error: Some(error),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn decode(pages: Option<u32>, bytes: &[u8]) -> Self {
+        let image = decode_image_bytes(bytes)
+            .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba));
+        let error = image.is_none().then(|| Failure::page().message());
+        Self {
+            pages,
+            image,
+            error,
+            gone: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BrowserFramePacket {
     pub url: Option<String>,
@@ -653,16 +709,12 @@ pub trait Wire {
     }
     /// Read one picture the gateway draws. A page of a document is one.
     async fn fetch_image(&mut self, _url: &str) -> Result<Option<Pixels>> {
-        Err(Failure::Download(
-            "Pictures are not supported on this transport.".into(),
-        ))
+        Err(Failure::picture(None))
     }
     /// Read one rendered page of a document: the picture, the page count the
     /// gateway reported, or why the page could not be drawn.
     async fn fetch_page(&mut self, _url: &str) -> Result<PreviewPage> {
-        Err(Failure::Download(
-            "Pages are not supported on this transport.".into(),
-        ))
+        Err(Failure::page())
     }
     /// Read the upgrade helper's progress report on the gateway's port.
     async fn upgrade_status(&mut self) -> Option<UpgradeStatus> {
@@ -4810,13 +4862,23 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 if let Some(app) = app {
                     params["app"] = json!(app);
                 }
-                let _reply: FsOkReply = self.rpc.call("fs.open", params).await?;
-                (self.notify)(Update::WorkspaceNotice("Opened on the host.".into()));
+                match self.rpc.call::<FsOkReply>("fs.open", params).await {
+                    Ok(_) => (self.notify)(Update::WorkspaceNotice("Opened on the host.".into())),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::WorkspaceNotice(workspace_open_failure(&error)));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::ReadImage { path, session } => {
                 let url = self.file_url_for(&path, session.as_deref());
-                let image = self.rpc.fetch_image(&url).await?;
-                (self.notify)(Update::WorkspaceImage { path, image });
+                let (image, error) = match self.rpc.fetch_image(&url).await {
+                    Ok(Some(image)) => (Some(image), None),
+                    Ok(None) => (None, Some(Failure::picture(None).message())),
+                    Err(error @ Failure::Download(_)) => (None, Some(error.message())),
+                    Err(error) => return Err(error),
+                };
+                (self.notify)(Update::WorkspaceImage { path, image, error });
             }
             Action::ReadFilePage {
                 path,
@@ -4835,13 +4897,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                             gone: reply.gone,
                         });
                     }
-                    Err(Failure::Download(detail)) => {
+                    Err(error @ Failure::Download(_)) => {
                         (self.notify)(Update::WorkspacePage {
                             path,
                             page,
                             pages: None,
                             image: None,
-                            error: Some(detail),
+                            error: Some(error.message()),
                             gone: false,
                         });
                     }
@@ -4850,7 +4912,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::ReadPicture { path } => {
                 let url = self.file_url(&path);
-                let image = self.rpc.fetch_image(&url).await?;
+                let image = match self.rpc.fetch_image(&url).await {
+                    Ok(image) => image,
+                    Err(Failure::Download(_)) => None,
+                    Err(error) => return Err(error),
+                };
                 (self.notify)(Update::Picture { path, image });
             }
             Action::ReadFile {
@@ -4889,7 +4955,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                                     .into()
                             })
                         } else {
-                            error.message()
+                            workspace_open_failure(&error)
                         };
                         (self.notify)(Update::WorkspaceFileFailed { request, message });
                     }

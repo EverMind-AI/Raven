@@ -21654,7 +21654,11 @@ fn pager_button(
 fn render_failed_note(state: &State, path: &str, detail: &str) -> El {
     let open = path.to_owned();
     let open_label = open_title(state, path);
-    col()
+    let title = shared_word(
+        "gui.ws.render_failed",
+        "This file could not be rendered as a PDF.",
+    );
+    let mut note = col()
         .key("workspace-render-failed")
         .w_full()
         .gap(8.0)
@@ -21662,32 +21666,17 @@ fn render_failed_note(state: &State, path: &str, detail: &str) -> El {
         .radius(8.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .child(label(
-            shared_word(
-                "gui.ws.render_failed",
-                "This file could not be rendered as a PDF.",
-            )
-            .as_str(),
-            13.0,
-            600.0,
-            TEXT,
-        ))
-        .child(
-            label(
-                crate::i18n::localize(detail.to_owned()).as_str(),
-                12.0,
-                450.0,
-                MUTED,
-            )
-            .wrap_anywhere(),
-        )
-        .child(button(
-            "workspace-render-open",
-            open_label.as_str(),
-            false,
-            state.can_switch(),
-            move |s: &mut State| s.open_file(open.clone()),
-        ))
+        .child(label(title.as_str(), 13.0, 600.0, TEXT));
+    if !detail.is_empty() && detail != title {
+        note = note.child(label(detail, 12.0, 450.0, MUTED).wrap_anywhere());
+    }
+    note.child(button(
+        "workspace-render-open",
+        open_label.as_str(),
+        false,
+        state.can_switch(),
+        move |s: &mut State| s.open_file(open.clone()),
+    ))
 }
 
 /// A PDF or Office document, drawn one page at a time by the gateway.
@@ -21848,8 +21837,16 @@ fn workspace_preview(state: &State, compact: bool) -> El {
                 .child(head)
                 .child(
                     label(
-                        shared_word("gui.ws.img_broken", "This picture could not be drawn here.")
-                            .as_str(),
+                        state.workspace_read_error.clone().unwrap_or_else(|| {
+                            if state.workspace_busy {
+                                shared_word("gui.ws.file_loading", "Reading...")
+                            } else {
+                                shared_word(
+                                    "gui.ws.img_broken",
+                                    "This picture could not be drawn here.",
+                                )
+                            }
+                        }),
                         13.0,
                         500.0,
                         MUTED,

@@ -17040,6 +17040,8 @@
     "Could not start the request.": "无法开始请求。",
     "Could not reach the gateway for the picture.": "无法连接网关获取图片。",
     "The picture was cut short.": "图片传输被截断了。",
+    "Could not open the downloads folder: {error}": "无法打开下载文件夹：{error}",
+    "Could not save the export: {error}": "无法保存导出文件：{error}",
     "Could not find a downloads folder.": "找不到下载文件夹。",
     "Raven returned an invalid launch link.": "Raven 返回了无效的启动链接。",
     "Raven returned a launch link outside the local gateway.": "Raven 返回的启动链接不在本地网关内。",

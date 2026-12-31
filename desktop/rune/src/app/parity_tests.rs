@@ -2609,6 +2609,27 @@ fn an_upgrade_with_no_answer_gives_up_after_twenty_minutes() {
 }
 
 #[test]
+fn a_workspace_image_failure_only_affects_the_selected_picture() {
+    let mut state = State::default();
+    state.workspace_image = Some("b.png".into());
+    state.workspace_busy = true;
+    let failure = |path: &str| Update::WorkspaceImage {
+        path: path.into(),
+        image: None,
+        error: crate::i18n::shared("gui.ws.file_gone"),
+    };
+    state.apply(failure("a.png"), &mut Tx::default());
+    assert!(state.workspace_busy);
+    assert!(state.workspace_read_error.is_none());
+    state.apply(failure("b.png"), &mut Tx::default());
+    assert!(!state.workspace_busy);
+    assert_eq!(
+        state.workspace_read_error,
+        crate::i18n::shared("gui.ws.file_gone")
+    );
+}
+
+#[test]
 fn a_workspace_file_that_failed_says_why() {
     crate::i18n::set_language("en");
     let mut state = State::default();

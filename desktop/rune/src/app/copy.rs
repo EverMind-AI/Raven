@@ -332,19 +332,13 @@ impl State {
                     self.show_workspace_text(path, reply.content, reply.truncated);
                 }
             }
-            Update::WorkspaceImage { path, image } => {
-                let drawn = image.is_some();
-                self.workspace_image = Some(path);
+            Update::WorkspaceImage { path, image, error } => {
+                if self.workspace_image.as_deref() != Some(&path) {
+                    return;
+                }
                 self.workspace_picture = image;
+                self.workspace_read_error = error;
                 self.workspace_busy = false;
-                self.workspace_status = if drawn {
-                    None
-                } else {
-                    Some(
-                        crate::i18n::shared("gui.ws.img_broken")
-                            .unwrap_or_else(|| "This picture could not be drawn here.".into()),
-                    )
-                };
             }
             Update::RenameFailed(detail) => {
                 let notice =
