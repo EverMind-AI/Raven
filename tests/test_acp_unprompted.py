@@ -15,6 +15,8 @@ import json
 import threading
 from pathlib import Path
 
+import pytest
+
 from raven.acp_client.unprompted import UnpromptedRecorder
 
 
@@ -392,3 +394,70 @@ def test_rebind_points_the_resident_recorder_at_a_new_owner() -> None:
     rec._wake_cb("s", "h", "words")
 
     assert new_wakes == ["words"] and old_wakes == []
+
+
+@pytest.mark.parametrize("mode", ["native", "routed", "direct", "gateway"])
+async def test_wake_uses_only_the_owning_connection_and_instance_generation(tmp_path, mode):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.acp_agent import AcpAgentBackend
+    from raven.acp_client.pool import _SessionRouter
+    from raven.agent.subagent.instance_log import transcript_path
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    registry = InstanceRegistry(tmp_path / "instances.json")
+    entry = "Design" if mode in ("routed", "gateway") else "Deck"
+    owner = ("s", entry, "h")
+    await registry.commit("another", "Deck", "unrelated", "same-id", kind="acp")
+    await registry.upsert_spawn(*owner, "running")
+    backend = AcpAgentBackend(
+        name="Deck",
+        command="unused",
+        registry=registry,
+        raven_model=object() if mode == "direct" else None,
+        gateway_config=object() if mode == "gateway" else None,
+    )
+    client = SimpleNamespace(session_identity=("wake", mode))
+    if mode == "direct":
+        client.raven_model_launch = SimpleNamespace(identity="profile")
+    if mode == "gateway":
+        client.endpoint = SimpleNamespace(gateway_sessions={})
+    router = _SessionRouter("Deck")
+    connection = SimpleNamespace(client=client, router=router)
+    events = []
+    wakes = AsyncMock()
+    backend.bind_session_dir(lambda key: tmp_path / key)
+    backend.bind_event_sink(lambda key, event: events.append((key, event["payload"]["target"], event["type"])))
+    backend.bind_unprompted_announcer(wakes)
+    router.reserve("same-id", "s")
+    sink = AsyncMock()
+    await router.take_over("same-id", sink)
+    backend._ensure_unprompted_recorder(connection)
+    router.detach("same-id", sink)
+    await backend._bind_session(client, "s", "h", "same-id", route_entry=entry if entry == "Design" else None)
+    await registry.upsert_spawn(*owner, "completed")
+
+    async def send(text):
+        await router.dispatch(*_frame("agent_message_chunk", text, session="same-id"))
+
+    await send("ready")
+    await router.dispatch(*_frame("usage_update", session="same-id"))
+    assert events == [
+        ("s", {"agent": entry, "handle": "h"}, kind) for kind in ("message.start", "token.delta", "message.complete")
+    ]
+    wakes.assert_awaited_once_with(*owner, "ready")
+    path = transcript_path(tmp_path / "s", entry, "h")
+    assert "ready" in path.read_text()
+    assert not (tmp_path / "another").exists()
+
+    await send("before forget")
+    assert await registry.forget(*owner)
+    await registry.upsert_spawn(*owner, "idle")
+    events.clear()
+    await send("late reply")
+    await router.dispatch(*_frame("usage_update", session="same-id"))
+    assert events == [] and wakes.await_count == 1
+    assert registry.spawn_entry(*owner)["status"] == "idle"
+    assert "late reply" not in path.read_text()
+    backend._forget_session_and_spend(client, "same-id")

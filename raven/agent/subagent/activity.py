@@ -61,13 +61,13 @@ panel that polls every few seconds."""
 
 @dataclass
 class DeferredResult:
-    """An attempt's completion callbacks, owned by its output writer."""
+    """Completion callbacks owned by a direct chat or DAG attempt until its output is durable."""
 
     session_key: str
     task_id: str
-    nodes_root: str
-    attempt: int
-    run_id: str
+    nodes_root: str = ""
+    attempt: int = 0
+    run_id: str = ""
     on_save: Callable[[], None] | None = None
     on_release: Callable[[], None] | None = None
 
@@ -192,6 +192,7 @@ class RunActivity:
     control: LiveDelegation | None = None
     reported_early: bool = False
     managed_result: DeferredResult | None = None
+    instance: tuple[str, str, str] | None = None
     # The run's answer *before* the reply cap cut it, when the cap did cut it.
     # `None` means nothing was discarded and what the backend returned is the
     # whole answer -- so a reader must never treat this as "the output", only as
@@ -351,7 +352,7 @@ def collecting(
     the lock is held instead; ``instance`` here stays for the lanes that already
     hold it when they open the block.
     """
-    activity = RunActivity(prompt=prompt, live_key=live_key or None)
+    activity = RunActivity(prompt=prompt, live_key=live_key or None, instance=instance)
     token = _current.set(activity)
     if live_key:
         _live[live_key] = activity

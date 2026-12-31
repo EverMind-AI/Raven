@@ -300,6 +300,26 @@ async def record_node_outcome(
     await write_registry(backend, root, registry)
 
 
+def publish_spawn_outcome(root: Path, node_id: str, *, status: str, has_output: bool, ended_at_ms: int) -> None:
+    """Atomically finish or repair a local spawn claim under index_guard."""
+
+    def update(raw: str | None) -> tuple[str | None, None]:
+        try:
+            registry = json.loads(raw) if raw is not None else {"nodes": {}, "runs": []}
+            nodes = registry["nodes"]
+            entry = nodes.setdefault(node_id, {"kind": "spawn"})
+            if entry.get("kind") != "spawn" or entry.get("run_id"):
+                raise ValueError
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise OSError("Cannot verify the original spawn claim.") from None
+        if entry.get("status") == status and entry.get("has_output") is has_output:
+            return None, None
+        entry.update(status=status, has_output=has_output, ended_at_ms=ended_at_ms)
+        return json.dumps(registry, ensure_ascii=False, indent=2), None
+
+    atomic_update(root / REGISTRY_FILENAME, update)
+
+
 def recover_node_outcome(root: Path, node_id: str, *, run_id: str, ok: bool, publish: Callable[[], bool]) -> str:
     """Publish a recovered local attempt and return its owner if it is still current.
 

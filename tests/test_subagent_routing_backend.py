@@ -14,6 +14,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from raven.agent.subagent.attachments import turn_attachments
 from raven.agent.subagent.backends.routing import HOST_PREFIX, RouteTarget, RoutingBackend, handed_files
 from raven.agent.subagent.mode_tiers import turn_tier, turn_tier_in_force
@@ -1117,3 +1119,73 @@ async def test_target_only_direct_hint_is_scoped_to_one_existing_generation(tmp_
     await registry.upsert_spawn("s", "Other", "h", "running")
     await registry.bind_direct("s", "Deck", "h", "profile", "another", None)
     assert await pick() == "Design"
+
+
+async def test_legacy_native_target_without_a_proven_owner_reclassifies(tmp_path):
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    await registry.commit("s", "Deck", "h", "existing", kind="acp")
+    router = _Router("Design")
+    entry, _, _ = _entry(router, registry)
+    for status in ("running", "completed"):
+        await registry.upsert_spawn("s", "Design", "h", status)
+        assert (await entry.pick("continue", session_key="s", instance="h")).name == "Design"
+    assert len(router.asked) == 2
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_nested_routes_keep_the_original_entry_and_find_its_leaf(tmp_path, monkeypatch, reverse):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.capabilities import CapabilitySnapshot
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    reg = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr("raven.agent.subagent.registry.get_registry", lambda: reg)
+    monkeypatch.setattr("raven.agent.subagent.registry.discover_product_rows", lambda: [])
+    configs = [
+        ThirdPartyAcpSubagentConfig(name=name, command="unused", routes=[{"to": target}] if target else [])
+        for name, target in [("One", "Middle"), ("Two", "Middle"), ("Middle", "Leaf"), ("Leaf", None)]
+    ]
+    table = AgentRegistry()
+    table.apply(configs[::-1] if reverse else configs)
+
+    async def choose(menu, task, name):
+        return menu[0][0]
+
+    table.set_router(choose)
+    leaf = table.backend("Leaf")
+    leaf._registry = reg
+    leaf._snapshot = CapabilitySnapshot("Leaf", "fp", "ready", "tested", 1, can_load=True)
+    client = SimpleNamespace(
+        session_identity=("nested", str(reverse)),
+        request=AsyncMock(side_effect=[{"sessionId": "first"}, {"sessionId": "second"}, {}]),
+    )
+
+    async def run(task, *, route_entry, **kwargs):
+        options = dict(cwd=str(tmp_path), skey="s", handle="h", budget=1, mcp_servers=[], route_entry=route_entry)
+        sid, resumed = await leaf._open_session(client, **options)
+        if not resumed:
+            await leaf._bind_session(client, "s", "h", sid, route_entry=route_entry)
+        return sid, resumed
+
+    monkeypatch.setattr(leaf, "run", run)
+
+    async def go(name):
+        await reg.upsert_spawn("s", name, "h", "running")
+        return await table.backend(name).run(
+            "task", task_id=name, workspace=tmp_path, executor=None, session_key="s", instance="h"
+        )
+
+    assert await go("One") == ("first", False)
+    assert await go("Two") == ("second", False)
+    router = AsyncMock(return_value="One")
+    table.set_router(router)
+    assert await go("One") == ("first", True)
+    router.assert_not_called()
+    assert not reg.spawn_entry("s", "Middle", "h")
+    for sid in ("first", "second"):
+        leaf._forget_session_and_spend(client, sid)

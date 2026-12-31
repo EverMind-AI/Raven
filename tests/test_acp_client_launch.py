@@ -446,3 +446,167 @@ for line in sys.stdin:
     frames = [json.loads(line)["frame"] for line in journal.path.read_text().splitlines()]
     parts = [f["params"]["update"]["content"]["text"] for f in frames if f.get("method") == "session/update"]
     assert "".join(parts) == "message thought <redacted> safe <redacted>syn" * 3
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+def test_private_tool_results_mask_credentials_split_between_text_blocks(gateway):
+    import json
+
+    from raven.acp_client.turn_events import TurnEvents
+    from raven.utils.acp_redaction import ConnectorRedactor, GatewayFrames
+
+    key = "synthetic-test-credential"
+    image = {"type": "content", "content": {"type": "image", "data": "YQ==", "mimeType": "image/png"}}
+    update = {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-1",
+        "status": "completed",
+        "content": [
+            {"type": "content", "content": {"type": "text", "text": "prefix " + key[:5]}},
+            image,
+            {"type": "content", "content": {"type": "text", "text": key[5:10]}},
+            {"type": "content", "content": {"type": "text", "text": key[10:] + " again " + key[:2]}},
+            {"type": "content", "content": {"type": "text", "text": key[2:] + " suffix syn"}},
+        ],
+    }
+    if gateway:
+        params = {"sessionId": "s", "update": update}
+        frame = acp_client.protocol.notification("session/update", params)
+        update = json.loads(GatewayFrames(key)._filter(acp_client.protocol.encode(frame)))["params"]["update"]
+    else:
+        ConnectorRedactor({"RAVEN_CONNECTOR_API_KEY": key}).update(update, 1)
+    assert update["content"][1] == image
+    assert [part["content"]["text"] for part in update["content"] if "text" in part["content"]] == [
+        "prefix <redacted>",
+        "",
+        " again <redacted>",
+        " suffix syn",
+    ]
+    timeline = TurnEvents()
+    timeline.apply(update, None)
+    (result,) = timeline.events
+    assert result["id"] == "tool-1" and result["ok"]
+    assert result["text"] == "prefix <redacted> again <redacted> suffix syn"
+
+
+async def test_private_sdk_wake_redacts_task_names_and_post_answer_stream(monkeypatch, tmp_path):
+    import asyncio
+    import json
+
+    from raven.acp_client.acp_agent import _TurnCollector
+    from raven.acp_client.journal import FrameJournal
+
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: dict(os.environ))
+    journal = FrameJournal(tmp_path / "wake.jsonl")
+    collector = _TurnCollector(agent="claude")
+    key = "synthetic-test-credential"
+    header = "private-header"
+    script = """
+import json, os, sys
+key = os.environ["RAVEN_CONNECTOR_API_KEY"]
+header = os.environ["RAVEN_CONNECTOR_HEADER_0"]
+request = json.loads(sys.stdin.readline())
+def emit(**row):
+    print(json.dumps({"jsonrpc":"2.0", **row}))
+def sdk(**message):
+    emit(method="_claude/sdkMessage", params={"sessionId":"s","message":{"type":"system", **message}})
+def say(text):
+    update = {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}
+    emit(method="session/update",params={"sessionId":"s","update":update})
+sdk(subtype="task_started", task_id="id-"+key, description="Check "+header)
+sdk(subtype="task_started", task_id=key)
+sdk(subtype="background_tasks_changed", tasks=[{"task_id":"id-"+key},{"task_id":key}])
+sdk(subtype="session_state_changed", state="idle")
+emit(id=request["id"], result={})
+sdk(subtype="background_tasks_changed", tasks=[])
+sdk(subtype="session_state_changed", state="running")
+say("Wake " + key[:5])
+sys.stdout.flush()
+sys.stdin.readline()
+say(key[5:] + " syn")
+sdk(subtype="session_state_changed",state="idle")
+sys.stdout.flush()
+sys.stdin.read()
+"""
+    first = asyncio.Event()
+    done = asyncio.Event()
+    seen = []
+
+    async def receive(method, params):
+        await collector(method, params)
+        if method == "session/update":
+            first.set()
+        elif params["message"].get("state") == "idle":
+            if collector.settle.answered:
+                done.set()
+            else:
+                seen.extend(collector.settle.running_tasks())
+
+    client = await acp_client.AcpClient.launch(
+        name="private",
+        command=[sys.executable, "-c", script],
+        env={"RAVEN_CONNECTOR_API_KEY": key, "RAVEN_CONNECTOR_HEADER_0": header},
+        on_notification=receive,
+        journal=journal,
+    )
+    try:
+        await client.request("session/prompt", {"sessionId": "s"}, timeout=5, answered=collector.prompt_answered)
+        await asyncio.wait_for(first.wait(), 5)
+        await client.notify("continue")
+        await asyncio.wait_for(done.wait(), 5)
+    finally:
+        await client.close()
+    assert seen == ["Check <redacted>", "<redacted>"]
+    assert "Check <redacted>, <redacted> ended" in str(collector.messages(in_flight=True))
+    assert collector.reply == "Wake <redacted> syn"
+    rows = [json.loads(line)["frame"] for line in journal.path.read_text().splitlines()]
+    delivered = "".join(
+        row["params"]["update"]["content"]["text"] for row in rows if row.get("method") == "session/update"
+    )
+    assert delivered == collector.reply
+    for value in (key, header):
+        assert value not in str(rows) and value not in str(collector.events)
+
+
+@pytest.mark.parametrize("boundary", ["usage", "idle", "eof", "takeover"])
+async def test_private_unprompted_tail_ends_with_its_own_session(tmp_path, monkeypatch, boundary):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import unprompted
+    from raven.acp_client.pool import _SessionRouter
+    from raven.utils.acp_redaction import ConnectorRedactor
+    from tests.test_acp_unprompted import _frame, _log_rows, _Registry
+
+    session = "acp:abc"
+    router = _SessionRouter("Oncall")
+    client = acp_client.AcpClient(name="Oncall", endpoint=Mock(), on_notification=router.dispatch)
+    client._redactor = ConnectorRedactor({"RAVEN_CONNECTOR_API_KEY": "synthetic-value"})
+    monkeypatch.setattr(unprompted, "_IDLE_S", 0.01 if boundary == "idle" else 30)
+    recorder = unprompted.UnpromptedRecorder(
+        "Oncall", _Registry(), lambda key: tmp_path, flush_background=client.flush_background
+    )
+    router.set_resident(recorder)
+
+    async def feed(kind, text=None):
+        frame = acp_client.protocol.notification(*_frame(kind, text))
+        await client._redact_incoming(frame, session)
+        await client._receive(frame, session)
+
+    await feed("agent_message_chunk", "Last words")
+    if boundary == "usage":
+        await feed("usage_update")
+    elif boundary == "idle":
+        await asyncio.wait_for(recorder._idle[session], 3)
+    elif boundary == "eof":
+        client.endpoint.readline = AsyncMock(return_value=b"")
+        client.endpoint.wait = AsyncMock(return_value=0)
+        await client._read_stdout()
+        assert not client._redactor.drain()
+        await recorder.flush(session)
+    else:
+        prompt = AsyncMock()
+        await router.take_over(session, prompt)
+        prompt.assert_not_awaited()
+    assert _log_rows(tmp_path)[-1]["content"] == "Last words"
+    assert not recorder._pending and not recorder._idle and not client._redactor.drain()

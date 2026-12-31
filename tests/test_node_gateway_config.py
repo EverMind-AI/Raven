@@ -785,6 +785,47 @@ async def test_terminal_counts_and_delivery_both_required_for_result_ack(grants,
     assert not keys.pending_results(DEVICE)
 
 
+@pytest.mark.parametrize("action", ["revoke", "reconcile"])
+async def test_control_retries_without_a_pending_result(grants, daemon, monkeypatch, action):
+    pool, keys = grants.pool, grants.keys
+    daemon.gateway.pull = AsyncMock(return_value=UsageBatch(()))
+    monkeypatch.setattr(pool, "_backoff_s", (0.01,))
+    if action == "revoke":
+        await pool.install_model_grant("lab", PLAN, **grants.params)
+        grant = keys.issued(DEVICE, "dispatch")
+    else:
+        grant = keys.issue(
+            PLAN, **{k: v for k, v in grants.params.items() if k != "keys"}, grant_id="abandoned", track_install=True
+        ).grant
+    assert not keys.pending_results(DEVICE)
+    original = pool._gateway_node
+    online = asyncio.Event()
+
+    async def offline_once(*args, **kwargs):
+        if not online.is_set():
+            online.set()
+            raise NodeError("offline")
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(pool, "_gateway_node", offline_once)
+    try:
+        if action == "revoke":
+            with pytest.raises(NodeError, match="offline"):
+                await pool.revoke_model_grant("lab", grant.target, device=DEVICE, keys=keys)
+        else:
+            pool.schedule_gateway_sync(DEVICE, keys)
+        async with asyncio.timeout(5):
+            while keys.has_pending_sync(DEVICE):
+                await asyncio.sleep(0.01)
+        await asyncio.gather(*pool._sync_tasks)
+        assert not pool._control_retries
+        method = protocol.MODEL_GRANT_REVOKE if action == "revoke" else protocol.DISPATCH_RECONCILE
+        assert grants.methods.count(method) == 1
+        assert protocol.AGENT_ATTACH not in grants.methods
+    finally:
+        await pool.close_all()
+
+
 async def test_result_ack_retries_without_a_new_dispatch(grants, daemon, monkeypatch):
     pool, keys = grants.pool, grants.keys
     await pool.install_model_grant("lab", PLAN, **grants.params)
@@ -805,7 +846,7 @@ async def test_result_ack_retries_without_a_new_dispatch(grants, daemon, monkeyp
         await asyncio.wait_for(attempted.wait(), 5)
         await asyncio.gather(*pool._sync_tasks)
         assert not keys.pending_results(DEVICE)
-        assert not pool._ack_retries
+        assert not pool._control_retries
         assert grants.methods.count(protocol.RESULT_ACK) == 2
         assert protocol.AGENT_ATTACH not in grants.methods
     finally:

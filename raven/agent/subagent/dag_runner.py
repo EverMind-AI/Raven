@@ -541,6 +541,7 @@ class ReassignmentState:
     the node id for a node that runs alone.
     """
 
+    pending_deliveries: dict[str, list[activity.DeferredResult]] = field(default_factory=dict, init=False, repr=False)
     effective_nodes: dict[str, DagNodeSpec] = field(default_factory=dict)
     backends: dict[str, Any] = field(default_factory=dict)
     last_attempt_nodes: dict[str, DagNodeSpec] = field(default_factory=dict)
@@ -1256,7 +1257,7 @@ async def run_dag(
         # The run's own nodes only: after a replan the tables also hold the
         # finished nodes of the run before it, whose outcome that run recorded.
         own_status = {nid: status[nid] for nid in own}
-        await _record_outcome(store, own_status, cancelled=True)
+        await _record_outcome(store, own_status, state=state, cancelled=True)
         # No manifest will carry them: a stopped run's set-aside accounts
         # would otherwise outlive it for the life of the process.
         activity.forget_settled(node_live_key(store.run_id, nid) for nid in own_status)
@@ -1270,6 +1271,10 @@ async def run_dag(
             await asyncio.gather(*record_tasks, return_exceptions=True)
         raise
     finally:
+        for deliveries in state.pending_deliveries.values():
+            for delivery in deliveries:
+                delivery.release()
+        state.pending_deliveries.clear()
         # Every way out answers a proposal still waiting to be committed, so the
         # call waiting on it always returns.
         if desk is not None:
@@ -1943,7 +1948,7 @@ async def _seal_predecessor(proposal: ReplanProposal, *, plan: CarryPlan, seal: 
     }
     writes: tuple[tuple[str, Callable[[], Awaitable[None]]], ...] = (
         ("manifest", partial(store.write_manifest, seal.manifest)),
-        ("outcome", partial(_record_outcome, store, stayed)),
+        ("outcome", partial(_record_outcome, store, stayed, state=ctx.state)),
         ("replan link", partial(store.record_replan, link)),
     )
     for what, write in writes:
@@ -2531,7 +2536,9 @@ async def _apply_verdict(
     return reason
 
 
-async def _record_outcome(store: DagRunStore, status: dict[str, str], *, cancelled: bool = False) -> None:
+async def _record_outcome(
+    store: DagRunStore, status: dict[str, str], *, state: ReassignmentState | None = None, cancelled: bool = False
+) -> None:
     """Write this run's per-node outcome into the node registry.
 
     Per-node status, not just the tally: a later graph may name one of these
@@ -2550,6 +2557,11 @@ async def _record_outcome(store: DagRunStore, status: dict[str, str], *, cancell
     try:
         async with index_guard(store.registry_root):
             await store.record_outcome(status, summary)
+        if state is not None:
+            for node_id in status:
+                for delivery in state.pending_deliveries.get(node_id, ()):
+                    delivery.saved()
+                state.pending_deliveries.pop(node_id, None)
     except Exception:  # noqa: BLE001 - see above
         if not cancelled:
             raise
@@ -4390,7 +4402,10 @@ async def _attempt_node(
         persisted = activity.persisted_output(did, result) or ""
         await store.write_text(output_path, persisted)
         await store.write_text(store.attempt_output_path(node.id, attempt), persisted)
-        delivery.saved()
+        if delivery.on_save is not None and state is not None:
+            # The judge can still revise this outcome. Keep recovery possible until the node index commits.
+            state.pending_deliveries.setdefault(node.id, []).append(delivery)
+            delivery = None
         await _write_node_closing(store, node.id, did)
         node_output = result
         status[node.id] = "completed"
@@ -4426,7 +4441,8 @@ async def _attempt_node(
             classify_ending(exc, did, host_interrupted=interrupt.expired(), dispatched=dispatched),
         )
     finally:
-        delivery.release()
+        if delivery is not None:
+            delivery.release()
     # Written before the verdict, not after: the production judge reads this
     # file back through `store.transcript_path` to build its evidence, so
     # writing it later meant a first attempt was always judged with no
@@ -4809,7 +4825,7 @@ async def _finalize(
     # The manifest now carries every node's account; the copies set aside for
     # the nodes that finished before it was written have done their job.
     activity.forget_settled(node_live_key(store.run_id, nid) for nid in own_status)
-    await _record_outcome(store, own_status)
+    await _record_outcome(store, own_status, state=state)
     return DagRunResult(
         run_id=store.run_id,
         dir=store.run_dir,

@@ -736,6 +736,11 @@ class InstanceRegistry:
                 return row
         return None
 
+    def read_binding(self, session_key: str, agent: str, handle: str) -> dict[str, Any] | None:
+        """Read one owner without copying every registry row for a background stream."""
+        with self._state_lock:
+            return copy.deepcopy(self._load().get((session_key, canonical_agent_name(agent), handle)))
+
     def read_records(self) -> dict[_Key, dict[str, Any]]:
         """A locked deep copy of the live records, including failed-flush mappings."""
         with self._state_lock:
@@ -820,6 +825,7 @@ class InstanceRegistry:
         agent_id: str | None = None,
         *,
         receipt: list[dict[str, Any]] | None = None,
+        expected_generation: str | None = None,
     ) -> None:
         """Record or update one third-party CLI spawn's status.
 
@@ -850,10 +856,12 @@ class InstanceRegistry:
         agent = canonical_agent_name(agent)
 
         def _apply() -> None:
-            records = self._load()
+            records = self._load(reread=True) if expected_generation is not None else self._load()
             key = (session_key, agent, handle)
             now = int(time.time() * 1000)
             existing = records.get(key) or {}
+            if expected_generation is not None and instance_generation(existing) != expected_generation:
+                return
             owner = _SPAWN_OWNER.get() if status in ("pending", "running") else None
             records[key] = {
                 # Carried forward, not hardcoded: a status write shares this key

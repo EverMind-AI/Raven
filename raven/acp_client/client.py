@@ -37,6 +37,7 @@ from typing import Any, Protocol
 from loguru import logger
 
 from raven.acp_client import leftovers, npx_fetch, protocol, windows
+from raven.acp_client.background_settle import RAW_MESSAGE_METHOD
 from raven.acp_client.journal import FrameJournal, redact_acp_frame
 from raven.acp_client.protocol import (
     CANCEL_REQUEST_METHOD,
@@ -1261,6 +1262,9 @@ class AcpClient:
             while True:
                 raw = await self._endpoint.readline()
                 if not raw:
+                    for stream, tails in self._redactor.drain().items():
+                        session = self._request_sessions.get(stream) if isinstance(stream, int) else stream
+                        await self._emit_tails(session, tails)
                     break
                 line = raw.decode("utf-8", "replace").strip()
                 if not line:
@@ -1321,20 +1325,49 @@ class AcpClient:
             update = params.get("update") if isinstance(params, dict) else None
             if not isinstance(update, dict):
                 return
-            request_id = next(
+            # A wake may already be streaming while the answered request awaits its finally block.
+            stream = next(
                 (
                     i
                     for i, method in self._request_methods.items()
-                    if method in STREAM_METHODS and self._request_sessions.get(i) == session
+                    if method in STREAM_METHODS
+                    and self._request_sessions.get(i) == session
+                    and (pending := self._pending.get(i)) is not None
+                    and not pending.done()
                 ),
-                None,
+                session,
             )
-            tails = self._redactor.before_update(request_id, update) if request_id is not None else {}
-            self._redactor.update(update, request_id)
+            if isinstance(stream, str) and update.get("sessionUpdate") == "usage_update":
+                await self.flush_background(stream)
+            tails = self._redactor.before_update(stream, update) if stream is not None else {}
+            self._redactor.update(update, stream)
+        elif frame.get("method") == RAW_MESSAGE_METHOD and "id" not in frame:
+            params = frame.get("params")
+            message = params.get("message") if isinstance(params, dict) else None
+            if not isinstance(message, dict):
+                return
+            subtype = message.get("subtype")
+            if subtype == "task_started":
+                description = message.get("description") or message.get("task_id")
+                if description:
+                    message["description"] = self._redactor.text(str(description))
+            if session is not None and (
+                message.get("type") == "result"
+                or (subtype == "session_state_changed" and message.get("state") == "idle")
+            ):
+                await self.flush_background(session)
+            return
         elif "method" not in frame and isinstance(frame.get("id"), int):
             tails = self._redactor.finish(frame["id"])
         else:
             return
+        await self._emit_tails(session, tails)
+
+    async def flush_background(self, session: str) -> None:
+        """Deliver any last safe text before a background turn loses its sink."""
+        await self._emit_tails(session, self._redactor.finish(session))
+
+    async def _emit_tails(self, session: str | None, tails: dict[str, str]) -> None:
         for kind, tail in tails.items():
             update = {"sessionUpdate": kind, "content": {"type": "text", "text": tail}}
             await self._receive(

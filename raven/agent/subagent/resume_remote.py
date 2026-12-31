@@ -17,6 +17,7 @@ import asyncio
 import json
 import re
 import sqlite3
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,7 @@ from raven.acp_client import remote, remote_resume, remote_runs
 from raven.acp_client.acp_agent import AcpAgentBackend
 from raven.agent.subagent import activity
 from raven.agent.subagent.backends.cli_agent import CliAgentBackend
-from raven.agent.subagent.dag_store import index_guard, recover_node_outcome
+from raven.agent.subagent.dag_store import index_guard, publish_spawn_outcome, recover_node_outcome
 from raven.agent.subagent.direct_chat import DirectChatRecord, direct_root
 from raven.agent.subagent.history import NODE_ID_PATTERN, SpawnRecord, node_file_in, nodes_root, session_history_root
 from raven.agent.subagent.instances import get_registry
@@ -43,8 +44,8 @@ _SCHEDULED = False
 _TASKS: set[asyncio.Task[Any]] = set()
 
 
-async def _schedule_pending_acks(attempt: int = 0) -> None:
-    """Rediscover ACKs independently of the runs that still need to be reported."""
+async def _schedule_pending_controls(attempt: int = 0) -> None:
+    """Rediscover pending gateway controls independently of the runs that still need to be reported."""
     from raven.ops.remote_path import gateway_nodes
 
     if attempt:
@@ -52,15 +53,15 @@ async def _schedule_pending_acks(attempt: int = 0) -> None:
     if remote.leaving():
         return
     try:
-        for device, keys in await asyncio.to_thread(remote_runs.pending_acknowledgements):
+        for device, keys in await asyncio.to_thread(remote_runs.pending_gateway_syncs):
             gateway_nodes().schedule_gateway_sync(device, keys)
     except (OSError, sqlite3.OperationalError, RuntimeError):
-        logger.warning("Pending gateway acknowledgements await synchronization")
-        task = asyncio.create_task(_schedule_pending_acks(attempt + 1), name="remote-ack-retry")
+        logger.warning("Pending gateway controls await synchronization")
+        task = asyncio.create_task(_schedule_pending_controls(attempt + 1), name="remote-control-retry")
         _TASKS.add(task)
         task.add_done_callback(_TASKS.discard)
     except (sqlite3.Error, ValueError):
-        logger.warning("Cannot read the pending gateway acknowledgements")
+        logger.warning("Cannot read the pending gateway controls")
 
 
 def schedule_remote_resume(manager: Any, *, delay_s: float = START_DELAY_S) -> asyncio.Task[Any] | None:
@@ -72,7 +73,7 @@ def schedule_remote_resume(manager: Any, *, delay_s: float = START_DELAY_S) -> a
 
     async def _later() -> None:
         await asyncio.sleep(delay_s)
-        await _schedule_pending_acks()
+        await _schedule_pending_controls()
         try:
             await resume_remote_runs(manager, retry_managed=True)
         except Exception:  # noqa: BLE001 - a pick-up that fails must not take the host down
@@ -149,9 +150,9 @@ async def _resume_one(manager: Any, run: remote_runs.RemoteRun) -> bool | None:
             run = current
             try:
                 if run.result_reported or remote_runs.gateway_keys(run.grant).result_delivered(run.grant):
-                    remote_runs.conclude(run)
+                    queued = remote_runs.conclude(run, retry=False)
                     concluded = True
-                    return False
+                    return False if queued else None
             except (OSError, ValueError, sqlite3.Error):
                 logger.warning("Managed dispatch {} awaits verification", run.task)
                 return None
@@ -302,14 +303,27 @@ async def _conclude(
     ok = status == "ok"
     session_dir = Path(manager.session_dir_for(run.session_key))
     direct, direct_found = (None, False) if run.dag_attempt else _direct_record(session_dir, run)
+    if run.direct_agent and not direct_found:
+        raise OSError("The original direct chat is unavailable.")
     record, meta = (None, {}) if direct_found or run.dag_attempt else _spawn_record(session_dir, run)
     record_path = None
     already_saved = record is not None and meta.get("status") != "running"
     if already_saved and record is not None:
-        # Retry only the announcement. This handle may already be running its next task.
+        # An exit between finish and index publication leaves a closed but unreadable claim.
         saved = record.file("out.md" if ok else "error.md")
-        if saved.is_file():
-            record_path = str(saved)
+        if not saved.is_file():
+            raise OSError("The original spawn output is unavailable.")
+        record_path = str(saved)
+        history = session_history_root(session_dir)
+        async with index_guard(str(history)):
+            await asyncio.to_thread(
+                publish_spawn_outcome,
+                history,
+                record.node_id,
+                status=meta["status"],
+                has_output=ok,
+                ended_at_ms=int(meta.get("ended_at_ms") or time.time() * 1000),
+            )
     elif run.dag_attempt:
         result = activity.persisted_output(did, reply) if ok else f"Error: {reply}"
         record_path = await _restore_dag_node(session_dir, run, result or "", ok)
@@ -328,7 +342,9 @@ async def _conclude(
         )
         suffix = "out.md" if ok else "error.md"
         if record is not None:
-            await manager._finalize_node_claim(run.session_key, record)
+            indexed = await manager._finalize_node_claim(run.session_key, record)
+            if run.grant is not None and indexed is False:
+                raise OSError("The spawn index was not saved.")
             record_path = str(record.file(suffix))
         else:
             record_path = str(destination.dir / suffix)
@@ -346,6 +362,8 @@ async def _conclude(
             )
     except Exception:  # noqa: BLE001 - the registry row must not keep the result from its reader
         logger.opt(exception=True).warning("the registry row of {}/{} could not be closed", run.agent, run.handle)
+    if run.announcement_sent:
+        return record_path is not None
     channel, sep, chat_id = run.session_key.partition(":")
     if not (sep and channel and chat_id):
         logger.warning("the run of {!r} has no conversation to report to (session {!r})", run.agent, run.session_key)
@@ -395,7 +413,8 @@ def _direct_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[Direc
     """Find the direct turn by its dispatch id, including one already concluded on a prior pickup."""
     if not run.task_id or (run.grant and isinstance(run.origin, dict) and run.origin.get("node_id")):
         return None, False
-    root = direct_root(session_dir, run.agent, run.handle)
+    agent = run.direct_agent or run.agent
+    root = direct_root(session_dir, agent, run.handle)
     try:
         paths = list(root.iterdir())
     except FileNotFoundError:
@@ -414,16 +433,20 @@ def _direct_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[Direc
             if run.grant is not None:
                 raise OSError("Cannot verify the original direct turn.") from exc
             continue
-        if not isinstance(meta, dict) or meta.get("agent") != run.agent or meta.get("handle") != run.handle:
+        if not isinstance(meta, dict) or meta.get("agent") != agent or meta.get("handle") != run.handle:
             continue
         if meta.get("status") != "running":
+            if run.direct_agent:
+                suffix = "out.md" if meta.get("status") == "completed" else "error.md"
+                if not (path / suffix).is_file():
+                    raise OSError("The original direct chat output is unavailable.")
             return None, True
         try:
             prompt = (path / "prompt.md").read_text(encoding="utf-8")
         except OSError:
             prompt = ""
         return DirectChatRecord(
-            path, agent=run.agent, handle=run.handle, started_at_ms=0, session_dir=session_dir, task=prompt
+            path, agent=agent, handle=run.handle, started_at_ms=0, session_dir=session_dir, task=prompt
         ), True
     return None, False
 

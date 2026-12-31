@@ -1087,6 +1087,7 @@ class _SessionState:
     a live direct chat on the old value while every surface reports the agent's own."""
 
     instance_generation: str | None = None
+    instance_key: tuple[str, str, str] | None = None
     option: str = ""
     baseline: str = ""
     baseline_known: bool = False
@@ -2154,8 +2155,8 @@ class AcpAgentBackend:
         emit = lambda session_key, event: (  # noqa: E731 - the same shape twice, bind and rebind
             self._event_sink(session_key, event) if self._event_sink is not None else None
         )
-        announce = lambda session_key, handle, text: (  # noqa: E731
-            self._unprompted_announce(session_key, self.name, handle, text)
+        announce = lambda session_key, handle, text, agent=self.name: (  # noqa: E731
+            self._unprompted_announce(session_key, agent, handle, text)
             if self._unprompted_announce is not None
             else None
         )
@@ -2215,7 +2216,13 @@ class AcpAgentBackend:
             from raven.acp_client.unprompted import UnpromptedRecorder
 
             recorder = UnpromptedRecorder(
-                self.name, self._registry, self._session_dir_for, emit=emit, announce=announce
+                self.name,
+                self._registry,
+                self._session_dir_for,
+                emit=emit,
+                announce=announce,
+                locate=lambda sid: self._resident_owner(connection, sid),
+                flush_background=getattr(getattr(connection, "client", None), "flush_background", None),
             )
             connection.router.set_resident(recorder)
             connection._raven_unprompted = recorder  # noqa: SLF001 - a marker on a pooled object, and the handle to rebind
@@ -2703,6 +2710,33 @@ class AcpAgentBackend:
                     return True
         return False
 
+    async def _resident_owner(self, connection: Any, session_id: str) -> tuple[str, str, str, str] | None:
+        """Verify this slot's owner against the binding still held by that instance."""
+        client = connection.client
+        state = _records_of(client).get(session_id)
+        if state is None or state.instance_key is None:
+            return None
+        skey, entry, handle = state.instance_key
+        if connection.router.owners.get(session_id) != skey:
+            return None
+        row = await asyncio.to_thread(self._registry.read_binding, skey, entry, handle)
+        if not row or _records_of(client).get(session_id) is not state:
+            return None
+        generation = instance_generation(row)
+        if state.instance_generation and state.instance_generation != generation:
+            return None
+        profile = self._direct_profile(client)
+        sessions = self._gateway_sessions(client)
+        if sessions is not None:
+            actual = sessions.get(self._gateway_key(skey, handle, entry if entry != self.name else None))
+        elif entry != self.name:
+            actual = (row.get("routedSessions") or {}).get(self.name, {}).get(profile or "native")
+        elif profile:
+            actual = (row.get("directSessions") or {}).get(profile)
+        else:
+            actual = row.get("agentId")
+        return (skey, entry, handle, generation) if actual == session_id else None
+
     async def _bind_session(
         self,
         client: Any,
@@ -2746,6 +2780,8 @@ class AcpAgentBackend:
             await self._registry.unbind(skey, self.name, handle)
         else:
             await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
+        if session_id:
+            _session_state(client, session_id).instance_key = (skey, route_entry or self.name, handle)
 
     async def _model_options(
         self,
@@ -3634,13 +3670,18 @@ class AcpAgentBackend:
         )
         current = activity.current()
         owner = current.managed_result if current else None
-        if run.grant is not None and owner and (owner.session_key, owner.task_id) == (skey, task_id):
+        if run.grant is not None and owner and owner.attempt and (owner.session_key, owner.task_id) == (skey, task_id):
             run.dag_nodes_root = owner.nodes_root
             run.dag_attempt = owner.attempt
             run.dag_run_id = owner.run_id
         elif run.grant is not None and current and current.control and not owner:
             # The Host may stop before the manager can annotate this dispatch.
             run.origin = {"node_id": current.control.call_id, "agent": current.control.agent}
+        elif run.grant is not None and current and current.instance:
+            session, entry, instance = current.instance
+            if (session or "default", instance) == (skey, handle):
+                run.direct_agent = entry
+                run.origin = {"agent": entry}
         try:
             tracker = remote_runs.Tracker(run, stderr_count=lambda: getattr(endpoint, "stderr_received", 0))
         except OSError as exc:
@@ -3912,6 +3953,8 @@ class AcpAgentBackend:
                     break
                 known, generation = current
             if known is not None:
+                if isinstance(client, client_mod.AcpClient):
+                    await client.flush_background(known)
                 if profile or route_entry:
                     _session_state(client, known).instance_generation = generation
                 reopen = {"sessionId": known, "cwd": cwd, "mcpServers": mcp_servers}
@@ -3987,6 +4030,7 @@ class AcpAgentBackend:
                         session_effort=session_effort,
                         budget=budget,
                     )
+                    _session_state(client, known).instance_key = (skey, route_entry or self.name, handle)
                     return known, True
 
         opened = {"cwd": cwd, "mcpServers": mcp_servers}

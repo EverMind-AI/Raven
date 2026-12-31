@@ -72,6 +72,18 @@ def _text(content: Any) -> bool:
     )
 
 
+def _normalize_assistant(message: Body, *, stream: bool = False) -> None:
+    """Remove SDK placeholders without accepting unsupported content or legacy tool calls."""
+    for field in ("audio", "function_call", "refusal", "tool_calls", "annotations"):
+        if message.get(field) is None:
+            message.pop(field, None)
+    for field in ("annotations", "tool_calls"):
+        if message.get(field) == []:
+            del message[field]
+    if stream and message.get("role") is None:
+        message.pop("role", None)
+
+
 def _messages(messages: Any, tools: bool, parallel: bool) -> None:
     _require(isinstance(messages, list) and bool(messages))
     pending = set()
@@ -84,6 +96,8 @@ def _messages(messages: Any, tools: bool, parallel: bool) -> None:
             pending.remove(message["tool_call_id"])
             continue
         _require(role in ("system", "developer", "user", "assistant"))
+        if role == "assistant":
+            _normalize_assistant(message)
         _require(message.keys() <= {"role", "name", "content", "tool_calls"})
         if "name" in message:
             _require(isinstance(message["name"], str))
@@ -242,7 +256,9 @@ class ChatDecoder:
     def _choice(self, choice: Body, stream: bool, key: str) -> None:
         _require(self.finish is None and type(choice.get("index")) is int and choice["index"] == 0)
         delta = choice.get("delta" if stream else "message")
-        _require(isinstance(delta, dict) and delta.keys() <= {"role", "content", "refusal", "tool_calls"})
+        _require(isinstance(delta, dict))
+        _normalize_assistant(delta, stream=stream)
+        _require(delta.keys() <= {"role", "content", "refusal", "tool_calls"})
         _require(delta.get("role", "assistant") == "assistant")
         for name in ("content", "refusal"):
             if delta.get(name) is not None:

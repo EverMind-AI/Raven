@@ -324,6 +324,7 @@ class SpawnRecord:
         # it returns early -- there is nothing to prime with in that case either.
         self.turn: list[dict[str, Any]] = []
         self._finished = False
+        self.saved = False
 
     def file(self, name: str) -> Path:
         """This record's copy of ``name``, in the flat node namespace.
@@ -432,6 +433,7 @@ class SpawnRecord:
                 if output is not None and isinstance(closing, str) and closing.strip():
                     self.file("closing.md").write_text(closing, encoding="utf-8")
             self._write_meta(meta)
+            self.saved = True
         except OSError as exc:
             if require_saved:
                 raise

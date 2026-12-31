@@ -168,6 +168,12 @@ K2.5 and the reasoning setting for Qwen on OpenRouter. Only the verified
 route can supply these extra fields. The local process and the Node mask
 a process token split across consecutive ACP text chunks before forwarding
 or recording the stream.
+
+Chat accepts known SDK placeholders such as a null legacy function call or
+an empty annotations list. The gateway removes them from assistant messages
+and deltas so completed tool calls can return in the next request's history.
+Nonempty legacy calls and unsupported fields are rejected.
+
 For a Chat request without an explicit output limit the gateway supplies the
 route's maximum output tokens. A normal stop without a tool call fails when
 the request requires a tool. Local upstream status is kept in process memory
@@ -340,7 +346,7 @@ Host prompt timeout does not cancel work the Node already accepted.
 An explicit user cancellation still applies.
 
 A managed DAG turn keeps its recovery record until the runner has saved
-both the node output and the attempt archive. If either write fails, or
+the node output, the attempt archive and the node index. If a write fails, or
 the turn is interrupted before the writes finish, the Host releases its
 claim and leaves the result available for recovery. The recovery record
 identifies the session's node directory, run and original attempt. Recovery
@@ -351,11 +357,18 @@ verified, the result remains pending. Temporary I/O failures while saving
 or announcing a managed result use the same retry schedule as reconnection.
 
 Once the reply is reported, the Host marks its run record before queuing
-the ACK in SQLite. Startup looks for pending acknowledgements even after
-the run files have been removed. The Host retries delivery to the verified
-Node with backoff, without replaying the answer or submitting a new prompt.
+the ACK in SQLite. A busy ledger delays the receipt without causing a
+second announcement. Startup checks for pending acknowledgements, pending
+revocations and unfinished installations even when no run file remains.
+The Host retries synchronization with the verified Node using backoff.
+It checks the installation lock and the dispatch status before releasing
+an abandoned startup. Accepted work continues through a disconnection.
 A recovered spawn records the full answer before sending any shortened
 notification. A failed notification retries against the original task.
+If a live spawn has already announced a summary but its full output or
+index failed to save, recovery repairs the archive and index without a
+second announcement. A routed direct chat writes its result under the
+original entry before acknowledging delivery.
 
 When a Host restarts after recording a prompt ID but before sending it, the
 Node serializes reconciliation with pending prompt writes. Only an unsubmitted

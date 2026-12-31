@@ -103,6 +103,8 @@ class RemoteRun:
     dag_nodes_root: str = ""
     dag_attempt: int = 0
     dag_run_id: str = ""
+    direct_agent: str = ""
+    announcement_sent: bool = False
     result_reported: bool = False
     """The outcome reached the caller. Only its managed ACK may remain to be queued."""
 
@@ -117,7 +119,9 @@ class RemoteRun:
         fields = {name for name in cls.__dataclass_fields__}
         try:
             run = cls(**{key: value for key, value in data.items() if key in fields})
-            if type(run.result_reported) is not bool:
+            if type(run.result_reported) is not bool or type(run.announcement_sent) is not bool:
+                return None
+            if not isinstance(run.direct_agent, str) or (run.direct_agent and (run.dag_attempt or not run.grant)):
                 return None
             if type(run.dag_attempt) is not int or run.dag_attempt < 0 or not isinstance(run.dag_nodes_root, str):
                 return None
@@ -200,20 +204,38 @@ def gateway_keys(grant: Grant) -> GatewayKeys:
     return GatewayKeys(raven_home() / "model-gateway" / "keys.sqlite3", authority_id=grant.plan.device.authority_id)
 
 
-def pending_acknowledgements() -> list[tuple[Device, GatewayKeys]]:
-    """Reopen only the authorities with outstanding remote result acknowledgements."""
+def pending_gateway_syncs() -> list[tuple[Device, GatewayKeys]]:
+    """Reopen authorities with pending results, revocations or installations."""
     path = raven_home() / "model-gateway" / "keys.sqlite3"
     return [
         (device, GatewayKeys(path, authority_id=device.authority_id))
-        for device in GatewayKeys.pending_ack_devices(path)
+        for device in GatewayKeys.pending_sync_devices(path)
     ]
 
 
-def conclude(run: RemoteRun) -> None:
-    """Queue an ACK only after delivery. A lost ACK must never redisplay the reply."""
-    if run.grant is not None:
-        from raven.ops.remote_path import gateway_nodes
+_DELIVERY_RETRIES: set[asyncio.Task[None]] = set()
+_RECEIPT_RETRY_S = 2.0
 
+
+def _enqueue_receipt(grant: Grant) -> GatewayKeys:
+    keys = gateway_keys(grant)
+    keys.note_result(grant, delivered=True)
+    return keys
+
+
+def _send_receipt(grant: Grant, keys: GatewayKeys) -> None:
+    from raven.ops.remote_path import gateway_nodes
+
+    try:
+        asyncio.get_running_loop()
+        gateway_nodes().schedule_gateway_sync(grant.plan.device, keys)
+    except RuntimeError:
+        logger.warning("Managed result synchronization deferred for {}", grant.task)
+
+
+def conclude(run: RemoteRun, *, retry: bool = True) -> bool:
+    """Return whether the ACK is durable. An already reported turn must never be displayed again."""
+    if run.grant is not None:
         if not run.result_reported:
             run.result_reported = True
             try:
@@ -221,18 +243,42 @@ def conclude(run: RemoteRun) -> None:
             except OSError:
                 logger.warning("Managed delivery marker could not be written for {}", run.task)
         try:
-            keys = gateway_keys(run.grant)
-            keys.note_result(run.grant, delivered=True)
+            keys = _enqueue_receipt(run.grant)
         except (OSError, sqlite3.Error, ContractError):
             release(run.task)
             logger.warning("Managed result acknowledgement deferred for {}", run.task)
+            if retry:
+                with contextlib.suppress(RuntimeError):
+                    task = asyncio.get_running_loop().create_task(_retry_reported(run), name="gateway-receipt")
+                    _DELIVERY_RETRIES.add(task)
+                    task.add_done_callback(_DELIVERY_RETRIES.discard)
+            return False
+        _send_receipt(run.grant, keys)
+    forget(run.task)
+    return True
+
+
+async def _retry_reported(run: RemoteRun) -> None:
+    """Retry only the ledger write for a live delivery, independently of restart recovery."""
+    from raven.acp_client import remote
+
+    delay = _RECEIPT_RETRY_S
+    while run.grant is not None and not remote.leaving():
+        await asyncio.sleep(delay)
+        if remote.leaving() or not claim(run.task):
             return
         try:
-            asyncio.get_running_loop()
-            gateway_nodes().schedule_gateway_sync(run.grant.plan.device, keys)
-        except RuntimeError:
-            logger.warning("Managed result synchronization deferred for {}", run.task)
-    forget(run.task)
+            if refresh(run) is None:
+                return
+            keys = await asyncio.to_thread(_enqueue_receipt, run.grant)
+            path_of(run.task).unlink(missing_ok=True)
+        except (OSError, sqlite3.Error, ContractError):
+            delay = min(30, delay * 2)
+            continue
+        finally:
+            release(run.task)
+        _send_receipt(run.grant, keys)
+        return
 
 
 @contextlib.contextmanager
@@ -279,7 +325,7 @@ def retry_deliveries(device: Device, keys: GatewayKeys) -> None:
             release(run.task)
 
 
-def forget_dispatch(task_id: str) -> bool:
+def forget_dispatch(task_id: str, *, saved: bool = True) -> bool:
     """Remove the record of the dispatch ``task_id`` (the manager's id), and its claim; whether there was one.
 
     The manager's end of a run that returned here. The backend leaves the
@@ -289,6 +335,16 @@ def forget_dispatch(task_id: str) -> bool:
     """
     for run in pending():
         if not run.dag_attempt and run.task_id == task_id:
+            if not saved and run.grant is not None:
+                # The conversation already received its summary. Replay only to repair the archive.
+                run.announcement_sent = True
+                try:
+                    record(run)
+                except OSError:
+                    logger.warning("Could not save announcement status for {}", run.task)
+                finally:
+                    release(run.task)
+                return False
             conclude(run)
             return True
     return False

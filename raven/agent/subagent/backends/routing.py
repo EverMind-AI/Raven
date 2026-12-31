@@ -318,13 +318,14 @@ class RoutingBackend(SubagentBackend):
         instance: str | None,
         mode: str | None = None,
         handed: Sequence[str] = (),
+        route_entry: str | None = None,
     ) -> Picked:
         """What runs this task; see the module docstring for the order.
 
         ``handed`` is what the dispatch carries by file name (see
         :func:`handed_files`); a route declaring ``needs_file`` opens on it.
         """
-        if instance and (bound := await self._bound(session_key, instance)) is not None:
+        if instance and (bound := await self._bound(session_key, instance, route_entry)) is not None:
             return bound
         if self._router is not None and self._targets:
             menu = [(target.name, target.description) for target in self._targets]
@@ -352,37 +353,43 @@ class RoutingBackend(SubagentBackend):
                 )
         return Picked(self.name, self._primary)
 
-    async def _bound(self, session_key: str | None, instance: str) -> Picked | None:
-        """The implementation whose transport already holds this handle, if any.
-
-        Read off the instance registry rows the transports write when a session
-        is bound, natively or on a direct profile. The manager's status row
-        is written under this row's name before the first run and carries no
-        session, so it is not evidence; a bound session under this row's name is.
-        """
+    async def _bound(self, session_key: str | None, instance: str, route_entry: str | None = None) -> Picked | None:
+        """Follow a session held by the original entry through any intermediate routes."""
         try:
             records = self._instances.list_instances(session_key or "default")
         except Exception as exc:  # noqa: BLE001 - the registry is best-effort storage
             logger.warning("{!r}: could not read the instance registry: {}", self.name, exc)
             return None
         rows = {r.get("agent"): r for r in records if r.get("handle") == instance}
-        entry = rows.get(self.name, {})
+        owner = route_entry or self.name
+        entry = rows.get(owner, {})
         skey = session_key or "default"
         generation = instance_generation(entry)
 
         def live(backend: Any) -> bool:
             active = getattr(backend, "has_gateway_session", None)
-            return callable(active) and active(skey, instance, self.name, generation) is True
+            return callable(active) and active(skey, instance, owner, generation) is True
 
         routed = entry.get("routedSessions") or {}
+
+        def holds(name: str, backend: Any) -> bool:
+            if routed.get(name) or live(backend):
+                return True
+            return isinstance(backend, RoutingBackend) and any(
+                holds(child.name, child.backend) for child in backend._targets
+            )
+
         for target in self._targets:
-            if routed.get(target.name) or live(target.backend):
+            if holds(target.name, target.backend):
                 return Picked(target.name, target.backend)
-        if entry.get("agentId") or entry.get("directSessions") or live(self._primary):
+        if live(self._primary) or (
+            routed.get(self.name) if route_entry else entry.get("agentId") or entry.get("directSessions")
+        ):
             return Picked(self.name, self._primary)
         for target in self._targets:
             row = rows.get(target.name, {})
-            if row.get("agentId"):
+            # An older ACP target-only ID could belong to another entry using the same handle.
+            if row.get("agentId") and row.get("kind") != "acp":
                 return Picked(target.name, target.backend)
             if generation and row.get("directSessions") and row.get("entryGeneration") == generation:
                 return Picked(target.name, target.backend)
@@ -398,6 +405,7 @@ class RoutingBackend(SubagentBackend):
         session_key: str | None = None,
         instance: str | None = None,
         authored_task: str | None = None,
+        route_entry: str | None = None,
         **kwargs: Any,
     ) -> str:
         # Classification is execution: a route decision that wedges must be
@@ -412,6 +420,7 @@ class RoutingBackend(SubagentBackend):
             session_key=session_key,
             instance=instance,
             mode=kwargs.get("mode"),
+            route_entry=route_entry,
             handed=handed_files(task, authored_task, media=kwargs.get("media") or ()),
         )
         if picked.note:
@@ -421,9 +430,16 @@ class RoutingBackend(SubagentBackend):
             task = f"{task}{picked.note}"
             if authored_task is not None:
                 authored_task = f"{authored_task}{picked.note}"
+        if (
+            instance
+            and (route_entry or picked.name != self.name)
+            and (
+                isinstance(picked.backend, RoutingBackend)
+                or callable(getattr(picked.backend, "has_gateway_session", None))
+            )
+        ):
+            kwargs.update(optional_keyword(picked.backend, "route_entry", route_entry or self.name))
         if picked.name != self.name:
-            if instance and callable(getattr(picked.backend, "has_gateway_session", None)):
-                kwargs.update(optional_keyword(picked.backend, "route_entry", self.name))
             # A native selection belongs to one Agent. Carrying it to the target would bypass its gateway.
             for key, resolve in (("session_model", self._model_for), ("session_effort", self._effort_for)):
                 kwargs.pop(key, None)

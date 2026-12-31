@@ -146,6 +146,60 @@ def test_gateway_applies_only_trusted_provider_parameters(provider, model, expec
         chat_body(json.dumps({**body, "reasoning": {"enabled": True}}).encode(), grant, local_token="private")
 
 
+async def test_sdk_tool_result_round_trips_without_empty_optional_fields(lab):
+    from openai.types.chat import ChatCompletionMessage
+
+    client, url, provider, received, *_ = lab
+    call = {"id": "call_1", "type": "function", "function": {"name": "read_proof", "arguments": "{}"}}
+    message = ChatCompletionMessage(role="assistant", content=None, annotations=[], tool_calls=[call]).model_dump()
+    choice = {"index": 0, "message": message, "finish_reason": "tool_calls"}
+    provider.return_value = web.json_response(result(choices=[choice]))
+    async with client.post(url, json={**CHAT, "tools": TOOLS}) as response:
+        assert response.status == 200
+        assistant = (await response.json())["choices"][0]["message"]
+        assert assistant == {"role": "assistant", "content": None, "tool_calls": [call]}
+    history = [
+        *CHAT["messages"],
+        {**assistant, "refusal": None},
+        {"role": "tool", "content": "ok", "tool_call_id": "call_1"},
+    ]
+    provider.return_value = web.json_response(result())
+    async with client.post(url, json={**CHAT, "messages": history, "tools": TOOLS}) as response:
+        assert response.status == 200
+    assert received[-1][1]["messages"][-2] == assistant
+
+
+async def test_sdk_delta_tolerates_null_legacy_fields_and_omitted_role(lab):
+    from openai.types.chat.chat_completion_chunk import ChoiceDelta
+
+    client, url, provider, *_ = lab
+    start = ChoiceDelta(role="assistant", content="Hello").model_dump()
+    end = ChoiceDelta(content=" world").model_dump()
+    provider.return_value = sse(chunk(start) + chunk(end, "stop") + DONE)
+    async with client.post(url, json=STREAM) as response:
+        assert response.status == 200
+        raw = await response.read()
+        assert raw.endswith(DONE)
+        assert b"Hello" in raw and b" world" in raw
+        assert b"function_call" not in raw
+
+
+@pytest.mark.parametrize(
+    "extra", [{"function_call": {"name": "other"}}, {"audio": {}}, {"annotations": [{}]}, {"other": None}]
+)
+async def test_unsupported_assistant_fields_are_still_rejected(lab, extra):
+    client, url, provider, received, *_ = lab
+    frame = result()
+    message = frame["choices"][0]["message"]
+    message.update(extra)
+    provider.return_value = web.json_response(frame)
+    async with client.post(url, json=CHAT) as response:
+        assert response.status == 502
+    async with client.post(url, json={**CHAT, "messages": [*CHAT["messages"], message]}) as response:
+        assert response.status == 400
+    assert len(received) == 1
+
+
 async def test_tool_call_ids_can_be_reused_after_their_results(lab):
     client, url, provider, received, *_ = lab
     messages = list(CHAT["messages"])

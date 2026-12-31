@@ -338,14 +338,30 @@ class AgentRegistry:
                 order.append(row.name)
             except Exception as exc:  # noqa: BLE001 - a bad entry must not sink the table
                 logger.warning("Skipping sub-agent {!r}: {}", name, exc)
-        for row in rows.values():
-            if row.routes and row.name in backends:
-                backends[row.name] = self._routing_entry(row, rows, backends)
+        # Build leaves first so declaration order cannot change a nested route's destination.
+        resolved: set[str] = set()
+        visiting: set[str] = set()
+
+        def resolve(name: str) -> None:
+            if name in resolved or name not in backends or not rows[name].routes:
+                return
+            visiting.add(name)
+            for route in rows[name].routes:
+                if route.to not in visiting:
+                    resolve(route.to)
+            backends[name] = self._routing_entry(rows[name], rows, backends, visiting)
+            visiting.remove(name)
+            resolved.add(name)
+
+        for name in rows:
+            resolve(name)
         self._rows = rows
         self._order = order
         self._backends = backends
 
-    def _routing_entry(self, row: AgentRow, rows: dict[str, AgentRow], backends: dict[str, Any]) -> Any:
+    def _routing_entry(
+        self, row: AgentRow, rows: dict[str, AgentRow], backends: dict[str, Any], visiting: set[str]
+    ) -> Any:
         """The row's backend behind a routing entry over its enabled targets.
 
         A target that is not on the table, is disabled, or is the row itself is
@@ -355,7 +371,7 @@ class AgentRegistry:
         """
         targets = []
         for route in row.routes:
-            if route.to == row.name:
+            if route.to in visiting:
                 continue
             if route.to not in backends or not rows[route.to].enabled:
                 # Discovery already disables a product row whose route target is

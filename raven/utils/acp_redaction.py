@@ -30,6 +30,44 @@ def content_texts(content: Any) -> list[str]:
     return []
 
 
+def _map_text(content: Any, transform: Callable[[str], str]) -> Any:
+    """Transform the same leaves, in the same order, that content_texts reads."""
+    if isinstance(content, list):
+        return [_map_text(item, transform) for item in content]
+    if isinstance(content, dict):
+        key = "text" if isinstance(content.get("text"), str) else "content"
+        if key in content:
+            content[key] = _map_text(content[key], transform)
+        return content
+    return transform(content) if isinstance(content, str) else content
+
+
+def _mask_blocks(content: Any, secret: str) -> Any:
+    """Keep text in its original block, placing a replacement where the secret starts."""
+    parts = content_texts(content)
+    if len(parts) < 2:
+        return content
+    joined = "".join(parts)
+    match = joined.find(secret)
+    if match < 0:
+        return content
+    cursor = end = 0
+
+    def mask(part: str) -> str:
+        nonlocal match, cursor, end
+        end += len(part)
+        visible = []
+        while 0 <= match < end:
+            visible.extend((joined[cursor:match], "<redacted>"))
+            cursor = match + len(secret)
+            match = joined.find(secret, cursor)
+        visible.append(joined[cursor:end])
+        cursor = max(cursor, end)
+        return "".join(visible)
+
+    return _map_text(content, mask)
+
+
 class ConnectorRedactor:
     """Remove exact private provider values from diagnostics before clipping or persistence."""
 
@@ -102,7 +140,7 @@ class ConnectorRedactor:
         kind = update.get("sessionUpdate")
         if prompt is not None and kind in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk"):
             tails = self._tails.setdefault(prompt, {})
-            content = self._content(update.get("content"), kind, tails)
+            content = _map_text(update.get("content"), lambda text: self._content(text, kind, tails))
             if kind == "user_message_chunk" and kind in tails:
                 # Echo detection compares the entire user frame with the original prompt.
                 tails[kind] = "".join(content_texts(content)) + tails[kind]
@@ -110,20 +148,14 @@ class ConnectorRedactor:
             update["content"] = content
             if not tails:
                 self._tails.pop(prompt, None)
+        elif kind in ("tool_call", "tool_call_update") and "content" in update:
+            for secret in self._values:
+                update["content"] = _mask_blocks(update["content"], secret)
         for field in ("content", "title", "entries", "rawInput", "rawOutput", "locations"):
             if field in update:
                 update[field] = self.payload(update[field])
 
-    def _content(self, content: Any, kind: str, tails: dict[str, str]) -> Any:
-        if isinstance(content, list):
-            return [self._content(item, kind, tails) for item in content]
-        if isinstance(content, dict):
-            key = "text" if isinstance(content.get("text"), str) else "content"
-            if key in content:
-                content[key] = self._content(content[key], kind, tails)
-            return content
-        if not isinstance(content, str):
-            return content
+    def _content(self, content: str, kind: str, tails: dict[str, str]) -> str:
         text = self.text(tails.pop(kind, "") + content)
         # A credential may straddle notifications. Hold only a possible prefix until the next delta.
         end = len(text)

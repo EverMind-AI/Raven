@@ -640,7 +640,7 @@ class NodePool:
         self._grant_locks: dict[str, asyncio.Lock] = {}
         self._sync_locks: dict[Device, asyncio.Lock] = {}
         self._sync_tasks: set[asyncio.Task[None]] = set()
-        self._ack_retries: dict[Device, asyncio.TimerHandle] = {}
+        self._control_retries: dict[Device, asyncio.TimerHandle] = {}
         self._sync_retry: dict[str, tuple[Device, GatewayKeys]] = {}
         self._nodes: dict[str, _Node] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -815,6 +815,7 @@ class NodePool:
         except NodeError:
             if keys is not None:
                 self._sync_retry[machine_id] = (device, keys)
+                self._retry_gateway_sync(device, keys)
             raise
 
     async def _release_grant(self, node: _Node, target: GrantTarget, keys: GatewayKeys | None) -> GrantReceipt:
@@ -866,16 +867,23 @@ class NodePool:
             endpoint.confirm_prompt(status)
         self.schedule_gateway_sync(device, keys)
 
+    def _retry_gateway_sync(self, device: Device, keys: GatewayKeys, attempt: int = 0) -> None:
+        if self._closing or not self._backoff_s or device in self._control_retries:
+            return
+
+        def retry() -> None:
+            self._control_retries.pop(device, None)
+            self.schedule_gateway_sync(device, keys, _attempt=attempt + 1)
+
+        delay = self._backoff_s[min(attempt, len(self._backoff_s) - 1)]
+        self._control_retries[device] = asyncio.get_running_loop().call_later(delay, retry)
+
     def schedule_gateway_sync(
         self, device: Device, keys: GatewayKeys, *, exited: ChannelEndpoint | None = None, _attempt: int = 0
     ) -> None:
         """Keep accounting off the Agent reader and inference paths."""
         if self._closing:
             return
-
-        def retry() -> None:
-            self._ack_retries.pop(device, None)
-            self.schedule_gateway_sync(device, keys, _attempt=_attempt + 1)
 
         async def sync() -> None:
             try:
@@ -887,17 +895,16 @@ class NodePool:
                 logger.warning("Model gateway synchronization pending for {}", device.machine)
             if self._closing or not self._backoff_s:
                 return
-            # A link can stay live after a refused ACK. There may never be another dispatch.
+            # A failed control request can leave the link alive with no future dispatch.
             try:
-                pending = bool(await asyncio.to_thread(keys.pending_results, device))
+                pending = await asyncio.to_thread(keys.has_pending_sync, device)
             except (OSError, sqlite3.Error, ValueError):
                 pending = True
             if not pending:
-                if timer := self._ack_retries.pop(device, None):
+                if timer := self._control_retries.pop(device, None):
                     timer.cancel()
-            elif not self._closing and device not in self._ack_retries:
-                delay = self._backoff_s[min(_attempt, len(self._backoff_s) - 1)]
-                self._ack_retries[device] = asyncio.get_running_loop().call_later(delay, retry)
+            else:
+                self._retry_gateway_sync(device, keys, _attempt)
 
         task = asyncio.create_task(sync(), name=f"gateway-sync-{device.machine}")
         self._sync_tasks.add(task)
@@ -1534,9 +1541,9 @@ class NodePool:
         """Close every link. The agents on the machines run on under their daemons."""
         self._closing = True
         try:
-            for timer in self._ack_retries.values():
+            for timer in self._control_retries.values():
                 timer.cancel()
-            self._ack_retries.clear()
+            self._control_retries.clear()
             if self._sync_tasks:
                 await asyncio.wait(self._sync_tasks, timeout=1)
             for task in self._sync_tasks:

@@ -42,10 +42,14 @@ package prefetch and private model launches.
 When an entry routes work to another Agent, the target's model and reasoning
 settings apply. Follow-ups stay on the bound target while its direct
 profile or local gateway session is available. Routed sessions belong to
-the entry that dispatched them. Forgetting that entry and reusing its
-handle starts a fresh conversation. Concurrent first turns on one pooled
+the original entry across all routing hops. A target-only ACP session ID
+from an older registry cannot establish ownership. Raven classifies the
+request again in that case and starts a fresh conversation. Forgetting
+an entry and reusing its handle also starts a fresh conversation. Concurrent first turns on one pooled
 connection wait for the first binding. A queued turn rechecks the binding
-if another turn could have retired it.
+if another turn could have retired it. Background events must match the
+connection's session owner and the current instance binding. An identical
+ACP ID on another connection cannot claim them.
 
 The first supported builds are:
 
@@ -114,7 +118,9 @@ media types in `Accept` and `Content-Type` as public metadata. Other
 header values are private by default.
 Consecutive response chunks of the same kind are checked together for a
 credential split across chunks during a prompt and when ACP loads or
-resumes a session. This does not remove historical copies or
+resumes a session. Masking also covers background text after the prompt
+returns, Claude task descriptions and adjacent text blocks displayed as
+one tool result. This does not remove historical copies or
 identify encoded, transformed or incomplete credentials.
 
 Profiles use private directories and atomic files, reject symbolic links, and

@@ -26,7 +26,7 @@ from raven.agent.subagent.backends import (
 from raven.agent.subagent.backends.base import llm_error_reply, optional_keyword
 from raven.agent.subagent.backends.routing import TargetReady
 from raven.agent.subagent.builtin_agents import GENERIC_AGENT
-from raven.agent.subagent.dag_store import ensure_node_claimed, index_guard, record_node_outcome
+from raven.agent.subagent.dag_store import ensure_node_claimed, index_guard, publish_spawn_outcome
 from raven.agent.subagent.direct_chat import (
     DirectChatCreation,
     DirectChatError,
@@ -1526,6 +1526,8 @@ class SubagentManager:
             with activity.collecting(
                 live_key=record.dir.name, instance=(session_key, agent, handle), prompt=recorded
             ) as did:
+                delivery = activity.DeferredResult(session_key or "default", task_id)
+                did.managed_result = delivery
                 try:
                     executor = self.sandbox_executor_for(effective_workspace)
                     async with executor:
@@ -1569,9 +1571,17 @@ class SubagentManager:
                     raise DirectChatError(record.meta()) from exc
                 else:
                     await _write_spawn_status(session_key, agent, handle, "completed")
-                    record.finish(status="completed", output=reply, activity=did, ending=classify_ending(None, did))
+                    record.finish(
+                        status="completed",
+                        output=reply,
+                        activity=did,
+                        ending=classify_ending(None, did),
+                        require_saved=delivery.on_save is not None,
+                    )
+                    delivery.saved()
                     return reply, record.meta()
                 finally:
+                    delivery.release()
                     # Not for a cancelled call: this poller would be created
                     # after the cancellation sweep took its snapshot, so nothing
                     # could reap it (see cancel_all / cancel_by_session).
@@ -2507,7 +2517,7 @@ class SubagentManager:
                 # the one that decides `has_output`. Not for a run left on its
                 # machine: its claim stays open for the process that picks it up.
                 if not left:
-                    await self._finalize_node_claim(session_key, record)
+                    indexed = await self._finalize_node_claim(session_key, record)
                     # The run's record on its machine, when the backend left
                     # one -- with the reply, or with the failure of a prompt
                     # that went out: gone once the announce was taken. An
@@ -2515,7 +2525,7 @@ class SubagentManager:
                     # what the announce after a restart needs, for the next
                     # start to report (raven.agent.subagent.resume_remote).
                     if announced:
-                        remote_runs.forget_dispatch(task_id)
+                        remote_runs.forget_dispatch(task_id, saved=record.saved and indexed is not False)
                     else:
                         remote_runs.annotate(task_id, origin=origin, task_summary=task_summary)
                 # Not for a cancelled call: this poller would be created after
@@ -2533,7 +2543,7 @@ class SubagentManager:
                         turn=record.turn,
                     )
 
-    async def _finalize_node_claim(self, session_key: str | None, record: "SpawnRecord") -> None:
+    async def _finalize_node_claim(self, session_key: str | None, record: "SpawnRecord") -> bool:
         """Close this spawn's registry entry with what its record ended up saying.
 
         The claim made before dispatch says only that the id is taken. Until
@@ -2551,16 +2561,18 @@ class SubagentManager:
             meta = record.read_meta()
             history_root = str(session_history_root(self.session_dir_for(session_key or "")))
             async with index_guard(history_root):
-                await record_node_outcome(
-                    LocalFileBackend(),
-                    history_root,
+                await asyncio.to_thread(
+                    publish_spawn_outcome,
+                    Path(history_root),
                     record.node_id,
                     status=str(meta.get("status") or "failed"),
                     has_output=record.file("out.md").is_file(),
                     ended_at_ms=int(meta.get("ended_at_ms") or time.time() * 1000),
                 )
+            return True
         except (OSError, ValueError) as exc:
             logger.warning("Subagent node {} could not be finalized in the registry: {}", record.node_id, exc)
+            return False
 
     def set_submit(self, submit) -> None:
         """Take the generation's scheduler -- the SWAP boundary for this manager.
