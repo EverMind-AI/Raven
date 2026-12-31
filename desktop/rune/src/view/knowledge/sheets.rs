@@ -397,7 +397,7 @@ fn form_field(word: &str, field: El) -> El {
         .key(format!("knowledge-form-{word}"))
         .w_full()
         .gap(5.)
-        .child(label(kb_word(word), 12.5, 400., MUTED))
+        .child(label(kb_word(word), 12.5, 400., MUTED).font(TextStyle::new(12.5, 400.).lh(18.75)))
         .child(field.w_full())
 }
 
@@ -466,6 +466,7 @@ fn create(state: &State, cx: &Cx<State>) -> El {
                 .child(check)
                 .child(
                     label(title, 12.5, 400., MUTED)
+                        .font(TextStyle::new(12.5, 400.).lh(18.75))
                         .min_w(0.)
                         .grow(1.)
                         .wrap_anywhere()
@@ -560,11 +561,24 @@ pub(super) fn folder_input(state: &State, moving: bool) -> El {
     } else {
         (
             "knowledge-folder-name",
-            input(
-                "knowledge-folder-name",
-                &title,
+            text_input(
                 &state.knowledge_folder_name,
+                TextStyle::new(12.5, 400.).lh(18.75),
             )
+            .key("knowledge-folder-name")
+            .label(title.clone())
+            .single_line()
+            .w_full()
+            .h(30.75)
+            .py(5.)
+            .px(7.)
+            .mt(2.)
+            .color(color(TEXT))
+            .fill(color(SURFACE))
+            .radius(7.)
+            .border_layout()
+            .border_sides([1.; 4], color(LINE))
+            .reveal_caret_on_focus(true)
             .on_edit(|s: &mut State| &mut s.knowledge_folder_name)
             .on_submit(|s: &mut State, _| s.submit_knowledge_folder()),
         )
@@ -630,6 +644,7 @@ fn field(word: &str, help: &str, widget: El) -> El {
         .w_full()
         .gap(3.)
         .py(9.)
+        .border_layout()
         .border_sides([0., 0., 1., 0.], color(LINE_SOFT))
         .child(
             row()
@@ -639,6 +654,7 @@ fn field(word: &str, help: &str, widget: El) -> El {
                 .gap(12.)
                 .child(
                     label(kb_word(word), 13., 600., TEXT)
+                        .font(TextStyle::new(13., 600.).lh(19.5))
                         .grow(1.)
                         .min_w(0.)
                         .wrap_anywhere(),
@@ -647,6 +663,7 @@ fn field(word: &str, help: &str, widget: El) -> El {
         )
         .child(
             label(kb_word(help), 11.5, 400., MUTED)
+                .font(TextStyle::new(11.5, 400.).lh(16.675))
                 .w_full()
                 .wrap_anywhere(),
         )
@@ -757,6 +774,22 @@ fn embedding(state: &State, base: &KnowledgeBase, narrow: bool) -> El {
     )
 }
 
+fn small_input(key: &str, title: &str, edit: &TextEdit) -> El {
+    text_input(edit, TextStyle::new(12.5, 400.).lh(18.75))
+        .key(key)
+        .label(title)
+        .h(28.75)
+        .py(4.)
+        .px(8.)
+        .color(color(TEXT))
+        .fill(color(SURFACE))
+        .radius(7.)
+        .border_layout()
+        .border_sides([1.; 4], color(LINE_SOFT))
+        .reveal_caret_on_focus(true)
+        .single_line()
+}
+
 fn settings(state: &State, base: &KnowledgeBase, narrow: bool) -> El {
     let mut body = col()
         .key("knowledge-settings-form")
@@ -806,13 +839,12 @@ fn settings(state: &State, base: &KnowledgeBase, narrow: bool) -> El {
         .child(field(
             "set_sep",
             "set_sep_help",
-            input(
+            small_input(
                 "knowledge-set-separator",
                 &kb_word("set_sep"),
                 &state.knowledge_set_separator,
             )
             .w(104.)
-            .h(28.)
             .on_edit(|s: &mut State| &mut s.knowledge_set_separator),
         ));
     let fields: [(&str, &str, &str, &TextEdit, fn(&mut State) -> &mut TextEdit); 4] = [
@@ -850,9 +882,8 @@ fn settings(state: &State, base: &KnowledgeBase, narrow: bool) -> El {
             .center_y()
             .gap(6.)
             .child(
-                input(&format!("knowledge-set-{id}"), &kb_word(key), edit)
+                small_input(&format!("knowledge-set-{id}"), &kb_word(key), edit)
                     .w(if narrow { 72. } else { 104. })
-                    .h(28.)
                     .on_edit(change),
             )
             .child(label(kb_word("set_tokens"), 11.5, 400., MUTED));
@@ -957,7 +988,8 @@ pub(super) fn sheet(state: &State, layout: Layout, cx: &Cx<State>) -> Option<El>
             return None;
         };
     let mut heading = row().center_y().w_full().child(
-        label(kb_word(word), 15., 600., TEXT)
+        label(kb_word(word), 15., 700., TEXT)
+            .font(TextStyle::new(15., 700.).lh(22.5))
             .min_w(0.)
             .grow(1.)
             .truncate(),

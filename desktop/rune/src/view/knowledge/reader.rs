@@ -183,6 +183,29 @@ fn original(state: &State, doc: Option<&KnowledgeDocument>, width: f32) -> El {
     blank
 }
 
+fn seg_tab(key: &str, title: &str, active: bool) -> El {
+    let localized = crate::i18n::localize(title.to_owned());
+    let mut tab = control(key, &localized, true)
+        .h(26.)
+        .px(9.)
+        .role("button")
+        .fill(if active {
+            color(RAISED)
+        } else {
+            Color::TRANSPARENT
+        });
+    let label_el = text(localized.clone())
+        .font(TextStyle::new(12., 400.).lh(18.))
+        .color(color(if active { TEXT } else { MUTED }))
+        .group_color(color(TEXT));
+    tab = if active {
+        tab.child(label_el)
+    } else {
+        tab.hover_group_pointer().child(label_el)
+    };
+    tab
+}
+
 fn toolbar(state: &State, width: f32) -> El {
     let p = &state.chunk_panel;
     let selected = p.selected.len();
@@ -198,7 +221,7 @@ fn toolbar(state: &State, width: f32) -> El {
         .w_full()
         .center_y()
         .flex_wrap()
-        .gap(8.)
+        .gaps(8., 10.)
         .child(
             row()
                 .center_y()
@@ -212,7 +235,11 @@ fn toolbar(state: &State, width: f32) -> El {
                     )
                     .on_press(State::select_chunk_page),
                 )
-                .child(label(title, 12., 400., MUTED).on_press(State::select_chunk_page)),
+                .child(
+                    label(title, 12., 400., MUTED)
+                        .font(TextStyle::new(12., 400.).lh(18.))
+                        .on_press(State::select_chunk_page),
+                ),
         );
     if selected > 0 {
         for on in [true, false] {
@@ -251,27 +278,38 @@ fn toolbar(state: &State, width: f32) -> El {
     for clipped in [false, true] {
         let key = if clipped { "chunk_clip" } else { "chunk_full" };
         seg = seg.child(
-            toggle_tab(&format!("kb-{key}"), &kb_word(key), p.clipped == clipped)
-                .h(26.)
-                .px(9.)
+            seg_tab(&format!("kb-{key}"), &kb_word(key), p.clipped == clipped)
                 .checked(p.clipped == clipped)
                 .on_press(move |s: &mut State| s.chunk_panel.clipped = clipped),
         );
     }
     let title = kb_word("chunk_search");
-    let query = input("chunk-query", &title, &p.search)
+    let query = text_input(&p.search, TextStyle::new(12.5, 400.).lh(18.75))
+        .key("chunk-query")
+        .label(title.clone())
         .w((width - 378.).clamp(130., 240.))
-        .h(29.)
+        .h(30.75)
+        .py(5.)
+        .px(9.)
+        .radius(8.)
+        .border_layout()
+        .color(color(TEXT))
+        .fill(color(SURFACE))
+        .border_sides([1.; 4], color(LINE_SOFT))
+        .reveal_caret_on_focus(true)
         .placeholder(title, color(FAINT))
         .on_edit(|s: &mut State| &mut s.chunk_panel.search)
         .on_submit(|s: &mut State, _| s.search_chunks());
-    let filter = tool("chunk-filter", &kb_word("chunk_filter"), &FILTER, MUTED)
+    let filter = control("chunk-filter", &kb_word("chunk_filter"), true)
+        .size(28., 28.)
+        .radius(8.)
         .border_sides([1.; 4], color(LINE_SOFT))
         .fill(if p.available.is_some() {
             color(RAISED)
         } else {
             Color::TRANSPARENT
-        });
+        })
+        .child(glyph(&FILTER, 15., MUTED));
     bar.child(flex().key("knowledge-chunk-space"))
         .child(seg.key("knowledge-clip-options"))
         .child(query)
@@ -281,13 +319,8 @@ fn toolbar(state: &State, width: f32) -> El {
                 .gap(8.)
                 .child(menu_trigger(state, filter, Menu::Filter))
                 .child(
-                    tool(
-                        "knowledge-chunk-write",
-                        &kb_word("chunk_new"),
-                        &icons::PLUS,
-                        MUTED,
-                    )
-                    .on_press(State::draft_knowledge_chunk),
+                    square("knowledge-chunk-write", &kb_word("chunk_new"), "+")
+                        .on_press(State::draft_knowledge_chunk),
                 ),
         )
 }
@@ -296,7 +329,7 @@ fn chip(title: &str) -> El {
     content(title, 11.5, 400., MUTED)
         .px(6.)
         .py(1.)
-        .radius(10.)
+        .radius(999.)
         .fill(color(SURFACE))
 }
 
@@ -311,6 +344,7 @@ fn crop(state: &State, c: &KnowledgeChunk, width: f32) -> El {
         .label(&title)
         .radius(5.)
         .clip_rounded(5.)
+        .border_layout()
         .fill(color(INK))
         .border_sides([1.; 4], color(LINE_SOFT))
         .on_intersection(Default::default(), move |s: &mut State, e, _| {
@@ -365,7 +399,10 @@ fn chunk_row(state: &State, c: &KnowledgeChunk, doc: &str, width: f32) -> El {
         .gap(6.)
         .center_y()
         .child(pick)
-        .child(label(format!("#{}", index + 1), 11.5, 600., TEXT));
+        .child(
+            label(format!("#{}", index + 1), 11.5, 600., TEXT)
+                .font(TextStyle::new(11.5, 600.).lh(17.25)),
+        );
     if !c.layout_type.is_empty() {
         head = head.child(chip(&c.layout_type));
     }
@@ -427,6 +464,7 @@ fn chunk_row(state: &State, c: &KnowledgeChunk, doc: &str, width: f32) -> El {
         .px(11.)
         .py(10.)
         .radius(10.)
+        .border_layout()
         .fill(color(RAISED))
         .border_sides([1.; 4], color(if chosen { FOCUS_WARM } else { LINE_SOFT }))
         .focusable(true)
@@ -442,7 +480,10 @@ fn chunk_row(state: &State, c: &KnowledgeChunk, doc: &str, width: f32) -> El {
     if c.has_crop && !c.chunk_id.is_empty() {
         row = row.child(crop(state, c, width - 24.));
     }
-    let mut body = content(&c.text, 12.5, 400., TEXT).w_full().wrap_anywhere();
+    let mut body = content(&c.text, 12.5, 400., TEXT)
+        .font(TextStyle::new(12.5, 400.).lh(19.375))
+        .w_full()
+        .wrap_anywhere();
     if state.chunk_panel.clipped {
         body = body.max_lines(4);
     }
@@ -462,12 +503,26 @@ pub(super) fn editor(state: &State, key: &str, editing: bool) -> El {
     };
     let title = kb_word("chunk_text");
     let name = format!("{key}-input");
-    let editor = textarea(&name, &title, &state.knowledge_chunk_input)
-        .w_full()
-        .h(if editing { 280. } else { 112. })
-        .placeholder(title, color(FAINT))
-        .on_edit(|s: &mut State| &mut s.knowledge_chunk_input)
-        .on_mount(move |_: &mut State, tx| tx.focus_when_shown(&name, false));
+    let editor = text_input(
+        &state.knowledge_chunk_input,
+        TextStyle::new(12.5, 400.).lh(19.375),
+    )
+    .key(&name)
+    .label(title.clone())
+    .return_inserts_newline(true)
+    .w_full()
+    .h(if editing { 280. } else { 112. })
+    .py(8.)
+    .px(9.)
+    .color(color(TEXT))
+    .fill(color(SURFACE))
+    .radius(8.)
+    .border_layout()
+    .border_sides([1.; 4], color(LINE_SOFT))
+    .reveal_caret_on_focus(true)
+    .placeholder(title, color(FAINT))
+    .on_edit(|s: &mut State| &mut s.knowledge_chunk_input)
+    .on_mount(move |_: &mut State, tx| tx.focus_when_shown(&name, false));
     col()
         .key(format!("{key}-row"))
         .w_full()
@@ -492,32 +547,40 @@ fn pager(state: &State) -> El {
         .key("knowledge-chunk-pager")
         .w_full()
         .center()
+        .center_y()
         .gap(10.)
-        .child(
-            control("chunk-prev", &prev, page > 1)
-                .size(30., 28.)
-                .child(label("\u{2039}", 18., 500., TEXT))
-                .on_press(move |s: &mut State| s.set_chunk_page(page.saturating_sub(1))),
-        )
-        .child(label(
-            kb_fill(
-                "chunk_range",
-                &[
-                    ("a", &from.to_string()),
-                    ("b", &total.min(from + PAGE_SIZE - 1).to_string()),
-                    ("n", &total.to_string()),
-                ],
-            ),
-            11.5,
-            400.,
-            MUTED,
+        .child(mini_marked(
+            "chunk-prev",
+            &prev,
+            "\u{2039}",
+            false,
+            page > 1,
+            move |s: &mut State| s.set_chunk_page(page.saturating_sub(1)),
         ))
         .child(
-            control("chunk-next", &next, page < state.chunk_pages())
-                .size(30., 28.)
-                .child(label("\u{203a}", 18., 500., TEXT))
-                .on_press(move |s: &mut State| s.set_chunk_page(page + 1)),
+            label(
+                kb_fill(
+                    "chunk_range",
+                    &[
+                        ("a", &from.to_string()),
+                        ("b", &total.min(from + PAGE_SIZE - 1).to_string()),
+                        ("n", &total.to_string()),
+                    ],
+                ),
+                11.5,
+                400.,
+                MUTED,
+            )
+            .font(TextStyle::new(11.5, 400.).lh(17.25)),
         )
+        .child(mini_marked(
+            "chunk-next",
+            &next,
+            "\u{203a}",
+            false,
+            page < state.chunk_pages(),
+            move |s: &mut State| s.set_chunk_page(page + 1),
+        ))
 }
 
 fn chunks(state: &State, id: &str, width: f32) -> El {
@@ -532,15 +595,19 @@ fn chunks(state: &State, id: &str, width: f32) -> El {
         .child(
             row()
                 .gap(8.)
-                .center_y()
-                .child(label(kb_word("chunks"), 14., 600., TEXT))
+                .items_baseline()
+                .child(
+                    label(kb_word("chunks"), 14., 700., TEXT)
+                        .font(TextStyle::new(14., 700.).lh(21.)),
+                )
                 .child(
                     label(
                         count("chunks_total", state.knowledge_chunk_total),
-                        11.5,
+                        14.,
                         400.,
-                        MUTED,
+                        TEXT,
                     )
+                    .font(TextStyle::new(14., 400.).lh(21.))
                     .help(count("chunks_n", state.knowledge_chunk_total)),
                 ),
         )
@@ -569,7 +636,7 @@ fn chunks(state: &State, id: &str, width: f32) -> El {
         body = body.child(empty(&kb_word("loading")));
     }
     panel = panel.child(scroll("knowledge-chunk-list").pr(2.).child(body));
-    if state.chunk_pages() > 1 && state.chunk_panel.query.is_empty() {
+    if state.chunk_pages() > 1 {
         panel = panel.child(pager(state));
     }
     panel
@@ -593,7 +660,13 @@ pub(super) fn document(
                     .on_press(State::close_knowledge_chunks),
             )
             .child(slash())
-            .child(content(source, 15., 600., TEXT).min_w(0.).truncate()),
+            .child(
+                content(source, 15., 600., TEXT)
+                    .px(2.)
+                    .py(3.)
+                    .min_w(0.)
+                    .truncate(),
+            ),
     );
     if let Some(doc) = doc {
         bar = bar.child(document_menu(state, doc));
@@ -609,6 +682,7 @@ pub(super) fn document(
             .w(left)
             .h_full()
             .pr(14.)
+            .border_layout()
             .border_sides([0., 1., 0., 0.], color(LINE_SOFT));
     }
     preview = preview.child(original(

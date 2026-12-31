@@ -11722,6 +11722,64 @@ fn knowledge_document_views_folders_and_menus_are_reachable() {
 }
 
 #[test]
+fn knowledge_cards_and_document_columns_match_the_css_frame() {
+    let trees = scene_snapshots(
+        raven_rune::headless_spec(),
+        "knowledge",
+        serde_json::json!([
+            {"t": 0.20, "type": "tap", "key": "knowledge-card-empty"},
+            {"t": 0.60, "type": "tap", "key": "knowledge-folders-toggle"}
+        ]),
+        "0.10,0.40,1.20",
+    );
+    let library = &trees[0];
+    let pinned = element_rect(library, "knowledge-card-empty").expect("pinned card");
+    let plain = element_rect(library, "knowledge-card-demo").expect("plain card");
+    let third = element_rect(library, "knowledge-card-research").expect("third card");
+    for card in [pinned, plain, third] {
+        assert!(
+            (card[2] - 328.0).abs() < 0.5,
+            "card is not a 1fr grid track: {card:?}"
+        );
+        assert!(
+            (card[3] - 114.0).abs() < 0.5,
+            "card height misses the border-box padding: {card:?}"
+        );
+    }
+    assert!((plain[0] - (pinned[0] + 340.0)).abs() < 0.5, "{plain:?}");
+    assert!((third[0] - (plain[0] + 340.0)).abs() < 0.5, "{third:?}");
+    let tab = element_rect(library, "kb-tab_all").expect("first tab");
+    assert!(
+        (tab[3] - 29.5).abs() < 0.5,
+        "tab height is not 13px/5px: {tab:?}"
+    );
+
+    let docs = &trees[1];
+    let row = element_rect(docs, "knowledge-doc-doc-1").expect("document row");
+    assert!(
+        (row[0] - 231.0).abs() < 0.5 && (row[2] - 802.0).abs() < 0.5,
+        "{row:?}"
+    );
+    assert!((row[1] - 140.5).abs() < 0.5, "{row:?}");
+    assert!((row[3] - 48.0).abs() < 0.5, "{row:?}");
+    let root = element_rect(docs, "knowledge-root").expect("where root");
+    assert!((root[3] - 24.75).abs() < 0.5, "{root:?}");
+
+    let folded = &trees[2];
+    let toggle = element_rect(folded, "knowledge-folders-toggle").expect("fold toggle");
+    assert!(
+        (toggle[2] - 24.0).abs() < 0.5 && (toggle[3] - 24.0).abs() < 0.5,
+        "{toggle:?}"
+    );
+    let list = element_rect(folded, "knowledge-documents").expect("documents list");
+    assert!(
+        (list[0] - 66.0).abs() < 0.5,
+        "folded list misses margin-right 2: {list:?}"
+    );
+    assert!((list[2] - 968.0).abs() < 0.5, "{list:?}");
+}
+
+#[test]
 fn knowledge_model_options_keep_duplicate_ids_in_separate_groups() {
     let trees = scene_snapshots(
         raven_rune::headless_spec(),

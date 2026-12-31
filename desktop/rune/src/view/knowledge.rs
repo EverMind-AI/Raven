@@ -37,6 +37,16 @@ static GEAR: Icon = Icon {
     view: 24.,
     body: r#"<g stroke="currentColor" stroke-width="1.7"><path d="M12 2.9l7.9 4.55v9.1L12 21.1 4.1 16.55v-9.1z"/><circle cx="12" cy="12" r="2.6"/></g>"#,
 };
+static FOLDER_CLOSED: Icon = Icon {
+    name: "kb-folder",
+    view: 24.,
+    body: r#"<path d="M3.5 6.7A1.5 1.5 0 0 1 5 5.2h4a1.5 1.5 0 0 1 1.2.6L12 8h7a1.5 1.5 0 0 1 1.5 1.5V18a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z" fill="none" stroke="currentColor" stroke-width="1.7"/>"#,
+};
+static FOLDER_OPEN: Icon = Icon {
+    name: "kb-folder-open",
+    view: 24.,
+    body: r#"<path d="M3.5 8.5V18a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5V9.5A1.5 1.5 0 0 0 19 8h-7l-1.8-2.2A1.5 1.5 0 0 0 9 5.2H5A1.5 1.5 0 0 0 3.5 6.7z" fill="none" stroke="currentColor" stroke-width="1.7"/>"#,
+};
 
 fn kb_word(key: &str) -> String {
     kb_fill(key, &[])
@@ -50,8 +60,16 @@ fn count(key: &str, n: impl ToString) -> String {
 
 fn content(value: &str, size: f32, weight: f32, tone: Tone) -> El {
     text(value.to_owned())
-        .font(TextStyle::new(size, weight).lh(size + 6.))
+        .font(TextStyle::new(size, weight).lh(size * 1.5))
         .color(color(tone))
+        .help_when_truncated(value.to_owned())
+}
+
+fn tone_text(value: &str, size: f32, weight: f32, ink: Tone, hover: Tone) -> El {
+    text(value.to_owned())
+        .font(TextStyle::new(size, weight).lh(size * 1.5))
+        .color(color(ink))
+        .group_color(color(hover))
         .help_when_truncated(value.to_owned())
 }
 
@@ -68,11 +86,11 @@ fn scroll(key: &str) -> El {
 }
 
 fn empty(title: &str) -> El {
-    col()
-        .w_full()
-        .grow(1.)
-        .center()
-        .child(content(title, 14., 550., MUTED).wrap_anywhere())
+    col().w_full().items_center().pt(46.).px(12.).pb(46.).child(
+        content(title, 12.5, 400., FAINT)
+            .align(rune::Align::Center)
+            .wrap_anywhere(),
+    )
 }
 
 fn control(key: &str, title: &str, enabled: bool) -> El {
@@ -94,22 +112,56 @@ fn mini(
     enabled: bool,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
-    let base = control(key, title, enabled)
+    mini_marked(key, title, title, plain, enabled, action)
+}
+
+fn mini_marked(
+    key: &str,
+    label_text: &str,
+    mark: &str,
+    plain: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let localized = crate::i18n::localize(label_text.to_owned());
+    let shown = crate::i18n::localize(mark.to_owned());
+    let mut base = row()
+        .key(key)
+        .role("button")
+        .label(localized.clone())
+        .disabled(!enabled)
+        .focusable(enabled)
+        .center()
         .h(28.)
         .px(12.)
-        .min_w(if title.is_ascii() { 96. } else { 68. })
+        .min_w(if crate::i18n::is_chinese() { 68. } else { 96. })
+        .radius(7.)
+        .border_layout()
         .fill(if plain {
             color(INK)
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(color(SURFACE))
-        .border_sides([1.; 4], color(LINE))
-        .child(content(title, 12.5, 400., if plain { TEXT } else { MUTED }));
+        .border_sides([1.; 4], color(LINE));
+    if plain {
+        base = base
+            .hover_fill(color(SURFACE))
+            .hover_border(color(MUTED))
+            .child(
+                text(shown.clone())
+                    .font(TextStyle::new(12.5, 400.).lh(18.75))
+                    .color(color(TEXT)),
+            );
+    } else {
+        base = base
+            .hover_group_pointer()
+            .hover_border(color(FAINT))
+            .child(tone_text(&shown, 12.5, 400., MUTED, TEXT));
+    }
     if enabled {
         base.on_press(action)
     } else {
-        base.opacity(0.5)
+        base.opacity(0.4)
     }
 }
 
@@ -120,21 +172,40 @@ fn tool(key: &str, title: &str, icon: &'static Icon, tone: Tone) -> El {
         .child(glyph(icon, 16., tone))
 }
 
-fn toggle_tab(key: &str, title: &str, active: bool) -> El {
+fn square(key: &str, title: &str, mark: &str) -> El {
     control(key, title, true)
-        .h(28.)
+        .size(24., 24.)
+        .radius(6.)
+        .hover_group_pointer()
+        .child(
+            text(mark.to_owned())
+                .font(TextStyle::new(14., 400.).lh(21.))
+                .color(color(MUTED))
+                .group_color(color(TEXT)),
+        )
+}
+
+fn toggle_tab(key: &str, title: &str, active: bool) -> El {
+    let localized = crate::i18n::localize(title.to_owned());
+    let mut tab = control(key, &localized, true)
+        .py(5.)
         .px(11.)
         .fill(if active {
             color(RAISED)
         } else {
             Color::TRANSPARENT
-        })
-        .child(label(
-            title,
-            13.,
-            if active { 600. } else { 400. },
-            if active { TEXT } else { MUTED },
-        ))
+        });
+    let weight = if active { 600. } else { 400. };
+    let label_el = text(localized.clone())
+        .font(TextStyle::new(13., weight).lh(19.5))
+        .color(color(if active { TEXT } else { MUTED }))
+        .group_color(color(TEXT));
+    tab = if active {
+        tab.child(label_el)
+    } else {
+        tab.hover_group_pointer().child(label_el)
+    };
+    tab
 }
 
 fn menu_trigger(state: &State, trigger: El, menu: Menu) -> El {
@@ -164,6 +235,21 @@ fn textarea(key: &str, title: &str, edit: &TextEdit) -> El {
 }
 
 fn field_input(key: &str, title: &str, edit: &TextEdit) -> El {
+    text_input(edit, TextStyle::new(13., 400.).lh(19.5))
+        .key(key)
+        .label(title)
+        .h(35.5)
+        .py(7.)
+        .px(9.)
+        .color(color(TEXT))
+        .fill(color(SURFACE))
+        .radius(8.)
+        .border_layout()
+        .border_sides([1.; 4], color(LINE))
+        .reveal_caret_on_focus(true)
+}
+
+fn search_input(key: &str, title: &str, edit: &TextEdit) -> El {
     text_input(edit, TextStyle::new(13., 400.).lh(19.))
         .key(key)
         .label(title)
@@ -175,11 +261,12 @@ fn field_input(key: &str, title: &str, edit: &TextEdit) -> El {
         .radius(8.)
         .border_sides([1.; 4], color(LINE))
         .reveal_caret_on_focus(true)
+        .single_line()
 }
 
 fn library_search(state: &State, width: f32) -> El {
     let title = kb_word("chunk_search");
-    input("knowledge-library-search", &title, &state.kb.search)
+    search_input("knowledge-library-search", &title, &state.kb.search)
         .w(width)
         .placeholder(title, color(FAINT))
         .on_edit(|s: &mut State| &mut s.kb.search)
@@ -190,14 +277,12 @@ fn columns(width: f32) -> usize {
 }
 fn grid<T>(key: &str, width: f32, items: &[&T], card: impl Fn(&T) -> El) -> El {
     let n = columns(width);
+    let tracks: Vec<rune::GridTrack> = (0..n).map(|_| rune::GridTrack::new(0., 1.)).collect();
     let mut body = col().w_full().gap(12.).pb(8.);
     for group in items.chunks(n) {
-        let mut line = row().w_full().gap(12.);
+        let mut line = el().w_full().grid_columns(&tracks).gaps(0., 12.);
         for item in group {
-            line = line.child(card(item).grow(1.).w(0.).min_w(0.));
-        }
-        for _ in group.len()..n {
-            line = line.child(flex().w(0.));
+            line = line.child(card(item).w_full().min_w(0.));
         }
         body = body.child(line);
     }
@@ -210,6 +295,7 @@ fn footer() -> El {
         .gap(8.)
         .center_y()
         .pt(8.)
+        .border_layout()
         .border_sides([1., 0., 0., 0.], color(LINE_SOFT))
 }
 
@@ -221,9 +307,9 @@ fn card(key: &str, title: &str) -> El {
         .focusable(true)
         .gap(8.)
         .radius(12.)
+        .border_layout()
         .fill(color(INK))
         .border_sides([1.; 4], color(LINE))
-        .hover_fill(color(SURFACE))
 }
 
 fn base_card(state: &State, base: &KnowledgeBase) -> El {
@@ -259,12 +345,15 @@ fn base_card(state: &State, base: &KnowledgeBase) -> El {
         ));
     let mut foot = footer().child(
         label(count("documents_n", base.documents), 11.5, 400., MUTED)
+            .font(TextStyle::new(11.5, 400.).lh(17.25))
             .grow(1.)
             .min_w(0.)
             .truncate(),
     );
     if base.embedding_model.is_empty() {
-        foot = foot.child(label(kb_word("no_model"), 11.5, 400., CLAY));
+        foot = foot.child(
+            label(kb_word("no_model"), 11.5, 400., CLAY).font(TextStyle::new(11.5, 400.).lh(17.25)),
+        );
     }
     let no_desc = base.description.is_empty();
     let desc = if no_desc {
@@ -272,24 +361,37 @@ fn base_card(state: &State, base: &KnowledgeBase) -> El {
     } else {
         base.description.clone()
     };
-    let mut tile = card(&format!("knowledge-card-{id}"), &base.name)
-        .px(14.)
-        .pt(14.)
-        .pb(11.)
+    let desc_el = if no_desc {
+        text(desc)
+            .font(TextStyle::new(12.5, 400.).italic().lh(18.75))
+            .color(color(FAINT))
+            .w_full()
+            .wrap_anywhere()
+            .max_lines(2)
+    } else {
+        content(&desc, 12.5, 400., MUTED)
+            .w_full()
+            .wrap_anywhere()
+            .max_lines(2)
+    };
+    let body = col()
+        .w_full()
+        .min_w(0.)
+        .grow(1.)
+        .gap(8.)
         .child(title)
-        .child(
-            content(&desc, 12.5, 400., if no_desc { FAINT } else { MUTED })
-                .w_full()
-                .wrap_anywhere()
-                .max_lines(2),
-        )
+        .child(desc_el);
+    let mut tile = card(&format!("knowledge-card-{id}"), &base.name)
+        .pt(14.)
+        .px(14.)
+        .pb(11.)
+        .child(body)
         .child(foot)
         .on_press(move |s: &mut State| s.select_knowledge_base(&id));
     if base.pinned {
-        tile = tile.pl(17.0).child(
-            el().absolute(0., 0.)
+        tile = tile.pl(16.).child(
+            el().pin(Some(-1.), Some(-1.), None, Some(-1.))
                 .w(3.)
-                .h_full()
                 .radius(1.5)
                 .fill(color(AMBER)),
         );
@@ -327,7 +429,13 @@ fn library(state: &State, mut page: El, width: f32) -> El {
         .w_full()
         .gap(12.)
         .center_y()
-        .child(label(kb_word("title"), 18., 600., TEXT).role("heading"));
+        .child(
+            label(kb_word("title"), 18., 600., TEXT)
+                .font(TextStyle::new(18., 600.).lh(27.))
+                .role("heading")
+                .self_start()
+                .mt(3.),
+        );
     if width >= 730. {
         bar = bar
             .child(base_tabs(state))
@@ -444,7 +552,7 @@ fn status(doc: &KnowledgeDocument) -> El {
     } else {
         &doc.error
     };
-    let value = label(kb_word(word), 11.5, 400., tone);
+    let value = label(kb_word(word), 11.5, 400., tone).font(TextStyle::new(11.5, 400.).lh(17.25));
     if why.is_empty() {
         value
     } else {
@@ -482,28 +590,29 @@ fn size_of(bytes: u64) -> String {
 
 fn doc_card(state: &State, doc: &KnowledgeDocument) -> El {
     let id = doc.id.clone();
+    let head = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(file_icon(doc))
+        .child(
+            content(&doc.source, 13.5, 600., TEXT)
+                .min_w(0.)
+                .grow(1.)
+                .truncate(),
+        )
+        .child(document_menu(state, doc));
+    let body = col().w_full().min_w(0.).grow(1.).gap(8.).child(head);
     card(&format!("knowledge-doc-{id}"), &doc.source)
         .pt(12.)
         .px(12.)
         .pb(10.)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.)
-                .child(file_icon(doc))
-                .child(
-                    content(&doc.source, 13.5, 600., TEXT)
-                        .min_w(0.)
-                        .grow(1.)
-                        .truncate(),
-                )
-                .child(document_menu(state, doc)),
-        )
+        .child(body)
         .child(
             footer()
                 .child(
                     label(updated(doc), 11.5, 400., MUTED)
+                        .font(TextStyle::new(11.5, 400.).lh(17.25))
                         .min_w(0.)
                         .grow(1.)
                         .truncate(),
@@ -513,69 +622,127 @@ fn doc_card(state: &State, doc: &KnowledgeDocument) -> El {
         .on_press(move |s: &mut State| s.open_knowledge_chunks(&id))
 }
 
-fn doc_row(state: &State, doc: Option<&KnowledgeDocument>, width: f32) -> El {
-    let mut line = row()
+fn doc_columns() -> [rune::GridTrack; 6] {
+    [
+        rune::GridTrack::fixed(30.),
+        rune::GridTrack::new(0., 1.),
+        rune::GridTrack::fixed(72.),
+        rune::GridTrack::fixed(88.),
+        rune::GridTrack::fixed(130.),
+        rune::GridTrack::fixed(28.),
+    ]
+}
+
+fn doc_head_row() -> El {
+    let name = content(&kb_word("col_name"), 11.5, 400., MUTED)
         .w_full()
-        .gap(12.)
+        .truncate();
+    let size = content(&kb_word("col_size"), 11.5, 400., MUTED);
+    let state_word = content(&kb_word("col_status"), 11.5, 400., MUTED);
+    let when = content(&kb_word("col_updated"), 11.5, 400., MUTED)
+        .w_full()
+        .align(rune::Align::End);
+    el().w_full()
+        .grid_columns(&doc_columns())
+        .gaps(0., 12.)
+        .items_center()
+        .pt(8.)
         .px(14.)
-        .center_y()
-        .border_sides([0., 0., 1., 0.], color(LINE_SOFT));
-    if let Some(doc) = doc {
-        let id = doc.id.clone();
-        line = line
-            .key(format!("knowledge-doc-{id}"))
-            .h(49.)
-            .hover_fill(color(RAISED))
-            .label(&doc.source)
-            .role("button")
-            .focusable(true)
-            .on_press(move |s: &mut State| s.open_knowledge_chunks(&id))
-            .child(file_icon(doc))
-            .child(
-                content(&doc.source, 13., 400., TEXT)
-                    .min_w(0.)
-                    .grow(1.)
-                    .truncate(),
-            );
-    } else {
-        line = line.h(34.).fill(color(SURFACE)).child(el().w(30.)).child(
-            label(kb_word("col_name"), 11.5, 400., MUTED)
+        .pb(8.)
+        .border_layout()
+        .border_sides([0., 0., 1., 0.], color(LINE_SOFT))
+        .fill(color(SURFACE))
+        .child(name.grid_place(1, 1, 0, 1))
+        .child(size.grid_place(2, 1, 0, 1))
+        .child(state_word.grid_place(3, 1, 0, 1))
+        .child(when.grid_place(4, 1, 0, 1))
+}
+
+fn doc_row(state: &State, doc: &KnowledgeDocument, last: bool) -> El {
+    let id = doc.id.clone();
+    let mut line = el()
+        .key(format!("knowledge-doc-{id}"))
+        .w_full()
+        .grid_columns(&doc_columns())
+        .gaps(0., 12.)
+        .items_center()
+        .px(14.)
+        .py(9.)
+        .border_layout()
+        .label(&doc.source)
+        .role("button")
+        .focusable(true);
+    if !last {
+        line = line.border_sides([0., 0., 1., 0.], color(LINE_SOFT));
+    }
+    line.on_press(move |s: &mut State| s.open_knowledge_chunks(&id))
+        .child(file_icon(doc).grid_place(0, 1, 0, 1))
+        .child(
+            content(&doc.source, 13., 400., TEXT)
+                .w_full()
                 .min_w(0.)
-                .grow(1.),
-        );
-    }
-    if width >= 460. {
-        line = line.child(
-            label(
-                doc.map_or_else(|| kb_word("col_size"), |d| size_of(d.size)),
-                11.5,
-                400.,
-                MUTED,
-            )
-            .w(72.),
-        );
-    }
-    if width >= 300. {
-        line = line.child(
-            doc.map_or_else(|| label(kb_word("col_status"), 11.5, 400., MUTED), status)
-                .w(88.),
-        );
-    }
-    if width >= 570. {
-        line = line.child(row().w(130.).justify_end().child(label(
-            doc.map_or_else(|| kb_word("col_updated"), updated),
-            11.5,
-            400.,
-            MUTED,
-        )));
-    }
-    line.child(doc.map_or_else(|| el().w(28.), |d| document_menu(state, d).w(28.)))
+                .truncate()
+                .grid_place(1, 1, 0, 1),
+        )
+        .child(content(&size_of(doc.size), 11.5, 400., MUTED).grid_place(2, 1, 0, 1))
+        .child(status(doc).grid_place(3, 1, 0, 1))
+        .child(
+            content(&updated(doc), 11.5, 400., MUTED)
+                .w_full()
+                .align(rune::Align::End)
+                .grid_place(4, 1, 0, 1),
+        )
+        .child(document_menu(state, doc).grid_place(5, 1, 0, 1))
+}
+
+fn folder_dots(state: &State, id: &str) -> El {
+    let title = kb_word("more");
+    let trigger = row()
+        .key(format!("knowledge-folder-more-{id}"))
+        .role("button")
+        .label(title.clone())
+        .focusable(true)
+        .px(2.)
+        .hover_group_pointer()
+        .child(tone_text("\u{22ef}", 13., 400., FAINT, TEXT));
+    menu_trigger(state, trigger, Menu::Folder(id.to_owned()))
 }
 
 fn folder_row(state: &State, id: &str, name: &str, n: u64) -> El {
     let current = state.knowledge_folder == id;
     let target = id.to_owned();
     let key = if id.is_empty() { "root" } else { id };
+    let tone = if current { TEXT } else { MUTED };
+    let icon = glyph(
+        if current {
+            &FOLDER_OPEN
+        } else {
+            &FOLDER_CLOSED
+        },
+        15.,
+        tone,
+    );
+    let fname = row()
+        .key(format!("knowledge-folder-{key}"))
+        .role("button")
+        .label(name)
+        .checked(current)
+        .focusable(true)
+        .grow(1.)
+        .min_w(0.)
+        .gap(7.)
+        .pl(7.)
+        .pr(4.)
+        .py(6.)
+        .center_y()
+        .child(icon)
+        .child(
+            content(name, 13., if current { 600. } else { 400. }, tone)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        )
+        .on_press(move |s: &mut State| s.select_knowledge_folder(&target));
     let mut item = row()
         .w_full()
         .center_y()
@@ -583,56 +750,33 @@ fn folder_row(state: &State, id: &str, name: &str, n: u64) -> El {
         .pr(4.)
         .radius(7.)
         .hover_fill(color(RAISED))
+        .fill(if current {
+            color(RAISED)
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(fname)
         .child(
-            row()
-                .key(format!("knowledge-folder-{key}"))
-                .role("button")
-                .label(name)
-                .checked(current)
-                .focusable(true)
-                .grow(1.)
-                .min_w(0.)
-                .gap(7.)
-                .pl(7.)
-                .py(6.)
-                .center_y()
-                .child(glyph(&icons::FOLDER, 15., MUTED))
-                .child(
-                    content(
-                        name,
-                        13.,
-                        if current { 600. } else { 400. },
-                        if current { TEXT } else { MUTED },
-                    )
-                    .grow(1.)
-                    .min_w(0.)
-                    .truncate(),
-                )
-                .on_press(move |s: &mut State| s.select_knowledge_folder(&target)),
-        )
-        .child(label(n.to_string(), 11., 400., FAINT));
-    if current {
-        item = item.fill(color(RAISED));
-    }
-    if !id.is_empty() {
-        item = item.child(
-            dots(
-                state,
-                &format!("knowledge-folder-more-{id}"),
-                Menu::Folder(id.to_owned()),
-            )
-            .w(20.),
+            text(n.to_string())
+                .font(TextStyle::new(11., 400.).lh(16.5))
+                .color(color(FAINT)),
         );
+    if !id.is_empty() {
+        item = item.child(folder_dots(state, id));
     }
     item
 }
 
 fn folder_tree(state: &State, width: f32) -> El {
     if !state.knowledge_tree_open {
-        return control("knowledge-folders-toggle", &kb_word("folders_show"), true)
-            .size(24., 24.)
-            .child(label("\u{bb}", 15., 400., MUTED))
-            .on_press(State::toggle_knowledge_tree);
+        return square(
+            "knowledge-folders-toggle",
+            &kb_word("folders_show"),
+            "\u{bb}",
+        )
+        .self_start()
+        .mr(2.)
+        .on_press(State::toggle_knowledge_tree);
     }
     let root = state
         .knowledge_docs
@@ -648,27 +792,27 @@ fn folder_tree(state: &State, width: f32) -> El {
                 .w_full()
                 .center_y()
                 .gap(4.)
+                .pt(2.)
+                .px(4.)
                 .pb(6.)
                 .child(
-                    label(kb_word("folders"), 12.5, 600., TEXT)
+                    label(kb_word("folders"), 12.5, 700., TEXT)
+                        .font(TextStyle::new(12.5, 700.).lh(18.75))
                         .grow(1.)
                         .min_w(0.)
                         .truncate(),
                 )
                 .child(
-                    tool(
-                        "knowledge-folder-new",
-                        &kb_word("folder_new"),
-                        &icons::PLUS,
-                        MUTED,
-                    )
-                    .on_press(State::start_knowledge_folder_naming),
+                    square("knowledge-folder-new", &kb_word("folder_new"), "+")
+                        .on_press(State::start_knowledge_folder_naming),
                 )
                 .child(
-                    control("knowledge-folders-toggle", &kb_word("folders_hide"), true)
-                        .size(24., 24.)
-                        .child(label("\u{ab}", 15., 400., MUTED))
-                        .on_press(State::toggle_knowledge_tree),
+                    square(
+                        "knowledge-folders-toggle",
+                        &kb_word("folders_hide"),
+                        "\u{ab}",
+                    )
+                    .on_press(State::toggle_knowledge_tree),
                 ),
         )
         .child(folder_row(state, "", &kb_word("root"), root as u64));
@@ -685,6 +829,7 @@ fn folder_tree(state: &State, width: f32) -> El {
         .w(width)
         .h_full()
         .pr(12.)
+        .border_layout()
         .border_sides([0., 1., 0., 0.], color(LINE_SOFT))
         .scroll(ScrollSpec::default())
         .child(body)
@@ -694,7 +839,13 @@ fn breadcrumb(key: &str, title: &str) -> El {
     control(key, title, true)
         .px(7.)
         .py(3.)
-        .child(content(title, 15., 400., MUTED).min_w(0.).truncate())
+        .hover_group_pointer()
+        .child(
+            content(title, 15., 400., MUTED)
+                .group_color(color(TEXT))
+                .min_w(0.)
+                .truncate(),
+        )
 }
 
 fn path() -> El {
@@ -707,7 +858,9 @@ fn path() -> El {
         .gap(6.)
 }
 fn slash() -> El {
-    label("/", 15., 400., FAINT).a11y_hidden()
+    label("/", 15., 400., FAINT)
+        .font(TextStyle::new(15., 400.).lh(22.5))
+        .a11y_hidden()
 }
 
 fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> El {
@@ -724,14 +877,16 @@ fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> E
             .min_w(0.)
             .shrink()
             .child(content(&base.name, 15., 600., TEXT).min_w(0.).truncate())
-            .child(label("\u{25be}", 10., 400., FAINT)),
+            .child(label("\u{25be}", 10., 400., FAINT).font(TextStyle::new(10., 400.).lh(15.))),
         Menu::Switch,
     );
     let mut crumbs = path().child(home).child(slash()).child(switch);
     if width > 520. {
-        crumbs = crumbs
-            .child(slash())
-            .child(label(kb_word("documents"), 15., 600., TEXT));
+        crumbs = crumbs.child(slash()).child(
+            content(&kb_word("documents"), 15., 600., TEXT)
+                .px(2.)
+                .py(3.),
+        );
     }
     let mut views = row()
         .key("knowledge-views")
@@ -768,11 +923,12 @@ fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> E
                 &GEAR,
                 MUTED,
             )
+            .size(28., 28.)
             .on_press(State::open_knowledge_settings),
         )
         .child(menu_trigger(
             state,
-            tool("knowledge-add", &kb_word("add"), &icons::PLUS, MUTED),
+            square("knowledge-add", &kb_word("add"), "+"),
             Menu::Add,
         ))
         .child(close_button());
@@ -790,7 +946,7 @@ fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> E
     let tree_width = if state.knowledge_tree_open {
         190.0
     } else {
-        24.
+        26.
     };
     let available = (width - tree_width - 14.).max(0.);
     let mut here = row()
@@ -803,7 +959,8 @@ fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> E
             control("knowledge-root", &kb_word("root"), true)
                 .px(7.)
                 .py(3.)
-                .child(label(kb_word("root"), 12.5, 400., MUTED))
+                .hover_group_pointer()
+                .child(content(&kb_word("root"), 12.5, 400., MUTED).group_color(color(TEXT)))
                 .on_press(|s: &mut State| s.select_knowledge_folder("")),
         );
     if let Some(folder) = state
@@ -812,9 +969,13 @@ fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> E
         .flatten()
         .find(|f| f.id == state.knowledge_folder)
     {
-        here = here
-            .child(slash())
-            .child(content(&folder.name, 12.5, 600., TEXT).min_w(0.).truncate());
+        here = here.child(slash()).child(
+            content(&folder.name, 12.5, 600., TEXT)
+                .px(2.)
+                .py(3.)
+                .min_w(0.)
+                .truncate(),
+        );
     }
     let mut files = col().grow(1.).min_w(0.).h_full().gap(10.);
     if !base.embedding_model.is_empty() {
@@ -823,7 +984,7 @@ fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> E
             .gap(4.)
             .center_y()
             .child(
-                input("knowledge-search", &title, &state.knowledge_query)
+                search_input("knowledge-search", &title, &state.knowledge_query)
                     .w((available - 35.).clamp(80., 200.))
                     .placeholder(title.clone(), color(FAINT))
                     .on_edit(|s: &mut State| &mut s.knowledge_query)
@@ -873,9 +1034,10 @@ fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> E
                 doc_card(state, d)
             }));
         } else {
-            let mut list = col().w_full().child(doc_row(state, None, available));
-            for doc in rows {
-                list = list.child(doc_row(state, Some(doc), available));
+            let mut list = col().w_full().child(doc_head_row());
+            let count = rows.len();
+            for (index, doc) in rows.into_iter().enumerate() {
+                list = list.child(doc_row(state, doc, index + 1 == count));
             }
             files = files.child(
                 col()
@@ -886,6 +1048,7 @@ fn documents(state: &State, base: &KnowledgeBase, mut page: El, width: f32) -> E
                     .scroll(ScrollSpec::default())
                     .radius(12.)
                     .clip_rounded(12.)
+                    .border_layout()
                     .fill(color(INK))
                     .border_sides([1.; 4], color(LINE))
                     .child(list),
