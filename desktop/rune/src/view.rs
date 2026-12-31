@@ -5555,17 +5555,16 @@ fn live_feather() -> El {
     let animated = motion_allowed();
     let mut feather = el()
         .key("live-feather")
-        .size(40.0, 46.0)
-        .ml(-6.0)
+        .size(34.0, 46.0)
         .mr(-4.0)
         .mt(-13.0)
         .mb(-13.0)
         .a11y_hidden();
     let ink = Tone::fixed(0xe8edf2);
     let streaks: [(f32, f32, f64, f32); 3] = [
-        (8.0, 2.5, 2.6, 0.32),
-        (19.0, 4.0, 2.9, 0.48),
-        (29.0, 3.0, 3.2, 0.4),
+        (2.0, 2.5, 2.6, 0.32),
+        (13.0, 4.0, 2.9, 0.48),
+        (23.0, 3.0, 3.2, 0.4),
     ];
     for (index, (from_x, width, period, tilt)) in streaks.into_iter().enumerate() {
         let start_y = 2.0 + index as f32 * 9.0;
@@ -12221,17 +12220,23 @@ fn chat_params_disc(state: &State) -> El {
             ("gui.settings.roles.sum_iters", "Tool calls", iters_text),
             ("gui.settings.roles.sum_ctx", "Context", ctx_text),
         ];
-        let mut summary = row().center_y().gap(0.0).min_w(0.0);
+        let mut summary = row().center_y().gap(0.0).min_w(0.0).shrink();
         for (index, (key, fallback, value)) in parts.into_iter().enumerate() {
             if index > 0 {
-                summary = summary.child(plain("\u{b7}", 11.5, 450.0, FAINT).px(5.0));
+                summary = summary.child(plain("\u{b7}", 11.5, 450.0, FAINT).px(3.0));
             }
             summary = summary.child(
                 row()
                     .center_y()
                     .gap(3.0)
-                    .child(shared_plain(key, fallback, 11.5, 400.0, FAINT))
-                    .child(plain(value, 11.5, 450.0, TEXT)),
+                    .shrink()
+                    .min_w(0.0)
+                    .child(
+                        shared_plain(key, fallback, 11.5, 400.0, FAINT)
+                            .shrink()
+                            .truncate(),
+                    )
+                    .child(plain(value, 11.5, 450.0, TEXT).shrink().truncate()),
             );
         }
         disc = disc.child(summary);
@@ -12695,6 +12700,8 @@ fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
             .child(
                 row()
                     .key(format!("role-connect-{role}"))
+                    .w_full()
+                    .min_w(0.0)
                     .role("button")
                     .label(label.clone())
                     .focusable(!state.roles_busy)
@@ -12707,6 +12714,8 @@ fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
                     .child(
                         shared_plain(key, fallback, 13.0, 450.0, MUTED)
                             .grow(1.0)
+                            .min_w(0.0)
+                            .shrink()
                             .truncate(),
                     )
                     .child(plain("\u{203a}", 12.0, 500.0, FAINT))

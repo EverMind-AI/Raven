@@ -9145,6 +9145,9 @@ fn the_onboarding_wizard_walks_from_a_chosen_model_to_web_search() {
         tree_names(&search)
     );
     let model = read(1);
+    let warnings = model["warnings"].to_string();
+    assert!(!warnings.contains("chat-params-toggle"), "{warnings}");
+    assert!(!warnings.contains("role-connect-"), "{warnings}");
     let keys = tree_keys(&model);
     for key in ["onboard-page", "provider-acme", "onboard-next"] {
         assert!(
@@ -10502,6 +10505,7 @@ fn the_live_row_sits_above_the_composer_card() {
     );
     let live = element_rect(&tree, "live-meter").expect("the live row is laid out");
     let feather = element_rect(&tree, "live-feather").expect("the live row has a feather");
+    assert!(feather[0] >= live[0] && feather[0] + feather[2] <= live[0] + live[2]);
     for index in 0..3 {
         let piece =
             element_rect(&tree, &format!("live-feather-{index}")).expect("a feather particle");
