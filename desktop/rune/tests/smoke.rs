@@ -4740,9 +4740,32 @@ fn import_sync_rail_shows_progress_and_only_the_available_actions() {
 fn import_duplicate_package_offers_both_choices() {
     let tree = flow_scene("import-duplicate", serde_json::json!([]));
     let keys = tree_keys(&tree);
-    for key in ["import-existing", "import-again", "import-close"] {
+    for key in [
+        "confirm-sheet",
+        "confirm-sheet-title",
+        "confirm-sheet-body",
+        "confirm-sheet-cancel",
+        "confirm-sheet-alt",
+        "confirm-sheet-ok",
+    ] {
         assert!(keys.iter().any(|k| k == key), "{key}: {keys:?}");
     }
+    assert_eq!(
+        tree_name(&tree, "confirm-sheet-title").as_deref(),
+        Some("Already imported")
+    );
+    assert_eq!(
+        tree_name(&tree, "confirm-sheet-cancel").as_deref(),
+        Some("Cancel")
+    );
+    assert_eq!(
+        tree_name(&tree, "confirm-sheet-alt").as_deref(),
+        Some("Import anyway")
+    );
+    assert_eq!(
+        tree_name(&tree, "confirm-sheet-ok").as_deref(),
+        Some("Open existing")
+    );
 }
 
 #[test]
@@ -9249,7 +9272,7 @@ fn the_onboarding_wizard_walks_from_a_chosen_model_to_web_search() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.50,1.10,1.70,2.20,3.20".to_owned(),
+            "0.50,1.10,1.70,2.20,3.10,3.45".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -9325,7 +9348,18 @@ fn the_onboarding_wizard_walks_from_a_chosen_model_to_web_search() {
             .iter()
             .any(|found| found == "onboard-page")
     );
-    let closed = read(4);
+    let fading = read(4);
+    let keys = tree_keys(&fading);
+    assert!(
+        keys.iter().any(|found| found == "onboard-page"),
+        "the wizard stays mounted while its close fades: {keys:?}"
+    );
+    let opacity = element_opacity(&fading, "onboard-page").expect("the onboarding page opacity");
+    assert!(
+        (0.2..0.8).contains(&opacity),
+        "the closing wizard fades at half-way: {opacity}"
+    );
+    let closed = read(5);
     let keys = tree_keys(&closed);
     assert!(
         keys.iter().any(|found| found == "raven-window")
@@ -12474,6 +12508,313 @@ fn onboard_full_flow_skips_the_connector_and_requires_embedding_for_sync() {
     assert!(!tree_has_name(&tree, "Optional"));
     assert!(tree_has_name(&tree, "Start sync"));
     assert!(tree_has_name(&tree, "Coming soon"));
+}
+
+#[test]
+fn a_stale_agent_card_asks_directly_in_the_confirm_sheet() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-agent-stale-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the stale agent directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("stale.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.20, "type": "tap", "key": "agent-card-connect-codex"},
+            {"t": 0.80, "type": "tap", "key": "confirm-sheet-cancel"}
+        ]}"#,
+    )
+    .expect("write the stale agent script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "agent-stale".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.15,0.55,1.15".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the stale agent script must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the stale agent tree is valid JSON")
+    };
+    let before = tree_keys(&read(0));
+    assert!(before.iter().any(|key| key == "agent-codex"));
+    assert!(!before.iter().any(|key| key == "confirm-sheet"));
+    let asked = read(1);
+    let keys = tree_keys(&asked);
+    for key in [
+        "confirm-sheet",
+        "confirm-sheet-title",
+        "confirm-sheet-body",
+        "confirm-sheet-ok",
+    ] {
+        assert!(keys.iter().any(|found| found == key), "{key}: {keys:?}");
+    }
+    assert!(
+        !keys.iter().any(|key| key == "agent-detail"),
+        "a stale card asks without opening the sheet first: {keys:?}"
+    );
+    assert_eq!(
+        tree_name(&asked, "confirm-sheet-title").as_deref(),
+        Some("Switch transport")
+    );
+    assert!(
+        tree_name(&asked, "confirm-sheet-body").is_some_and(|body| body.contains("codex")
+            && body.contains("ACP")
+            || body.contains("acp")),
+        "the migration question names the agent and the new transport: {:?}",
+        tree_name(&asked, "confirm-sheet-body")
+    );
+    let cancelled = tree_keys(&read(2));
+    assert!(cancelled.iter().any(|key| key == "agent-codex"));
+    assert!(!cancelled.iter().any(|key| key == "confirm-sheet"));
+    assert!(!cancelled.iter().any(|key| key == "agent-detail"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_agent_sheet_removes_an_agent_through_the_confirm_sheet() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-agent-remove-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the agent remove directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("remove.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.15, "type": "tap", "key": "agent-mirasim_claude"},
+            {"t": 0.55, "type": "tap", "key": "agent-remove"}
+        ]}"#,
+    )
+    .expect("write the agent remove script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "agent-hub".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.45,0.95".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the agent remove script must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the agent remove tree is valid JSON")
+    };
+    let sheet = read(0);
+    let keys = tree_keys(&sheet);
+    assert!(keys.iter().any(|key| key == "agent-detail"));
+    assert!(keys.iter().any(|key| key == "agent-remove"));
+    let asked = read(1);
+    let keys = tree_keys(&asked);
+    for key in [
+        "confirm-sheet",
+        "confirm-sheet-title",
+        "confirm-sheet-body",
+        "confirm-sheet-ok",
+    ] {
+        assert!(keys.iter().any(|found| found == key), "{key}: {keys:?}");
+    }
+    assert_eq!(
+        tree_name(&asked, "confirm-sheet-title").as_deref(),
+        Some("Remove")
+    );
+    assert_eq!(
+        tree_name(&asked, "confirm-sheet-body").as_deref(),
+        Some("Take this agent off the roster?")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_report_problem_severity_opens_as_a_select_with_four_options() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-export-select-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the export select directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("select.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.20, "type": "tap", "key": "export-severity"},
+            {"t": 0.60, "type": "tap", "key": "export-sev-high"}
+        ]}"#,
+    )
+    .expect("write the export select script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "export-report".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.45,0.95".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the export select script must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the export select tree is valid JSON")
+    };
+    let open = read(0);
+    let keys = tree_keys(&open);
+    for key in [
+        "export-severity",
+        "export-severity-list",
+        "export-sev-low",
+        "export-sev-medium",
+        "export-sev-high",
+        "export-sev-critical",
+        "export-description",
+        "export-reporter",
+    ] {
+        assert!(keys.iter().any(|found| found == key), "{key}: {keys:?}");
+    }
+    let chosen = read(1);
+    let keys = tree_keys(&chosen);
+    assert!(!keys.iter().any(|key| key == "export-severity-list"));
+    assert!(!keys.iter().any(|key| key == "export-sev-high"));
+    assert!(
+        tree_names(&chosen).iter().any(|name| name == "High"),
+        "the select shows the chosen severity: {:?}",
+        tree_names(&chosen)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_onboarding_provider_form_keeps_validation_errors_inline_and_shows_azure_fields() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-onboard-azure-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the onboard azure directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("azure.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.15, "type": "tap", "key": "onboard-connect"}
+        ]}"#,
+    )
+    .expect("write the onboard azure script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "onboard-azure".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.10,0.45".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the onboard azure script must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the onboard azure tree is valid JSON")
+    };
+    let form = read(0);
+    let keys = tree_keys(&form);
+    for key in [
+        "onboard-provider-deployment",
+        "onboard-provider-api-version",
+        "onboard-connect",
+        "onboard-provider-menu",
+    ] {
+        assert!(keys.iter().any(|found| found == key), "{key}: {keys:?}");
+    }
+    let asked = read(1);
+    let keys = tree_keys(&asked);
+    assert!(
+        keys.iter().any(|found| found == "onboard-provider-error"),
+        "the provider refusal is inline: {keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|found| found == "onboard-error"),
+        "the provider refusal is not in the footer: {keys:?}"
+    );
+    assert_eq!(
+        tree_name(&asked, "onboard-provider-error").as_deref(),
+        Some("Enter the API key first")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn closing_a_running_export_asks_in_the_global_confirm_sheet() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-export-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the export close directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("close.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.20, "type": "tap", "key": "export-close"},
+            {"t": 0.70, "type": "tap", "key": "confirm-sheet-cancel"}
+        ]}"#,
+    )
+    .expect("write the export close script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "export-working".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.15,0.55,1.05".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the export close script must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the export close tree is valid JSON")
+    };
+    let page = read(0);
+    let keys = tree_keys(&page);
+    assert!(keys.iter().any(|key| key == "export-page"));
+    assert!(!keys.iter().any(|key| key == "export-close-confirm"));
+    assert!(!keys.iter().any(|key| key == "confirm-sheet"));
+    let asked = read(1);
+    let keys = tree_keys(&asked);
+    for key in [
+        "confirm-sheet",
+        "confirm-sheet-title",
+        "confirm-sheet-body",
+        "confirm-sheet-cancel",
+        "confirm-sheet-ok",
+    ] {
+        assert!(keys.iter().any(|found| found == key), "{key}: {keys:?}");
+    }
+    assert_eq!(
+        tree_name(&asked, "confirm-sheet-title").as_deref(),
+        Some("Stop the export?")
+    );
+    assert_eq!(
+        tree_name(&asked, "confirm-sheet-body").as_deref(),
+        Some("The package being written will be discarded.")
+    );
+    assert_eq!(
+        tree_name(&asked, "confirm-sheet-ok").as_deref(),
+        Some("Stop")
+    );
+    let cancelled = read(2);
+    let keys = tree_keys(&cancelled);
+    assert!(keys.iter().any(|key| key == "export-page"));
+    assert!(!keys.iter().any(|key| key == "confirm-sheet"));
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 fn element_path_opacity(tree: &serde_json::Value, suffix: &str) -> Option<f64> {
