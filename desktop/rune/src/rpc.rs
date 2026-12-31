@@ -1280,17 +1280,48 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             ));
             return Ok(());
         }
-        let sub: Subscription = self
+        let sub: Option<Subscription> = match self
             .rpc
             .call("turn.subscribe", json!({"session_key": session.id}))
-            .await?;
-        if view.info.running && !sub.running {
+            .await
+        {
+            Ok(sub) => Some(sub),
+            Err(error @ Failure::Rejected { .. }) => {
+                let notice = crate::i18n::shared_fill(
+                    "gui.op.subscribe_failed",
+                    &[("detail", &error.message())],
+                );
+                (self.notify)(Update::Toast(notice));
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(sub) = &sub
+            && view.info.running
+            && !sub.running
+        {
             // The turn finished before this subscription existed, so its final reply is on disk.
             view = self.resume(&session.id).await?;
         }
         self.forget_background(&session.id).await?;
-        self.activate(&session.id, sub.subscription_id).await?;
-        session.running = sub.running;
+        if let Some(sub) = sub {
+            self.activate(&session.id, sub.subscription_id).await?;
+            session.running = sub.running;
+        } else {
+            let previous = self
+                .current
+                .as_ref()
+                .filter(|entry| entry.id != session.id)
+                .map(|entry| entry.id.clone());
+            if let Some(old) = self.subscription.take() {
+                if let Some(previous) = previous {
+                    self.rpc.background.push_back((previous, old));
+                } else {
+                    self.unsubscribe(old).await?;
+                }
+            }
+            session.running = view.info.running;
+        }
         if let Some(title) = view.info.title {
             session.title = title;
         }
@@ -2571,13 +2602,42 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
-    async fn ignore_refusal<T: DeserializeOwned>(
+    /// Open a conversation by its id, saying a failure as the toast the web
+    /// client raises rather than as a turn error.
+    async fn open_session(&mut self, session: Session) -> Result<()> {
+        let view = match self.resume(&session.id).await {
+            Ok(view) => view,
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::OpenFailed(error.message()));
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        match self.open(session, view, false).await {
+            Ok(()) => Ok(()),
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::OpenFailed(error.message()));
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Run one plugin, skill or tool write. A refusal is toasted with the
+    /// shared operation-failed copy, the way the web client words every
+    /// settings-page write, and comes back as None; a lost connection still
+    /// ends the worker.
+    async fn plugin_call<T: DeserializeOwned>(
         &mut self,
         method: &'static str,
         params: Value,
-    ) -> Result<()> {
+    ) -> Result<Option<T>> {
         match self.rpc.call::<T>(method, params).await {
-            Ok(_) | Err(Failure::Rejected { .. }) => Ok(()),
+            Ok(reply) => Ok(Some(reply)),
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::OperationFailed(error.message()));
+                Ok(None)
+            }
             Err(error) => Err(error),
         }
     }
@@ -2714,14 +2774,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     *self.current = Some(session.clone());
                     (self.notify)(Update::Resumed(session));
                 } else {
-                    let view = self.resume(&session.id).await?;
-                    self.open(session, view, false).await?;
+                    self.open_session(session).await?;
                 }
             }
-            Action::Open(session) => {
-                let view = self.resume(&session.id).await?;
-                self.open(session, view, false).await?;
-            }
+            Action::Open(session) => self.open_session(session).await?,
             Action::EnterDraft => {
                 self.park_current().await?;
             }
@@ -2758,30 +2814,85 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let mut session = Session::new(view.session_id.clone(), "");
                 session.workdir = workdir;
                 if let Some((model, provider)) = model {
-                    self.ignore_refusal::<ConfigSet>(
-                        "config.set",
-                        json!({
-                            "key": "model",
-                            "value": model,
-                            "provider": provider,
-                            "session_id": session.id,
-                        }),
-                    )
-                    .await?;
+                    match self
+                        .rpc
+                        .call::<ConfigSet>(
+                            "config.set",
+                            json!({
+                                "key": "model",
+                                "value": model,
+                                "provider": provider,
+                                "session_id": session.id,
+                            }),
+                        )
+                        .await
+                    {
+                        Ok(reply) if reply.applied => {}
+                        Ok(_) => {
+                            let detail = crate::i18n::shared("gui.model.refused")
+                                .unwrap_or_else(|| {
+                                    "Set a model in Settings first - this gateway started without one"
+                                        .into()
+                                });
+                            let notice = crate::i18n::shared_fill(
+                                "gui.op.switch_failed",
+                                &[("detail", &detail)],
+                            );
+                            (self.notify)(Update::Toast(notice));
+                        }
+                        Err(error @ Failure::Rejected { .. }) => {
+                            let notice = crate::i18n::shared_fill(
+                                "gui.op.switch_failed",
+                                &[("detail", &error.message())],
+                            );
+                            (self.notify)(Update::Toast(notice));
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 if let Some(mode) = tier {
-                    self.ignore_refusal::<SessionModeReply>(
-                        "session.set_mode",
-                        json!({"session_key": session.id, "mode": mode}),
-                    )
-                    .await?;
+                    match self
+                        .rpc
+                        .call::<SessionModeReply>(
+                            "session.set_mode",
+                            json!({"session_key": session.id, "mode": mode}),
+                        )
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(error @ Failure::Rejected { .. }) => {
+                            let head = crate::i18n::shared("gui.tier.title")
+                                .unwrap_or_else(|| "Mode".into());
+                            let notice = crate::i18n::fill(
+                                "{a}: {b}",
+                                &[("a", &head), ("b", &error.message())],
+                            );
+                            (self.notify)(Update::Toast(notice));
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 if let Some(effort) = effort {
-                    self.ignore_refusal::<SessionEffortReply>(
-                        "session.set_effort",
-                        json!({"session_key": session.id, "effort": effort}),
-                    )
-                    .await?;
+                    match self
+                        .rpc
+                        .call::<SessionEffortReply>(
+                            "session.set_effort",
+                            json!({"session_key": session.id, "effort": effort}),
+                        )
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(error @ Failure::Rejected { .. }) => {
+                            let head = crate::i18n::shared("gui.effort.title")
+                                .unwrap_or_else(|| "Reasoning effort".into());
+                            let notice = crate::i18n::fill(
+                                "{a}: {b}",
+                                &[("a", &head), ("b", &error.message())],
+                            );
+                            (self.notify)(Update::Toast(notice));
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 if let Some(mode) = permission {
                     let applied = match self
@@ -4025,24 +4136,26 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 return self.watch_upgrade(since_ms).await;
             }
             Action::LoadExt => self.load_ext().await?,
-            Action::ToggleTool {
-                name,
-                enabled,
-                disabled,
-            } => {
-                let _: Value = self
+            Action::ToggleTool { disabled, .. } => {
+                match self
                     .rpc
-                    .call(
+                    .call::<SettingsSet>(
                         "settings.set",
                         json!({"key": "tools.disabledTools", "value": disabled}),
                     )
-                    .await?;
-                (self.notify)(Update::ExtStatus(if enabled {
-                    crate::i18n::fill("Enabled {name}.", &[("name", &name)])
-                } else {
-                    crate::i18n::fill("Disabled {name}.", &[("name", &name)])
-                }));
-                self.load_ext().await?;
+                    .await
+                {
+                    Ok(_) => {
+                        let notice = crate::i18n::shared("gui.op.saved_next_turn")
+                            .unwrap_or_else(|| "Saved. It applies from the next turn.".into());
+                        (self.notify)(Update::PluginToast(notice));
+                        self.load_ext().await?;
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::OperationFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::SetWebVendor { tool, vendor } => {
                 let key = if tool == "web_search" {
@@ -4050,10 +4163,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 } else {
                     "tools.web.fetch.provider"
                 };
-                let reply: SettingsSet = self
-                    .rpc
-                    .call("settings.set", json!({"key": key, "value": vendor}))
-                    .await?;
+                let Some(reply) = self
+                    .plugin_call::<SettingsSet>(
+                        "settings.set",
+                        json!({"key": key, "value": vendor}),
+                    )
+                    .await?
+                else {
+                    return Ok(());
+                };
                 self.load_settings_info().await?;
                 self.load_ext().await?;
                 (self.notify)(Update::ExtStatus(if reply.applied {
@@ -4066,10 +4184,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::SetWebKeys { writes, cleared } => {
                 for (key, value) in writes {
-                    let _: SettingsSet = self
-                        .rpc
-                        .call("settings.set", json!({"key": key, "value": value}))
-                        .await?;
+                    if self
+                        .plugin_call::<SettingsSet>(
+                            "settings.set",
+                            json!({"key": key, "value": value}),
+                        )
+                        .await?
+                        .is_none()
+                    {
+                        return Ok(());
+                    }
                 }
                 (self.notify)(Update::WebKeySaved);
                 self.load_settings_info().await?;
@@ -4081,10 +4205,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }));
             }
             Action::ToggleMcp { name, enabled } => {
-                let _: Value = self
-                    .rpc
-                    .call("plug.toggle", json!({"name": name, "enabled": enabled}))
-                    .await?;
+                if self
+                    .plugin_call::<Value>("plug.toggle", json!({"name": name, "enabled": enabled}))
+                    .await?
+                    .is_none()
+                {
+                    return Ok(());
+                }
                 (self.notify)(Update::ExtStatus(if enabled {
                     crate::i18n::fill("Enabled {name}.", &[("name", &name)])
                 } else {
@@ -4093,7 +4220,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.load_ext().await?;
             }
             Action::RetryMcp { name } => {
-                let reply: PlugReply = self.rpc.call("plug.retry", json!({"name": name})).await?;
+                let Some(reply) = self
+                    .plugin_call::<PlugReply>("plug.retry", json!({"name": name}))
+                    .await?
+                else {
+                    return Ok(());
+                };
                 (self.notify)(Update::ExtStatus(crate::i18n::fill(
                     "Retried {name}.",
                     &[("name", &name)],
@@ -4107,7 +4239,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.load_ext().await?;
             }
             Action::SignInMcp { name } => {
-                let reply: PlugReply = self.rpc.call("plug.auth", json!({"name": name})).await?;
+                let Some(reply) = self
+                    .plugin_call::<PlugReply>("plug.auth", json!({"name": name}))
+                    .await?
+                else {
+                    return Ok(());
+                };
                 (self.notify)(Update::McpAuth {
                     name,
                     url: reply.mcp.and_then(|server| server.auth_url),
@@ -4128,7 +4265,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
             Action::RevokeMcpAuth { name } => {
-                let _: PlugReply = self.rpc.call("plug.revoke", json!({"name": name})).await?;
+                if self
+                    .plugin_call::<PlugReply>("plug.revoke", json!({"name": name}))
+                    .await?
+                    .is_none()
+                {
+                    return Ok(());
+                }
                 (self.notify)(Update::ExtStatus(crate::i18n::fill(
                     "Revoked the credential of {name}.",
                     &[("name", name.as_str())],
@@ -4139,10 +4282,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let cleared = form
                     .values()
                     .all(|value| value.as_str().is_some_and(|text| text.is_empty()));
-                let _: PlugReply = self
-                    .rpc
-                    .call("plug.configure", json!({"name": name, "form": form}))
-                    .await?;
+                if self
+                    .plugin_call::<PlugReply>("plug.configure", json!({"name": name, "form": form}))
+                    .await?
+                    .is_none()
+                {
+                    return Ok(());
+                }
                 (self.notify)(Update::McpFieldSaved);
                 (self.notify)(Update::ExtStatus(if cleared {
                     "Cleared the credential.".into()
@@ -4431,7 +4577,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 if let Some(dir) = project_dir {
                     params["project_dir"] = json!(dir);
                 }
-                let _: Value = self.rpc.call("skills.manage", params).await?;
+                if self
+                    .plugin_call::<Value>("skills.manage", params)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(());
+                }
                 (self.notify)(Update::ExtStatus(crate::i18n::fill(
                     "Opened {file}.",
                     &[("file", &label)],
@@ -4442,10 +4594,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     (self.notify)(Update::Failed("That skill name cannot be removed.".into()));
                     return Ok(());
                 }
-                let reply: SkillhubRemoveReply = self
-                    .rpc
-                    .call("skillhub.remove", json!({"name": name, "scope": "global"}))
-                    .await?;
+                let Some(reply) = self
+                    .plugin_call::<SkillhubRemoveReply>(
+                        "skillhub.remove",
+                        json!({"name": name, "scope": "global"}),
+                    )
+                    .await?
+                else {
+                    return Ok(());
+                };
                 if reply.removed {
                     (self.notify)(Update::SkillUninstalled(if reply.name.is_empty() {
                         name
@@ -4466,10 +4623,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 project_dir,
             } => {
                 let action = if blocked { "block" } else { "unblock" };
-                let _: Value = self
-                    .rpc
-                    .call("skills.manage", json!({"action": action, "query": name}))
-                    .await?;
+                if self
+                    .plugin_call::<Value>("skills.manage", json!({"action": action, "query": name}))
+                    .await?
+                    .is_none()
+                {
+                    return Ok(());
+                }
                 (self.notify)(Update::ExtStatus(if blocked {
                     crate::i18n::fill("Blocked {name}.", &[("name", name.as_str())])
                 } else {
@@ -4481,13 +4641,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
             Action::SetSkillHub { enabled } => {
-                let reply: SettingsSet = self
-                    .rpc
-                    .call(
+                let Some(reply) = self
+                    .plugin_call::<SettingsSet>(
                         "settings.set",
                         json!({"key": "skillForge.router.hub.enabled", "value": enabled}),
                     )
-                    .await?;
+                    .await?
+                else {
+                    return Ok(());
+                };
                 self.load_ext().await?;
                 let message = if reply.applied {
                     if enabled {
@@ -4503,13 +4665,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::ExtStatus(message));
             }
             Action::SetProjectSkills { enabled } => {
-                let reply: SettingsSet = self
-                    .rpc
-                    .call(
+                let Some(reply) = self
+                    .plugin_call::<SettingsSet>(
                         "settings.set",
                         json!({"key": "skillForge.projectSkills.enabled", "value": enabled}),
                     )
-                    .await?;
+                    .await?
+                else {
+                    return Ok(());
+                };
                 self.load_ext().await?;
                 let message = if reply.applied {
                     if enabled {
@@ -4525,13 +4689,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::ExtStatus(message));
             }
             Action::SetPackageMcp { name, enabled } => {
-                let _: Value = self
-                    .rpc
-                    .call(
+                if self
+                    .plugin_call::<Value>(
                         "agent_plugins.set_mcp",
                         json!({"name": name, "enabled": enabled}),
                     )
-                    .await?;
+                    .await?
+                    .is_none()
+                {
+                    return Ok(());
+                }
                 self.load_packages().await?;
             }
             Action::LoadWorkspace { path } => {
@@ -6316,9 +6483,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         mode: reply.mode,
                         options: reply.available_modes,
                     }),
-                    Err(Failure::Rejected { .. }) => (self.notify)(Update::Failed(
-                        "The gateway refused this mode switch.".into(),
-                    )),
+                    Err(Failure::Rejected { .. }) => {
+                        let name = crate::app::mode_name(&mode);
+                        let notice =
+                            crate::i18n::shared_fill("gui.tier.failed", &[("name", &name)]);
+                        (self.notify)(Update::Toast(notice));
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -6326,6 +6496,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
                 };
+                let picked = effort.clone();
                 let params = match effort {
                     Some(effort) => json!({"session_key": session, "effort": effort}),
                     None => json!({"session_key": session, "clear": true}),
@@ -6340,9 +6511,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         default_effort: reply.default_effort,
                         options: reply.options,
                     }),
-                    Err(Failure::Rejected { .. }) => (self.notify)(Update::Failed(
-                        "The gateway refused this effort setting.".into(),
-                    )),
+                    Err(Failure::Rejected { .. }) => {
+                        let name = crate::app::effort_name(picked.as_deref().unwrap_or(""));
+                        let notice =
+                            crate::i18n::shared_fill("gui.effort.failed", &[("name", &name)]);
+                        (self.notify)(Update::Toast(notice));
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -6359,7 +6533,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     {
                         Ok(reply) => reply,
                         Err(error @ Failure::Rejected { .. }) => {
-                            (self.notify)(Update::Failed(error.message()));
+                            (self.notify)(Update::ModelSwitchFailed(error.message()));
                             return Ok(());
                         }
                         Err(error) => return Err(error),
@@ -6380,14 +6554,29 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         "scope": "default",
                     }),
                 };
-                let reply: ConfigSet = self.rpc.call("config.set", params).await?;
+                let reply: ConfigSet = match self.rpc.call("config.set", params).await {
+                    Ok(reply) => reply,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ModelSwitchFailed(error.message()));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
                 if reply.applied {
+                    let name = model
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(model.as_str())
+                        .to_owned();
+                    let notice =
+                        crate::i18n::shared_fill("gui.model.pick_switched", &[("name", &name)]);
                     (self.notify)(Update::ModelChosen { model, provider });
+                    (self.notify)(Update::Toast(notice));
                 } else {
-                    let message = crate::i18n::shared("gui.model.refused").unwrap_or_else(|| {
+                    let detail = crate::i18n::shared("gui.model.refused").unwrap_or_else(|| {
                         "Set a model in Settings first - this gateway started without one".into()
                     });
-                    (self.notify)(Update::Failed(message));
+                    (self.notify)(Update::ModelSwitchFailed(detail));
                 }
             }
             Action::SaveKey {

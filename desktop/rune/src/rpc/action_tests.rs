@@ -1996,3 +1996,175 @@ async fn a_foreign_group_reads_the_tasks_of_its_own_session() {
         matches!(updates.as_slice(),[Update::ThreadRows{session,rows},Update::TaskBoard{session_key,..}] if session=="other" && session_key==session && rows[0].id=="run")
     );
 }
+
+#[tokio::test]
+async fn opening_a_session_after_a_refused_subscribe_still_shows_it_with_a_toast() {
+    let updates = run_action(
+        Action::Open(Session::new("b".into(), "B")),
+        async |mut gateway| {
+            let id = gateway
+                .request("session.resume", json!({"session_id":"b"}))
+                .await;
+            gateway.answer(id, json!({"session_id":"b"}));
+            let id = gateway
+                .request("turn.subscribe", json!({"session_key":"b"}))
+                .await;
+            gateway
+                .replies
+                .send(json!({
+                    "jsonrpc":"2.0",
+                    "id":id,
+                    "error":{"code":-32603,"data":{"detail":"stream down"}}
+                }))
+                .unwrap();
+            for method in ["approval.pending", "credential.pending"] {
+                let id = gateway.request(method, json!({"session_id":"b"})).await;
+                gateway.answer(id, json!({"requests":[]}));
+            }
+        },
+    )
+    .await;
+    let toast = crate::i18n::shared_fill("gui.op.subscribe_failed", &[("detail", "stream down")]);
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::Toast(message), Update::Opened { session, .. }]
+            if message == &toast && session.id == "b"
+    ));
+}
+
+#[tokio::test]
+async fn opening_a_session_that_fails_says_the_open_failed_toast() {
+    let updates = run_action(
+        Action::Open(Session::new("b".into(), "B")),
+        async |mut gateway| {
+            let id = gateway
+                .request("session.resume", json!({"session_id":"b"}))
+                .await;
+            gateway
+                .replies
+                .send(json!({
+                    "jsonrpc":"2.0",
+                    "id":id,
+                    "error":{"code":-32603,"data":{"detail":"gone"}}
+                }))
+                .unwrap();
+        },
+    )
+    .await;
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::OpenFailed(detail)] if detail == "gone"
+    ));
+}
+
+#[tokio::test]
+async fn a_refused_model_switch_says_the_switch_failed_toast() {
+    let updates = run_action(
+        Action::ChooseModel {
+            model: "m1".into(),
+            provider: "p".into(),
+            typed: false,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "config.set",
+                    json!({"key":"model","value":"m1","provider":"p","session_id":"s1"}),
+                )
+                .await;
+            gateway.answer(id, json!({"applied":false}));
+        },
+    )
+    .await;
+    let detail = crate::i18n::shared("gui.model.refused").expect("shared refused copy");
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::ModelSwitchFailed(said)] if said == &detail
+    ));
+}
+
+#[tokio::test]
+async fn a_model_switch_says_which_model_landed() {
+    let updates = run_action(
+        Action::ChooseModel {
+            model: "vendor/m1".into(),
+            provider: "p".into(),
+            typed: false,
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "config.set",
+                    json!({"key":"model","value":"vendor/m1","provider":"p","session_id":"s1"}),
+                )
+                .await;
+            gateway.answer(id, json!({"applied":true}));
+        },
+    )
+    .await;
+    let toast = crate::i18n::shared_fill("gui.model.pick_switched", &[("name", "m1")]);
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::ModelChosen { model, .. }, Update::Toast(message)]
+            if model == "vendor/m1" && message == &toast
+    ));
+}
+
+#[tokio::test]
+async fn a_tool_toggle_saves_for_the_next_turn_and_reports_a_refusal() {
+    let updates = run_action(
+        Action::ToggleTool {
+            name: "exec".into(),
+            enabled: true,
+            disabled: vec![],
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "settings.set",
+                    json!({"key":"tools.disabledTools","value":[]}),
+                )
+                .await;
+            gateway.answer(id, json!({"applied":true}));
+            let id = gateway.request("ext.list", json!({})).await;
+            gateway.answer(id, json!({}));
+            let id = gateway.request("settings.get", json!({})).await;
+            gateway.answer(id, json!({}));
+        },
+    )
+    .await;
+    let toast = crate::i18n::shared("gui.op.saved_next_turn").expect("shared saved copy");
+    assert!(matches!(
+        updates.first(),
+        Some(Update::PluginToast(message)) if message == &toast
+    ));
+
+    let updates = run_action(
+        Action::ToggleTool {
+            name: "exec".into(),
+            enabled: false,
+            disabled: vec!["exec".into()],
+        },
+        async |mut gateway| {
+            let id = gateway
+                .request(
+                    "settings.set",
+                    json!({"key":"tools.disabledTools","value":["exec"]}),
+                )
+                .await;
+            gateway
+                .replies
+                .send(json!({
+                    "jsonrpc":"2.0",
+                    "id":id,
+                    "error":{"code":-32602,"data":{"detail":"denied"}}
+                }))
+                .unwrap();
+        },
+    )
+    .await;
+    assert!(matches!(
+        updates.as_slice(),
+        [Update::OperationFailed(detail)] if detail == "denied"
+    ));
+}

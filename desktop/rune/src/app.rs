@@ -1358,6 +1358,41 @@ pub fn tool_verb(name: &str) -> Option<String> {
     crate::i18n::shared(&format!("gui.act.v.{name}"))
 }
 
+/// The tier or mode a conversation runs at, as the picker names it: the
+/// built-in ladder reads from the catalogue, and a deployment's own mode
+/// keeps the name it sent, or its capitalised id when it sent none.
+pub fn mode_name(id: &str) -> String {
+    let key = match id {
+        "medium" => Some("gui.tier.medium"),
+        "high" => Some("gui.tier.high"),
+        "max" => Some("gui.tier.max"),
+        _ => None,
+    };
+    if let Some(word) = key.and_then(crate::i18n::shared) {
+        return word;
+    }
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The reasoning effort rung a pick names, or the default rung when none.
+pub fn effort_name(id: &str) -> String {
+    if id.is_empty() {
+        return crate::i18n::shared("gui.effort.default").unwrap_or_else(|| "Default".into());
+    }
+    let known = matches!(id, "minimal" | "low" | "medium" | "high" | "xhigh" | "max");
+    if known {
+        let key = format!("gui.effort.{id}");
+        if let Some(word) = crate::i18n::shared(&key) {
+            return word;
+        }
+    }
+    id.to_owned()
+}
+
 /// The server a call came through and the tool's own name: the wire
 /// carries `mcp_<server>_<tool>`, and the reader wants "[acme] search".
 pub fn split_mcp_name(name: &str) -> (Option<String>, String) {
@@ -4428,6 +4463,15 @@ pub enum Update {
     },
     /// A settings write that could not be done.
     OperationFailed(String),
+    /// Opening a conversation failed: the stream is not up, and the reason
+    /// is said as the web client's toast instead of a turn error.
+    OpenFailed(String),
+    /// A model switch that did not land, with the detail the toast carries.
+    ModelSwitchFailed(String),
+    /// A finished plugin, skill or tool write, and the toast it raises.
+    PluginToast(String),
+    /// A plain toast the worker raised from a formatted catalogue sentence.
+    Toast(String),
     General {
         language: String,
     },

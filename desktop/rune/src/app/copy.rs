@@ -448,9 +448,38 @@ impl State {
             Update::OperationFailed(detail) => {
                 self.archive_busy = false;
                 self.archive_status = None;
+                self.ext_busy = false;
+                self.ext_packages_busy = false;
+                self.skill_detail_busy = false;
+                self.skill_uninstall_busy = false;
+                self.hub_install_busy = false;
+                self.hub_remove_busy = false;
+                self.project_busy = false;
                 let notice = crate::i18n::shared_fill("gui.plug.op_failed", &[("err", &detail)]);
                 self.notify(&notice);
             }
+            Update::OpenFailed(detail) => {
+                self.opening = false;
+                let notice = crate::i18n::shared_fill("gui.op.open_failed", &[("detail", &detail)]);
+                self.notify(&notice);
+            }
+            Update::ModelSwitchFailed(detail) => {
+                self.model_busy = false;
+                let notice =
+                    crate::i18n::shared_fill("gui.op.switch_failed", &[("detail", &detail)]);
+                self.notify(&notice);
+            }
+            Update::PluginToast(message) => {
+                self.ext_busy = false;
+                self.ext_packages_busy = false;
+                self.skill_detail_busy = false;
+                self.skill_uninstall_busy = false;
+                self.hub_install_busy = false;
+                self.hub_remove_busy = false;
+                self.project_busy = false;
+                self.notify(&message);
+            }
+            Update::Toast(message) => self.notify(&message),
             Update::CronToggled { id, enabled } => {
                 self.cron_busy = false;
                 let name = self.cron_job_name(&id);
