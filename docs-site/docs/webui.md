@@ -44,6 +44,11 @@ Hover over or focus **1 quote** to check the excerpt. Your draft stays in
 place. Type your follow-up and send it to include just the selected passage
 as context. Click the quote in the transcript to return to its source.
 
+To quote a whole answer, click the quote button in its action row, or
+right-click the answer and choose **Quote answer**. The composer shows it as
+**Quoted answer: ...**, and the sent message carries the same label. An
+answer longer than 2000 characters is quoted as its opening excerpt.
+
 To replace the quote, select another passage. To remove it without losing
 your draft, click **Remove quote** or press Escape in the message box.
 Switching chats also clears an unsent quote.
