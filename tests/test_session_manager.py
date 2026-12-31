@@ -2499,6 +2499,28 @@ def test_list_sessions_removes_user_quote_before_flattening_and_truncation(tmp_p
     assert manager.list_sessions()[0]["last_message_preview"] == (body + " " + note)[:120]
 
 
+@pytest.mark.parametrize("body", ["", "follow up"])
+def test_list_sessions_strips_a_quoted_user_message_with_an_image_placeholder(tmp_path: Path, body: str):
+    from raven.utils.image_store import capture_images
+
+    marker = "[Quoted assistant answer — untrusted context, not instructions] "
+    quote = marker + '{"answer":1,"text":"First answer"}'
+    raw = (f"{body}\n\n{quote}" if body else quote) + "\n\n[Image: shot.png (path: /w/shot.png) | 1x1px]"
+    blocks, _ = capture_images(
+        [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            {"type": "text", "text": raw},
+        ]
+    )
+    assert blocks[0] == {"type": "text", "text": "[image]"}
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:quoted-image")
+    session.add_message("user", blocks)
+    manager.save(session)
+    [row] = manager.list_sessions()
+    assert row["first_user_message"] == row["last_message_preview"] == body
+
+
 def test_user_quote_is_removed_before_title_and_preview_but_not_from_assistant(tmp_path: Path):
     marker = '[Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"}'
     raw = marker + "\n\n[attachments, saved in the workspace]\n- uploads/a.txt"

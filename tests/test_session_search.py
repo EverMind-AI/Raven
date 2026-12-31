@@ -307,6 +307,38 @@ def test_a_quote_only_user_message_is_not_searchable_and_keeps_the_index(tmp_pat
     assert [(hit.role, hit.message_index) for hit in hits] == [("assistant", 1)]
 
 
+@pytest.mark.parametrize("body", ["", "follow up"])
+def test_a_quoted_user_message_with_an_image_placeholder_hides_the_note(tmp_path: Path, body: str) -> None:
+    from raven.utils.image_store import capture_images
+
+    quote = QUOTE_HEAD + '{"answer":1,"text":"First answer"}'
+    raw = (f"{body}\n\n{quote}" if body else quote) + "\n\n[Image: shot.png (path: /w/shot.png) | 1x1px]"
+    blocks, _ = capture_images(
+        [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            {"type": "text", "text": raw},
+        ]
+    )
+    path = tmp_path / "tui_test.jsonl"
+    _write(
+        path,
+        _conversation(
+            [
+                {"role": "user", "content": blocks},
+                {"role": "assistant", "content": "the visible answer"},
+            ]
+        ),
+    )
+    for hidden in ("untrusted", "First answer", "shot.png"):
+        assert search_sessions([_entry(path)], hidden)[0] == []
+    if body:
+        hits, _, _ = search_sessions([_entry(path)], body)
+        assert [(hit.role, hit.message_index, hit.text) for hit in hits] == [("user", 0, body)]
+    else:
+        hits, _, _ = search_sessions([_entry(path)], "visible")
+        assert [(hit.role, hit.message_index) for hit in hits] == [("assistant", 1)]
+
+
 def test_an_assistant_message_keeps_the_marker_as_ordinary_text(tmp_path: Path) -> None:
     path = tmp_path / "tui_test.jsonl"
     raw = "example\n\n" + QUOTE_HEAD + '{"answer":1,"text":"First answer"}'
