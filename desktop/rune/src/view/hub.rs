@@ -2941,6 +2941,39 @@ struct AgentPickerView {
     dialog_key: &'static str,
 }
 
+impl AgentPickerView {
+    fn shown_providers(&self, query: &str) -> Vec<&AgentPickerProvider> {
+        if !query.is_empty() {
+            let hits: Vec<_> = self
+                .providers
+                .iter()
+                .filter(|p| {
+                    p.models
+                        .iter()
+                        .any(|model| model.to_lowercase().contains(query))
+                })
+                .collect();
+            if !hits.is_empty() {
+                return hits;
+            }
+        }
+        self.providers.iter().collect()
+    }
+
+    fn selection<'a>(
+        &self,
+        shown: &[&'a AgentPickerProvider],
+        choice: Option<&str>,
+    ) -> Option<&'a AgentPickerProvider> {
+        let wanted = choice.or_else(|| self.current.as_ref().map(|(_, id)| id.as_str()));
+        shown
+            .iter()
+            .copied()
+            .find(|p| Some(p.id.as_str()) == wanted)
+            .or_else(|| shown.first().copied())
+    }
+}
+
 fn agent_picker_view(state: &State) -> Option<AgentPickerView> {
     if state.agent_model_open {
         let name = state.agent_selected.clone()?;
@@ -3194,48 +3227,14 @@ fn agent_model_picker_panel(
                 .collect()
         }
     };
-    let with_hits: Vec<&AgentPickerProvider> = view
-        .providers
-        .iter()
-        .filter(|provider| !hits_for(provider).is_empty())
-        .collect();
-    let shown_providers: Vec<&AgentPickerProvider> = if !ql.is_empty() && !with_hits.is_empty() {
-        with_hits.clone()
-    } else {
-        view.providers.iter().collect()
-    };
+    let shown_providers = view.shown_providers(&ql);
     let current_provider = view
         .current
         .as_ref()
-        .map(|(_, provider)| provider.as_str())
+        .map(|(_, id)| id.as_str())
         .unwrap_or("");
-    let mut selected_id = state
-        .agent_model_provider
-        .clone()
-        .filter(|id| view.providers.iter().any(|provider| &provider.id == id))
-        .or_else(|| {
-            view.providers
-                .iter()
-                .find(|provider| provider.id == current_provider)
-                .map(|provider| provider.id.clone())
-        })
-        .unwrap_or_else(|| {
-            view.providers
-                .first()
-                .map(|provider| provider.id.clone())
-                .unwrap_or_default()
-        });
-    if !ql.is_empty()
-        && !with_hits.is_empty()
-        && !with_hits.iter().any(|provider| provider.id == selected_id)
-    {
-        selected_id = with_hits[0].id.clone();
-    }
-    let selected = shown_providers
-        .iter()
-        .find(|provider| provider.id == selected_id)
-        .or_else(|| shown_providers.first())
-        .map(|provider| (*provider).clone());
+    let selected = view.selection(&shown_providers, state.agent_model_provider.as_deref());
+    let selected_id = selected.map(|provider| provider.id.as_str()).unwrap_or("");
     let rows = selected.as_ref().map(|p| hits_for(p)).unwrap_or_default();
 
     let submit_target = view.target.clone();
@@ -3258,6 +3257,17 @@ fn agent_model_picker_panel(
     .color(color(TEXT))
     .placeholder(placeholder, color(FAINT))
     .on_edit(|s: &mut State| &mut s.agent_model_query)
+    .on_input_change(|state: &mut State, _| {
+        let query = state.agent_model_query.text.trim().to_lowercase();
+        if !query.is_empty()
+            && let Some(view) = agent_picker_view(state)
+        {
+            let shown = view.shown_providers(&query);
+            if let Some(provider) = view.selection(&shown, state.agent_model_provider.as_deref()) {
+                state.agent_model_provider = Some(provider.id.clone());
+            }
+        }
+    })
     .on_submit(move |s: &mut State, _tx: &mut rune::Tx| {
         if submit_enabled && let Some(model) = submit_model.as_ref() {
             commit_agent_picker(s, &submit_target, model, submit_provider.clone());

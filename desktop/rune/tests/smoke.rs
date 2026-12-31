@@ -11250,27 +11250,34 @@ fn the_agent_model_picker_filters_across_providers_and_closes_before_the_sheet()
             {"t": 0.65, "type": "tap", "key": "agent-mira_agent"},
             {"t": 1.05, "type": "tap", "key": "agent-model-toggle"},
             {"t": 1.50, "type": "type", "text": "sonnet"},
-            {"t": 1.95, "type": "key", "name": "Escape"},
-            {"t": 2.40, "type": "key", "name": "Escape"}
+            {"t": 1.90, "type": "type", "text": "xyz"},
+            {"t": 2.10, "type": "key", "name": "a", "cmd": true},
+            {"t": 2.15, "type": "key", "name": "Backspace"},
+            {"t": 2.55, "type": "key", "name": "Escape"},
+            {"t": 3.00, "type": "key", "name": "Escape"}
         ]"#,
-        "1.40,1.85,2.30,2.80",
+        "1.40,1.85,2.02,2.40,2.90,3.40",
         &[
             &["agent-model-picker-search", "agent-model-gpt-5"],
             &[
                 "agent-model-provider-Anthropic",
                 "agent-model-claude-sonnet",
             ],
+            &["agent-model-provider-OpenAI", "agent-model-empty"],
+            &["agent-model-provider-OpenAI", "agent-model-claude-sonnet"],
             &["agent-detail", "agent-model-toggle"],
             &["agents-module"],
         ],
         &[
             &["agent-model-claude-sonnet"],
             &["agent-model-provider-OpenAI", "agent-model-gpt-5"],
+            &["agent-model-claude-sonnet", "agent-model-gpt-5"],
+            &["agent-model-gpt-5"],
             &["agent-model-picker"],
             &["agent-detail"],
         ],
     );
-    assert!(a11y_focused(&frames[2], "agent-model-toggle"));
+    assert!(a11y_focused(&frames[4], "agent-model-toggle"));
 }
 
 #[test]
