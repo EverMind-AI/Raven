@@ -30,8 +30,15 @@ or Right to move it 10 pixels, or hold Shift to move it 40 pixels. Rune
 saves both drag and keyboard adjustments under `raven.gui.wsw`. At window
 widths of 1040 logical pixels or less, the pane takes over the chat column.
 Desk reuses the saved width when opening a pane and adjusts it as columns
-change. Open a task graph from a delivery card. Switching conversations
-restores the Desk layout and selected DAG run for each session.
+change. Switching conversations restores the Desk layout for each session.
+
+Task Board shows groups across conversations. Filter by conversation, include
+completed groups, or switch between Board and List in the page header.
+For the current conversation, open Tasks in the Desk palette. Expand a group
+and select a task on a step, or open a task from its delivery card. A task
+with one step opens directly on that step. Select a graph node to read its
+Context or Work order. Expand the pane to keep the graph beside the detail.
+Stopping a running graph from a step stops the whole run.
 
 Subagents opens directly on instances. Open an instance in Desk to change
 its mode or model. Choosing a pane hides the Desk palette. Use the header
@@ -292,8 +299,8 @@ cargo test --locked --lib
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 ```
 
-On Linux, `cargo test --locked --lib` runs 1,023 unit tests for the shared
-state machine, protocol and view helpers. To include all 194 smoke tests
+On Linux, `cargo test --locked --lib` runs 1,032 unit tests for the shared
+state machine, protocol and view helpers. To include all 195 smoke tests
 and six virtualization tests, run `cargo test --locked -- --test-threads=1`.
 
 The snapshot uses built-in data and runs without a Gateway or a display
@@ -326,7 +333,7 @@ conversation when available. Pins last until the app closes or the browser
 page reloads. The two waterfall scenes show overlapping workers and a
 300-turn scroll test.
 
-The 194 smoke tests drive the window headlessly. Run them serially because
+The 195 smoke tests drive the window headlessly. Run them serially because
 each starts its own graphics context. They check that hovering or focusing
 an attachment reveals its remove button, Escape closes focused Trajectory
 details, Enter and Space activate controls, and dragging the workspace
@@ -339,14 +346,14 @@ cargo test --locked --test smoke -- --test-threads=1
 The main script in `scripts/smoke.json` checks the element tree at 52
 checkpoints across 77 events. It opens the session menu and delete confirmation, folds the
 rail, walks every Settings section and visits Browser, Skills (including
-the detail dialog and four tabs), Workspace, Tasks, Memory, Knowledge, DAG,
-Subagents, Agents, Trajectory and Desk. It also edits a schedule and walks
+the detail dialog and four tabs), Workspace, Task Board, Memory, Knowledge,
+a task graph in Desk, Subagents, Agents and Trajectory. It also edits a schedule and walks
 the agent and machine forms. The page tests in `desktop/rune/tests/smoke.rs` cover
 onboarding, channel forms, batch clarification, file previews and fallbacks,
 the task board and list, memory backends and pagination, narrow layouts,
 animated and reduced-motion memory figures, trajectory renderers and virtual
-scrolling, Desk palette visibility, instance mode and model menus, Browser
-and DAG.
+scrolling, Desk palette visibility, instance mode and model menus, Browser,
+task graphs, node records and file changes.
 
 On Linux, desktop CI runs unit tests, builds the wasm bundle, exercises it
 with the real Gateway and runs the virtualization tests and benchmarks.
