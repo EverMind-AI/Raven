@@ -76,7 +76,10 @@ fn kind_tag(kind: &str) -> El {
         .center()
         .radius(9.0)
         .fill(color(bg))
-        .child(label(said.as_str(), TAG_TEXT, 500.0, fg))
+        .child(
+            label(said.as_str(), TAG_TEXT, 400.0, fg)
+                .font(TextStyle::new(TAG_TEXT, 400.0).lh(16.0)),
+        )
 }
 
 fn status_tone(status: &str) -> Tone {
@@ -113,13 +116,14 @@ fn text_view(body: &str) -> El {
     if body.is_empty() {
         return label(
             tw("gui.trajectory.details.empty_string", "(empty string)").as_str(),
-            11.5,
-            450.0,
+            12.5,
+            400.0,
             FAINT,
-        );
+        )
+        .font(TextStyle::new(12.5, 400.0).italic().lh(18.75));
     }
     text(body)
-        .font(TextStyle::new(12.0, 450.0).mono().lh(18.5))
+        .font(TextStyle::new(12.0, 400.0).mono().lh(18.6))
         .color(color(TEXT))
         .wrap_anywhere()
         .selectable(true)
@@ -150,18 +154,22 @@ fn placeholder_text(value: &Value) -> Option<String> {
 }
 
 fn scalar_view(value: &Value) -> El {
+    let none_label = |said: &str| {
+        label(said, 12.5, 400.0, FAINT).font(TextStyle::new(12.5, 400.0).italic().lh(18.75))
+    };
     match value {
-        Value::String(text) if text.is_empty() => label(
-            tw("gui.trajectory.details.empty_string", "(empty string)").as_str(),
-            11.5,
-            450.0,
-            FAINT,
-        ),
-        Value::String(text) => label(text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere(),
-        Value::Null => label("null", 11.0, 450.0, FAINT),
-        Value::Bool(flag) => mono_label(if *flag { "true" } else { "false" }, 11.5, 450.0, SKY),
-        Value::Number(number) => mono_label(number.to_string().as_str(), 11.5, 450.0, SKY),
-        other => label(json_value(other).as_str(), 11.5, 450.0, TEXT).wrap_anywhere(),
+        Value::String(text) if text.is_empty() => {
+            none_label(tw("gui.trajectory.details.empty_string", "(empty string)").as_str())
+        }
+        Value::String(text) => label(text.as_str(), 12.5, 400.0, TEXT)
+            .font(TextStyle::new(12.5, 400.0).lh(18.75))
+            .wrap_anywhere(),
+        Value::Null => none_label("null"),
+        Value::Bool(flag) => mono_label(if *flag { "true" } else { "false" }, 12.5, 400.0, SKY)
+            .font(TextStyle::new(12.5, 400.0).mono().lh(18.75)),
+        Value::Number(number) => mono_label(number.to_string().as_str(), 12.5, 400.0, SKY)
+            .font(TextStyle::new(12.5, 400.0).mono().lh(18.75)),
+        other => label(json_value(other).as_str(), 12.5, 400.0, TEXT).wrap_anywhere(),
     }
 }
 
@@ -443,10 +451,11 @@ fn kv_value(state: &State, block_id: &str, index: usize, item: &Value, items: &[
         }
     }
     if let Some(said) = placeholder_text(value) {
-        return row()
-            .w_full()
-            .gap(6.0)
-            .child(label(said.as_str(), 11.5, 450.0, FAINT).wrap_anywhere());
+        return row().w_full().gap(6.0).child(
+            label(said.as_str(), 11.5, 400.0, FAINT)
+                .font(TextStyle::new(11.5, 400.0).italic().lh(17.25))
+                .wrap_anywhere(),
+        );
     }
     if block_id == "timing"
         && matches!(key, "duration_ms" | "charged_ms")
@@ -464,10 +473,21 @@ fn kv_value(state: &State, block_id: &str, index: usize, item: &Value, items: &[
             .unwrap_or_default();
         return row()
             .w_full()
+            .min_w(0.0)
             .gap(8.0)
-            .center_y()
-            .child(label(basis, 11.5, 450.0, TEXT))
-            .child(label(note.as_str(), 11.5, 450.0, MUTED));
+            .items_start()
+            .child(
+                label(basis, 12.5, 400.0, TEXT)
+                    .font(TextStyle::new(12.5, 400.0).lh(18.75))
+                    .wrap_anywhere(),
+            )
+            .child(
+                label(note.as_str(), 12.5, 400.0, MUTED)
+                    .font(TextStyle::new(12.5, 400.0).lh(18.75))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            );
     }
     match value {
         Value::Array(_) | Value::Object(_) => json_view(
@@ -496,10 +516,11 @@ fn key_values_view(state: &State, block_id: &str, items: &[Value]) -> El {
     if rows.is_empty() {
         return label(
             tw("gui.trajectory.details.empty_list", "(empty list)").as_str(),
-            11.5,
-            450.0,
+            12.5,
+            400.0,
             FAINT,
-        );
+        )
+        .font(TextStyle::new(12.5, 400.0).italic().lh(18.75));
     }
     let mut list = col().w_full().gap(5.0);
     for (index, item) in rows.iter().enumerate() {
@@ -541,7 +562,10 @@ fn key_values_view(state: &State, block_id: &str, items: &[Value]) -> El {
             && let Some(key) = source_label(source)
         {
             let said = crate::i18n::shared(key).unwrap_or_else(|| source.to_owned());
-            value_col = value_col.child(label(said.as_str(), 10.5, 450.0, FAINT));
+            value_col = value_col.child(
+                label(said.as_str(), 10.5, 400.0, FAINT)
+                    .font(TextStyle::new(10.5, 400.0).lh(15.75)),
+            );
         }
         let _ = value;
         list = list.child(
@@ -552,8 +576,12 @@ fn key_values_view(state: &State, block_id: &str, items: &[Value]) -> El {
                 .items_start()
                 .gap(12.0)
                 .child(
-                    label(display_key.as_str(), 11.5, 450.0, MUTED)
-                        .w((120.0_f32).min(160.0))
+                    label(display_key.as_str(), 12.5, 400.0, MUTED)
+                        .font(TextStyle::new(12.5, 400.0).lh(18.75))
+                        .w_frac(0.4)
+                        .min_w(96.0)
+                        .max_w(320.0)
+                        .shrink_by(0.0)
                         .truncate(),
                 )
                 .child(value_col.grow(1.0)),
@@ -638,8 +666,19 @@ fn usage_view(items: &[Value]) -> El {
                 .w_full()
                 .items_start()
                 .gap(12.0)
-                .child(label(label_of(row_key).as_str(), 11.5, 450.0, MUTED).w(120.0))
-                .child(mono_label(text.as_str(), 11.5, 450.0, SKY)),
+                .child(
+                    label(label_of(row_key).as_str(), 12.5, 400.0, MUTED)
+                        .font(TextStyle::new(12.5, 400.0).lh(18.75))
+                        .w_frac(0.4)
+                        .min_w(96.0)
+                        .max_w(320.0)
+                        .shrink_by(0.0)
+                        .wrap_anywhere(),
+                )
+                .child(
+                    mono_label(text.as_str(), 12.5, 400.0, SKY)
+                        .font(TextStyle::new(12.5, 400.0).mono().lh(18.75)),
+                ),
         );
     }
     list
@@ -650,10 +689,11 @@ fn skill_use_view(state: &State, items: &[Value]) -> El {
     if rows.is_empty() {
         return label(
             tw("gui.trajectory.details.empty_list", "(empty list)").as_str(),
-            11.5,
-            450.0,
+            12.5,
+            400.0,
             FAINT,
-        );
+        )
+        .font(TextStyle::new(12.5, 400.0).italic().lh(18.75));
     }
     let used_word = tw("gui.trajectory.details.skill_used", "Used");
     let unused_word = tw("gui.trajectory.details.skill_unused", "Not used");
@@ -703,17 +743,22 @@ fn message_item(state: &State, item: &Value, index: usize, base: &str) -> El {
         return col()
             .key(key.as_str())
             .w_full()
-            .padding(8.0)
+            .py(8.0)
+            .px(10.0)
             .gap(4.0)
             .radius(8.0)
             .border_sides([1.0; 4], color(LINE_SOFT))
-            .child(label(placeholder.as_str(), 11.5, 450.0, FAINT));
+            .child(
+                label(placeholder.as_str(), 11.5, 400.0, FAINT)
+                    .font(TextStyle::new(11.5, 400.0).italic().lh(17.25)),
+            );
     }
     let Some(map) = item.as_object() else {
         return row()
             .key(key.as_str())
             .w_full()
-            .padding(8.0)
+            .py(8.0)
+            .px(10.0)
             .radius(8.0)
             .border_sides([1.0; 4], color(LINE_SOFT))
             .child(scalar_view(item));
@@ -730,14 +775,15 @@ fn message_item(state: &State, item: &Value, index: usize, base: &str) -> El {
         .key(key.as_str())
         .w_full()
         .min_w(0.0)
-        .padding(8.0)
+        .py(8.0)
+        .px(10.0)
         .gap(4.0)
         .radius(8.0)
         .border_sides([1.0; 4], color(LINE_SOFT));
     if !meta.is_empty() {
         entry = entry.child(
-            label(meta.join(" \u{b7} ").as_str(), 11.0, 450.0, MUTED)
-                .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
+            label(meta.join(" \u{b7} ").as_str(), 11.0, 400.0, MUTED)
+                .font(TextStyle::new(11.0, 400.0).mono().lh(16.5))
                 .wrap_anywhere(),
         );
     }
@@ -865,10 +911,11 @@ fn list_view(state: &State, renderer: &str, items: &[Value], offset: usize, key_
     if items.is_empty() {
         return label(
             tw("gui.trajectory.details.empty_list", "(empty list)").as_str(),
-            11.5,
-            450.0,
+            12.5,
+            400.0,
             FAINT,
-        );
+        )
+        .font(TextStyle::new(12.5, 400.0).italic().lh(18.75));
     }
     let mut list = col().w_full().gap(6.0);
     for (index, item) in items.iter().enumerate() {
@@ -929,14 +976,18 @@ fn info_row(key: &str, label_text: &str, value: El) -> El {
         .min_w(0.0)
         .items_start()
         .gap(10.0)
-        .child(label(label_text, 12.5, 450.0, MUTED).w(72.0))
+        .child(
+            label(label_text, 12.5, 400.0, MUTED)
+                .font(TextStyle::new(12.5, 400.0).lh(18.75))
+                .w(72.0),
+        )
         .child(
             row()
                 .grow(1.0)
                 .min_w(0.0)
                 .flex_wrap()
                 .center_y()
-                .gap(8.0)
+                .gaps(6.0, 10.0)
                 .child(value),
         )
 }
@@ -954,7 +1005,10 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
         type_value = type_value.child(kind_tag(&detail.kind));
     }
     if !detail.span_name.is_empty() && detail.kind != kind_text {
-        type_value = type_value.child(label(&detail.span_name, 11.5, 450.0, MUTED));
+        type_value = type_value.child(
+            label(&detail.span_name, 11.5, 400.0, MUTED)
+                .font(TextStyle::new(11.5, 400.0).lh(17.25)),
+        );
     }
     let status_label = tw("gui.trajectory.details.status_label", "Status");
     let status_text = word_or_code(
@@ -966,15 +1020,21 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
         .iter()
         .map(|code| word_or_code(words::evidence_key(code), code))
         .collect();
-    let mut status_value = row().center_y().gap(8.0).child(label(
-        status_text.as_str(),
-        12.5,
-        500.0,
-        status_tone(&detail.operation_status),
-    ));
+    let mut status_value = row().center_y().gap(8.0).child(
+        label(
+            status_text.as_str(),
+            12.5,
+            400.0,
+            status_tone(&detail.operation_status),
+        )
+        .font(TextStyle::new(12.5, 400.0).lh(18.75)),
+    );
     if !evidence.is_empty() {
-        status_value = status_value
-            .child(label(evidence.join(", ").as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+        status_value = status_value.child(
+            label(evidence.join(", ").as_str(), 11.5, 400.0, MUTED)
+                .font(TextStyle::new(11.5, 400.0).lh(17.25))
+                .wrap_anywhere(),
+        );
     }
     let sections: Vec<&TrajectoryBlockDescriptor> = detail
         .blocks
@@ -1003,7 +1063,8 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
         info = info.child(info_row(
             "trajectory-info-time",
             tw("gui.trajectory.timing.event_time", "Event time").as_str(),
-            mono_label(event_time.as_str(), 11.5, 450.0, TEXT),
+            mono_label(event_time.as_str(), 11.5, 400.0, TEXT)
+                .font(TextStyle::new(11.5, 400.0).mono().lh(17.25)),
         ));
     }
     body = body.child(info);
@@ -1013,21 +1074,25 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
             .iter()
             .map(|code| word_or_code(words::note_key(code), code))
             .collect();
-        let mut list = col()
-            .key("trajectory-notes")
-            .w_full()
-            .gap(3.0)
-            .padding(8.0)
-            .radius(6.0)
-            .fill(color(WASH));
+        let mut list = col().key("trajectory-notes").w_full().gap(0.0);
         for note in notes {
             list = list.child(
                 row()
                     .w_full()
+                    .pl(6.0)
                     .gap(6.0)
                     .items_start()
-                    .child(label("\u{2022}", 11.5, 450.0, MUTED))
-                    .child(label(note.as_str(), 11.5, 450.0, MUTED).wrap_anywhere()),
+                    .child(
+                        label("\u{2022}", 11.5, 400.0, MUTED)
+                            .font(TextStyle::new(11.5, 400.0).lh(18.4)),
+                    )
+                    .child(
+                        label(note.as_str(), 11.5, 400.0, MUTED)
+                            .font(TextStyle::new(11.5, 400.0).lh(18.4))
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap_anywhere(),
+                    ),
             );
         }
         body = body.child(list);
@@ -1039,8 +1104,9 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
         let mut heading = row()
             .key(format!("trajectory-h-row-{}", block.id))
             .w_full()
-            .center_y()
-            .gap(10.0);
+            .items_baseline()
+            .gap(10.0)
+            .mb(8.0);
         heading = heading.child(
             row()
                 .key(format!("trajectory-h-{}", block.id))
@@ -1048,30 +1114,35 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
                 .label(title.as_str())
                 .focusable(true)
                 .radius(4.0)
-                .hover_fill(color(WASH))
-                .child(label(title.as_str(), 15.0, 600.0, TEXT))
+                .child(
+                    label(title.as_str(), 16.0, 600.0, TEXT)
+                        .font(TextStyle::new(16.0, 600.0).lh(24.0)),
+                )
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.set_trajectory_tab(&block_id, tx)
                 }),
         );
         if let Some(op) = &block.related_operation {
-            heading = heading.child(label(
-                tf(
-                    "gui.trajectory.details.from_operation",
-                    "From the owning call: {op}",
-                    &[("op", op)],
+            heading = heading.child(
+                label(
+                    tf(
+                        "gui.trajectory.details.from_operation",
+                        "From the owning call: {op}",
+                        &[("op", op)],
+                    )
+                    .as_str(),
+                    11.0,
+                    400.0,
+                    FAINT,
                 )
-                .as_str(),
-                11.0,
-                450.0,
-                FAINT,
-            ));
+                .font(TextStyle::new(11.0, 400.0).lh(16.5)),
+            );
         }
         let mut section = col()
             .key(section_key)
             .w_full()
             .min_w(0.0)
-            .gap(8.0)
+            .gap(0.0)
             .child(heading);
         if block.availability != "available" {
             let reason = block
@@ -1086,7 +1157,11 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
                         .clone()
                         .unwrap_or_else(|| block.availability.clone())
                 });
-            section = section.child(label(reason.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+            section = section.child(
+                label(reason.as_str(), 11.5, 400.0, MUTED)
+                    .font(TextStyle::new(11.5, 400.0).lh(17.25))
+                    .wrap_anywhere(),
+            );
         } else if let Some(preview) = preview_view(state, block, &format!("sec-{}", block.id)) {
             section = section.child(
                 col()
@@ -1114,8 +1189,11 @@ fn overview_view(state: &State, detail: &TrajectoryDetail) -> El {
                     .label(text.as_str())
                     .focusable(true)
                     .radius(4.0)
-                    .hover_fill(color(WASH))
-                    .child(label(text.as_str(), PANE_TEXT, 450.0, LINK))
+                    .mt(6.0)
+                    .child(
+                        label(text.as_str(), 12.0, 400.0, LINK)
+                            .font(TextStyle::new(12.0, 400.0).lh(18.0)),
+                    )
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         s.set_trajectory_tab(&open_id, tx)
                     }),
@@ -1594,7 +1672,7 @@ fn file_cut_note(item: &Value) -> Option<String> {
 }
 
 fn files_view(state: &State) -> El {
-    let mut view = col().key("trajectory-files").w_full().gap(14.0).pt(8.0);
+    let mut view = col().key("trajectory-files").w_full().gap(14.0).mt(18.0);
     let Some(dir) = state.trajectory_files.as_ref() else {
         return view.child(skeleton_lines("trajectory-files-skeleton"));
     };
@@ -1609,19 +1687,27 @@ fn files_view(state: &State) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(label(said.as_str(), PANE_TEXT, 450.0, super::theme::CLAY).grow(1.0))
+                .mb(8.0)
+                .child(
+                    label(said.as_str(), 12.0, 400.0, super::theme::CLAY)
+                        .font(TextStyle::new(12.0, 400.0).lh(18.0))
+                        .grow(1.0),
+                )
                 .child(
                     row()
                         .key("trajectory-files-retry")
                         .role("button")
                         .label(tw("gui.trajectory.details.retry", "Retry").as_str())
                         .focusable(true)
-                        .child(label(
-                            tw("gui.trajectory.details.retry", "Retry").as_str(),
-                            PANE_TEXT,
-                            450.0,
-                            LINK,
-                        ))
+                        .child(
+                            label(
+                                tw("gui.trajectory.details.retry", "Retry").as_str(),
+                                12.0,
+                                400.0,
+                                LINK,
+                            )
+                            .font(TextStyle::new(12.0, 400.0).lh(18.0)),
+                        )
                         .on_press(State::retry_trajectory_files),
                 ),
         );
@@ -1636,7 +1722,11 @@ fn files_view(state: &State) -> El {
             "Too many files to list: the first {n} of {total} are shown",
             &[("n", &dir.items.len().to_string()), ("total", &total)],
         );
-        view = view.child(label(said.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+        view = view.child(
+            label(said.as_str(), 11.5, 400.0, MUTED)
+                .font(TextStyle::new(11.5, 400.0).lh(17.25))
+                .wrap_anywhere(),
+        );
     }
     for file in &dir.items {
         let open = state.trajectory_file_open(file.index);
@@ -1646,7 +1736,7 @@ fn files_view(state: &State) -> El {
             .key(format!("trajectory-file-{}", file.index))
             .w_full()
             .min_w(0.0)
-            .gap(4.0);
+            .gap(0.0);
         section = section.child(
             row().w_full().min_w(0.0).child(
                 row()
@@ -1657,7 +1747,11 @@ fn files_view(state: &State) -> El {
                     .focusable(true)
                     .radius(4.0)
                     .hover_fill(color(WASH))
-                    .child(label(key_text.as_str(), 14.0, 600.0, TEXT).wrap_anywhere())
+                    .child(
+                        label(key_text.as_str(), 14.0, 600.0, TEXT)
+                            .font(TextStyle::new(14.0, 600.0).lh(21.0))
+                            .wrap_anywhere(),
+                    )
                     .on_press(move |s: &mut State| s.toggle_trajectory_file(index)),
             ),
         );
@@ -1666,8 +1760,10 @@ fn files_view(state: &State) -> El {
             path = dotted(&path, &format_size(size));
         }
         section = section.child(
-            label(path.as_str(), 11.0, 450.0, MUTED)
-                .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
+            label(path.as_str(), 11.0, 400.0, MUTED)
+                .font(TextStyle::new(11.0, 400.0).mono().lh(16.5))
+                .mt(2.0)
+                .mb(6.0)
                 .wrap_anywhere(),
         );
         if open {
@@ -1736,7 +1832,12 @@ fn files_view(state: &State) -> El {
                     body = body.child(label(reason.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
                 } else {
                     if let Some(note) = file_cut_note(item) {
-                        body = body.child(label(note.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+                        body = body.child(
+                            label(note.as_str(), 11.5, 400.0, MUTED)
+                                .font(TextStyle::new(11.5, 400.0).lh(17.25))
+                                .mb(4.0)
+                                .wrap_anywhere(),
+                        );
                     }
                     if kind == "json" {
                         body = body.child(json_view(
@@ -1766,7 +1867,7 @@ fn files_view(state: &State) -> El {
 
 // -- messages ------------------------------------------------------------
 
-const MSG_FOLD_H: f32 = 36.0;
+const MSG_FOLD_H: f32 = 34.0;
 const MSG_OPEN_EST: f32 = 102.0;
 
 fn messages_view(state: &State) -> El {
@@ -1800,8 +1901,8 @@ fn messages_view(state: &State) -> El {
         .key("trajectory-msg-controls")
         .w_full()
         .flex_wrap()
-        .center_y()
-        .gap(12.0);
+        .items_baseline()
+        .gaps(6.0, 14.0);
     controls = controls
         .child(
             row()
@@ -1810,12 +1911,15 @@ fn messages_view(state: &State) -> El {
                 .label(tw("gui.trajectory.details.expand_all", "Expand all").as_str())
                 .focusable(true)
                 .on_press(State::expand_all_trajectory_messages)
-                .child(label(
-                    tw("gui.trajectory.details.expand_all", "Expand all").as_str(),
-                    PANE_TEXT,
-                    450.0,
-                    LINK,
-                )),
+                .child(
+                    label(
+                        tw("gui.trajectory.details.expand_all", "Expand all").as_str(),
+                        12.0,
+                        400.0,
+                        LINK,
+                    )
+                    .font(TextStyle::new(12.0, 400.0).lh(18.0)),
+                ),
         )
         .child(
             row()
@@ -1830,16 +1934,19 @@ fn messages_view(state: &State) -> El {
                 )
                 .focusable(true)
                 .on_press(State::collapse_old_trajectory_messages)
-                .child(label(
-                    tw(
-                        "gui.trajectory.details.collapse_old",
-                        "Collapse older messages",
+                .child(
+                    label(
+                        tw(
+                            "gui.trajectory.details.collapse_old",
+                            "Collapse older messages",
+                        )
+                        .as_str(),
+                        12.0,
+                        400.0,
+                        LINK,
                     )
-                    .as_str(),
-                    PANE_TEXT,
-                    450.0,
-                    LINK,
-                )),
+                    .font(TextStyle::new(12.0, 400.0).lh(18.0)),
+                ),
         );
     if loading_outline {
         let total_text = outline
@@ -1858,15 +1965,19 @@ fn messages_view(state: &State) -> El {
                 )
                 .as_str(),
                 11.5,
-                450.0,
+                400.0,
                 MUTED,
             )
+            .font(TextStyle::new(11.5, 400.0).lh(17.25))
             .key("trajectory-msg-progress"),
         );
     }
     if let Some(note) = note {
-        controls =
-            controls.child(label(note.as_str(), 11.5, 450.0, MUTED).key("trajectory-msg-note"));
+        controls = controls.child(
+            label(note.as_str(), 11.5, 400.0, MUTED)
+                .font(TextStyle::new(11.5, 400.0).lh(17.25))
+                .key("trajectory-msg-note"),
+        );
     }
     view = view.child(controls);
     if let Some(fault) = &outline.fault {
@@ -2035,25 +2146,32 @@ fn messages_row(state: &State, index: usize) -> El {
             .focusable(true)
             .w_full()
             .min_w(0.0)
-            .h(30.0)
+            .h(28.0)
+            .py(4.0)
             .px(10.0)
+            .border_layout()
             .gap(10.0)
-            .center_y()
+            .items_baseline()
             .radius(6.0)
             .border_sides([1.0; 4], color(LINE_SOFT))
             .hover_fill(color(WASH))
             .child(
-                mono_label(item.role.as_str(), 11.0, 450.0, MUTED)
+                mono_label(item.role.as_str(), 11.0, 400.0, MUTED)
+                    .font(TextStyle::new(11.0, 400.0).mono().lh(16.5))
                     .w(72.0)
                     .truncate(),
             )
             .child(
-                label(preview.as_str(), PANE_TEXT, 450.0, MUTED)
+                label(preview.as_str(), 12.0, 400.0, MUTED)
+                    .font(TextStyle::new(12.0, 400.0).lh(18.0))
                     .grow(1.0)
                     .min_w(0.0)
                     .truncate(),
             )
-            .child(mono_label(size.as_str(), 10.5, 450.0, FAINT))
+            .child(
+                mono_label(size.as_str(), 10.5, 400.0, FAINT)
+                    .font(TextStyle::new(10.5, 400.0).mono().lh(15.75)),
+            )
             .on_press(move |s: &mut State| s.toggle_trajectory_message(index));
         if let Some(help) = help {
             folded = folded.help(help);
@@ -2072,22 +2190,21 @@ fn messages_row(state: &State, index: usize) -> El {
         .key(format!("trajectory-msg-open-{index}"))
         .w_full()
         .min_w(0.0)
-        .gap(4.0)
+        .gap(0.0)
         .pb(6.0);
     open = open.child(
-        row().w_full().justify_end().child(
-            row()
-                .key(format!("trajectory-msg-close-{index}"))
-                .role("button")
-                .label(close_label.as_str())
-                .focusable(true)
-                .size(18.0, 18.0)
-                .center()
-                .radius(4.0)
-                .hover_fill(color(WASH))
-                .child(label("\u{2212}", 12.0, 450.0, FAINT))
-                .on_press(move |s: &mut State| s.close_trajectory_message(index)),
-        ),
+        row()
+            .key(format!("trajectory-msg-close-{index}"))
+            .role("button")
+            .label(close_label.as_str())
+            .focusable(true)
+            .pin(None, Some(4.0), Some(4.0), None)
+            .size(18.0, 18.0)
+            .center()
+            .radius(4.0)
+            .hover_fill(color(WASH))
+            .child(label("\u{2212}", 12.0, 400.0, FAINT).font(TextStyle::new(12.0, 400.0).lh(18.0)))
+            .on_press(move |s: &mut State| s.close_trajectory_message(index)),
     );
     match state.trajectory_message(index).cloned() {
         Some(message) => {
@@ -2134,7 +2251,8 @@ fn kind_tag_and_name(
         content = content.child(kind_tag(kind.as_str()));
     }
     content = content.child(
-        label(name.as_str(), 12.5, 500.0, TEXT)
+        label(name.as_str(), 12.5, 400.0, TEXT)
+            .font(TextStyle::new(12.5, 400.0).lh(18.75))
             .grow(1.0)
             .min_w(0.0)
             .truncate(),
@@ -2189,7 +2307,11 @@ fn scope_jump_button(state: &State, entry: &TrajectoryEntry) -> Option<El> {
             .center()
             .radius(7.0)
             .hover_fill(color(WASH))
-            .child(label(text.as_str(), 12.0, 450.0, LINK).truncate())
+            .child(
+                label(text.as_str(), 12.0, 400.0, LINK)
+                    .font(TextStyle::new(12.0, 400.0).lh(18.0))
+                    .truncate(),
+            )
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.enter_trajectory_scope(&target_owned, tx);
             }),
@@ -2260,16 +2382,18 @@ fn tabs_strip(state: &State, detail: &TrajectoryDetail, card_width: f32) -> El {
         current.clone(),
         light_mode(),
     );
-    let mut strip = row()
+    let strip = row()
         .key("trajectory-tabs")
         .role("tablist")
         .label(tw("gui.trajectory.details.tabs", "Detail tabs").as_str())
         .grow(1.0)
         .min_w(0.0)
-        .h(34.0)
+        .h(38.0)
         .pt(4.0)
         .pl(8.0)
         .pr(8.0)
+        .border_layout()
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
         .scroll_x()
         .focusable(true)
         .on_key(tabs_key)
@@ -2302,7 +2426,10 @@ fn tabs_strip(state: &State, detail: &TrajectoryDetail, card_width: f32) -> El {
                             .on_key(tabs_key)
                             .checked(selected)
                             .px(10.0)
-                            .h(30.0)
+                            .pt(6.0)
+                            .pb(7.0)
+                            .h(33.0)
+                            .border_layout()
                             .gap(5.0)
                             .center_y()
                             .radius(6.0)
@@ -2313,14 +2440,26 @@ fn tabs_strip(state: &State, detail: &TrajectoryDetail, card_width: f32) -> El {
                                 } else {
                                     Color::TRANSPARENT
                                 },
-                            )
-                            .hover_fill(color(WASH))
-                            .child(label(
-                                title.as_str(),
-                                12.0,
-                                450.0,
-                                if selected { TEXT } else { MUTED },
-                            ));
+                            );
+                        if !selected {
+                            tab = tab.hover_fill(color(WASH));
+                        }
+                        let tab_text = label(
+                            title.as_str(),
+                            12.0,
+                            400.0,
+                            if selected { TEXT } else { MUTED },
+                        )
+                        .font(TextStyle::new(12.0, 400.0).lh(18.0));
+                        let tab_text = if selected {
+                            tab_text
+                        } else {
+                            tab_text.group_color(color(TEXT))
+                        };
+                        tab = tab.child(tab_text);
+                        if !selected {
+                            tab = tab.hover_group_pointer();
+                        }
                         if muted {
                             tab = tab.child(el().size(5.0, 5.0).radius(2.5).fill(color(FAINT)));
                         }
@@ -2349,15 +2488,18 @@ fn tabs_strip(state: &State, detail: &TrajectoryDetail, card_width: f32) -> El {
             .label(earlier.as_str())
             .focusable(!left_disabled)
             .disabled(left_disabled)
-            .size(22.0, 34.0)
+            .size(22.0, 37.0)
             .center()
             .hover_fill(color(WASH))
-            .child(label(
-                "\u{2039}",
-                16.0,
-                450.0,
-                if left_disabled { FAINT } else { MUTED },
-            ))
+            .child(
+                label(
+                    "\u{2039}",
+                    16.0,
+                    400.0,
+                    if left_disabled { FAINT } else { MUTED },
+                )
+                .font(TextStyle::new(16.0, 400.0).lh(16.0)),
+            )
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.trajectory_tab_scroll = (s.trajectory_tab_scroll - step).max(0.0);
                 tx.scroll_to_instant_f64("trajectory-tabs", s.trajectory_tab_scroll as f64, 0.0);
@@ -2368,31 +2510,41 @@ fn tabs_strip(state: &State, detail: &TrajectoryDetail, card_width: f32) -> El {
             .label(later.as_str())
             .focusable(!right_disabled)
             .disabled(right_disabled)
-            .size(22.0, 34.0)
+            .size(22.0, 37.0)
             .center()
             .hover_fill(color(WASH))
-            .child(label(
-                "\u{203a}",
-                16.0,
-                450.0,
-                if right_disabled { FAINT } else { MUTED },
-            ))
+            .child(
+                label(
+                    "\u{203a}",
+                    16.0,
+                    400.0,
+                    if right_disabled { FAINT } else { MUTED },
+                )
+                .font(TextStyle::new(16.0, 400.0).lh(16.0)),
+            )
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.trajectory_tab_scroll += step;
                 tx.scroll_to_instant_f64("trajectory-tabs", s.trajectory_tab_scroll as f64, 0.0);
             });
-        strip = row()
+        // Inside the wrapper the strip's own border moves to the wrapper.
+        let strip = strip
+            .border_sides([0.0; 4], Color::TRANSPARENT)
+            .h(37.0)
+            .border_layout();
+        let wrap = row()
             .key("trajectory-tabs-wrap")
             .w_full()
+            .h(38.0)
+            .border_layout()
             .center_y()
             .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
             .child(prev)
             .child(strip)
             .child(next);
         let _ = frame;
-        return strip;
+        return wrap;
     }
-    strip.border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
+    strip
 }
 
 fn details_pane(state: &State, detail: Option<&TrajectoryDetail>) -> El {
@@ -2747,6 +2899,7 @@ fn details_card(state: &State, area_width: f32, area_height: f32) -> Option<El> 
         .pr(10.0)
         .gap(8.0)
         .center_y()
+        .border_layout()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT));
     if let Some(entry) = entry {
         let detail_clone = detail;

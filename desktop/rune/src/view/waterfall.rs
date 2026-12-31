@@ -343,7 +343,6 @@ struct StatCell {
     sub: Option<String>,
     jump: Option<(String, u64)>,
     jump_held: bool,
-    width: f32,
 }
 
 fn stat_cells(state: &State) -> Vec<StatCell> {
@@ -432,19 +431,6 @@ fn stat_cells(state: &State) -> Vec<StatCell> {
         .as_ref()
         .is_some_and(|whole| whole.first_error.is_some());
     let jump_held = jump_target.is_none() && whole_has_error;
-    let duration_width = {
-        let held_duration = state
-            .trajectory_whole_figures
-            .as_ref()
-            .map(|whole| (whole.end - whole.start).max(duration))
-            .unwrap_or(duration);
-        let widest = model::widest_durations(held_duration)
-            .into_iter()
-            .map(|text| text.chars().count())
-            .max()
-            .unwrap_or(2);
-        (widest as f32 * 12.0 + 10.0).max(112.0)
-    };
     vec![
         StatCell {
             key: "duration",
@@ -454,7 +440,6 @@ fn stat_cells(state: &State) -> Vec<StatCell> {
             sub: span,
             jump: None,
             jump_held: false,
-            width: duration_width,
         },
         StatCell {
             key: "agents",
@@ -464,7 +449,6 @@ fn stat_cells(state: &State) -> Vec<StatCell> {
             sub: agent_sub,
             jump: None,
             jump_held: false,
-            width: 104.0,
         },
         StatCell {
             key: "turns",
@@ -474,7 +458,6 @@ fn stat_cells(state: &State) -> Vec<StatCell> {
             sub: median,
             jump: None,
             jump_held: false,
-            width: 104.0,
         },
         StatCell {
             key: "llm",
@@ -484,7 +467,6 @@ fn stat_cells(state: &State) -> Vec<StatCell> {
             sub: model_share,
             jump: None,
             jump_held: false,
-            width: 112.0,
         },
         StatCell {
             key: "tool",
@@ -494,7 +476,6 @@ fn stat_cells(state: &State) -> Vec<StatCell> {
             sub: tools,
             jump: None,
             jump_held: false,
-            width: 128.0,
         },
         StatCell {
             key: "errors",
@@ -504,7 +485,6 @@ fn stat_cells(state: &State) -> Vec<StatCell> {
             sub: None,
             jump: jump_target,
             jump_held,
-            width: 96.0,
         },
     ]
     .into_iter()
@@ -536,11 +516,9 @@ fn stats_header(state: &State) -> El {
         let mut wrap = col()
             .key(format!("trajectory-wf-stat-{}", cell.key))
             .h_full()
-            .w(cell.width)
             .pl(if index == 0 { 4.0 } else { 20.0 })
             .pr(20.0)
-            .gap(8.0)
-            .justify_center();
+            .gap(8.0);
         if index > 0 {
             wrap = wrap
                 .border_sides([0.0, 0.0, 0.0, 1.0], color(LINE_SOFT))
@@ -567,18 +545,25 @@ fn stats_header(state: &State) -> El {
                             .focusable(true)
                             .radius(3.0)
                             .hover_fill(color(WASH))
-                            .child(label(sub.as_str(), 11.5, 500.0, super::theme::CLAY))
+                            .child(
+                                label(sub.as_str(), 11.5, 500.0, super::theme::CLAY)
+                                    .font(TextStyle::new(11.5, 500.0).lh(11.5)),
+                            )
                             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                 s.pick_trajectory_entry(&id, revision, tx)
                             }),
                     );
                 } else if cell.jump_held {
-                    wrap = wrap
-                        .child(label(sub.as_str(), 11.5, 500.0, super::theme::CLAY).opacity(0.0));
+                    wrap = wrap.child(
+                        label(sub.as_str(), 11.5, 500.0, super::theme::CLAY)
+                            .font(TextStyle::new(11.5, 500.0).lh(11.5))
+                            .opacity(0.0),
+                    );
                 }
             } else {
                 wrap = wrap.child(
-                    label(sub.as_str(), 11.5, 450.0, FAINT)
+                    label(sub.as_str(), 11.5, 400.0, FAINT)
+                        .font(TextStyle::new(11.5, 400.0).lh(11.5))
                         .truncate()
                         .key(format!("trajectory-wf-stat-{}-sub", cell.key)),
                 );
@@ -617,8 +602,10 @@ fn stats_header(state: &State) -> El {
         .help(replay_help.clone())
         .focusable(replay_enabled)
         .disabled(!replay_enabled)
-        .h(28.0)
+        .h(25.0)
+        .py(6.0)
         .px(11.0)
+        .border_layout()
         .gap(6.0)
         .center()
         .radius(9.0)
@@ -628,7 +615,6 @@ fn stats_header(state: &State) -> El {
             color(PAPER)
         })
         .border_sides([1.0; 4], color(LINE))
-        .hover_fill(color(WASH))
         .child(glyph(
             if replaying {
                 &icons::STOP
@@ -638,15 +624,23 @@ fn stats_header(state: &State) -> El {
             13.0,
             if replaying { TEXT } else { MUTED },
         ))
-        .child(label(
-            replay_text.as_str(),
-            11.0,
-            500.0,
-            if replaying { TEXT } else { MUTED },
-        ));
+        .child(
+            label(
+                replay_text.as_str(),
+                11.0,
+                500.0,
+                if replaying { TEXT } else { MUTED },
+            )
+            .font(TextStyle::new(11.0, 500.0).lh(11.0)),
+        );
     if let Some(replay) = &state.trajectory_replay {
-        replay_button =
-            replay_button.child(label(replay_readout(replay).as_str(), 11.0, 450.0, MUTED));
+        replay_button = replay_button.child(
+            label(replay_readout(replay).as_str(), 11.0, 500.0, MUTED)
+                .font(TextStyle::new(11.0, 500.0).lh(11.0)),
+        );
+    }
+    if !replay_enabled {
+        replay_button = replay_button.opacity(0.45);
     }
     if replay_enabled {
         replay_button = replay_button.on_press(|s: &mut State, tx: &mut rune::Tx| {
@@ -661,40 +655,57 @@ fn stats_header(state: &State) -> El {
         .key("trajectory-wf-zoom")
         .role("group")
         .label(tw("gui.trajectory.zoom.label", "Window").as_str())
-        .h(28.0)
+        .h(26.0)
         .radius(9.0)
+        .border_layout()
         .border_sides([1.0; 4], color(LINE))
         .fill(color(PAPER))
         .clip_rounded(9.0);
-    for (name, key, length) in [
+    for (index, (name, key, length)) in [
         ("fit", "gui.trajectory.zoom.fit", None),
         ("3h", "gui.trajectory.zoom.3h", Some(3 * 3_600_000i64)),
         ("1h", "gui.trajectory.zoom.1h", Some(3_600_000)),
         ("15m", "gui.trajectory.zoom.15m", Some(15 * 60_000)),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let pressed = active == Some(name);
+        let mut button = row()
+            .key(format!("trajectory-wf-zoom-{name}"))
+            .role("button")
+            .label(tw(key, name).as_str())
+            .checked(pressed)
+            .focusable(true)
+            .h(24.0)
+            .px(11.0)
+            .center()
+            .fill(if pressed {
+                color(TEXT)
+            } else {
+                Color::TRANSPARENT
+            });
+        if index > 0 {
+            button = button.border_sides([0.0, 0.0, 0.0, 1.0], color(LINE));
+        }
+        if !pressed {
+            button = button.hover_group_pointer();
+        }
+        let text_el = label(
+            tw(key, name).as_str(),
+            12.0,
+            500.0,
+            if pressed { PAPER } else { MUTED },
+        )
+        .font(TextStyle::new(12.0, 500.0).lh(12.0));
+        let text_el = if pressed {
+            text_el
+        } else {
+            text_el.group_color(color(TEXT))
+        };
         zoom = zoom.child(
-            row()
-                .key(format!("trajectory-wf-zoom-{name}"))
-                .role("button")
-                .label(tw(key, name).as_str())
-                .checked(pressed)
-                .focusable(true)
-                .h(28.0)
-                .px(11.0)
-                .center()
-                .fill(if pressed {
-                    color(TEXT)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(if pressed { color(TEXT) } else { color(WASH) })
-                .child(label(
-                    tw(key, name).as_str(),
-                    11.5,
-                    500.0,
-                    if pressed { PAPER } else { MUTED },
-                ))
+            button
+                .child(text_el)
                 .on_press(move |s: &mut State| s.choose_trajectory_preset(length)),
         );
     }
@@ -704,26 +715,29 @@ fn stats_header(state: &State) -> El {
         .role("button")
         .label(fold_text.as_str())
         .focusable(true)
-        .h(28.0)
+        .h(25.0)
+        .py(6.0)
         .px(11.0)
+        .border_layout()
         .center()
         .radius(9.0)
         .fill(color(PAPER))
         .border_sides([1.0; 4], color(LINE))
-        .hover_fill(color(WASH))
-        .child(label(fold_text.as_str(), 11.0, 500.0, MUTED))
+        .child(
+            label(fold_text.as_str(), 11.0, 500.0, MUTED)
+                .font(TextStyle::new(11.0, 500.0).lh(11.0)),
+        )
         .on_press(State::fold_all_trajectory);
     let tools = row()
         .key("trajectory-wf-tools")
         .h_full()
         .center_y()
-        .gap(6.0)
-        .pl(10.0)
-        .pr(4.0)
+        .gap(8.0)
+        .pl(16.0)
         .child(replay_button)
         .child(zoom)
         .child(fold_all);
-    inner = inner.child(tools);
+    inner = inner.child(rune::spacer()).child(tools);
     row()
         .key("trajectory-wf-stats")
         .w_full()
@@ -783,17 +797,20 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
     .enumerate()
     {
         let swatch = if kind == "error" {
-            diamond(0.0, 0.0, 7.0, WF_ERR).absolute(0.0, 0.0)
+            el().size(7.0, 7.0).shape(rune::Shape::new().fill(
+                vec![[3.5, 0.0], [7.0, 3.5], [3.5, 7.0], [0.0, 3.5]],
+                color(WF_ERR),
+            ))
         } else {
             el().size(9.0, 9.0)
                 .radius(2.0)
                 .fill(color(if kind == "llm" { WF_MODEL } else { WF_TOOL }))
         };
         let swatch = if index > 0 { swatch.ml(12.0) } else { swatch };
-        legend =
-            legend
-                .child(swatch.mr(5.0))
-                .child(label(tw(key, text).as_str(), 11.5, 450.0, MUTED));
+        legend = legend.child(swatch.mr(5.0)).child(
+            label(tw(key, text).as_str(), 11.5, 400.0, MUTED)
+                .font(TextStyle::new(11.5, 400.0).lh(11.5)),
+        );
     }
     let key_col = col()
         .key("trajectory-act-key")
@@ -803,8 +820,15 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
         .pr(16.0)
         .gap(6.0)
         .justify_center()
-        .child(label(title.as_str(), 10.5, 500.0, FAINT))
-        .child(label(per.as_str(), 12.0, 400.0, FAINT).truncate())
+        .child(
+            label(title.as_str(), 10.5, 500.0, FAINT)
+                .font(TextStyle::new(10.5, 500.0).lh(10.5).tracking(0.945)),
+        )
+        .child(
+            label(per.as_str(), 12.0, 400.0, FAINT)
+                .font(TextStyle::new(12.0, 400.0).lh(12.0))
+                .truncate(),
+        )
         .child(legend);
     let mut plot = col()
         .key("trajectory-act-plot")
@@ -843,6 +867,7 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
             .absolute(x, bar_top)
             .w(width)
             .h(bar_h)
+            .border_layout()
             .justify_end()
             .gap(1.0)
             .pl(1.0)
@@ -887,12 +912,15 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
                 .justify_end()
                 .center()
                 .pb(4.0)
-                .child(label(
-                    model::idle_length(gap.end - gap.start).as_str(),
-                    10.5,
-                    450.0,
-                    FAINT,
-                )),
+                .child(
+                    label(
+                        model::idle_length(gap.end - gap.start).as_str(),
+                        10.5,
+                        400.0,
+                        FAINT,
+                    )
+                    .font(TextStyle::new(10.5, 400.0).lh(10.5)),
+                ),
         );
     }
     let mut days: Vec<(f32, String)> = vec![(0.0, model::day_of(axis.start, false))];
@@ -905,8 +933,11 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
         }
     }
     for (left, text) in days {
-        plot =
-            plot.child(label(text.as_str(), 10.5, 600.0, TEXT).absolute(left * track + 2.0, 0.0));
+        plot = plot.child(
+            label(text.as_str(), 10.5, 600.0, TEXT)
+                .font(TextStyle::new(10.5, 600.0).lh(10.5))
+                .absolute(left * track + 2.0, 0.0),
+        );
     }
     plot = plot
         .child(
@@ -916,19 +947,24 @@ fn activity_strip(state: &State, gutter: f32, track: f32) -> Option<El> {
                 500.0,
                 MUTED,
             )
-            .absolute(0.0, model::WF_ACT_H - 20.0),
+            .font(TextStyle::new(10.5, 500.0).lh(10.5))
+            .absolute(0.0, model::WF_ACT_H - 9.0 - 10.5),
         )
         .child(
             row()
-                .absolute(track - 70.0, model::WF_ACT_H - 20.0)
+                .absolute(track - 70.0, model::WF_ACT_H - 9.0 - 10.5)
                 .w(70.0)
                 .justify_end()
-                .child(label(
-                    model::clock_of(axis.unproject(full), model::ClockPrecision::Minute).as_str(),
-                    10.5,
-                    500.0,
-                    MUTED,
-                )),
+                .child(
+                    label(
+                        model::clock_of(axis.unproject(full), model::ClockPrecision::Minute)
+                            .as_str(),
+                        10.5,
+                        500.0,
+                        MUTED,
+                    )
+                    .font(TextStyle::new(10.5, 500.0).lh(10.5)),
+                ),
         );
     if state.trajectory_zoomed() {
         let (window_from, window_to) = state.trajectory_window();
@@ -1033,21 +1069,26 @@ fn head_row(state: &State, gutter: f32, track: f32, view: Viewport) -> El {
         .key("trajectory-wf-headlabel")
         .w(gutter)
         .h(model::WF_RULER_H)
-        .pl(24.0)
-        .pr(16.0)
         .center_y()
-        .gap(8.0);
+        .gap(0.0);
     if has_agents {
         label_col = label_col.child(
             row()
                 .key("trajectory-wf-window")
                 .grow(1.0)
                 .min_w(0.0)
+                .pl(24.0)
+                .pr(16.0)
                 .center_y()
                 .gap(8.0)
-                .child(label(named.day.as_str(), 12.5, 600.0, TEXT).truncate())
+                .child(
+                    label(named.day.as_str(), 12.5, 600.0, TEXT)
+                        .font(TextStyle::new(12.5, 600.0).lh(12.5))
+                        .truncate(),
+                )
                 .child(
                     label(window_text.as_str(), 12.5, 400.0, FAINT)
+                        .font(TextStyle::new(12.5, 400.0).lh(12.5))
                         .grow(1.0)
                         .min_w(0.0)
                         .truncate(),
@@ -1064,6 +1105,7 @@ fn head_row(state: &State, gutter: f32, track: f32, view: Viewport) -> El {
                 500.0,
                 FAINT,
             )
+            .font(TextStyle::new(10.5, 500.0).lh(10.5).tracking(0.945))
             .truncate(),
         ),
     );
@@ -1106,15 +1148,21 @@ fn head_row(state: &State, gutter: f32, track: f32, view: Viewport) -> El {
             let text = model::tick_label(tick.time, step);
             ruler = ruler.child(
                 row()
-                    .absolute(x - 45.0, 4.0)
+                    .absolute(x - 45.0, 0.0)
                     .w(90.0)
+                    .h(model::WF_RULER_H)
                     .justify_center()
-                    .child(label(
-                        text.as_str(),
-                        14.0,
-                        if tick.major { 500.0 } else { 400.0 },
-                        if tick.major { TEXT } else { FAINT },
-                    )),
+                    .child(
+                        label(
+                            text.as_str(),
+                            14.0,
+                            if tick.major { 500.0 } else { 400.0 },
+                            if tick.major { TEXT } else { FAINT },
+                        )
+                        .font(
+                            TextStyle::new(14.0, if tick.major { 500.0 } else { 400.0 }).lh(56.0),
+                        ),
+                    ),
             );
         }
     }
@@ -1139,7 +1187,11 @@ fn head_row(state: &State, gutter: f32, track: f32, view: Viewport) -> El {
                     .h(22.0)
                     .center()
                     .border_sides([0.0, 1.0, 0.0, 1.0], color(LINE))
-                    .child(label(said.as_str(), 9.5, 450.0, FAINT).truncate()),
+                    .child(
+                        label(said.as_str(), 9.0, 400.0, WF_QUIET)
+                            .font(TextStyle::new(9.0, 400.0).mono().lh(9.0))
+                            .truncate(),
+                    ),
             );
         }
     }
