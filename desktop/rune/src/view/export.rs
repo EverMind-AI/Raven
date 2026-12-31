@@ -1899,14 +1899,17 @@ pub(super) fn export_page(state: &State, layout: Layout) -> El {
     } else {
         header = header.child(el().grow(1.0));
     }
-    header = header.child(ghost_icon(
-        "export-close",
-        &icons::CLOSE,
-        &shared_word("gui.export.close", "Close"),
-        &shared_word("gui.export.close", "Close"),
-        true,
-        State::dismiss_export,
-    ));
+    header = header.child(
+        ghost_icon(
+            "export-close",
+            &icons::CLOSE,
+            &shared_word("gui.export.close", "Close"),
+            &shared_word("gui.export.close", "Close"),
+            true,
+            State::dismiss_export,
+        )
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM)),
+    );
     let mut top = col()
         .w_full()
         .pl(if narrow { 18.0 } else { 22.0 })

@@ -392,6 +392,7 @@ fn segmented_item(
         .label(title)
         .checked(selected)
         .focusable(true)
+        .focus_ring(2.0, -2.0, color(FOCUS_WARM))
         .h(28.0)
         .px(10.0)
         .gap(5.0)
@@ -627,6 +628,7 @@ fn button_el(key: &str, title: &str, primary: bool, enabled: bool) -> El {
         .role("button")
         .label(title)
         .focusable(enabled)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .disabled(!enabled)
         .h(36.0)
         .px(13.0)
@@ -885,6 +887,7 @@ fn rail_row(
     if current {
         control = control
             .current(rune::Current::True)
+            .focus_ring(2.0, -2.0, color(AMBER))
             .border_sides([0.0, 0.0, 0.0, 3.0], color(FOCUS_WARM));
     }
     if let Some(badge) = badge {
@@ -1031,6 +1034,7 @@ fn session_row(state: &State, entry: &Session) -> El {
     if selected {
         item = item
             .current(rune::Current::True)
+            .focus_ring(2.0, -2.0, color(AMBER))
             .border_sides([0.0, 0.0, 0.0, 3.0], color(FOCUS_WARM));
     }
     if let Some(signal) = signal {
@@ -2342,6 +2346,7 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
     if more_current {
         more = more
             .current(rune::Current::True)
+            .focus_ring(2.0, -2.0, color(AMBER))
             .border_sides([0.0, 0.0, 0.0, 3.0], color(FOCUS_WARM));
     }
     nav = nav.child(more);
@@ -10535,7 +10540,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     let layout = Layout::new(width, height, safe_area, cx.keyboard_inset());
     let light = crate::app::theme_is_light(state.theme, cx.system_dark());
     LIGHT.store(light, Ordering::Relaxed);
-    cx.focus_ring(2.0, 1.0, color(FOCUS_WARM));
+    cx.focus_ring(1.0, -1.0, color(FOCUS_WARM));
     MOTION.store(
         state.motion_allowed(cx.is_reduced_motion()),
         Ordering::Relaxed,
@@ -10786,6 +10791,7 @@ fn view_switch(chat_active: bool, narrow: bool) -> El {
             .role("button")
             .checked(active)
             .focusable(true)
+            .focus_ring(2.0, -2.0, color(AMBER))
             .size(width, height)
             .center()
             .radius(CARD_R)
@@ -11554,6 +11560,7 @@ fn settings_nav_row(state: &State, section: &SettingsSection, stacked: bool) -> 
         .role("button")
         .label(title.as_str())
         .focusable(true)
+        .focus_ring(2.0, -2.0, color(FOCUS_WARM))
         .w_full()
         .min_h(if stacked { 44.0 } else { 34.0 })
         .px(10.0)
@@ -11720,6 +11727,7 @@ fn settings_nav_toggle(state: &State) -> El {
         .label(label_text)
         .expanded(open)
         .focusable(true)
+        .focus_ring(2.0, -2.0, color(FOCUS_WARM))
         .w_full()
         .min_h(44.0)
         .px(11.0)
@@ -11881,6 +11889,7 @@ fn settings_modal(state: &State, layout: Layout) -> El {
         .role("button")
         .label(close_title.as_str())
         .focusable(true)
+        .focus_ring(2.0, -2.0, color(FOCUS_WARM))
         .size(close_size, close_size)
         .center()
         .radius(8.0)
@@ -12023,7 +12032,7 @@ fn settings_focus_ring(mut node: El) -> El {
         && focus.highlight.is_none()
         && cold.input.is_none();
     if draws_default {
-        node = node.focus_ring(2.0, 1.0, color(SET_ACCENT));
+        node = node.focus_ring(1.0, -1.0, color(SET_ACCENT));
     }
     node
 }
@@ -12089,6 +12098,57 @@ mod settings_search_tests {
     }
 
     #[test]
+    fn settings_rings_follow_the_control_and_the_pill_owns_its_keyboard_outline() {
+        use super::*;
+        fn find<'a>(el: &'a El, key: &str) -> Option<&'a El> {
+            if el.key_ref() == Some(key) {
+                return Some(el);
+            }
+            el.children.iter().find_map(|child| find(child, key))
+        }
+        let mut state = State::default();
+        state.demo();
+        state.role_pill_focus = Some("title".into());
+        let tree = settings_focus_ring(
+            col()
+                .child(settings_nav_toggle(&state))
+                .child(general_page(&state))
+                .child(role_row(&state, "title"))
+                .child(providers_page(&state, 920.0))
+                .child(cron_chip("choice", "Daily", true, |_| {})),
+        );
+        let focus = |key: &str| {
+            find(&tree, key)
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .cold
+                .get()
+                .unwrap()
+                .focus
+                .get()
+                .unwrap()
+        };
+        for (key, offset) in [
+            ("settings-nav-toggle", -2.0),
+            ("language-en", -2.0),
+            ("theme-dark", -2.0),
+            ("motion-toggle", -1.0),
+            ("choice", -1.0),
+            ("provider-filter-toggle", -1.0),
+            ("role-pill-wrap-title", -1.0),
+            ("role-clear-title", -4.0),
+        ] {
+            let ring = focus(key).ring.unwrap();
+            assert_eq!(
+                (ring.width, ring.offset, ring.color),
+                (2.0, offset, color(SET_ACCENT)),
+                "{key}"
+            );
+        }
+        assert!(focus("role-pill-wrap-title").within_keyboard);
+        assert!(focus("role-pill-title").ring_off);
+    }
+
+    #[test]
     fn settings_controls_focus_in_the_accent() {
         use super::{FOCUS_WARM, LIGHT, SET_ACCENT, color, settings_focus_ring, theme::Tone};
         use rune::{col, row};
@@ -12110,8 +12170,13 @@ mod settings_search_tests {
                     .and_then(|cold| cold.focus.get())
                     .and_then(|focus| focus.ring)
             };
-            assert_eq!(ring(&tree.children[0]).map(|ring| ring.color), Some(accent));
-            assert_eq!(ring(&tree.children[1]).map(|ring| ring.color), Some(accent));
+            for (i, width) in [1.0, 2.0].into_iter().enumerate() {
+                let ring = ring(&tree.children[i]).unwrap();
+                assert_eq!(
+                    (ring.width, ring.offset, ring.color),
+                    (width, -width, accent)
+                );
+            }
             assert!(ring(&tree.children[2]).is_none());
         }
     }
@@ -12187,6 +12252,7 @@ fn theme_card(
         .label(name)
         .checked(selected)
         .focusable(true)
+        .focus_ring(2.0, -2.0, color(FOCUS_WARM))
         .grow(1.0)
         .min_w(0.0)
         .padding(12.0)
@@ -12353,6 +12419,7 @@ fn general_page(state: &State) -> El {
                                 true,
                                 |s| s.set_avatar_style(AvatarStyle::Material),
                             )
+                            .focus_ring(2.0, -2.0, color(FOCUS_WARM))
                             .checked(state.avatar_style == AvatarStyle::Material),
                         )
                         .child(
@@ -12363,6 +12430,7 @@ fn general_page(state: &State) -> El {
                                 true,
                                 |s| s.set_avatar_style(AvatarStyle::Flat),
                             )
+                            .focus_ring(2.0, -2.0, color(FOCUS_WARM))
                             .checked(state.avatar_style == AvatarStyle::Flat),
                         ),
                 ),
@@ -12397,6 +12465,7 @@ fn general_page(state: &State) -> El {
                         .label(shared_word("gui.set.motion", "Reduce motion"))
                         .checked(state.reduce_motion)
                         .focusable(true)
+                        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
                         .cursor(rune::Cursor::Pointer)
                         .size(40.0, 24.0)
                         .padding(3.0)
@@ -12573,6 +12642,7 @@ fn usage_seg_button(
         .label(title.clone())
         .checked(selected)
         .focusable(enabled)
+        .focus_ring(2.0, -2.0, color(FOCUS_WARM))
         .disabled(!enabled)
         .h(26.0)
         .px(12.0)
@@ -13207,6 +13277,7 @@ fn cron_chip(key: &str, text: &str, selected: bool, action: impl Fn(&mut State) 
         .role("button")
         .label(text.clone())
         .focusable(true)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .h(28.0)
         .px(9.0)
         .center()
@@ -15011,6 +15082,7 @@ fn switch_control(
         .label(name.as_str())
         .checked(on)
         .focusable(enabled)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .disabled(!enabled)
         .w(34.0)
         .h(20.0)
@@ -15291,6 +15363,7 @@ fn st_button(
         .role("button")
         .label(title.to_owned())
         .focusable(enabled)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .disabled(!enabled)
         .h(height)
         .px(px)
@@ -15334,6 +15407,7 @@ fn st_icon_button(key: &str, icon: &'static Icon, title: &str, enabled: bool) ->
         .role("button")
         .label(title.to_owned())
         .focusable(enabled)
+        .focus_ring(2.0, 1.0, color(FOCUS_WARM))
         .disabled(!enabled)
         .size(28.0, 28.0)
         .center()
@@ -15378,6 +15452,7 @@ fn st_switch(
         .label(spoken)
         .checked(on)
         .focusable(enabled)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .disabled(!enabled)
         .w(34.0)
         .h(19.0)
@@ -15417,6 +15492,7 @@ fn st_fixed_switch(key: &str, on: bool, label_text: &str) -> El {
         .label(label_text.to_owned())
         .checked(on)
         .focusable(true)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .w(34.0)
         .h(19.0)
         .px(1.0)

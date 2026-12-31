@@ -361,10 +361,7 @@ pub(super) fn raven_kit(light: bool) -> Kit {
     kit.elevation.floating = floating(light);
     kit.elevation.overlay = modal_shadow(light);
     kit.c.border_focus = FOCUS_WARM.resolve(light);
-    kit.metrics.focus_ring = Some(rune_kit::FocusRingMetrics {
-        width: 2.0,
-        offset: 1.0,
-    });
+    kit.metrics.focus_ring = Some(rune_kit::FocusRingMetrics::inset(2.0));
     kit
 }
 
@@ -532,7 +529,7 @@ mod tests {
             let kit = raven_kit(light);
             assert_eq!(kit.c.border_focus.hex(), focus);
             let ring = kit.metrics.focus_ring.unwrap();
-            assert_eq!((ring.width, ring.offset), (2.0, 1.0));
+            assert_eq!((ring.width, ring.offset), (2.0, -2.0));
             let (fill, _, label) = button_colors(true, true);
             assert_eq!(fill.resolve(light).hex(), go);
             assert_eq!(label.resolve(light).hex(), ink);

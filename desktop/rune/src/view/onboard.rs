@@ -1155,6 +1155,7 @@ fn onboard_lang(state: &State) -> (El, Vec<El>) {
         .expanded(state.onboard_lang_open)
         .label(shared_word("gui.onb.lang", "Language"))
         .focusable(true)
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
         .h(30.0)
         .px(10.0)
         .gap(6.0)
