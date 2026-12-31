@@ -9,6 +9,7 @@ mod onboard;
 mod phone;
 mod skillhub;
 mod task_desk;
+mod task_layout;
 pub mod theme;
 mod trajectory_view;
 mod waterfall;
@@ -5143,12 +5144,13 @@ fn orb_ball(state: &State, orb: &SubagentOrb, left: f32) -> El {
     } else {
         col().size(18.0, 18.0).center().child(mark)
     };
+    let (kind, task, node) = (orb.kind.clone(), orb.task.clone(), orb.node.clone());
     el().key(format!("subagent-orb-{}", orb.key))
         .role("button")
         .label(label)
         .focusable(true)
         .cursor(rune::Cursor::Pointer)
-        .on_press(State::open_tasks)
+        .on_press(move |s: &mut State| s.open_task_node(&kind, &task, &node))
         .absolute(left, 0.0)
         .size(ORB_D, ORB_D)
         .radius(ORB_D / 2.0)
@@ -10002,6 +10004,7 @@ fn desk_pane_view(
         ));
     }
     let mut head = row()
+        .key(format!("desk-pane-{id}-head"))
         .w_full()
         .center_y()
         .h(if solo { 46.0 } else { 48.0 })
@@ -10251,7 +10254,7 @@ fn desk_pane_view(
             .box_shadow(shadow(1.0, 3.0, 0.0, color(RING)));
     }
     if let Some(line) = secondary {
-        card = card.child(line);
+        card = card.child(line.key(format!("desk-pane-{id}-secondary")));
     }
     card = card.child(if pane.kind == DeskPaneKind::Task {
         body
@@ -26212,44 +26215,6 @@ fn step_duration(node: &TaskNode) -> String {
     clock::duration_text(ended.saturating_sub(started).max(0) as u64)
 }
 
-/// Where every step of a task sits on the top-to-bottom board, and the size
-/// the board takes on its own.
-fn task_fork_layout(task: &TaskRow) -> (Vec<(String, f32, f32)>, [f32; 2]) {
-    let placements = crate::app::task_layers(&task.nodes);
-    if placements.is_empty() {
-        return (Vec::new(), [FORK_PAD * 2.0, FORK_PAD * 2.0]);
-    }
-    let layers = placements
-        .iter()
-        .map(|place| place.layer)
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let rows = placements.iter().map(|place| place.row).max().unwrap_or(0) + 1;
-    let mut per_layer = vec![0usize; layers];
-    for place in &placements {
-        per_layer[place.layer] = per_layer[place.layer].max(place.row + 1);
-    }
-    let width =
-        FORK_PAD * 2.0 + rows as f32 * FORK_NODE_W + rows.saturating_sub(1) as f32 * FORK_GAP_X;
-    let height =
-        FORK_PAD * 2.0 + layers as f32 * FORK_NODE_H + layers.saturating_sub(1) as f32 * FORK_GAP_Y;
-    let positions = placements
-        .iter()
-        .map(|place| {
-            let offset = (rows.saturating_sub(per_layer[place.layer])) as f32
-                * (FORK_NODE_W + FORK_GAP_X)
-                / 2.0;
-            (
-                place.node.clone(),
-                FORK_PAD + offset + place.row as f32 * (FORK_NODE_W + FORK_GAP_X),
-                FORK_PAD + place.layer as f32 * (FORK_NODE_H + FORK_GAP_Y),
-            )
-        })
-        .collect();
-    (positions, [width, height])
-}
-
 fn fork_at(positions: &[(String, f32, f32)], name: &str) -> Option<(f32, f32)> {
     positions
         .iter()
@@ -26304,8 +26269,17 @@ fn task_fork_lanes(
 /// The board of a task's steps: the steps in the layers they belong to, the
 /// lines that say which step waits for which, and a frame around the steps
 /// that share one handle.
-fn task_fork_graph(task: &TaskRow, pane_id: u64, selected: Option<&str>) -> El {
-    let (positions, [width, height]) = task_fork_layout(task);
+fn task_fork_graph(
+    task: &TaskRow,
+    pane_id: u64,
+    selected: Option<&str>,
+    layout: task_layout::Layout,
+) -> El {
+    let task_layout::Layout {
+        positions,
+        size: [width, height],
+        edges,
+    } = layout;
     let mut area = col().key("task-fork-graph").w(width).h(height);
     for (name, x, y, w, h) in task_fork_lanes(task, &positions) {
         area = area.child(
@@ -26331,50 +26305,35 @@ fn task_fork_graph(task: &TaskRow, pane_id: u64, selected: Option<&str>) -> El {
                 ),
         );
     }
-    let statuses: BTreeMap<&str, &str> = task
-        .nodes
-        .iter()
-        .map(|node| (node.node_id.as_str(), node.status.as_str()))
-        .collect();
     let mut shape = rune::Shape::new();
-    for node in &task.nodes {
-        let Some((x, y)) = fork_at(&positions, &node.node_id) else {
-            continue;
+    for mut edge in edges {
+        let flowed = task.nodes[edge.from].status == "completed";
+        let line = if flowed {
+            color(LINE_SOFT)
+        } else {
+            color(FAINT).alpha(0.6)
         };
-        for dep in &node.depends_on {
-            let Some((from_x, from_y)) = fork_at(&positions, dep) else {
-                continue;
-            };
-            let from = [from_x + FORK_NODE_W / 2.0, from_y + FORK_NODE_H];
-            let to = [x + FORK_NODE_W / 2.0, y];
-            let flowed = statuses.get(dep.as_str()).copied() == Some("completed");
-            let line_ink = if flowed {
-                color(LINE_SOFT)
+        let tip = if flowed {
+            color(LINE_SOFT)
+        } else {
+            color(FAINT).alpha(0.75)
+        };
+        let end = edge.points.last_mut().unwrap();
+        end[1] -= 5.;
+        let [x, y] = *end;
+        let mut route = vec![edge.points[0]];
+        for hop in edge.points.windows(2) {
+            if hop[0][0] == hop[1][0] {
+                route.push(hop[1]);
             } else {
-                color(FAINT).alpha(0.6)
-            };
-            let tip_ink = if flowed {
-                color(LINE_SOFT)
-            } else {
-                color(FAINT).alpha(0.75)
-            };
-            shape = shape.stroke(
-                dag_vertical_points(from, [to[0], to[1] - 5.0]),
-                1.4,
-                line_ink,
-            );
-            let tip_y = to[1] - 4.0;
-            shape = shape.stroke(
-                vec![[to[0] - 3.0, tip_y - 4.5], [to[0], tip_y]],
-                1.4,
-                tip_ink,
-            );
-            shape = shape.stroke(
-                vec![[to[0] + 3.0, tip_y - 4.5], [to[0], tip_y]],
-                1.4,
-                tip_ink,
-            );
+                route.extend(dag_vertical_points(hop[0], hop[1]).into_iter().skip(1));
+            }
         }
+        shape = shape.stroke(route, 1.4, line).stroke(
+            vec![[x - 3., y - 3.5], [x, y + 1.], [x + 3., y - 3.5]],
+            1.4,
+            tip,
+        );
     }
     area = area.child(el().absolute(0.0, 0.0).w(width).h(height).shape(shape));
     for node in &task.nodes {
@@ -29678,7 +29637,11 @@ mod task_words_tests {
             nodes: vec![node("a", &[]), node("b", &[]), node("c", &["a", "b"])],
             ..Default::default()
         };
-        let (positions, [width, height]) = super::task_fork_layout(&task);
+        let super::task_layout::Layout {
+            positions,
+            size: [width, height],
+            ..
+        } = super::task_layout::layout(&task.nodes);
         let at = |name: &str| {
             positions
                 .iter()

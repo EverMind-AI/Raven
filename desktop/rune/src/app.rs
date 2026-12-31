@@ -1252,6 +1252,9 @@ fn verb_seed(id: &str) -> u64 {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubagentOrb {
+    pub kind: String,
+    pub task: String,
+    pub node: String,
     pub key: String,
     pub name: String,
     pub preset: Option<String>,
@@ -1944,6 +1947,9 @@ pub fn orbs_of(rows: &[TaskRow], roster: &[ExtAgentRow]) -> Vec<SubagentOrb> {
                 .started_at
                 .or_else(|| (row.kind == "spawn").then_some(row.started_at).flatten());
             orbs.push(SubagentOrb {
+                kind: row.kind.clone(),
+                task: row.id.clone(),
+                node: node.node_id.clone(),
                 key: if row.kind == "spawn" {
                     row.id.clone()
                 } else {
@@ -2186,23 +2192,34 @@ pub fn task_layers(nodes: &[TaskNode]) -> Vec<DagPlacement> {
 
 /// Where every node of a graph sits, read from the names and the waits.
 fn placements_of(ids: &[String], deps: &[&[String]]) -> Vec<DagPlacement> {
-    let mut layers: Vec<usize> = vec![0; ids.len()];
-    for _ in 0..ids.len() {
-        let mut changed = false;
-        for (index, node_deps) in deps.iter().enumerate() {
-            let mut layer = 0;
-            for dep in node_deps.iter() {
-                if let Some(dep_index) = ids.iter().position(|other| other == dep) {
-                    layer = layer.max(layers[dep_index] + 1);
-                }
-            }
-            if layer > layers[index] {
-                layers[index] = layer;
-                changed = true;
-            }
+    let index = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id, i))
+        .collect::<BTreeMap<_, _>>();
+    let mut outgoing = vec![Vec::new(); ids.len()];
+    let mut pending = vec![0usize; ids.len()];
+    for (i, parents) in deps.iter().enumerate() {
+        for &p in parents
+            .iter()
+            .filter_map(|id| index.get(id))
+            .filter(|&&p| p != i)
+        {
+            pending[i] += 1;
+            outgoing[p].push(i);
         }
-        if !changed {
-            break;
+    }
+    let mut layers = vec![0; ids.len()];
+    let mut ready = (0..ids.len())
+        .filter(|&i| pending[i] == 0)
+        .collect::<Vec<_>>();
+    while let Some(v) = ready.pop() {
+        for &child in &outgoing[v] {
+            layers[child] = layers[child].max(layers[v] + 1);
+            pending[child] -= 1;
+            if pending[child] == 0 {
+                ready.push(child);
+            }
         }
     }
     let mut rows: Vec<usize> = vec![0; ids.len()];
@@ -16119,6 +16136,9 @@ impl State {
             self.close_browser();
             self.close_subagents();
         } else {
+            self.desk_open = false;
+            self.desk_palette_open = false;
+            self.desk_solo = None;
             self.open_workspace();
         }
     }
@@ -16140,6 +16160,11 @@ impl State {
     }
 
     pub fn toggle_desk(&mut self) {
+        if !self.desk_panes.is_empty() && !self.desk_open {
+            self.workspace_open = false;
+            self.browser_open = false;
+            self.subagents_open = false;
+        }
         let session = self.selected.as_ref().map(|entry| entry.id.clone());
         if self.desk_palette_visible() {
             self.desk_palette_open = false;
@@ -16191,6 +16216,9 @@ impl State {
     }
 
     fn show_desk_panes(&mut self) {
+        self.workspace_open = false;
+        self.browser_open = false;
+        self.subagents_open = false;
         self.desk_open = true;
         self.desk_palette_open = false;
         self.desk_solo = None;

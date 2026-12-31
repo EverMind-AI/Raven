@@ -207,7 +207,11 @@ pub(super) fn panes(state: &State, layout: Layout, cx: &mut Cx<State>) -> El {
     let mut area = col().key("desk-panes").absolute(left, top).size(w, h);
     let active = state.desk_solo.or_else(|| {
         (layout.width <= 840.0)
-            .then(|| state.desk_panes.last().map(|p| p.id))
+            .then(|| {
+                state
+                    .desk_active
+                    .or_else(|| state.desk_panes.last().map(|p| p.id))
+            })
             .flatten()
     });
     let count = if active.is_some() {

@@ -133,7 +133,23 @@ impl State {
         self.open_task_row(task);
     }
 
+    pub fn open_task_node(&mut self, kind: &str, task: &str, node: &str) {
+        self.open_task(kind, task);
+        if let Some(pane) = self
+            .desk_panes
+            .iter()
+            .find(|p| p.kind == DeskPaneKind::Task && p.path == format!("{kind}:{task}"))
+            && self.desk_task_nodes.get(&pane.id).is_none_or(|n| n != node)
+        {
+            self.desk_pick_task_node(pane.id, Some(node));
+        }
+    }
     pub fn open_task_row(&mut self, task: TaskRow) {
+        let single = if let [only] = task.nodes.as_slice() {
+            Some(only.node_id.clone())
+        } else {
+            None
+        };
         let path = format!("{}:{}", task.kind, task.id);
         if let Some(id) = self
             .desk_panes
@@ -143,6 +159,12 @@ impl State {
         {
             self.show_desk_panes();
             self.desk_active = Some(id);
+            if let Some(pane) = self.task_desk.panes.get_mut(&id) {
+                pane.snapshot = Some(task);
+            }
+            if let Some(node) = single {
+                self.desk_pick_task_node(id, Some(&node));
+            }
             self.remember_session_view(true);
             return;
         }
@@ -176,11 +198,15 @@ impl State {
             self.task_desk.panes.insert(
                 id,
                 TaskPane {
+                    zoom: ZoomPan::new().with_notch_zoom_step(1.15),
                     snapshot: Some(task),
                     ..Default::default()
                 },
             );
             self.ensure_roster();
+            if let Some(node) = single {
+                self.desk_pick_task_node(id, Some(&node));
+            }
         }
     }
 }

@@ -417,7 +417,12 @@ pub(super) fn body(
             },
         );
     };
-    let mut frame = col().w_full().grow(1.).min_h(0.).gap(6.);
+    let mut frame = col()
+        .key(format!("task-body-{id}"))
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .gap(6.);
     if let Some(why) = banner(task, state, id) {
         frame = frame.child(why);
     }
@@ -436,10 +441,11 @@ pub(super) fn body(
         let size = cx
             .layout_size(key.as_str())
             .unwrap_or([(slot[2] - 24.).max(1.), (slot[3] - 68.).max(1.)]);
+        let layout = task_layout::layout(&task.nodes);
         let graph = rune_kit::Canvas::new(
             move |s: &mut State| &mut s.task_desk.panes.entry(id).or_default().zoom,
-            task_fork_layout(task).1,
-            task_fork_graph(task, id, node.map(|n| n.node_id.as_str())),
+            layout.size,
+            task_fork_graph(task, id, node.map(|n| n.node_id.as_str()), layout),
         )
         .key(key)
         .label(word("gui.tasks.canvas"))
@@ -447,7 +453,65 @@ pub(super) fn body(
         .min_scale(0.3)
         .max_scale(2.)
         .build(&state.task_desk.panes[&id].zoom, size);
-        work = work.child(col().grow(1.).min_w(0.).h_full().child(graph));
+        let graph = if node.is_some() {
+            graph.on_press(move |s: &mut State| s.desk_pick_task_node(id, None))
+        } else {
+            graph
+        };
+        let mut controls = row()
+            .key(format!("task-zoom-{id}"))
+            .center_y()
+            .gap(2.)
+            .padding(3.)
+            .fill(color(PANEL))
+            .radius(8.);
+        for (key, desc, label_text, by) in [
+            ("out", "gui.dag.zoom_out", "\u{2212}".into(), 1. / 1.15),
+            (
+                "fit",
+                "gui.dag.zoom_fit",
+                format!(
+                    "{}%",
+                    (state.task_desk.panes[&id].zoom.scale() * 100.).round() as i32
+                ),
+                0.,
+            ),
+            ("in", "gui.dag.zoom_in", "+".into(), 1.15),
+        ] {
+            let name = word(desc);
+            controls = controls.child(
+                row()
+                    .key(format!("task-zoom-{key}-{id}"))
+                    .role("button")
+                    .focusable(true)
+                    .label(name.clone())
+                    .help(name)
+                    .h(24.)
+                    .px(7.)
+                    .center()
+                    .hover_fill(color(HOVER))
+                    .radius(5.)
+                    .child(mono_label(&label_text, 11., 500., TEXT))
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        if let Some(p) = s.task_desk.panes.get_mut(&id) {
+                            if by == 0. {
+                                p.zoom.fit(tx);
+                            } else {
+                                p.zoom.zoom_by(by, tx);
+                            }
+                            s.desk_set_active(id);
+                        }
+                    }),
+            );
+        }
+        work = work.child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .h_full()
+                .child(graph)
+                .child(controls.pin(None, Some(8.), Some(8.), None)),
+        );
     }
     if let Some(n) = node {
         let showing_order = order(state, id, n);

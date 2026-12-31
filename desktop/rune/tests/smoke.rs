@@ -1735,9 +1735,13 @@ fn a_returning_conversation_restores_its_desk_and_selected_graph_run() {
     .expect("the restored graph tree is valid JSON");
     let keys = tree_keys(&dag);
     assert!(
-        keys.iter()
-            .any(|k| k.starts_with("task-step-") && k.ends_with("-read_old")),
+        keys.iter().any(|k| k.starts_with("task-record-")),
         "{keys:?}"
+    );
+    assert!(
+        tree_names(&dag)
+            .iter()
+            .any(|n| n.contains("The older run read the notes."))
     );
     assert!(!keys.iter().any(|k| k == "dag-page"));
     std::fs::remove_dir_all(&dir).ok();
@@ -3174,12 +3178,7 @@ fn the_work_of_a_conversation_can_be_seen_and_stopped() {
                 "task-group-settled",
                 "task-open-call-1",
             ],
-            &[
-                "task-fork-3",
-                "task-stop-3",
-                "task-meta-3",
-                "task-step-3-call-1",
-            ],
+            &["task-fork-3", "task-stop-3", "task-meta-3", "task-record-3"],
         ],
         &[
             &["task-rows"],
