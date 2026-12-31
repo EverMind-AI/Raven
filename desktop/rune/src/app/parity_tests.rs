@@ -286,6 +286,28 @@ fn raster_image_duplicates_are_recognized_for_paste_filtering() {
 }
 
 #[test]
+fn the_desk_localizes_call_metadata_without_translating_the_transcript() {
+    let context: SubagentContext = serde_json::from_value(serde_json::json!({
+        "id": "call-4", "status": "run", "agent": "helper",
+        "tokens": 23, "tokens_in": 17, "tokens_out": 6,
+        "tool_calls": ["read_file"],
+        "messages": [{"role": "user", "text": "Keep this text"}]
+    }))
+    .unwrap();
+    crate::i18n::set_language("zh");
+    let body = agent_context_body(&context);
+    let status = crate::i18n::shared("gui.ws.agent_run").unwrap();
+    let role = crate::i18n::shared("gui.find.role_user").unwrap();
+    crate::i18n::set_language("en");
+    assert!(body.starts_with(&status));
+    assert!(body.contains(&role));
+    assert!(!body.contains("Tools:") && !body.contains(" in / "));
+    for value in ["23", "17", "6", "read_file", "Keep this text"] {
+        assert!(body.contains(value));
+    }
+}
+
+#[test]
 fn an_agent_record_opens_a_desk_pane_once() {
     let mut state = online_state();
     let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();

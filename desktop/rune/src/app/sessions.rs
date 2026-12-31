@@ -1714,7 +1714,8 @@ mod tests {
         let pane = &s.desk_panes[0];
         assert_eq!(pane.title, "Fresh title");
         assert!(!pane.loading);
-        assert!(pane.body.contains("done / raven"));
+        let status = crate::i18n::shared("gui.ws.agent_ok").unwrap();
+        assert!(pane.body.starts_with(&format!("{status} / raven\n")));
     }
 
     #[test]

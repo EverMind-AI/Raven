@@ -3468,9 +3468,10 @@ pub(super) fn providers_page(state: &State, width: f32) -> El {
             "No provider catalogue available."
         };
         return panel
-            .child(shared_plain(
+            .child(shared_fill_plain(
                 "gui.settings.providers.title",
-                "Providers \u{b7} {n}",
+                "Providers \u{b7} 0",
+                &[("n", "0")],
                 15.0,
                 600.0,
                 SET_INK,

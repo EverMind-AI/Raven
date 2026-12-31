@@ -152,9 +152,9 @@ impl Failure {
     }
 
     pub fn message(&self) -> String {
-        match self {
-            Self::Connection(message) | Self::Protocol(message) => crate::i18n::tr(message),
-            Self::Download(message) => crate::i18n::localize(message.clone()),
+        let message = match self {
+            Self::Connection(message) | Self::Protocol(message) => (*message).into(),
+            Self::Download(message) => message.clone(),
             Self::Rejected {
                 method: "turn.send",
                 code: -32003,
@@ -230,12 +230,26 @@ impl Failure {
                     detail.clone()
                 }
             }
-        }
+        };
+        crate::i18n::localize(message)
     }
 }
 
 fn workspace_open_failure(error: &Failure) -> String {
-    let detail = crate::i18n::localize(error.message());
+    if let Failure::Rejected { code, detail, .. } = error
+        && *code != -32011
+    {
+        if detail.starts_with("not a file") {
+            return shared_or("gui.ws.file_gone", "That file is no longer there.");
+        }
+        if detail.contains("escapes workspace") || detail.contains("state directory") {
+            return shared_or(
+                "gui.ws.file_denied",
+                "Raven is confined to the workspace, so this file cannot be opened here.",
+            );
+        }
+    }
+    let detail = error.message();
     crate::i18n::shared_fill("gui.ws.open_fail", &[("err", &detail)])
 }
 
@@ -1680,7 +1694,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             (self.notify)(Update::AgentConnected {
                 name,
                 ok: false,
-                detail: "The agent changed. Review the current entry before upgrading.".into(),
+                detail: crate::i18n::tr(
+                    "The agent changed. Review the current entry before upgrading.",
+                ),
                 remedy: None,
             });
             (self.notify)(Update::ExtAgents {
@@ -1893,8 +1909,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 .unwrap_or_else(|| {
                     reply["error"]["message"]
                         .as_str()
-                        .unwrap_or("The gateway refused the write.")
-                        .to_owned()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| shared_or("gui.agent.bad_save", "Change not saved"))
                 });
             let cancelled = data
                 .get("cancelled")
@@ -2966,9 +2982,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         Err(error) => return Err(error),
                     };
                     if !applied {
-                        (self.notify)(Update::Failed(
-                            "Could not save the permission mode; the message was not sent.".into(),
-                        ));
+                        (self.notify)(Update::Failed(crate::i18n::tr(
+                            "Could not save the permission mode; the message was not sent.",
+                        )));
                         return Ok(());
                     }
                 }
@@ -3104,7 +3120,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         (self.notify)(Update::Archived { session });
                     }
                     Ok(_) => {
-                        let detail = format!("session {session} was not archived");
+                        let detail = crate::i18n::fill(
+                            "session {session} was not archived",
+                            &[("session", &session)],
+                        );
                         (self.notify)(Update::ArchiveFailed(detail));
                     }
                     Err(error @ Failure::Rejected { .. }) => {
@@ -3679,7 +3698,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         .await?;
                     if !result.started {
                         let message = if result.detail.is_empty() {
-                            "import did not start".into()
+                            crate::i18n::tr("import did not start")
                         } else {
                             result.detail
                         };
@@ -3749,7 +3768,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         (self.notify)(Update::DeskFileError {
                             session,
                             pane_id,
-                            message: error.message(),
+                            message: workspace_open_failure(&error),
                         });
                     }
                     Err(error) => return Err(error),
@@ -3776,7 +3795,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         (self.notify)(Update::DeskAgentFailed {
                             session,
                             pane_id,
-                            message: error.message(),
+                            message: crate::i18n::shared_fill(
+                                "gui.op.load_failed",
+                                &[("detail", &error.message())],
+                            ),
                         });
                     }
                     Err(error) => return Err(error),
@@ -3909,8 +3931,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         .as_deref()
                         .map(str::trim)
                         .filter(|message| !message.is_empty())
-                        .unwrap_or("The browser refused the tab action.")
-                        .to_owned();
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::i18n::tr("The browser refused the tab action."));
                     (self.notify)(Update::BrowserStatus(message));
                 }
             }
@@ -4082,7 +4104,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         self.refresh().await?;
                     }
                     Ok(_) => {
-                        let detail = format!("session {id} was not restored");
+                        let detail =
+                            crate::i18n::fill("session {id} was not restored", &[("id", &id)]);
                         (self.notify)(Update::OperationFailed(detail));
                     }
                     Err(error @ Failure::Rejected { .. }) => {
@@ -4104,7 +4127,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         (self.notify)(Update::Restored { id });
                     }
                     Ok(_) => {
-                        let detail = format!("session {id} was not restored");
+                        let detail =
+                            crate::i18n::fill("session {id} was not restored", &[("id", &id)]);
                         (self.notify)(Update::RestoreFailed(detail));
                     }
                     Err(error @ Failure::Rejected { .. }) => {
@@ -4938,25 +4962,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         });
                     }
                     Err(error @ Failure::Rejected { .. }) => {
-                        let detail = match &error {
-                            Failure::Rejected { code, detail, .. } if *code != -32011 => {
-                                detail.clone()
-                            }
-                            _ => String::new(),
-                        };
-                        let message = if detail.starts_with("not a file") {
-                            crate::i18n::shared("gui.ws.file_gone")
-                                .unwrap_or_else(|| "That file is no longer there.".into())
-                        } else if detail.contains("escapes workspace")
-                            || detail.contains("state directory")
-                        {
-                            crate::i18n::shared("gui.ws.file_denied").unwrap_or_else(|| {
-                                "Raven is confined to the workspace, so this file cannot be opened here."
-                                    .into()
-                            })
-                        } else {
-                            workspace_open_failure(&error)
-                        };
+                        let message = workspace_open_failure(&error);
                         (self.notify)(Update::WorkspaceFileFailed { request, message });
                     }
                     Err(error) => return Err(error),
@@ -7388,7 +7394,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Ok(_) => {
                         (self.notify)(Update::ClearFailed {
                             session,
-                            detail: "the conversation was not cleared".into(),
+                            detail: crate::i18n::tr("the conversation was not cleared"),
                         });
                     }
                     Err(error @ Failure::Rejected { .. }) => {

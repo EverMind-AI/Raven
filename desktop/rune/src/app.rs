@@ -2477,17 +2477,33 @@ fn agent_context_body(context: &SubagentContext) -> String {
     } else {
         context.agent.as_str()
     };
-    lines.push(format!("{} / {}", context.status, agent));
+    let status_key = match context.status.as_str() {
+        "run" | "running" => "gui.ws.agent_run",
+        "queued" | "pending" => "gui.ws.agent_que",
+        "done" | "completed" | "ok" => "gui.ws.agent_ok",
+        "error" | "failed" => "gui.ws.agent_bad",
+        "skipped" => "gui.ws.agent_skip",
+        "cancelled" => "gui.tasks.st_cancelled",
+        "interrupted" => "gui.tasks.st_interrupted",
+        _ => "",
+    };
+    let status = crate::i18n::shared(status_key).unwrap_or_else(|| context.status.clone());
+    lines.push(format!("{status} / {agent}"));
     if let Some(tokens) = context.tokens {
+        let total = crate::i18n::shared_fill("gui.ws.agent_tokens", &[("n", &tokens.to_string())]);
+        let input = crate::i18n::shared("gui.trajectory.usage.input").unwrap_or_default();
+        let output = crate::i18n::shared("gui.trajectory.usage.output").unwrap_or_default();
         lines.push(format!(
-            "{} tokens ({} in / {} out)",
-            tokens,
+            "{total} ({input} {} / {output} {})",
             context.tokens_in.unwrap_or(0),
             context.tokens_out.unwrap_or(0)
         ));
     }
     if !context.tool_calls.is_empty() {
-        lines.push(format!("Tools: {}", context.tool_calls.join(", ")));
+        lines.push(crate::i18n::fill(
+            "Tools: {tools}",
+            &[("tools", &context.tool_calls.join(", "))],
+        ));
     }
     if context.messages.is_empty() {
         let empty = crate::i18n::shared("gui.ws.spawn_empty")
@@ -2495,10 +2511,14 @@ fn agent_context_body(context: &SubagentContext) -> String {
         lines.push(format!("\n{empty}"));
     }
     for message in &context.messages {
-        let role = if message.role.is_empty() {
-            "message"
-        } else {
-            message.role.as_str()
+        let role = match message.role.as_str() {
+            "" => crate::i18n::tr("Message"),
+            "user" => crate::i18n::shared("gui.find.role_user").unwrap_or_default(),
+            "assistant" => crate::i18n::shared("gui.find.role_assistant").unwrap_or_default(),
+            "tool" => crate::i18n::tr("Tool"),
+            "system" => crate::i18n::tr("System"),
+            "console" => crate::i18n::tr("Console"),
+            role => role.to_owned(),
         };
         lines.push(format!("\n{role}:\n{}", message.text));
     }
@@ -15054,7 +15074,7 @@ impl State {
                 && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == pane_id)
             {
                 pane.loading = false;
-                pane.body = "The gateway worker is unavailable.".into();
+                pane.body = crate::i18n::tr("The gateway worker is unavailable.");
             }
         }
     }
@@ -17019,7 +17039,7 @@ impl State {
             });
         if !dispatched && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
             pane.loading = false;
-            pane.body = "The gateway worker is unavailable.".into();
+            pane.body = crate::i18n::tr("The gateway worker is unavailable.");
         }
     }
 
@@ -17089,7 +17109,7 @@ impl State {
             });
         if !dispatched && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
             pane.loading = false;
-            pane.body = "The gateway worker is unavailable.".into();
+            pane.body = crate::i18n::tr("The gateway worker is unavailable.");
         }
     }
 
@@ -18754,7 +18774,8 @@ impl State {
                 }
                 if let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == pane_id) {
                     pane.body = if truncated {
-                        format!("{content}\n\n[truncated]")
+                        let note = crate::i18n::shared("gui.ws.truncated").unwrap_or_default();
+                        format!("{content}\n\n[{note}]")
                     } else {
                         content
                     };
