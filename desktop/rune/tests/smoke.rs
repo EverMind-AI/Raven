@@ -9921,6 +9921,59 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
 }
 
 #[test]
+fn trajectory_files_translate_unavailable_items_and_only_retry_real_failures() {
+    fn files(state: &mut raven_rune::app::State) {
+        state.demo();
+        state.language = "zh".into();
+        state.open_trajectory();
+        state.trajectory_tabs.insert("entry-1".into(), "raw".into());
+        state.trajectory_file_bodies.remove(&0);
+        state.trajectory_file_faults.insert(0, "EIO".into());
+        state.trajectory_file_bodies.insert(
+            1,
+            serde_json::json!({
+                "kind": "none", "reason": "artifact_missing", "availability": "missing"
+            }),
+        );
+    }
+
+    let mut spec = raven_rune::headless_spec();
+    spec.scenes = &[("trajectory-files-zh", files)];
+    let trees = scene_snapshots(
+        spec,
+        "trajectory-files-zh",
+        serde_json::json!([
+            {"t": 0.25, "type": "wheel", "key": "trajectory-blocks", "dy": -250},
+            {"t": 0.80, "type": "tap", "key": "trajectory-file-retry-0"}
+        ]),
+        "0.65,1.05",
+    );
+    let fault =
+        raven_rune::i18n::shared_fill("gui.trajectory.details.failed", &[("detail", "EIO")]);
+    let retry = raven_rune::i18n::shared("gui.trajectory.details.retry").unwrap();
+    let missing = raven_rune::i18n::shared("gui.trajectory.reason.artifact_missing").unwrap();
+    raven_rune::i18n::set_language("en");
+    for text in [fault, retry, missing] {
+        assert!(
+            !text.is_ascii() && tree_has_name(&trees[0], &text),
+            "{text:?}"
+        );
+    }
+    assert!(!tree_has_name(&trees[0], "artifact_missing"));
+    assert!(
+        !tree_keys(&trees[0])
+            .iter()
+            .any(|k| k == "trajectory-file-retry-1")
+    );
+    assert!(
+        !tree_keys(&trees[1])
+            .iter()
+            .any(|k| k == "trajectory-file-retry-0")
+    );
+    assert!(!tree_has_name(&trees[1], "EIO"));
+}
+
+#[test]
 fn the_trajectory_scene_draws_every_renderer_and_a_loaded_page() {
     let dir = std::env::temp_dir().join(format!(
         "raven-rune-trajectory-scene-{}",
