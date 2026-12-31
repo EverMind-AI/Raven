@@ -40,7 +40,7 @@ async function harness({ rows = [] as Row[], cur = null as string | null } = {})
       },
       'src/i18n/t': {
         t: label,
-        I18N: { ui: { 'gui.att.note': { en: '[attachments]', zh: '[附件]' } } },
+        I18N: { ui: { 'gui.att.note': { en: '[attachments]' } } },
       },
       'src/lib/dom': {
         $: looseQuery(),
