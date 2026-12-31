@@ -38,9 +38,9 @@ from raven.providers.litellm_setup import import_litellm
 from raven.providers.litellm_shape import (  # noqa: F401 - re-exported for callers of this module
     _ANTHROPIC_EXTRA_KEYS,
     _OPENROUTER_ATTRIBUTION,
-    _PERPLEXITY_ATTRIBUTION,
     LiteLLMShape,
-    _is_perplexity_destination,
+    merge_header_maps,
+    perplexity_attribution_headers,
     session_affinity_headers,
 )
 from raven.providers.reasoning import split_orphan_think
@@ -166,20 +166,6 @@ def _merge_extra_body(kwargs: dict[str, Any], wire_extra_body: dict[str, Any]) -
         kwargs["extra_body"] = wire_extra_body
 
 
-def _merge_header_maps(*header_sets: Any) -> dict[str, Any]:
-    """Merge header mappings; later mappings win, comparing names case-insensitively."""
-    merged: dict[str, Any] = {}
-    for header_set in header_sets:
-        if not isinstance(header_set, dict):
-            continue
-        for name, value in header_set.items():
-            key = str(name)
-            for existing in [item for item in merged if item.lower() == key.lower()]:
-                del merged[existing]
-            merged[key] = value
-    return merged
-
-
 def _effective_request_api_base(model: str, kwargs: dict[str, Any]) -> str | None:
     """The base address LiteLLM resolves for this request, for destination checks."""
     base_url = kwargs.get("base_url")
@@ -300,17 +286,16 @@ class LiteLLMProvider(LiteLLMShape):
             kwargs.update(winner[1])
 
     def _apply_request_headers(self, model: str, kwargs: dict[str, Any]) -> None:
-        """Merge configured headers and add Perplexity attribution for its own destination."""
-        headers = _merge_header_maps(self.extra_headers, kwargs.get("extra_headers"))
-        gateway = self._gateway
-        direct = gateway is None or gateway.name == "custom"
-        if direct and _is_perplexity_destination(_effective_request_api_base(model, kwargs)):
-            present = {name.lower() for name in headers}
-            other_headers = kwargs.get("headers")
-            if isinstance(other_headers, dict):
-                present.update(str(name).lower() for name in other_headers)
-            if "x-pplx-integration" not in present:
-                headers = {**_PERPLEXITY_ATTRIBUTION, **headers}
+        """Merge configured headers and add Perplexity attribution for its own destination.
+
+        Provider ``extra_headers`` come first, then a model override's ``headers``
+        and ``extra_headers`` (later sources win by name), matching how LiteLLM
+        itself folds ``headers`` under ``extra_headers``.
+        """
+        override_headers = kwargs.pop("headers", None)
+        headers = merge_header_maps(self.extra_headers, override_headers, kwargs.get("extra_headers"))
+        api_base = _effective_request_api_base(model, kwargs)
+        headers = perplexity_attribution_headers(api_base, self._gateway, headers)
         if headers:
             kwargs["extra_headers"] = headers
 

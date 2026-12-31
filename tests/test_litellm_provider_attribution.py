@@ -260,6 +260,53 @@ async def test_model_override_headers_mapping_preserves_other_keys(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_provider_and_model_headers_mapping_merge_case_insensitively(monkeypatch, stream):
+    provider = _live_provider(
+        "perplexity",
+        extra_headers={"X-Pplx-Integration": "provider-client"},
+        model_overrides={"sonar": {"headers": {"x-pplx-integration": "caller", "X-Extra": "keep"}}},
+    )
+    _url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert headers.get_list("x-pplx-integration") == ["caller"]
+    assert headers["x-extra"] == "keep"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_model_override_headers_and_extra_headers_merge_once(monkeypatch, stream):
+    provider = _live_provider(
+        "perplexity",
+        model_overrides={
+            "sonar": {
+                "headers": {"x-pplx-integration": "from-headers", "X-Test": "keep"},
+                "extra_headers": {"X-Pplx-Integration": "from-extra-headers"},
+            }
+        },
+    )
+    _url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert headers.get_list("x-pplx-integration") == ["from-extra-headers"]
+    assert headers["x-test"] == "keep"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_provider_and_model_headers_merge_for_non_perplexity_provider(monkeypatch, stream):
+    provider = _live_provider(
+        "openai",
+        api_base="https://api.example/v1",
+        default_model="openai/gpt-4o",
+        extra_headers={"X-Provider": "provider", "X-Common": "provider"},
+        model_overrides={"gpt-4o": {"extra_headers": {"x-common": "model", "X-Test": "keep"}}},
+    )
+    _url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert headers["x-provider"] == "provider"
+    assert headers["x-common"] == "model"
+    assert headers["x-test"] == "keep"
+    assert headers.get_list("x-pplx-integration") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
 async def test_named_gateway_on_perplexity_host_omits_raven_attribution(monkeypatch, stream):
     provider = _live_provider(
         "openrouter",
