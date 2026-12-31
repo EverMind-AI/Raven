@@ -358,8 +358,8 @@ def login(
 
 
 def delete_token(region: str) -> None:
-    from raven.providers.chatgpt_token import _change_auth_file
+    from raven.providers.credential_file import change_credential_file
 
     path = token_path(region)
     with _token_lock(region):
-        _change_auth_file(path, lambda: path.unlink(missing_ok=True))
+        change_credential_file(path, lambda: path.unlink(missing_ok=True))

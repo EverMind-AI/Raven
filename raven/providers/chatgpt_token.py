@@ -17,19 +17,12 @@ import json
 import locale
 import os
 import stat
-import time
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-#: What Windows answers when a file is read-only, or when replacing one that
-#: another process has open.
-_WINERROR_ACCESS_DENIED = 5
-#: What it answers when another process has open the file to delete or to move.
-_WINERROR_SHARING_VIOLATION = 32
-#: A scanner or sync client holds a file briefly: 0.75 s in all, then give up.
-_WRITE_PAUSES_S = (0.05, 0.1, 0.2, 0.4)
+from raven.providers.credential_file import change_credential_file
 
 
 def token_dir() -> Path:
@@ -153,57 +146,6 @@ def _write_private_file(path: Path, payload: bytes) -> None:
         raise
 
 
-def _change_auth_file(
-    path: Path,
-    change: Callable[[], None],
-    *,
-    unchanged: Callable[[], bool] | None = None,
-) -> bool:
-    """Run ``change``, which writes, deletes or replaces ``path``, past a Windows refusal.
-
-    ``path`` is the auth file or the copy that is about to replace it. Windows
-    refuses the last two while the file is read-only (WinError 5) or another
-    process has it open (WinError 32 to delete, 5 to replace). The first ends
-    when the attribute is cleared, the second when that process lets go. The
-    mode is only touched on WinError 5: on POSIX a refusal is about the
-    directory, and ``S_IWRITE`` alone would leave the file unreadable.
-
-    ``unchanged`` is asked before each attempt, and again before the pause ends:
-    a retry must not act on a record another login wrote over the file while it
-    was held. When it answers false the change is abandoned and this returns
-    false, leaving the newer record alone.
-
-    Raises ``RuntimeError`` naming the file when it still cannot be changed. For
-    a replace refused with WinError 32 that is the copy being moved, which
-    Windows reports in ``filename``.
-    """
-    pauses = iter(_WRITE_PAUSES_S)
-    while True:
-        if unchanged is not None and not unchanged():
-            return False
-        try:
-            change()
-            return True
-        except OSError as exc:
-            pause = next(pauses, None) if isinstance(exc, PermissionError) else None
-            if pause is None:
-                winerror = getattr(exc, "winerror", None)
-                moving = winerror == _WINERROR_SHARING_VIOLATION and exc.filename
-                message = f"could not change {moving or path} ({exc.strerror})"
-                if isinstance(exc, PermissionError) or winerror in (
-                    _WINERROR_ACCESS_DENIED,
-                    _WINERROR_SHARING_VIOLATION,
-                ):
-                    message += " -- close any program that has it open or delete it by hand, then retry"
-                raise RuntimeError(message) from exc
-            if unchanged is not None and not unchanged():
-                return False
-            if getattr(exc, "winerror", None) == _WINERROR_ACCESS_DENIED:
-                with suppress(OSError):
-                    os.chmod(path, stat.S_IWRITE)
-            time.sleep(pause)
-
-
 def _ensure_owner_writable(path: Path) -> None:
     """Give ``path`` its owner-write bit so LiteLLM's ``open(..., "w")`` lands.
 
@@ -248,7 +190,7 @@ def _discard_unreadable_auth_file() -> bool:
     if _decode(raw) is not None:
         return True
 
-    return _change_auth_file(path, lambda: path.unlink(missing_ok=True), unchanged=_record_is(path, raw))
+    return change_credential_file(path, lambda: path.unlink(missing_ok=True), unchanged=_record_is(path, raw))
 
 
 def clear_abandoned_device_code() -> bool:
@@ -294,24 +236,34 @@ def clear_abandoned_device_code() -> bool:
         tmp = auth_tmp_file()
         payload = json.dumps(data).encode("utf-8")
         tmp_identity: tuple[int, int, int, int] | None = None
-
-        def write_copy() -> None:
-            nonlocal tmp_identity
-            _write_private_file(tmp, payload)
-            tmp_identity = _file_identity(tmp)
-
         # One left by an interrupted replace may be read-only, which a write
         # does not get past, and it holds a copy of the credential as well.
         stale_identity = _file_identity(tmp)
-        if not _change_auth_file(
+        newer_copy = False
+
+        def write_copy() -> None:
+            nonlocal tmp_identity, newer_copy
+            try:
+                _write_private_file(tmp, payload)
+            except FileExistsError:
+                # O_EXCL refused the create, so this call created nothing; a
+                # regular file at the copy path belongs to another login.
+                if not tmp.is_file():
+                    raise
+                newer_copy = True
+                return
+            tmp_identity = _file_identity(tmp)
+
+        if not change_credential_file(
             tmp,
             lambda: tmp.unlink(missing_ok=True),
             unchanged=lambda: _file_identity(tmp) == stale_identity,
         ):
             return False
         try:
-            _change_auth_file(tmp, write_copy)
-            if not _change_auth_file(path, lambda: os.replace(tmp, path), unchanged=unchanged):
+            if not change_credential_file(tmp, write_copy, unchanged=lambda: _file_identity(tmp) is None) or newer_copy:
+                return False
+            if not change_credential_file(path, lambda: os.replace(tmp, path), unchanged=unchanged):
                 return False
         finally:
             # Only remove the copy this call created; a newer login may have put
@@ -320,7 +272,7 @@ def clear_abandoned_device_code() -> bool:
                 with suppress(OSError):
                     tmp.unlink(missing_ok=True)
     else:
-        if not _change_auth_file(path, lambda: path.unlink(missing_ok=True), unchanged=unchanged):
+        if not change_credential_file(path, lambda: path.unlink(missing_ok=True), unchanged=unchanged):
             return False
 
     return True

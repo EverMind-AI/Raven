@@ -714,3 +714,50 @@ def test_the_replacement_is_owner_only_from_its_creation(token_dir: Path, monkey
     assert seen == [0o600]
     assert stat.S_IMODE(auth.stat().st_mode) == 0o600
     assert [p.name for p in token_dir.iterdir()] == ["auth.json"]
+
+
+def test_a_newer_copy_created_after_the_stale_removal_aborts_the_rewrite(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another login may write its copy once the stale one is gone, before this
+    call creates its own; that copy is kept and the rewrite is abandoned."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(_STAMPED)
+    stale = token_dir / "auth.json.tmp"
+    stale.write_text('{"refresh_token": "old"}', encoding="utf-8")
+    newer = b'{"access_token": "next-login"}'
+    real_unlink = Path.unlink
+
+    def unlink_then_new_copy(self: Path, *args, **kwargs) -> None:
+        real_unlink(self, *args, **kwargs)
+        if self == stale:
+            stale.write_bytes(newer)
+
+    monkeypatch.setattr(Path, "unlink", unlink_then_new_copy)
+
+    assert chatgpt_token.clear_abandoned_device_code() is False
+    assert auth.read_bytes() == _STAMPED
+    assert stale.read_bytes() == newer
+
+
+def test_a_newer_copy_created_before_the_exclusive_write_aborts_the_rewrite(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy written between the absence check and the O_EXCL create must not
+    surface as a RuntimeError or be deleted as if it were this call's own."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(_STAMPED)
+    tmp = token_dir / "auth.json.tmp"
+    newer = b'{"access_token": "next-login"}'
+    real_write = chatgpt_token._write_private_file
+
+    def create_newer_then_write(path: Path, payload: bytes) -> None:
+        if path == tmp:
+            path.write_bytes(newer)
+        real_write(path, payload)
+
+    monkeypatch.setattr(chatgpt_token, "_write_private_file", create_newer_then_write)
+
+    assert chatgpt_token.clear_abandoned_device_code() is False
+    assert auth.read_bytes() == _STAMPED
+    assert tmp.read_bytes() == newer

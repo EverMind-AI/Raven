@@ -927,14 +927,15 @@ def reset_provider(
             except (OSError, RuntimeError, LockException) as exc:
                 failures.append(f"{token_path(region)} ({exc})")
         else:
-            from raven.providers.chatgpt_token import _change_auth_file, auth_tmp_file
+            from raven.providers.chatgpt_token import auth_tmp_file
+            from raven.providers.credential_file import change_credential_file
 
             owned = list(oauth_credential_files(name))
             if name == "openai_codex":
                 owned.append(auth_tmp_file())
             for stale in owned:
                 try:
-                    _change_auth_file(stale, lambda path=stale: path.unlink(missing_ok=True))
+                    change_credential_file(stale, lambda path=stale: path.unlink(missing_ok=True))
                 except (OSError, RuntimeError) as exc:
                     failures.append(str(exc))
 
