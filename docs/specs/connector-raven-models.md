@@ -20,7 +20,9 @@ model still explicitly selected as Raven's default remains configured even
 after removal from a provider's curated list. Credentials and endpoint changes
 are resolved on each later connection; in-flight sibling connections are not
 forcibly replaced. New credential values are not automatically tested with a
-billable model request.
+billable model request. An invalid custom provider is skipped independently
+when listing choices. Add and update recheck the selected reference after
+readiness checks and before saving. A stale choice requires a new selection.
 
 ## Connections and eligibility
 
@@ -88,6 +90,11 @@ is resolved again when a connection is acquired and enters only its private
 spawn environment. Sensitive headers use environment references where supported.
 Copilot's private registry reads the key through a small credential command;
 the command line and generated script contain no key value.
+
+The connector masks exact API key and private header values echoed in ACP
+errors, stderr and frame journal entries. This protects diagnostics and
+capability snapshots. It cannot identify transformed or partial values
+returned by an Agent.
 
 Profiles use private directories and atomic files, reject symbolic links, and
 do not overwrite the Agent's existing authentication or model settings. A

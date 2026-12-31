@@ -977,11 +977,13 @@ class _Task:
         self.subscriber: tuple[Node, int] | None = None
         self.streams: dict[int, _Stream] = {}
         self._send_lock = asyncio.Lock()
-        self._frames_file = own_file(record / "frames.jsonl")
-        # The lock spans the running record and is released even if the daemon exits unreaped.
-        fcntl.flock(self._frames_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self._stderr_file = own_file(record / "stderr.log")
-        self.write_record("running")
+        with contextlib.ExitStack() as opening:
+            self._frames_file = opening.enter_context(own_file(record / "frames.jsonl"))
+            # The lock spans the running record and is released even if the daemon exits unreaped.
+            fcntl.flock(self._frames_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._stderr_file = opening.enter_context(own_file(record / "stderr.log"))
+            self.write_record("running")
+            opening.pop_all()
         self._forwarders = [
             asyncio.create_task(self._forward(proc.stdout, frames=True)),
             asyncio.create_task(self._forward(proc.stderr, frames=False)),
@@ -1076,8 +1078,14 @@ class _Task:
                 if self.rc is not None and frames == self.frames and errors == self.stderr_lines and self.subscriber:
                     self.subscriber = None
                     node.channels.pop(channel, None)
-                    await self._tell(node, protocol.AGENT_EXIT, {"channel": channel, "rc": self.rc})
+                    await self._tell(node, protocol.AGENT_EXIT, self._exit_info(channel))
                     return
+
+    def _exit_info(self, channel: int) -> dict[str, Any]:
+        result = {"channel": channel, "rc": self.rc}
+        if self.target:
+            result.update(frames=self.frames, stderr_lines=self.stderr_lines)
+        return result
 
     async def _watch_worker(self) -> None:
         await self.daemon.gateway.wait_stopped()
@@ -1202,12 +1210,15 @@ class _Task:
                     while after + replayed < self.frames or (
                         stderr_after is not None and stderr_after < self.stderr_lines
                     ):
+                        before = replayed, stderr_after
                         replayed += await _replay(self.record, node, channel, after + replayed)
                         if stderr_after is not None:
                             stderr_after += await _replay_stderr(self.record, node, channel, stderr_after)
+                        if (replayed, stderr_after) == before:
+                            raise _RefusedError(protocol.BUSY, "Managed replay is incomplete")
                 self.subscribe(node, channel)
             else:
-                await node.notify(protocol.AGENT_EXIT, {"channel": channel, "rc": self.rc})
+                await node.notify(protocol.AGENT_EXIT, self._exit_info(channel))
             return {"pid": self.proc.pid, "frames": self.frames, "replayed": replayed, "rc": self.rc}
 
     async def write(self, line: str) -> dict | None:
@@ -1467,7 +1478,7 @@ class Daemon:
             env["OPENCODE_CONFIG_CONTENT"] = settings(grant.plan, dispatch.model, url, local_tools=tools)
             record = self.record_dir(grant.task)
             record.mkdir(mode=0o700, parents=True)
-            created = record
+            created = record.stat()
             proc = await asyncio.create_subprocess_exec(
                 executable,
                 "acp",
@@ -1481,11 +1492,17 @@ class Daemon:
                 **_death_pact(),
             )
             self.gateway.installed(grant.target, grant.task, str(workspace), tools)
+            if not os.path.samestat(created, record.lstat()):
+                raise ContractError(Refusal.DISPATCH_CONFLICT)
             return _Task(grant.task, proc, self, record, command="opencode acp", cwd=str(workspace), dispatch=dispatch)
         except BaseException as exc:
             if created is not None:
+                # Only this unpublished attempt's logs and initial metadata can be discarded.
                 with contextlib.suppress(OSError):
-                    created.rmdir()
+                    if os.path.samestat(created, record.lstat()):
+                        for name in ("frames.jsonl", "stderr.log", "task.json.tmp", "task.json"):
+                            (record / name).unlink(missing_ok=True)
+                        record.rmdir()
             if proc is not None and proc.returncode is None:
                 _end_tree(proc.pid)
                 await proc.wait()
@@ -1620,6 +1637,8 @@ class Daemon:
             await _replay_stderr(record, node, channel, stderr_after)
         rc = info.get("rc") if isinstance(info.get("rc"), int) else LOST_RC
         ended: dict[str, Any] = {"channel": channel, "rc": rc}
+        if "target" in info and info.get("state") == "exited":
+            ended.update(frames=info.get("frames"), stderr_lines=info.get("stderr_lines"))
         answer: dict[str, Any] = {"pid": info.get("pid"), "frames": info.get("frames"), "replayed": replayed, "rc": rc}
         if isinstance(info.get("reason"), str) and info["reason"]:
             # The node's own sentence for an end it did not watch; the host

@@ -104,15 +104,15 @@ def default_registry_path() -> Path:
     return get_config_path().parent / _FILENAME
 
 
-def _dag_origin(existing: dict[str, Any]) -> dict[str, Any]:
-    """The DAG node this handle belongs to, carried forward across a rewrite.
+def _instance_metadata(existing: dict[str, Any]) -> dict[str, Any]:
+    """The instance generation and DAG origin carried forward across a rewrite.
 
     Every writer below rebuilds its record wholesale, so a status write or a
     re-``commit`` would drop the link ``link_dag_node`` stamped -- and the link
     is the only thing that can pair a minted handle back to its node:
     ``mint_handle`` says outright that nothing keys on the slug it derives.
     """
-    origin = {k: existing[k] for k in ("runId", "nodeId") if existing.get(k)}
+    origin = {k: existing[k] for k in ("runId", "nodeId", "instanceGeneration") if existing.get(k)}
     return origin
 
 
@@ -186,7 +186,7 @@ def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
     if "status" not in current and current.get("kind") in ("cli", "acp"):
         if "agentId" not in current:
             return False
-        for field in ("sessionKey", "agent", "handle", "createdAtMs", "runId", "nodeId"):
+        for field in ("sessionKey", "agent", "handle", "createdAtMs", "runId", "nodeId", "instanceGeneration"):
             if current.get(field) != owned.get(field):
                 return False
         allowed = {
@@ -200,6 +200,7 @@ def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
             "runId",
             "nodeId",
             "spawnOwner",
+            "instanceGeneration",
         }
         return set(current) <= allowed
     if current.get("status") == "running" and current.get("agentId") is None and owned.get("agentId") is not None:
@@ -599,7 +600,7 @@ class InstanceRegistry:
             "createdAtMs": existing.get("createdAtMs", now),
             "updatedAtMs": now,
             **({"spawnOwner": owner} if owner is not None else {}),
-            **_dag_origin(existing),
+            **_instance_metadata(existing),
         }
         try:
             self._commit()
@@ -701,7 +702,7 @@ class InstanceRegistry:
                 "agentId": current.get("agentId"),
                 "createdAtMs": current.get("createdAtMs", now),
                 "updatedAtMs": now,
-                **_dag_origin(current),
+                **_instance_metadata(current),
             }
             self._commit()
 
@@ -764,7 +765,8 @@ class InstanceRegistry:
                 "createdAtMs": existing.get("createdAtMs", now),
                 "updatedAtMs": now,
                 **({"spawnOwner": owner} if owner is not None else {}),
-                **_dag_origin(existing),
+                **_instance_metadata(existing),
+                **({"instanceGeneration": uuid.uuid4().hex} if not existing else {}),
             }
             try:
                 self._commit()
@@ -1066,6 +1068,7 @@ class InstanceRegistry:
                 # backend has committed its binding, and typing the row here
                 # would make `lookup` refuse the acp id that arrives later.
                 **copy.deepcopy(existing),
+                **({"instanceGeneration": uuid.uuid4().hex} if not existing else {}),
                 "kind": existing.get("kind") or "cli",
                 "sessionKey": session_key,
                 "agent": agent,

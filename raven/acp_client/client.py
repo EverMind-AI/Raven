@@ -36,7 +36,7 @@ from typing import Any, Protocol
 from loguru import logger
 
 from raven.acp_client import leftovers, npx_fetch, protocol, windows
-from raven.acp_client.journal import FrameJournal, redact_acp_frame
+from raven.acp_client.journal import ConnectorRedactor, FrameJournal, redact_acp_frame
 from raven.acp_client.protocol import (
     CANCEL_REQUEST_METHOD,
     AcpConnectionError,
@@ -488,6 +488,7 @@ class AcpClient:
         # here rather than in the pool because the frames are only visible from
         # inside the send path and the read loop.
         self._journal = journal
+        self._redactor = ConnectorRedactor()
         # Which session each outbound request belongs to, so the response -- which
         # carries an id and nothing else -- can be attributed in the journal.
         # Read by the read loop before the awaiting task clears the entry.
@@ -614,6 +615,7 @@ class AcpClient:
             client = cls(
                 name=name, endpoint=shared, on_request=on_request, on_notification=on_notification, journal=journal
             )
+            client._redactor = ConnectorRedactor(env)
             client._start_loops()
             logger.info("acp agent {!r}: forked {} from the template (pid {})", name, program_argv[:2], shared.pid)
             return client
@@ -644,6 +646,7 @@ class AcpClient:
             on_notification=on_notification,
             journal=journal,
         )
+        client._redactor = ConnectorRedactor(env)
         client._start_loops()
         logger.info("acp agent {!r}: started {} (pid {})", name, program_argv[:1], proc.pid)
         return client
@@ -1234,7 +1237,11 @@ class AcpClient:
         if frame.get("method") == MODEL_GRANT_INSTALL:
             raise AcpProtocolError("reserved model gateway operation")
         if self._journal is not None:
-            self._journal.note("out", frame=redact_acp_frame(frame), session=session or self._frame_session(frame))
+            self._journal.note(
+                "out",
+                frame=self._redactor.payload(redact_acp_frame(frame)),
+                session=session or self._frame_session(frame),
+            )
         try:
             await self._endpoint.write(protocol.encode(frame))
         except (OSError, RuntimeError) as exc:
@@ -1262,15 +1269,21 @@ class AcpClient:
                     # a turn went wrong should not have to guess that something
                     # unparseable came through.
                     if self._journal is not None:
-                        self._journal.note("in", text=line)
-                    logger.debug("acp agent {!r}: ignoring unparseable stdout line ({})", self.name, exc)
+                        self._journal.note("in", text=self._redactor.text(line))
+                    logger.debug(
+                        "acp agent {!r}: ignoring unparseable stdout line ({})",
+                        self.name,
+                        "private launch" if self._redactor else exc,
+                    )
                     continue
+                if self._redactor and "error" in frame:
+                    frame["error"] = self._redactor.payload(frame["error"])
                 self._last_frame_at = time.monotonic()
                 session_of_frame = self._frame_session(frame)
                 # Before dispatch, so a notification the router has no sink for
                 # is recorded rather than dropped with only a debug line.
                 if self._journal is not None:
-                    self._journal.note("in", frame=frame, session=session_of_frame)
+                    self._journal.note("in", frame=self._redactor.payload(frame), session=session_of_frame)
                 try:
                     await self._dispatch(frame)
                 except asyncio.CancelledError:
@@ -1353,7 +1366,7 @@ class AcpClient:
                     continue
                 if not raw:
                     break
-                text = raw.decode("utf-8", "replace").rstrip()[:_STDERR_LINE_CAP]
+                text = self._redactor.text(raw.decode("utf-8", "replace")).rstrip()[:_STDERR_LINE_CAP]
                 self._stderr.append(text)
                 if self._journal is not None:
                     self._journal.note("err", text=text)

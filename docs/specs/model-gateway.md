@@ -174,7 +174,9 @@ Remote managed dispatches remain single-turn.
 
 A managed OpenCode process that advertises session loading keeps its session
 IDs in that process's pool slot. Subsequent turns on the same session key and
-instance load that session. A new private home starts with no inherited
+instance load that session. Forgetting an instance invalidates the saved
+session in every slot. Reusing its handle starts a new conversation even
+when the process stays alive. A new private home starts with no inherited
 sessions. The native account and the existing direct adapter retain their
 own state. The gateway reports a provider authentication refusal as HTTP 403
 with `upstream_auth_failed` so OpenCode does not repeatedly retry a 502.
@@ -320,6 +322,13 @@ recovers independently. A failed connection is retried after 2, 4, 8, 16
 and then 30 seconds, repeating at 30 seconds while the Host is running.
 Retries only retrieve the original turn. A terminal ACP error for that
 prompt is reported once by code and acknowledged like a completed result.
+A confirmed process exit without a final ACP response is reported as a
+failure after complete replay. A gap in either stream defers confirmation.
+
+Each new output or stderr line advances the replay deadline. Recovery
+retries a stalled transfer after 30 seconds without progress. A changed
+Host prompt timeout does not cancel work the Node already accepted.
+An explicit user cancellation still applies.
 
 Once the reply is reported, the Host marks its run record before queuing
 the ACK in SQLite. Sync or restart can retry the database write without

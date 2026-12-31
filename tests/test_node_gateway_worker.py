@@ -337,3 +337,61 @@ async def test_failed_launch_preserves_preexisting_record(worker):
     with pytest.raises(server._RefusedError, match="dispatch_conflict"):
         await node.launch(launch)
     assert path.exists() and node.daemon.unconfirmed_results()
+
+
+@pytest.mark.parametrize("failure", ["stderr", "write", "replace", "sync"])
+async def test_failed_task_publication_releases_files_and_allows_drain(worker, monkeypatch, failure):
+    from raven.node import server
+
+    node, grant, workspace, _ = worker
+    launch = await _install(node, grant, workspace)
+    agent = _Agent()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=agent))
+    monkeypatch.setattr(server, "_end_tree", lambda _: agent.exit())
+    monkeypatch.setattr(server, "_born", lambda _: None)
+    record = node.daemon.record_dir(grant.task)
+    opened = []
+    open_file = server.own_file
+
+    def capture(path, *args, **kwargs):
+        if failure == "stderr" and path.name == "stderr.log":
+            raise OSError("cannot open stderr")
+        handle = open_file(path, *args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    with monkeypatch.context() as during:
+        during.setattr(server, "own_file", capture)
+        if failure == "write":
+            during.setattr(server, "_write_json", Mock(side_effect=OSError("disk full")))
+        elif failure == "replace":
+            during.setattr(server.os, "replace", Mock(side_effect=OSError("cannot publish")))
+        elif failure == "sync":
+            during.setattr(server.os, "fsync", Mock(side_effect=[None, OSError("directory sync failed")]))
+        with pytest.raises(server._RefusedError, match="gateway_unavailable"):
+            await node.launch(launch)
+    assert opened and all(handle.closed for handle in opened)
+    assert agent.exited.is_set() and not node.daemon.gateway.has_grants
+    assert not record.exists() and not node.daemon.unconfirmed_results()
+    cursor = UsagePull(DEVICE, 0).to_wire()
+    assert await node.gateway_request(protocol.MODEL_DRAIN_CHECK, cursor) == cursor
+
+
+async def test_failed_launch_does_not_remove_a_replacement_record(worker, monkeypatch):
+    from raven.node import server
+
+    node, grant, workspace, _ = worker
+    launch = await _install(node, grant, workspace)
+    record = node.daemon.record_dir(grant.task)
+
+    async def replace_directory(*args, **kwargs):
+        record.rename(record.with_name("previous"))
+        record.mkdir()
+        (record / "task.json").write_text("preserved")
+        raise OSError("cannot start")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", replace_directory)
+    with pytest.raises(server._RefusedError, match="gateway_unavailable"):
+        await node.launch(launch)
+    assert (record / "task.json").read_text() == "preserved"
+    assert node.daemon.unconfirmed_results()

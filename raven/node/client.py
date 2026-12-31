@@ -238,6 +238,7 @@ class ChannelEndpoint:
         """What was written while the link was down, by method, to go out on the next link in order."""
         self._cancel_wanted = False
         self._prompt_uncertain = False
+        self._replay_timeout: asyncio.Timeout | None = None
         self._grant_pool: NodePool | None = None
         self._done = asyncio.Event()
         try:
@@ -251,6 +252,32 @@ class ChannelEndpoint:
         if self._rc is not None:
             return self._rc
         return LOST_RC if self._lost is not None else None
+
+    @property
+    def confirmed_exit(self) -> int | None:
+        """Only an exit received from the Node counts, never a locally lost link."""
+        return self._rc
+
+    @property
+    def incomplete_replay(self) -> bool:
+        return self._done.is_set() and self._rc is None
+
+    async def request_attach(self, link: AcpClient, params: dict[str, Any]) -> Any:
+        """Bound managed replay by silence, since the reply follows the entire journal."""
+        if self.grant is None:
+            return await link.request(protocol.AGENT_ATTACH, params, timeout=_ATTACH_TIMEOUT_S)
+        try:
+            async with asyncio.timeout(_ATTACH_TIMEOUT_S) as timer:
+                self._replay_timeout = timer
+                return await link.request(protocol.AGENT_ATTACH, params, timeout=None)
+        except TimeoutError:
+            raise AcpTimeoutError("Managed replay stopped making progress.", method=protocol.AGENT_ATTACH) from None
+        finally:
+            self._replay_timeout = None
+
+    def _replay_progress(self) -> None:
+        if (timer := self._replay_timeout) is not None and not timer.expired():
+            timer.reschedule(asyncio.get_running_loop().time() + _ATTACH_TIMEOUT_S)
 
     def describe(self) -> str:
         pid = f", pid {self.pid}" if self.pid else ""
@@ -436,6 +463,7 @@ class ChannelEndpoint:
                 if type(n) is not int or n != self.received + 1:
                     self.lost("Incomplete managed output replay")
                     return
+                self._replay_progress()
             self.received = n if isinstance(n, int) and not isinstance(n, bool) else self.received + 1
             self._frames.put_nowait((self.received, line.encode("utf-8") + b"\n"))
 
@@ -447,6 +475,7 @@ class ChannelEndpoint:
                 if type(n) is not int or n != self.stderr_received + 1:
                     self.lost("Incomplete managed stderr replay")
                     return
+                self._replay_progress()
             self.stderr_received = n if isinstance(n, int) and not isinstance(n, bool) else self.stderr_received + 1
             self._stderr.put_nowait(text.encode("utf-8") + b"\n")
 
@@ -1284,7 +1313,7 @@ class NodePool:
         if grant is not None:
             params["target"] = grant.target.to_wire()
         try:
-            answer = await node.client.request(protocol.AGENT_ATTACH, params, timeout=_ATTACH_TIMEOUT_S)
+            answer = await endpoint.request_attach(node.client, params)
         except AcpRemoteError as exc:
             node.channels.pop(channel, None)
             raise NodeError(
@@ -1638,8 +1667,17 @@ class NodePool:
             endpoint.feed_stderr(params.get("text"), params.get("n"))
         elif method == protocol.AGENT_EXIT:
             channels.pop(channel, None)
-            if endpoint.grant is not None and endpoint.keys is not None and endpoint.returncode is None:
-                self.schedule_gateway_sync(endpoint.grant.plan.device, endpoint.keys, exited=endpoint)
+            if endpoint.grant is not None:
+                if endpoint.returncode is not None:
+                    return
+                if type(params.get("rc")) is not int or any(
+                    name in params and (type(params[name]) is not int or params[name] != count)
+                    for name, count in (("frames", endpoint.received), ("stderr_lines", endpoint.stderr_received))
+                ):
+                    endpoint.lost("Incomplete managed terminal replay")
+                    return
+                if endpoint.keys is not None:
+                    self.schedule_gateway_sync(endpoint.grant.plan.device, endpoint.keys, exited=endpoint)
             endpoint.exited(params.get("rc"), params.get("reason"))
 
     async def _heartbeat(self, machine_id: str, node: _Node) -> None:
@@ -1751,7 +1789,7 @@ class NodePool:
                 if endpoint.grant is not None:
                     await self._recover_gateway(machine_id, endpoint, node)
                     params["target"] = endpoint.grant.target.to_wire()
-                await node.client.request(protocol.AGENT_ATTACH, params, timeout=_ATTACH_TIMEOUT_S)
+                await endpoint.request_attach(node.client, params)
                 if endpoint.returncode is None:
                     await endpoint.reattach(node.client, channel)
             except (NodeError, ContractError, OSError, sqlite3.Error, AcpRemoteError) as exc:

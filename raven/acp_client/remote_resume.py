@@ -108,6 +108,8 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
         if exc.reason in ("unknown_task", None) and "no longer runs" in str(exc):
             return PickedUp("error", str(exc))
         raise UnreachableError(str(exc)) from None
+    if run.grant is not None and endpoint.incomplete_replay:
+        raise UnreachableError("Managed output replay is incomplete.")
     if run.grant is not None and attached.get("prompt_received") is False:
         return PickedUp(
             "error", f"the run of {run.agent!r} on machine {target.label} ended before receiving its prompt"
@@ -136,19 +138,20 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
                     run.prompt_id,
                     method="session/prompt",
                     session=run.session_id,
-                    timeout=_prompt_deadline(backend.timeout),
+                    # A restarted Host must not impose its current timeout on an already accepted task.
+                    timeout=None if run.grant is not None else _prompt_deadline(backend.timeout),
                     cancel_session=run.session_id,
                 )
             except AcpRemoteError as exc:
                 if run.grant is None:
                     raise
+                if endpoint.incomplete_replay:
+                    raise UnreachableError("Managed output replay is incomplete.") from None
                 return PickedUp(
                     "error", f"the run of {run.agent!r} on machine {target.label} returned ACP error {exc.code}"
                 )
             except AcpConnectionError as exc:
                 unsettled = client.take_unsettled_cancel(run.session_id)
-                if run.grant is not None and endpoint.ended() and endpoint.ended().startswith("Incomplete managed"):
-                    raise UnreachableError("Managed output replay is incomplete.") from None
                 if remote.leaving():
                     # This computer is stopping under the pick-up: the agent
                     # stays with its machine, and the run is the next start's.
@@ -156,6 +159,14 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
                         f"this computer stopped while the run of {run.agent!r} on machine {target.label} was being "
                         "picked up; it waits for the next start"
                     ) from None
+                if run.grant is not None:
+                    if endpoint.confirmed_exit is None:
+                        raise UnreachableError("Managed dispatch awaits a confirmed exit.") from None
+                    return PickedUp(
+                        "error",
+                        f"the run of {run.agent!r} on machine {target.label} exited before answering its ACP prompt "
+                        f"(exit {endpoint.confirmed_exit})",
+                    )
                 if unsettled:
                     raise UnreachableError(
                         f"the connection for the run of {run.agent!r} on machine {target.label} failed before its "
@@ -177,6 +188,8 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
                 return PickedUp("error", f"the run of {run.agent!r} on machine {target.label} was waited out: {exc}")
             finally:
                 connection.router.detach(run.session_id, collector)
+        if run.grant is not None and endpoint.incomplete_replay:
+            raise UnreachableError("Managed output replay is incomplete.")
         stop_reason = result.get("stopReason") if isinstance(result, dict) else None
         if not collector.text:
             return PickedUp(

@@ -1887,3 +1887,15 @@ def test_private_profiles_are_isolated_by_preset_even_with_the_same_name(tmp_pat
     second = Path(prepare_launch(buddy, ref, host).env["CODEBUDDY_CONFIG_DIR"])
     assert first != second
     assert (first / "models.json").read_bytes() == before
+
+
+def test_invalid_extra_provider_reports_safe_launch_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, _, _ = configured("codex", "responses")
+    config = Config.model_validate({"providers": {"previous": {"apiKey": {"broken": "sensitive-key"}}}})
+    ref = RavenModelRef(provider="previous", model="previous/gpt-4.1")
+    agent.raven_model = ref
+    with pytest.raises(ModelReuseError, match="configuration is invalid") as caught:
+        prepare_launch(agent, ref, config)
+    assert "sensitive-key" not in str(caught.value)
+    assert model_unavailable_reason(agent, config) == str(caught.value)

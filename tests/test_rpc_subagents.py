@@ -6334,3 +6334,73 @@ async def test_gateway_change_rechecks_device_after_readiness(config_path, remot
     stored = json.loads(config_path.read_text())["subagents"]["agents"][0]
     assert stored["model"] == "native" and stored["machine"] == "other"
     assert not stored.get("ravenModel")
+
+
+async def test_invalid_extra_provider_does_not_break_the_roster(config_path):
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    bad = {"apiKey": "synthetic-invalid-key", "protocol": "legacy", "models": ["old"]}
+    valid = {
+        "apiBase": "https://models.test/v1",
+        "apiKey": "synthetic-good-key",
+        "protocol": "responses",
+        "models": ["gpt-4.1"],
+    }
+    reference = {"provider": "old_vendor", "model": "old_vendor/old"}
+    row = {**third_party_subagent_preset("codex"), "ravenModel": reference}
+    data = {"providers": {"old_vendor": bad, "custom": valid}, "subagents": {"agents": [row]}}
+    config_path.write_text(json.dumps(data))
+    result = await subagents_list({"probe": False})
+    codex = next(item for item in result["rows"] if item["name"] == row["name"])
+    assert [m["model"] for m in codex["raven_model_choices"]] == ["custom/gpt-4.1"]
+    assert codex["raven_model"] == reference and "invalid" in codex["raven_model_unavailable"]
+    assert "synthetic-" not in json.dumps(result)
+    assert json.loads(config_path.read_text()) == data
+
+
+@pytest.mark.parametrize("adding", [False, True])
+@pytest.mark.parametrize("during", ["ping", "measurement"])
+@pytest.mark.parametrize("transport", [None, "direct"])
+async def test_direct_binding_rechecks_provider_before_commit(config_path, bound_move, adding, during, transport):
+    from raven.acp_client.capabilities import CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
+    from raven.agent.subagent.probe import PingResult
+    from raven.rpc.methods import subagents
+
+    row, verify = bound_move
+    row.pop("effort")
+    native = _as_configs([row])[0]
+    data = json.loads(config_path.read_text())
+    data["subagents"]["agents"] = [] if adding else [row]
+    config_path.write_text(json.dumps(data))
+    previous = CapabilitySnapshot(native.name, snapshot_fingerprint(native), "ready", "native", 1)
+    store = SnapshotStore()
+    store.record(previous)
+
+    def remove_model():
+        data["providers"]["custom"]["models"] = ["gpt-5.5"]
+        config_path.write_text(json.dumps(data))
+
+    async def ping(cfg):
+        if during == "ping":
+            remove_model()
+        return PingResult(True, "ok")
+
+    async def measure(*args, **kwargs):
+        if during == "measurement":
+            remove_model()
+        return CapabilitySnapshot(native.name, "private", "ready", "candidate", 2)
+
+    subagents.ping_agent.side_effect = ping
+    verify.side_effect = measure
+    params = {"raven_model": {"provider": "custom", "model": "custom/gpt-4.1"}}
+    if transport:
+        params["raven_model_transport"] = transport
+    with pytest.raises(ConfigValidationError, match="not configured"):
+        if adding:
+            await subagents.subagents_add({"preset": row["preset"], **params})
+        else:
+            await subagents.subagents_update({"name": row["name"], **params})
+    subagents.ping_agent.assert_awaited_once()
+    assert verify.await_count == int(during == "measurement")
+    assert json.loads(config_path.read_text()) == data
+    assert store.load([native]) == {native.name: previous}

@@ -504,3 +504,26 @@ async def test_configured_local_gateway_reregisters_chat_and_applies_tool_change
             assert registry.get(row.name).caps.stateful
     finally:
         await pool.close_all()
+
+
+async def test_recreating_a_forgotten_instance_does_not_resend_private_history(installed, tmp_path, monkeypatch):
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.rpc.methods import instances
+
+    gateway, agent, provider = installed
+    registry = InstanceRegistry(tmp_path / "instances.json")
+    monkeypatch.setattr(agent, "_registry", registry)
+    monkeypatch.setattr(instances, "get_registry", lambda: registry)
+    identity = ("demo", agent.name, "selected")
+    await registry.upsert_spawn(*identity, "running")
+    assert "RAVEN_GATEWAY_OK" in await _turn(agent, provider, "first-private-message")
+    await registry.upsert_spawn(*identity, "completed")
+    assert await instances.instances_forget(
+        {"session_key": identity[0], "agent": identity[1], "handle": identity[2]}
+    ) == {"removed": True}
+    await registry.upsert_spawn(*identity, "idle")
+    provider.calls.clear()
+    assert "RAVEN_GATEWAY_OK" in await _turn(agent, provider, "new-conversation")
+    sent = json.dumps([body["messages"] for _, body in provider.calls])
+    assert "new-conversation" in sent and "first-private-message" not in sent
+    assert len([event for event in gateway.keys.audit() if event.action == "issue"]) == 1

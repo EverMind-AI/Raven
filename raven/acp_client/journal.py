@@ -81,6 +81,37 @@ message. It is not the same file: nothing feeds a frame log to
 than skipping it."""
 
 
+class ConnectorRedactor:
+    """Remove exact private provider values from diagnostics before clipping or persistence."""
+
+    def __init__(self, env: dict[str, str] | None = None):
+        values = {
+            value
+            for key, value in (env or {}).items()
+            if value and (key == "RAVEN_CONNECTOR_API_KEY" or key.startswith("RAVEN_CONNECTOR_HEADER_"))
+        }
+        self._values = sorted(values, key=len, reverse=True)
+
+    def __bool__(self) -> bool:
+        return bool(self._values)
+
+    def text(self, text: str) -> str:
+        for value in self._values:
+            text = text.replace(value, "<redacted>")
+        return text
+
+    def payload(self, value: Any) -> Any:
+        if not self._values:
+            return value
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, dict):
+            return {key: self.payload(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.payload(item) for item in value]
+        return value
+
+
 def redact_acp_frame(frame: dict[str, Any]) -> dict[str, Any]:
     """Return a journal-safe copy of a session frame carrying MCP secrets."""
     if frame.get("method") not in ("session/new", "session/load", "session/resume"):

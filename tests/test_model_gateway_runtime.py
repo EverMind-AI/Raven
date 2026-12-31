@@ -325,3 +325,37 @@ async def test_local_chat_uses_verified_handshake_and_forgets_other_bindings(lau
     assert not SnapshotStore().load([remote], allow_stale=True)[row.name].can_load
     keys.rotate("test-key")
     assert not (await probe.record_capabilities(row)).can_load
+
+
+async def test_forget_invalidates_all_private_slots_and_late_bindings(tmp_path, monkeypatch):
+    from raven.agent.subagent.backends import build_third_party_backend
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.rpc.methods import instances
+
+    _, row, *_ = _host(tmp_path, monkeypatch)
+    registry = InstanceRegistry(tmp_path / "instances.json")
+    monkeypatch.setattr(instances, "get_registry", lambda: registry)
+    backend = build_third_party_backend(row, registry=registry)
+    identity = "chat", row.name, "selected"
+
+    class Client:
+        def __init__(self):
+            self.endpoint = SimpleNamespace(gateway_sessions={})
+            self.request = AsyncMock(return_value={"sessionId": "fresh"})
+
+    clients = [Client(), Client()]
+    await registry.upsert_spawn(*identity, "running")
+    for client in clients:
+        await backend._bind_session(client, "chat", "selected", "private-old")
+    await registry.upsert_spawn(*identity, "completed")
+    params = dict(cwd=str(tmp_path), skey="chat", handle="selected", budget=5, mcp_servers=[])
+    assert await backend._open_session(clients[0], **params) == ("private-old", True)
+    removed = await instances.instances_forget({"session_key": "chat", "agent": row.name, "handle": "selected"})
+    assert removed == {"removed": True}
+    await registry.upsert_spawn(*identity, "idle")
+    for client in clients:
+        client.request.reset_mock()
+        await backend._bind_session(client, "chat", "selected", "private-old")
+        assert await backend._open_session(client, **params) == ("fresh", False)
+        assert client.request.await_args.args[0] == "session/new"
+    assert "private-old" not in (tmp_path / "instances.json").read_text()

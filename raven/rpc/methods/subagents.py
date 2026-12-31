@@ -698,32 +698,43 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
         validate_agents(entries, config_path=get_config_path())
     except (ValueError, ValidationError) as exc:
         _raise_config_error(exc)
-    if params.get("raven_model") is not None:
+    bound = params.get("raven_model") is not None
+    before = entry.copy()
+    if bound:
         _set_raven_model(entry, params)
     elif entry.get("model") and entry.get("kind") == "acp":
         await _refuse_a_model_it_does_not_offer(entry)
-    # `force is not True` for the same reason the switch reads it that way: it is
-    # declared a boolean, and `"no"` / `"0"` / `"false"` are all truthy in Python
-    # while reading as a refusal to whoever sent them.
-    if entry.get("enabled") and params.get("force") is not True:
-        await _refuse_unless_it_answers(entries, str(entry["name"]), refusal="so it was not added")
-    # Re-read after every await above -- the model check, and the readiness
-    # ping when it ran -- and before the write: the list read before them
-    # would revert every other `subagents.*` write that landed meanwhile. Only
-    # this call's own entry is carried across; `force` skips the ping, not this.
-    # Both duplicate checks run against this list, so a concurrent add that
-    # broke either rule is refused with that rule's own reason.
-    existing = _read_agents()
-    _refuse_mira_name_collision(existing, preset_name, legacy_name)
-    if not name:
-        _refuse_a_second_entry_there(existing, preset_name, machine or "")
-    if entry.get("ravenModelTransport") == "gateway":
-        _set_raven_model(entry, params)
-    entries = [*existing, entry]
+    move: _MenuMove | None = None
+
+    async def measure_binding() -> None:
+        nonlocal move
+        if capabilities_wanted(_as_configs([entry])[0]):
+            move = await _measure_the_move(str(entry["name"]), before, entry)
+
+    committed = False
     try:
-        set_agents(entries, config_path=get_config_path())
-    except (ValueError, ValidationError) as exc:
-        _raise_config_error(exc)
+        if entry.get("enabled") and params.get("force") is not True:
+            await _refuse_unless_it_answers(
+                entries,
+                str(entry["name"]),
+                refusal="so it was not added",
+                after_answer=measure_binding if bound else None,
+            )
+        # The prompt and handshake can outlive concurrent edits to the roster or provider.
+        existing = _read_agents()
+        _refuse_mira_name_collision(existing, preset_name, legacy_name)
+        if not name:
+            _refuse_a_second_entry_there(existing, preset_name, machine or "")
+        if bound:
+            _set_raven_model(entry, params)
+        try:
+            set_agents([*existing, entry], config_path=get_config_path())
+        except (ValueError, ValidationError) as exc:
+            _raise_config_error(exc)
+        committed = True
+    finally:
+        if not committed and move is not None and move.stamp:
+            _put_the_rows_menu_back(str(entry["name"]), move)
     _hot_apply(agent_loop_factory)
     return {"added": True, "name": entry["name"]}
 
@@ -1065,13 +1076,8 @@ def _reapply_model_source(
         target.pop("ravenModel", None)
         target.pop("ravenModelTransport", None)
     else:
-        target["ravenModel"] = reference
-        if transport == "gateway":
-            _set_raven_model(target, params)
-        elif transport:
-            target["ravenModelTransport"] = transport
-        else:
-            target.pop("ravenModelTransport", None)
+        target["ravenModelTransport"] = transport
+        _set_raven_model(target, params)
 
 
 def _set_raven_model(target: dict, params: dict) -> None:

@@ -113,3 +113,72 @@ async def test_a_row_s_own_role_name_still_reaches_the_child(monkeypatch):
         assert started["RAVEN_SUBAGENT_NAME"] == "raven"
     finally:
         await client.close()
+
+
+async def test_private_launch_redacts_diagnostics_before_journaling_and_clipping(monkeypatch):
+    from unittest.mock import Mock
+
+    from raven.acp_client.protocol import AcpRemoteError, reason_of
+
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: dict(os.environ))
+    journal = Mock()
+    env = {"RAVEN_CONNECTOR_API_KEY": "private-credential", "RAVEN_CONNECTOR_HEADER_0": "private-header"}
+    script = """
+import json, os, sys
+key = os.environ["RAVEN_CONNECTOR_API_KEY"]
+header = os.environ["RAVEN_CONNECTOR_HEADER_0"]
+for line in sys.stdin:
+    req = json.loads(line)
+    print("x"*495 + key, file=sys.stderr, flush=True)
+    print("malformed " + header, flush=True)
+    error = {"code": -32000, "message": "invalid key " + key, "data": {"details": header, "items": [key]}}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": error}), flush=True)
+"""
+    client = await acp_client.AcpClient.launch(
+        name="private", command=[sys.executable, "-c", script], env=env, journal=journal
+    )
+    try:
+        with pytest.raises(AcpRemoteError) as raised:
+            await client.request("session/new", {}, timeout=5)
+        assert reason_of(raised.value) == "invalid key <redacted>"
+        assert raised.value.data["items"] == ["<redacted>"]
+    finally:
+        await client.close()
+    assert client.stderr_tail().endswith("<reda")
+    assert "private-" not in repr(journal.note.call_args_list)
+
+
+async def test_private_probe_does_not_persist_credentials(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.capabilities import default_snapshot_path
+    from raven.acp_client.protocol import AcpRemoteError
+    from raven.agent.subagent.probe import record_capabilities
+    from tests.test_subagent_model_reuse import configured
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: tmp_path / "config.json")
+    row, host, ref = configured("codex", "responses")
+    row.raven_model = ref
+    host.providers.custom.extra_headers = {"X-Example": "private-header"}
+    monkeypatch.setattr("raven.config.loader.load_config", lambda: host)
+
+    async def launch(**kwargs):
+        env = kwargs["env"]
+        client = AsyncMock()
+        client.request.side_effect = [
+            {"protocolVersion": 1, "agentInfo": {"name": "codex", "version": "2.14.1"}},
+            AcpRemoteError(
+                "session/new",
+                -1,
+                "Invalid API key: " + env["RAVEN_CONNECTOR_API_KEY"],
+                data={"details": "Header: " + env["RAVEN_CONNECTOR_HEADER_0"]},
+            ),
+        ]
+        return client
+
+    monkeypatch.setattr(acp_client.AcpClient, "launch", launch)
+    snapshot = await record_capabilities(row)
+    assert "Invalid API key: <redacted>: Header: <redacted>" in snapshot.detail
+    persisted = default_snapshot_path().read_text()
+    assert "private-header" not in persisted and "synthetic-private-credential" not in persisted

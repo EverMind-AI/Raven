@@ -1310,3 +1310,65 @@ async def test_downgrade_requires_pause_drain_confirmations_and_explicit_migrati
     assert old.subagents.agents[0].raven_model_transport == "gateway"
     await check(Config())
     assert keys.paused(DEVICE)
+
+
+@pytest.mark.parametrize("reattach", [False, True])
+@pytest.mark.parametrize("stream", ["feed_frame", "feed_stderr"])
+async def test_managed_attach_renews_the_deadline_only_on_new_output(managed, grants, monkeypatch, reattach, stream):
+    from raven.node import client
+
+    await managed._install()
+    grant = managed.grant
+    pool = managed.link
+    node = pool._nodes["lab"]
+    monkeypatch.setattr(pool, "_recover_gateway", AsyncMock())
+
+    async def replay(method, params, *, timeout):
+        assert method == protocol.AGENT_ATTACH and timeout is None
+        endpoint = node.channels[params["channel"]]
+        # Expire on the next loop tick unless accepting the next line renews the deadline.
+        monkeypatch.setattr(client, "_ATTACH_TIMEOUT_S", 30)
+        getattr(endpoint, stream)("line", 1)
+        await asyncio.sleep(0)
+        return {"rc": None}
+
+    monkeypatch.setattr(node.client, "request", replay)
+    monkeypatch.setattr(client, "_ATTACH_TIMEOUT_S", 0)
+    if reattach:
+        endpoint = ChannelEndpoint(node.client, 1, target=node.target, agent=managed.name, task=grant.task)
+        endpoint.grant, endpoint.keys = grant, grants.keys
+        endpoint.detach("offline")
+        pool._parked["lab"] = [endpoint]
+        await pool._reattach("lab")
+        assert not endpoint.offline
+    else:
+        endpoint, _ = await pool.attach("lab", grant.task, name=managed.name, grant=grant, keys=grants.keys)
+    assert endpoint.received + endpoint.stderr_received == 1
+    assert endpoint._replay_timeout is None
+
+
+async def test_duplicate_frames_do_not_keep_a_stalled_managed_attach_alive(managed, grants, monkeypatch):
+    from raven.node import client
+
+    await managed._install()
+    grant = managed.grant
+    pool = managed.link
+    node = pool._nodes["lab"]
+    monkeypatch.setattr(pool, "_recover_gateway", AsyncMock())
+    monkeypatch.setattr(pool, "_lost", AsyncMock())
+    monkeypatch.setattr(client, "_ATTACH_TIMEOUT_S", 0)
+
+    async def stalled(method, params, *, timeout):
+        assert method == protocol.AGENT_ATTACH and timeout is None
+        endpoint = node.channels[params["channel"]]
+        monkeypatch.setattr(client, "_ATTACH_TIMEOUT_S", 30)
+        endpoint.feed_frame("duplicate", 1)
+        endpoint.feed_stderr("duplicate", 1)
+        await asyncio.sleep(0)
+        pytest.fail("a duplicate renewed the timeout")
+
+    monkeypatch.setattr(node.client, "request", stalled)
+    with pytest.raises(NodeError, match="did not answer"):
+        await pool.attach("lab", grant.task, name=managed.name, grant=grant, keys=grants.keys, after=1, stderr_after=1)
+    pool._lost.assert_awaited_once()
+    assert not node.channels

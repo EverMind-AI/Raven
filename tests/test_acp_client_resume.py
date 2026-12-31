@@ -269,17 +269,24 @@ async def test_a_failed_frame_dispatch_does_not_lose_the_next_response(pipe, mon
     endpoint, client = pipe
     dispatch = client._dispatch
 
+    seen = []
+    write = endpoint.write
+
     async def broken(frame):
+        seen.append(frame.get("method", frame.get("id")))
         if frame.get("method") == "broken":
             raise RuntimeError("invalid notification")
         await dispatch(frame)
 
+    async def respond(data):
+        await write(data)
+        endpoint.says({"jsonrpc": "2.0", "method": "broken", "params": {}})
+        endpoint.says({"jsonrpc": "2.0", "id": endpoint.written[-1]["id"], "result": {"ok": True}})
+
     monkeypatch.setattr(client, "_dispatch", broken)
-    waiting = asyncio.create_task(client.request("ping", timeout=0.4))
-    await asyncio.sleep(0.01)
-    endpoint.says({"jsonrpc": "2.0", "method": "broken", "params": {}})
-    endpoint.says({"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
-    assert await waiting == {"ok": True}
+    monkeypatch.setattr(endpoint, "write", respond)
+    assert await asyncio.wait_for(client.request("ping"), timeout=5) == {"ok": True}
+    assert seen == ["broken", endpoint.written[0]["id"]]
 
 
 async def test_an_answer_to_a_request_another_process_sent_is_awaited_here(pipe):

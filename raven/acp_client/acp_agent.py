@@ -1086,6 +1086,7 @@ class _SessionState:
     row's value finds an empty ``pushed`` and never sends the session back, leaving
     a live direct chat on the old value while every surface reports the agent's own."""
 
+    gateway_generation: str | None = None
     option: str = ""
     baseline: str = ""
     baseline_known: bool = False
@@ -2674,13 +2675,23 @@ class AcpAgentBackend:
             return False
         return self._gateway_sessions(client) is not None or self.is_stateful
 
+    async def _gateway_generation(self, skey: str, handle: str) -> str:
+        # A handle is reusable, even within one millisecond. Only the registry generation
+        # may cross processes; the private OpenCode session id stays in its pool slot.
+        row = await asyncio.to_thread(self._registry.spawn_entry, skey, self.name, handle)
+        return str(row.get("instanceGeneration") or row.get("createdAtMs")) if row else ""
+
     async def _bind_session(self, client: Any, skey: str, handle: str, session_id: str | None) -> None:
         sessions = self._gateway_sessions(client)
         if sessions is not None:
             if session_id is None:
                 sessions.pop((skey, handle), None)
             else:
-                sessions[skey, handle] = session_id
+                state = _session_state(client, session_id)
+                generation = await self._gateway_generation(skey, handle)
+                if state.gateway_generation is None or state.gateway_generation == generation:
+                    state.gateway_generation = generation
+                    sessions[skey, handle] = session_id
         elif session_id is None:
             await self._registry.unbind(skey, self.name, handle)
         else:
@@ -3769,13 +3780,18 @@ class AcpAgentBackend:
                 ) from None
 
         lost: str | None = None
+        generation = None
         if self._stateful_on(client):
             sessions = self._gateway_sessions(client)
-            known = (
-                sessions.get((skey, handle))
-                if sessions is not None
-                else await self._registry.lookup(skey, self.name, handle, kind="acp")
-            )
+            if sessions is not None:
+                generation = await self._gateway_generation(skey, handle)
+                known = sessions.get((skey, handle))
+                if known and _session_state(client, known).gateway_generation != generation:
+                    sessions.pop((skey, handle))
+                    self._forget_session_and_spend(client, known)
+                    known = None
+            else:
+                known = await self._registry.lookup(skey, self.name, handle, kind="acp")
             if known is not None:
                 reopen = {"sessionId": known, "cwd": cwd, "mcpServers": mcp_servers}
                 if session_meta is not None:
@@ -3861,6 +3877,7 @@ class AcpAgentBackend:
         if not isinstance(session_id, str) or not session_id:
             raise AcpEmptyTurnError(f"acp agent {self.name!r}: session/new returned no sessionId")
         _fresh_session_state(client, session_id)
+        _session_state(client, session_id).gateway_generation = generation
         self._note_session_model(client, session_id, result)
         self._note_session_effort(client, session_id, result)
         self._note_session_mode(client, session_id, result)

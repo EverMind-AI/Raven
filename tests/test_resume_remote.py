@@ -1164,3 +1164,105 @@ async def test_managed_prompt_error_is_reported_once_and_acked(tmp_path, monkeyp
     assert "private provider detail" not in notice["result"] and "hidden" not in notice["result"]
     assert not remote_runs.pending()
     assert keys.pending_results(grant.plan.device) == ((grant, 3, 1),)
+
+
+@pytest.mark.parametrize("outcome", ["exited", "restarted", "missing_stdout", "missing_stderr", "link_lost"])
+async def test_managed_exit_without_prompt_reply_requires_complete_streams(
+    tmp_path, monkeypatch, managed_grant, outcome
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.node import protocol
+    from raven.node.client import ChannelEndpoint, NodePool
+
+    grant, keys = managed_grant
+    run = _run(grant=grant, received=2, stderr_received=1)
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    target = remote.Machine("box", "box", {})
+    monkeypatch.setattr(remote, "machine", lambda _: target)
+    pool = NodePool(strict_host_key=True)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    monkeypatch.setattr(pool, "sync_model_gateway", AsyncMock())
+
+    async def attach(machine, task, **kwargs):
+        endpoint = ChannelEndpoint(Mock(), 1, target=target, agent=run.agent, task=task)
+        endpoint.received, endpoint.stderr_received = 2, 1
+        endpoint.grant, endpoint.keys = grant, keys
+        if outcome == "link_lost":
+            endpoint.lost("transport closed")
+            return endpoint, {"rc": None}
+        params = {"channel": 1, "rc": 137, "frames": 2, "stderr_lines": 1}
+        if outcome == "restarted":
+            params.update(rc=-1, reason="Node restarted")
+        if outcome == "missing_stdout":
+            params["frames"] = 3
+        if outcome == "missing_stderr":
+            params["stderr_lines"] = 2
+        await pool._notified({1: endpoint}, machine, protocol.AGENT_EXIT, params)
+        return endpoint, {"rc": params["rc"]}
+
+    monkeypatch.setattr(pool, "attach", AsyncMock(side_effect=attach))
+    terminal = outcome in ("exited", "restarted")
+    assert await resume_remote.resume_remote_runs(manager) == int(terminal)
+    await asyncio.gather(*pool._sync_tasks)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    if terminal:
+        pool.attach.assert_awaited_once()
+        (notice,) = manager.announced
+        assert notice["status"] == "error"
+        assert ("exit 137" if outcome == "exited" else "exit -1") in notice["result"]
+        assert keys.pending_results(grant.plan.device) == ((grant, 2, 1),)
+        assert not remote_runs.pending()
+    else:
+        assert pool.attach.await_count == 2
+        assert not manager.announced and not keys.pending_results(grant.plan.device)
+        assert remote_runs.pending() == [run]
+
+
+async def test_recovery_timeout_change_cannot_cancel_an_accepted_prompt(tmp_path, monkeypatch, managed_grant):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.node.client import ChannelEndpoint
+
+    grant, keys = managed_grant
+    run = _run(grant=grant, received=2, stderr_received=1)
+    backend = _backend()
+    backend.timeout = 1
+    manager = _Manager(backend, tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    target = remote.Machine("box", "box", {})
+    monkeypatch.setattr(remote, "machine", lambda _: target)
+    link = Mock(alive=True, notify=AsyncMock(), request=AsyncMock())
+    endpoint = ChannelEndpoint(link, 1, target=target, agent=run.agent, task=run.task)
+    endpoint.grant, endpoint.keys = grant, keys
+    endpoint.received, endpoint.stderr_received = 2, 1
+    pool = Mock(attach=AsyncMock(return_value=(endpoint, {"rc": None})))
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    deadline = Mock(return_value=0)
+    monkeypatch.setattr(remote_resume, "_prompt_deadline", deadline)
+    waiting = asyncio.Event()
+    read = endpoint.readline
+
+    async def reading():
+        waiting.set()
+        return await read()
+
+    monkeypatch.setattr(endpoint, "readline", reading)
+    task = asyncio.create_task(resume_remote.resume_remote_runs(manager))
+    await asyncio.wait_for(waiting.wait(), timeout=3)
+    endpoint.detach("offline")
+    await asyncio.sleep(0)
+    await endpoint.reattach(link, 2)
+    update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Returned."}}
+    params = {"sessionId": run.session_id, "update": update}
+    endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}), 3)
+    endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "id": run.prompt_id, "result": {"stopReason": "end_turn"}}), 4)
+    endpoint.exited(0)
+    assert await asyncio.wait_for(task, timeout=3) == 1
+    deadline.assert_not_called()
+    link.notify.assert_not_called()
+    link.request.assert_not_called()
+    assert manager.announced[0]["result"].startswith("Returned.")

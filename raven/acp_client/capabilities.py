@@ -37,6 +37,7 @@ from loguru import logger
 
 from raven.acp_client import npx_fetch, protocol, remote
 from raven.acp_client.client import AcpClient
+from raven.acp_client.journal import ConnectorRedactor
 from raven.acp_client.permissions import auto_approver
 from raven.acp_client.protocol import (
     MENU_UNREAD_META,
@@ -1479,6 +1480,7 @@ async def verify_agent(
     name = getattr(cfg, "name", "") or ""
     started = time.monotonic()
     fingerprint = snapshot_fingerprint(cfg)
+    redactor = ConnectorRedactor(env)
     budget = max(1.0, (getattr(cfg, "ready_timeout_ms", None) or 30000) / 1000)
     if expected_models and getattr(cfg, "preset", None) in {"hermes", "openclaw"}:
         budget = max(budget, 60.0)
@@ -1497,7 +1499,7 @@ async def verify_agent(
             agent=name,
             fingerprint=fingerprint,
             status=status,
-            detail=full,
+            detail=redactor.text(full),
             measured_at_ms=int(time.time() * 1000),
             protocol_version=hs.protocol_version,
             agent_name=hs.agent_name,
@@ -1739,14 +1741,16 @@ async def verify_agent(
             return done("attention", str(exc))
         return done("missing", str(exc))
     except Exception as exc:  # noqa: BLE001 - a raising verify would blank the page
-        logger.opt(exception=True).warning("acp verify for {!r} failed unexpectedly: {}", name, exc)
+        logger.opt(exception=not redactor).warning(
+            "acp verify for {!r} failed unexpectedly: {}", name, redactor.text(str(exc))
+        )
         return done("unknown", f"verify failed: {exc}")
     finally:
         if client is not None:
             try:
                 await asyncio.wait_for(client.close(), timeout=_CLOSE_TIMEOUT_S)
             except Exception as exc:  # noqa: BLE001 - teardown must never mask the verdict
-                logger.debug("acp verify: closing {!r} did not finish cleanly: {}", name, exc)
+                logger.debug("acp verify: closing {!r} did not finish cleanly: {}", name, redactor.text(str(exc)))
         if scratch is not None:
             await scratch.remove()
 

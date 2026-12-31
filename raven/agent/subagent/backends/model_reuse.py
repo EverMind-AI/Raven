@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from raven.agent.subagent.backends.env import env_name, merge_env
-from raven.config.schema import Config, RavenModelRef
+from raven.config.schema import Config, ProviderConfig, RavenModelRef
 from raven.config.update_providers import provider_connection
 from raven.providers.auth import credential_status
 from raven.providers.endpoints import provider_endpoints_for_request
@@ -271,13 +271,21 @@ def _model_api_address(base: str) -> None:
         )
 
 
+def _provider_section(config: Config, provider: str) -> ProviderConfig | None:
+    # Extra providers are validated on first lookup. Their errors can include credentials.
+    try:
+        return config.providers.get(provider)
+    except ValueError:
+        raise ModelReuseError("The selected Raven provider configuration is invalid.") from None
+
+
 def _connection(
     cfg: Any, ref: RavenModelRef, config: Config, *, listed: set[str] | None = None, check_agent: bool = True
 ) -> tuple[str, str, str, str, dict[str, str], tuple[int, int]]:
     if check_agent and (reason := unsupported_reason(cfg)):
         raise ModelReuseError(reason)
     provider = canonical_provider_name(ref.provider)
-    section = config.providers.get(provider)
+    section = _provider_section(config, provider)
     spec = find_by_name(provider)
     if section is None:
         raise ModelReuseError("The selected Raven provider no longer exists.")
@@ -530,7 +538,10 @@ def model_choices(cfg: Any, config: Config) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     names = [*type(config.providers).model_fields, *(config.providers.model_extra or {})]
     for provider in names:
-        section = config.providers.get(provider)
+        try:
+            section = _provider_section(config, provider)
+        except ModelReuseError:
+            continue
         if section is None:
             continue
         models = list(section.models)
