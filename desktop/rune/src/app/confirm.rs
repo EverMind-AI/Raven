@@ -13,17 +13,7 @@ pub(super) fn shared_fill(key: &str, fallback: &str, args: &[(&str, &str)]) -> S
     crate::i18n::shared_fill(key, args)
 }
 
-/// What a global confirmation's yes answer runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AppConfirmAction {
-    DeleteSession(String),
-    DeleteArchive(String),
-    DeleteCron(String),
-    Upgrade,
-    Notice,
-}
-
-/// What the confirmation's button says about the consequence.
+/// What the yes button reads as: a loss, going ahead, or a single notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfirmTone {
     Danger,
@@ -31,7 +21,24 @@ pub enum ConfirmTone {
     Notice,
 }
 
-/// The shared confirmation sheet: a question, its body and the yes label.
+/// What a global confirmation's answer runs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AppConfirmAction {
+    DeleteSession(String),
+    DeleteArchive(String),
+    DeleteCron(String),
+    Upgrade,
+    Notice,
+    CloseExport { flow: String },
+    ImportAgain,
+    ImportOpenExisting,
+    ImportForget,
+    MigrateAgent(AgentUpgrade),
+    RemoveAgent(String),
+}
+
+/// The shared confirmation sheet: a question, its body, the yes label and an
+/// optional second way ahead.
 #[derive(Clone, Debug)]
 pub struct AppConfirm {
     pub title: String,
@@ -39,6 +46,8 @@ pub struct AppConfirm {
     pub label: String,
     pub tone: ConfirmTone,
     pub action: AppConfirmAction,
+    pub alt: Option<(String, AppConfirmAction)>,
+    pub cancel: Option<AppConfirmAction>,
 }
 
 impl State {
@@ -70,16 +79,19 @@ impl State {
         label: String,
         action: AppConfirmAction,
     ) {
-        self.ask_app_confirm_tone(title, body, label, ConfirmTone::Danger, action);
+        self.ask_app_confirm_full(title, body, label, action, ConfirmTone::Danger, None, None);
     }
 
-    pub fn ask_app_confirm_tone(
+    #[allow(clippy::too_many_arguments)]
+    pub fn ask_app_confirm_full(
         &mut self,
         title: String,
         body: String,
         label: String,
-        tone: ConfirmTone,
         action: AppConfirmAction,
+        tone: ConfirmTone,
+        alt: Option<(String, AppConfirmAction)>,
+        cancel: Option<AppConfirmAction>,
     ) {
         self.app_confirm = Some(AppConfirm {
             title,
@@ -87,6 +99,8 @@ impl State {
             label,
             tone,
             action,
+            alt,
+            cancel,
         });
         self.app_confirm_focus = true;
     }
@@ -108,24 +122,28 @@ impl State {
             &[("from", &from), ("to", &to)],
         );
         let label = shared_word("gui.upg.go", "Upgrade");
-        self.ask_app_confirm_tone(
+        self.ask_app_confirm_full(
             title,
             body,
             label,
-            ConfirmTone::Primary,
             AppConfirmAction::Upgrade,
+            ConfirmTone::Primary,
+            None,
+            None,
         );
     }
 
     pub fn ask_upgrade_notice(&mut self, body: String) {
         let title = shared_word("gui.upg.title", "Upgrade Raven?");
         let label = shared_word("gui.upg.close", "Close");
-        self.ask_app_confirm_tone(
+        self.ask_app_confirm_full(
             title,
             body,
             label,
-            ConfirmTone::Notice,
             AppConfirmAction::Notice,
+            ConfirmTone::Notice,
+            None,
+            None,
         );
     }
 
@@ -134,10 +152,25 @@ impl State {
             return;
         };
         self.app_confirm_focus = false;
-        if !ok {
-            return;
+        if ok {
+            self.run_app_confirm(dialog.action);
+        } else if let Some(cancel) = dialog.cancel {
+            self.run_app_confirm(cancel);
         }
-        match dialog.action {
+    }
+
+    pub fn answer_app_confirm_alt(&mut self) {
+        let Some(dialog) = self.app_confirm.take() else {
+            return;
+        };
+        self.app_confirm_focus = false;
+        if let Some((_, action)) = dialog.alt {
+            self.run_app_confirm(action);
+        }
+    }
+
+    fn run_app_confirm(&mut self, action: AppConfirmAction) {
+        match action {
             AppConfirmAction::DeleteSession(id) => {
                 self.dispatch(Action::Delete { session: id });
             }
@@ -157,6 +190,26 @@ impl State {
             }
             AppConfirmAction::Upgrade => self.confirm_upgrade_request(),
             AppConfirmAction::Notice => {}
+            AppConfirmAction::CloseExport { flow } => {
+                if self.export_open && self.export_flow == flow {
+                    self.close_export();
+                }
+            }
+            AppConfirmAction::ImportAgain => self.import_package_again(),
+            AppConfirmAction::ImportOpenExisting => self.open_existing_import(),
+            AppConfirmAction::ImportForget => self.dismiss_duplicate(),
+            AppConfirmAction::MigrateAgent(upgrade) => {
+                let name = upgrade.name.clone();
+                self.write_agent_with_retry(
+                    &name,
+                    Action::MigrateAgent(upgrade.clone()),
+                    "Testing.",
+                    AgentRetry::Migrate(upgrade),
+                );
+            }
+            AppConfirmAction::RemoveAgent(name) => {
+                self.remove_agent_now(&name);
+            }
         }
     }
 

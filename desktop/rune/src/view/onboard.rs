@@ -54,7 +54,7 @@ fn provider_form(
                 .checked(id == slug)
                 .on_select(move |s: &mut State| {
                     s.onboard_vendor_menu = None;
-                    s.select_provider(&id);
+                    s.onboard_select_provider(&id);
                 }),
         );
     }
@@ -212,6 +212,49 @@ fn provider_form(
                     .on_edit(|s: &mut State| &mut s.provider_base),
             );
         }
+        if p.slug == "azure_openai" {
+            let deploy_label = shared_word("gui.settings.providers.deployment", "Deployment");
+            let version_label = shared_word("gui.settings.providers.api_version", "API version");
+            body = body
+                .child(label(deploy_label.as_str(), 13.0, 500.0, TEXT))
+                .child(
+                    text_input(&state.provider_deploy, TextStyle::new(13.0, 450.0))
+                        .key("onboard-provider-deployment")
+                        .label(deploy_label)
+                        .w_full()
+                        .h(34.0)
+                        .px(9.0)
+                        .color(color(TEXT))
+                        .radius(CTL_R)
+                        .fill(color(BASE))
+                        .border_sides([1.0; 4], color(RULE))
+                        .placeholder(
+                            shared_word(
+                                "gui.settings.providers.deployment_ph",
+                                "Leave empty when it equals the model ID",
+                            ),
+                            color(MUTED),
+                        )
+                        .disabled(state.provider_busy)
+                        .on_edit(|s: &mut State| &mut s.provider_deploy),
+                )
+                .child(label(version_label.as_str(), 13.0, 500.0, TEXT))
+                .child(
+                    text_input(&state.provider_version, TextStyle::new(13.0, 450.0))
+                        .key("onboard-provider-api-version")
+                        .label(version_label)
+                        .w_full()
+                        .h(34.0)
+                        .px(9.0)
+                        .color(color(TEXT))
+                        .radius(CTL_R)
+                        .fill(color(BASE))
+                        .border_sides([1.0; 4], color(RULE))
+                        .placeholder("2024-10-21", color(MUTED))
+                        .disabled(state.provider_busy)
+                        .on_edit(|s: &mut State| &mut s.provider_version),
+                );
+        }
     }
     let mut actions = row().w_full().justify_end().gap(8.0);
     if cancel {
@@ -225,6 +268,7 @@ fn provider_form(
                 s.provider_key = TextEdit::new("");
                 s.provider_base = TextEdit::new("");
                 s.provider_status = None;
+                s.provider_error = None;
             },
         ));
     }
@@ -236,6 +280,18 @@ fn provider_form(
             !state.provider_busy,
             move |s: &mut State| s.onboard_connect(&slug),
         ));
+    }
+    if let Some(error) = state
+        .provider_error
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
+        actions = actions.child(
+            label(error, 12.5, 500.0, CLAY)
+                .key("onboard-provider-error")
+                .role("alert")
+                .wrap_anywhere(),
+        );
     }
     body.child(actions)
 }
@@ -286,18 +342,44 @@ fn model_step(state: &State, layer: &mut Vec<El>) -> El {
     }
     for p in on {
         let id = p.slug.clone();
+        let probe = state.provider_probes.get(&id);
+        let rejected = probe.is_some_and(|probe| probe.refused);
+        let warned = probe.is_some_and(|probe| super::probe_tone(probe) == "warn");
+        let chip = if rejected {
+            shared_word("gui.settings.providers.key_rejected", "Key rejected")
+        } else {
+            shared_word("gui.settings.providers.connected", "Connected")
+        };
+        let chip_ink = if rejected {
+            CLAY
+        } else if warned {
+            GOLD
+        } else {
+            GREEN
+        };
         let mut line = row()
             .key(format!("provider-{id}"))
             .w_full()
             .center_y()
             .gap(10.0)
-            .child(label(
-                shared_word("gui.settings.providers.connected", "Connected"),
-                12.0,
-                500.0,
-                GREEN,
-            ))
+            .child(label(chip.as_str(), 12.0, 500.0, chip_ink))
             .child(label(&p.name, 14.0, 600.0, TEXT).truncate());
+        if p.auth_type == "oauth" {
+            line = line.child(
+                row()
+                    .px(7.0)
+                    .py(2.0)
+                    .radius(6.0)
+                    .fill(color(WASH))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(label(
+                        shared_word("gui.settings.providers.subscription", "Subscription").as_str(),
+                        11.5,
+                        500.0,
+                        MUTED,
+                    )),
+            );
+        }
         if !p.configured_models.is_empty() {
             line = line.child(label(
                 shared_fill(
@@ -309,6 +391,14 @@ fn model_step(state: &State, layer: &mut Vec<El>) -> El {
                 450.0,
                 MUTED,
             ));
+        }
+        if let Some(note) = super::probe_note_keyed(
+            state,
+            &id,
+            &format!("onboard-probe-note-{id}"),
+            &format!("onboard-probe-recheck-{id}"),
+        ) {
+            line = line.child(note);
         }
         providers = providers.child(line.child(el().grow(1.0)).child(button(
             &format!("onboard-disconnect-{id}"),
@@ -333,12 +423,26 @@ fn model_step(state: &State, layer: &mut Vec<El>) -> El {
             }
         }
     }
-    col()
+    let mut body = col()
         .key("onboard-model")
         .w_full()
         .gap(16.0)
         .child(providers)
-        .child(roles)
+        .child(roles);
+    if form.is_none()
+        && let Some(error) = state
+            .provider_error
+            .as_deref()
+            .filter(|text| !text.is_empty())
+    {
+        body = body.child(
+            label(error, 12.5, 500.0, CLAY)
+                .key("onboard-provider-error")
+                .role("alert")
+                .wrap_anywhere(),
+        );
+    }
+    body
 }
 
 fn vendor_picker(
@@ -555,7 +659,7 @@ fn agents_step(state: &State) -> El {
                 bucket == section
             })
             .collect();
-        if rows.is_empty() && (section != "avail" || state.onboard_agents().next().is_some()) {
+        if rows.is_empty() && section != "avail" {
             continue;
         }
         let count = rows.len().to_string();
@@ -1028,6 +1132,12 @@ pub(super) fn onboard_page(state: &State, layout: Layout) -> (El, Vec<El>) {
         .child(content)
         .child(el().w_full().h(1.0).fill(color(RULE)))
         .child(footer(state));
+    let page = if state.onboard_closing {
+        let elapsed = (state.clock_s - (state.onboard_close_at - 0.5)).clamp(0.0, 0.5);
+        page.opacity((1.0 - elapsed / 0.5) as f32)
+    } else {
+        page
+    };
     (page, layer)
 }
 fn onboard_lang(state: &State) -> (El, Vec<El>) {

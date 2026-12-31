@@ -306,6 +306,7 @@ fn saving_a_key_refuses_bad_and_unchanged_keys_before_any_write() {
             vendor,
             key,
             base,
+            ..
         }) => {
             assert_eq!(
                 (slug.as_str(), vendor.as_str(), key.as_str()),

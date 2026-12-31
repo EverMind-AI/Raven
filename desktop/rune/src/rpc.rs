@@ -6395,6 +6395,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 vendor,
                 key,
                 base,
+                fields,
             } => {
                 let mut check = json!({"slug": slug});
                 if !key.is_empty() {
@@ -6457,6 +6458,23 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         slug: slug.clone(),
                         probe,
                     });
+                }
+                if !fields.is_empty() {
+                    match self
+                        .rpc
+                        .call::<Value>(
+                            "model.set_fields",
+                            json!({"slug": slug.clone(), "fields": fields}),
+                        )
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(error @ Failure::Rejected { .. }) => {
+                            (self.notify)(Update::ProviderError(Some(error.message())));
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 self.load_models().await?;
             }

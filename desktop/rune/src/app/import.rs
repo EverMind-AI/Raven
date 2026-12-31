@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[derive(Clone)]
 pub struct ImportedSession {
     pub session_key: String,
     pub title: String,
@@ -36,11 +37,32 @@ impl State {
     }
 
     pub fn import_package_again(&mut self) {
-        if let Some(session) = self.import_duplicate.take()
-            && self.dispatch(Action::ImportAgain)
-        {
-            self.import_upload_name = Some(session.title);
+        if self.import_upload_name.is_some() {
+            self.notify(&crate::i18n::shared("gui.imported.err_busy").unwrap_or_default());
+            return;
         }
+        if self.import_duplicate.take().is_some() {
+            let _ = self.dispatch(Action::ImportAgain);
+        }
+    }
+
+    pub fn ask_import_duplicate(&mut self) {
+        let Some(session) = self.import_duplicate.as_ref() else {
+            return;
+        };
+        let title = crate::i18n::shared("gui.imported.dup_title").unwrap_or_default();
+        let body = crate::i18n::shared_fill("gui.imported.dup_body", &[("title", &session.title)]);
+        let open = crate::i18n::shared("gui.imported.dup_open").unwrap_or_default();
+        let again = crate::i18n::shared("gui.imported.dup_again").unwrap_or_default();
+        self.ask_app_confirm_full(
+            title,
+            body,
+            open,
+            AppConfirmAction::ImportOpenExisting,
+            ConfirmTone::Primary,
+            Some((again, AppConfirmAction::ImportAgain)),
+            Some(AppConfirmAction::ImportForget),
+        );
     }
 
     pub(super) fn refresh_imported(&mut self, session: ImportedSession) {

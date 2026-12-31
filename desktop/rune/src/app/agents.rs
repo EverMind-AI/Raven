@@ -359,8 +359,6 @@ impl State {
     }
 
     pub fn open_agent_family(&mut self, family: &str) {
-        self.agent_upgrade_ask = None;
-        self.agent_remove_ask = None;
         self.agent_model_open = false;
         self.agent_family_model = None;
         self.agent_form = None;
@@ -411,7 +409,7 @@ impl State {
         }
     }
 
-    fn write_agent_with_retry(
+    pub(super) fn write_agent_with_retry(
         &mut self,
         name: &str,
         action: Action,
@@ -522,38 +520,30 @@ impl State {
         );
     }
 
+    pub fn ask_agent_migrate(&mut self, upgrade: AgentUpgrade) {
+        let title = shared_say("gui.agent.migrate_do", "Switch transport");
+        let to = agent_kind_label(&upgrade.to);
+        let body = crate::i18n::shared_fill(
+            "gui.agent.migrate_body",
+            &[("name", upgrade.name.as_str()), ("to", to.as_str())],
+        );
+        self.ask_app_confirm(
+            title.clone(),
+            body,
+            title,
+            AppConfirmAction::MigrateAgent(upgrade),
+        );
+    }
+
     pub fn ask_agent_upgrade(&mut self) {
-        self.agent_remove_ask = None;
-        self.agent_upgrade_ask = self
+        if let Some(upgrade) = self
             .agent_selected
             .as_deref()
             .and_then(|name| self.agent_row(name))
-            .and_then(AgentUpgrade::from_row);
-    }
-
-    pub fn confirm_agent_upgrade(&mut self) {
-        let Some(upgrade) = self.agent_upgrade_ask.take() else {
-            return;
-        };
-        let name = upgrade.name.clone();
-        if self.agent_selected.as_ref() == Some(&name)
-            && self
-                .agent_row(&name)
-                .and_then(AgentUpgrade::from_row)
-                .as_ref()
-                == Some(&upgrade)
+            .and_then(AgentUpgrade::from_row)
         {
-            self.write_agent_with_retry(
-                &name,
-                Action::MigrateAgent(upgrade.clone()),
-                "Testing.",
-                AgentRetry::Migrate(upgrade),
-            );
+            self.ask_agent_migrate(upgrade);
         }
-    }
-
-    pub fn cancel_agent_upgrade(&mut self) {
-        self.agent_upgrade_ask = None;
     }
 }
 
@@ -1893,7 +1883,7 @@ mod tests {
     }
 
     #[test]
-    fn an_upgrade_requires_confirmation_of_the_same_disabled_entry() {
+    fn an_upgrade_asks_in_the_global_confirm_and_writes_the_recorded_entry() {
         let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
         let mut state = State::default();
         state.commands = Some(sender);
@@ -1907,25 +1897,25 @@ mod tests {
         assert_eq!(agent_stage(&row), "stale");
         state.extagents_rows = Some(vec![row.clone()]);
         state.open_agent("legacy");
-        state.toggle_agent("legacy", true);
         state.ask_agent_upgrade();
-        row.description = "Changed elsewhere".into();
-        state.apply(
-            Update::ExtAgents {
-                rows: vec![row],
-                probed: true,
-            },
-            &mut Tx::default(),
-        );
-        state.confirm_agent_upgrade();
+        let dialog = state.app_confirm.as_ref().expect("the migration question");
+        assert_eq!(dialog.title, "Switch transport");
+        assert!(dialog.body.contains("legacy"));
+        assert!(dialog.body.contains("ACP"));
+        assert!(matches!(
+            &dialog.action,
+            AppConfirmAction::MigrateAgent(upgrade) if upgrade.name == "legacy"
+        ));
+        assert!(actions.try_recv().is_err());
+        state.answer_app_confirm(false);
+        assert!(state.app_confirm.is_none());
         assert!(actions.try_recv().is_err());
         state.ask_agent_upgrade();
-        state.confirm_agent_upgrade();
+        state.answer_app_confirm(true);
         assert!(
-            matches!(actions.try_recv(), Ok(Action::MigrateAgent(upgrade)) if upgrade.description=="Changed elsewhere")
+            matches!(actions.try_recv(), Ok(Action::MigrateAgent(upgrade)) if upgrade.name == "legacy")
         );
     }
-
     #[test]
     fn only_a_lightweight_read_can_keep_health_from_the_same_agent() {
         let mut state = State::default();
@@ -2635,8 +2625,8 @@ mod tests {
         state.extagents_rows = Some(vec![row.clone()]);
         state.open_agent("legacy");
         state.ask_agent_upgrade();
-        assert!(state.agent_upgrade_ask.is_some());
-        state.cancel_agent_upgrade();
-        assert!(state.agent_upgrade_ask.is_none());
+        assert!(state.app_confirm.is_some());
+        state.answer_app_confirm(false);
+        assert!(state.app_confirm.is_none());
     }
 }

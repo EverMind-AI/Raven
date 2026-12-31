@@ -806,6 +806,10 @@ impl State {
     }
 
     pub fn save_key(&mut self) {
+        self.save_key_with_fields(Map::new());
+    }
+
+    pub fn save_key_with_fields(&mut self, fields: Map<String, Value>) {
         let Some(provider) = self.selected_provider() else {
             return;
         };
@@ -882,6 +886,7 @@ impl State {
             vendor,
             key,
             base: base_param,
+            fields,
         });
     }
 

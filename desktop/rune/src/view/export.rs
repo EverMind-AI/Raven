@@ -870,26 +870,105 @@ fn export_problem_step(state: &State) -> El {
             ),
         ));
     let severity_label = shared_word("gui.export.severity", "Severity");
-    let mut severity = row().w_full().gap(6.0).center_y().child(label(
-        severity_label.as_str(),
-        13.0,
-        450.0,
-        MUTED,
-    ));
-    for (value, key, fallback) in [
+    let severities = [
         ("low", "gui.export.severity_low", "Low"),
         ("medium", "gui.export.severity_medium", "Medium"),
         ("high", "gui.export.severity_high", "High"),
         ("critical", "gui.export.severity_critical", "Critical"),
-    ] {
-        let title = shared_word(key, fallback);
-        severity = severity.child(button(
-            &format!("export-sev-{value}"),
-            &title,
-            state.export_severity == value,
-            !locked,
-            move |s: &mut State| s.set_export_severity(value),
-        ));
+    ];
+    let current_severity = severities
+        .iter()
+        .find(|(value, _, _)| *value == state.export_severity)
+        .map(|(_, key, fallback)| shared_word(key, fallback))
+        .unwrap_or_default();
+    let severity_open = state.export_severity_open && !locked;
+    let trigger = row()
+        .key("export-severity")
+        .role("combobox")
+        .label(severity_label.clone())
+        .has_popup(HasPopup::Listbox)
+        .expanded(severity_open)
+        .focusable(!locked)
+        .disabled(locked)
+        .w_full()
+        .min_h(38.0)
+        .px(10.0)
+        .py(8.0)
+        .center_y()
+        .gap(8.0)
+        .radius(CARD_R)
+        .fill(color(if locked { PANEL } else { BASE }))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            label(
+                current_severity.as_str(),
+                14.0,
+                450.0,
+                if locked { MUTED } else { TEXT },
+            )
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+        )
+        .child(glyph(&icons::CHEVRON_DOWN, 11.0, MUTED));
+    let trigger = if locked {
+        trigger
+    } else {
+        trigger.on_press(State::toggle_export_severity)
+    };
+    let mut severity = col()
+        .key("export-severity-field")
+        .w_full()
+        .gap(6.0)
+        .child(label(severity_label.as_str(), 13.0, 450.0, MUTED))
+        .child(trigger);
+    if severity_open {
+        let mut list = col()
+            .key("export-severity-list")
+            .role("listbox")
+            .label(severity_label)
+            .w_full()
+            .padding(4.0)
+            .gap(1.0)
+            .radius(CARD_R)
+            .fill(color(PAPER))
+            .border_sides([1.0; 4], color(RULE))
+            .box_shadow(popover_shadow(light_mode()));
+        for (value, key, fallback) in severities {
+            let title = shared_word(key, fallback);
+            let chosen = state.export_severity == value;
+            list = list.child(
+                row()
+                    .key(format!("export-sev-{value}"))
+                    .role("option")
+                    .label(title.clone())
+                    .checked(chosen)
+                    .focusable(true)
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .px(8.0)
+                    .py(7.0)
+                    .radius(6.0)
+                    .fill(if chosen {
+                        color(SELECTED)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover_fill(color(WASH))
+                    .child(
+                        plain(
+                            title,
+                            13.0,
+                            if chosen { 600.0 } else { 450.0 },
+                            if chosen { TEXT } else { MUTED },
+                        )
+                        .grow(1.0),
+                    )
+                    .on_press(move |s: &mut State| s.set_export_severity(value)),
+            );
+        }
+        severity = severity.child(list);
     }
     body = body
         .child(severity)
@@ -1099,12 +1178,11 @@ fn export_report_item_detail(state: &State, item: &BugReportItem) -> El {
                 .key(format!("report-ack-{}", item.id))
                 .role("checkbox")
                 .checked(acknowledged)
-                .focusable(!state.export_acting)
-                .disabled(state.export_acting)
+                .focusable(true)
                 .label(shared_word("gui.export.acknowledge", "I understand"))
                 .center_y()
                 .gap(6.0)
-                .child(export_check_box(acknowledged, false, state.export_acting))
+                .child(export_check_box(acknowledged, false, false))
                 .child(label(
                     shared_word("gui.export.acknowledge", "I understand").as_str(),
                     13.0,
@@ -1341,7 +1419,7 @@ fn export_decide_step(state: &State, narrow: bool) -> El {
             .wrap_anywhere()
             .grow(1.0)
             .min_w(0.0);
-        if redacted {
+        if redacted && item.kind != "confirmed" {
             value = value.strike(0, item.value.len(), Some(color(MUTED)));
         }
         let id = item.id.clone();
@@ -1876,8 +1954,7 @@ pub(super) fn export_page(state: &State, layout: Layout) -> El {
         .is_some_and(|status| status.state == "done");
     let show_back = at > 0
         && !state.export_working()
-        && !state.export_busy
-        && !state.export_probe_busy
+        && !state.export_probe_waiting
         && !done
         && state.export_step != "decide"
         && state.export_step != "upload";
@@ -1895,7 +1972,7 @@ pub(super) fn export_page(state: &State, layout: Layout) -> El {
             "export-cancel",
             &shared_word("gui.export.cancel", "Cancel"),
             false,
-            !state.export_busy,
+            true,
             State::dismiss_export,
         ));
     }
@@ -1913,55 +1990,7 @@ pub(super) fn export_page(state: &State, layout: Layout) -> El {
             .wrap_anywhere(),
         );
     }
-    if state.export_close_confirm {
-        let title_key = if state.export_flow == "report" {
-            "gui.export.stop_report_title"
-        } else {
-            "gui.export.stop_title"
-        };
-        let body_key = if state.export_flow == "report" {
-            "gui.export.stop_report_body"
-        } else {
-            "gui.export.stop_body"
-        };
-        let label_key = if state.export_flow == "report" {
-            "gui.export.stop_report_label"
-        } else {
-            "gui.export.stop_label"
-        };
-        let title = shared_word(title_key, "Stop the export?");
-        footer = footer.child(
-            row()
-                .key("export-close-confirm")
-                .role("dialog")
-                .label(title.as_str())
-                .center_y()
-                .gap(8.0)
-                .child(label(title.as_str(), 13.0, 600.0, TEXT).key("export-close-title"))
-                .child(label(
-                    shared_word(body_key, "The package being written will be discarded.").as_str(),
-                    12.5,
-                    450.0,
-                    MUTED,
-                ))
-                .child(button(
-                    "export-close-cancel",
-                    &shared_word("gui.export.cancel", "Cancel"),
-                    false,
-                    true,
-                    State::cancel_export_close,
-                ))
-                .child(button(
-                    "export-close-ok",
-                    &shared_word(label_key, "Stop"),
-                    false,
-                    true,
-                    State::confirm_export_close,
-                )),
-        );
-    } else {
-        footer = footer.child(export_primary(state));
-    }
+    footer = footer.child(export_primary(state));
     panel = panel
         .child(el().w_full().h(1.0).fill(color(RULE)))
         .child(footer.fill(color(PANEL)));

@@ -2270,6 +2270,7 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
         .controls("rail-more-panel")
         .focusable(!more_busy)
         .disabled(more_busy)
+        .busy(more_busy)
         .w_full()
         .h(32.0)
         .px(8.0)
@@ -10628,9 +10629,6 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
             .pb(bottom)
             .child(page);
     }
-    if let Some(session) = &state.import_duplicate {
-        layer.push(duplicate_package(session));
-    }
     rune_kit::root(page, layer)
 }
 
@@ -14624,71 +14622,6 @@ fn browser_page(state: &State) -> El {
         .child(body)
 }
 
-fn duplicate_package(session: &crate::app::ImportedSession) -> El {
-    let title = shared_word("gui.imported.dup_title", "Already imported");
-    let detail = shared_fill(
-        "gui.imported.dup_body",
-        "Already imported as {title}",
-        &[("title", &session.title)],
-    );
-    let card = col()
-        .key("import-duplicate")
-        .role("dialog")
-        .label(&title)
-        .modal(true, State::dismiss_duplicate)
-        .w_full()
-        .max_w(460.0)
-        .gap(14.0)
-        .radius(14.0)
-        .padding(20.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(label(&title, 15.0, 600.0, TEXT).grow(1.0))
-                .child(ghost_icon(
-                    "import-close",
-                    &icons::CLOSE,
-                    &shared_word("gui.close", "Close"),
-                    &shared_word("gui.close", "Close"),
-                    true,
-                    State::dismiss_duplicate,
-                )),
-        )
-        .child(label(&detail, 13.5, 450.0, TEXT).wrap_anywhere())
-        .child(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(button(
-                    "import-again",
-                    &shared_word("gui.imported.dup_again", "Import anyway"),
-                    false,
-                    true,
-                    State::import_package_again,
-                ))
-                .child(button(
-                    "import-existing",
-                    &shared_word("gui.imported.dup_open", "Open existing"),
-                    true,
-                    true,
-                    State::open_existing_import,
-                )),
-        );
-    el().key("import-duplicate-veil")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .padding(16.0)
-        .fill(color(SCRIM_DETAIL))
-        .backdrop_blur(3.0)
-        .center()
-        .child(card)
-}
-
 fn about_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-about-page")
@@ -17454,6 +17387,14 @@ fn app_confirm_dialog(state: &State, width: f32) -> Option<El> {
             cancel.as_str(),
             ConfirmButtonStyle::Neutral,
             |s: &mut State| s.answer_app_confirm(false),
+        ));
+    }
+    if let Some((label, _)) = &dialog.alt {
+        foot = foot.child(confirm_sheet_button(
+            "confirm-sheet-alt",
+            label,
+            ConfirmButtonStyle::Neutral,
+            State::answer_app_confirm_alt,
         ));
     }
     foot = foot.child(confirm_sheet_button(

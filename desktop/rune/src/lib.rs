@@ -62,6 +62,10 @@ fn open_download(state: &mut State, requests: Vec<(String, String)>, _tx: &mut r
 fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     let folded = state.phone_bar.folded;
     let mut active = state.poll_clock(seconds);
+    if state.onboard_closing {
+        tx.wake_after(std::time::Duration::from_millis(16));
+        active = true;
+    }
     if folded != state.phone_bar.folded && view::motion_allowed() {
         tx.animated();
     }

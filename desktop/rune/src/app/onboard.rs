@@ -13,6 +13,8 @@ impl State {
 
     pub fn open_onboard(&mut self) {
         self.onboard_open = true;
+        self.onboard_closing = false;
+        self.onboard_close_at = 0.0;
         self.onboard_skipped = [false; 4];
         self.onboard_sync_pick.clear();
         self.onboard_restart = false;
@@ -22,7 +24,10 @@ impl State {
         self.provider = None;
         self.provider_key = TextEdit::new("");
         self.provider_base = TextEdit::new("");
+        self.provider_deploy = TextEdit::new("");
+        self.provider_version = TextEdit::new("2024-10-21");
         self.provider_status = None;
+        self.provider_error = None;
         self.onboard_busy = false;
         self.onboard_step = 0;
         self.onboard_status = None;
@@ -47,7 +52,31 @@ impl State {
 
     pub(super) fn complete_onboard(&mut self) {
         self.onboard_checked = true;
-        self.close_onboard();
+        self.begin_onboard_close();
+    }
+
+    fn begin_onboard_close(&mut self) {
+        if !self.onboard_open || self.onboard_closing {
+            return;
+        }
+        self.onboard_closing = true;
+        self.onboard_close_at = self.clock_s + 0.5;
+        self.onboard_lang_open = false;
+        self.onboard_vendor_menu = None;
+        self.role_picker = None;
+    }
+
+    pub(super) fn finish_onboard_close(&mut self) {
+        self.onboard_open = false;
+        self.onboard_busy = false;
+        self.onboard_status = None;
+        self.onboard_closing = false;
+        self.onboard_close_at = 0.0;
+        self.onboard_lang_open = false;
+        self.onboard_vendor_menu = None;
+        self.onboard_search_key = TextEdit::new("");
+        self.onboard_fetch_key = TextEdit::new("");
+        self.role_picker = None;
         self.dispatch(Action::LoadImportStatus);
     }
 
@@ -55,6 +84,8 @@ impl State {
         self.onboard_open = false;
         self.onboard_busy = false;
         self.onboard_status = None;
+        self.onboard_closing = false;
+        self.onboard_close_at = 0.0;
         self.onboard_lang_open = false;
         self.onboard_vendor_menu = None;
         self.onboard_search_key = TextEdit::new("");
@@ -94,29 +125,34 @@ impl State {
             self.onboard_step = 0;
             self.role_picker = None;
             self.onboard_status = None;
-            self.select_provider(&slug);
+            self.onboard_select_provider(&slug);
+        }
+    }
+
+    pub fn onboard_select_provider(&mut self, slug: &str) {
+        self.select_provider(slug);
+        if slug == "azure_openai" {
+            self.provider_deploy = TextEdit::new("");
+            self.provider_version = TextEdit::new("2024-10-21");
         }
     }
 
     pub fn onboard_connect(&mut self, slug: &str) {
-        let Some(p) = self
-            .models
-            .as_ref()
-            .and_then(|options| options.providers.iter().find(|p| p.slug == slug))
-        else {
-            return;
-        };
-        if p.accepts_api_key && p.auth_type != "local" && self.provider_key.text.trim().is_empty() {
-            self.onboard_status = crate::i18n::shared("gui.settings.providers.key_first");
-            return;
-        }
-        if p.needs_api_base && self.provider_base.text.trim().is_empty() {
-            self.onboard_status = crate::i18n::shared("gui.settings.providers.base_first");
-            return;
-        }
         self.onboard_status = None;
+        self.provider_error = None;
         self.provider = Some(slug.to_owned());
-        self.save_key();
+        let mut fields = Map::new();
+        if slug == "azure_openai" {
+            let deploy = self.provider_deploy.text.trim().to_owned();
+            let version = self.provider_version.text.trim().to_owned();
+            if !deploy.is_empty() {
+                fields.insert("deployment".into(), json!(deploy));
+            }
+            if !version.is_empty() {
+                fields.insert("api_version".into(), json!(version));
+            }
+        }
+        self.save_key_with_fields(fields);
     }
 
     pub fn onboard_model_done(&self) -> bool {
@@ -185,6 +221,9 @@ impl State {
     }
 
     pub fn onboard_next(&mut self) {
+        if self.onboard_closing {
+            return;
+        }
         if !self.onboard_busy && self.onboard_step_done() {
             self.onboard_skipped[self.onboard_step as usize] = false;
             self.onboard_advance(false);
@@ -192,6 +231,9 @@ impl State {
     }
 
     pub fn onboard_skip(&mut self) {
+        if self.onboard_closing {
+            return;
+        }
         if self.onboard_step >= 2 && !self.onboard_busy && !self.onboard_step_done() {
             self.onboard_skipped[self.onboard_step as usize] = true;
             self.onboard_advance(true);
@@ -226,13 +268,13 @@ impl State {
             self.onboard_busy = self.dispatch(Action::FinishOnboard { platforms });
             if !self.onboard_busy && self.connection == Connection::Demo {
                 self.import_starting = false;
-                self.close_onboard();
+                self.complete_onboard();
             }
         }
     }
 
     pub fn onboard_back(&mut self) {
-        if !self.onboard_busy {
+        if !self.onboard_closing && !self.onboard_busy {
             self.onboard_step = self.onboard_step.saturating_sub(1);
             self.onboard_status = None;
             self.onboard_vendor_menu = None;
@@ -283,8 +325,54 @@ mod tests {
             matches!(actions.try_recv(),Ok(Action::FinishOnboard{platforms}) if platforms.is_empty())
         );
         state.apply(Update::OnboardDone, &mut Tx::default());
-        assert!(!state.onboard_open);
+        assert!(state.onboard_open && state.onboard_closing);
+        assert!(actions.try_recv().is_err());
+        state.poll_clock(0.6);
+        assert!(!state.onboard_open && !state.onboard_closing);
         assert!(matches!(actions.try_recv(), Ok(Action::LoadImportStatus)));
+    }
+
+    #[test]
+    fn provider_validation_is_inline_and_azure_fields_travel_with_the_connect() {
+        let mut state = State::default();
+        let (send, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(send);
+        state.connection = Connection::Online;
+        state.models = Some(serde_json::from_value(serde_json::json!({
+            "model": "",
+            "provider": "",
+            "providers": [
+                {"slug": "openai", "name": "OpenAI", "auth_type": "key"},
+                {"slug": "azure_openai", "name": "Azure OpenAI", "auth_type": "endpoint", "needs_api_base": true}
+            ]
+        }))
+        .unwrap());
+        state.open_onboard();
+        let _ = actions.try_recv();
+        state.onboard_select_provider("openai");
+        state.onboard_connect("openai");
+        assert_eq!(
+            state.provider_error.as_deref(),
+            crate::i18n::shared("gui.settings.providers.key_first").as_deref()
+        );
+        assert!(state.onboard_status.is_none());
+        state.onboard_select_provider("azure_openai");
+        assert_eq!(state.provider_version.text, "2024-10-21");
+        state.provider_key = TextEdit::new("sk-azure").secure();
+        state.provider_base = TextEdit::new("https://acme.openai.azure.com");
+        state.provider_deploy = TextEdit::new("gpt-4o-eu");
+        state.onboard_connect("azure_openai");
+        match actions.try_recv() {
+            Ok(Action::SaveKey {
+                slug, key, fields, ..
+            }) => {
+                assert_eq!(slug, "azure_openai");
+                assert_eq!(key, "sk-azure");
+                assert_eq!(fields.get("deployment"), Some(&json!("gpt-4o-eu")));
+                assert_eq!(fields.get("api_version"), Some(&json!("2024-10-21")));
+            }
+            _ => panic!("the Azure connect must carry its deployment and API version"),
+        }
     }
 
     #[test]

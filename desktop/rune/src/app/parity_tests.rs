@@ -1405,8 +1405,14 @@ fn export_single_turn_retries_lost_progress_and_ignores_late_results() {
     state.apply(Update::ExportJobLost("offline".into()), &mut tx);
     assert_eq!(state.export_job_lost.as_deref(), Some("offline"));
     state.dismiss_export();
-    assert!(state.export_close_confirm);
-    state.cancel_export_close();
+    assert!(matches!(
+        state.app_confirm.as_ref().map(|dialog| &dialog.action),
+        Some(AppConfirmAction::CloseExport { flow }) if flow == "export"
+    ));
+    assert!(state.export_open);
+    state.answer_app_confirm(false);
+    assert!(state.app_confirm.is_none());
+    assert!(state.export_open);
     state.export_requery();
     assert!(state.export_busy);
     let done =
@@ -1435,6 +1441,34 @@ fn export_single_turn_retries_lost_progress_and_ignores_late_results() {
         actions.try_recv(),
         Ok(Action::CheckExportStatus { .. })
     ));
+}
+
+#[test]
+fn export_decide_refusals_let_go_of_the_applying_state() {
+    let mut state = online_state();
+    state.export_acting = true;
+    state.apply(
+        Update::ReportConflict(vec!["item".into()]),
+        &mut Tx::default(),
+    );
+    assert!(!state.export_acting);
+    assert_eq!(state.export_fault, Some(ExportFault::Conflict));
+    state.export_acting = true;
+    state.apply(
+        Update::ReportStateRefused {
+            reason: "undecided".into(),
+            item_ids: vec!["item".into()],
+        },
+        &mut Tx::default(),
+    );
+    assert!(!state.export_acting);
+    assert_eq!(state.export_fault, Some(ExportFault::Undecided));
+    state.export_acting = true;
+    state.apply(Update::ReportFault("offline".into()), &mut Tx::default());
+    assert!(!state.export_acting);
+    state.export_acting = true;
+    state.apply(Update::ReportRiskNeeded, &mut Tx::default());
+    assert!(!state.export_acting);
 }
 
 #[test]

@@ -4140,6 +4140,7 @@ pub enum Action {
         vendor: String,
         key: String,
         base: String,
+        fields: Map<String, Value>,
     },
     ProbeProvider {
         slug: String,
@@ -5402,7 +5403,7 @@ pub fn agent_stage(agent: &ExtAgentRow) -> &'static str {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentUpgrade {
     pub name: String,
     pub preset: String,
@@ -8015,9 +8016,6 @@ pub struct State {
     pub agent_copied: Option<String>,
     /// When that copy flashed.
     pub agent_copied_at: Option<f64>,
-    /// The agent whose removal is being asked about.
-    pub agent_remove_ask: Option<String>,
-    pub agent_upgrade_ask: Option<AgentUpgrade>,
     /// Which of the reader's three questions the list answers.
     pub agent_filter: AgentFilter,
     /// Whether the model's own menu is open in the sheet.
@@ -8118,6 +8116,8 @@ pub struct State {
     pub onboard_step: u8,
     pub onboard_checked: bool,
     pub onboard_busy: bool,
+    pub onboard_closing: bool,
+    pub onboard_close_at: f64,
     pub onboard_status: Option<String>,
     pub onboard_full: bool,
     pub onboard_skipped: [bool; 4],
@@ -8161,6 +8161,7 @@ pub struct State {
     pub export_steps: TextEdit,
     pub export_reporter: TextEdit,
     pub export_severity: String,
+    pub export_severity_open: bool,
     pub export_report_id: Option<String>,
     pub export_report: Option<BugReportStatus>,
     pub export_report_lost: Option<String>,
@@ -8175,7 +8176,6 @@ pub struct State {
     pub export_busy: bool,
     pub export_status: Option<String>,
     pub export_fault: Option<ExportFault>,
-    pub export_close_confirm: bool,
     pub desk_open: bool,
     pub desk_palette_open: bool,
     desk_open_rows: BTreeMap<String, DeskOpenRow>,
@@ -8904,8 +8904,6 @@ impl Default for State {
             agent_failed: BTreeMap::new(),
             agent_copied: None,
             agent_copied_at: None,
-            agent_remove_ask: None,
-            agent_upgrade_ask: None,
             agent_filter: AgentFilter::All,
             agent_model_open: false,
             agent_drafts: BTreeMap::new(),
@@ -8972,6 +8970,8 @@ impl Default for State {
             onboard_step: 0,
             onboard_checked: false,
             onboard_busy: false,
+            onboard_closing: false,
+            onboard_close_at: 0.0,
             onboard_status: None,
             onboard_full: false,
             onboard_skipped: [false; 4],
@@ -9012,6 +9012,7 @@ impl Default for State {
             export_steps: TextEdit::new(""),
             export_reporter: TextEdit::new(""),
             export_severity: "medium".into(),
+            export_severity_open: false,
             export_report_id: None,
             export_report: None,
             export_report_lost: None,
@@ -9026,7 +9027,6 @@ impl Default for State {
             export_busy: false,
             export_status: None,
             export_fault: None,
-            export_close_confirm: false,
             desk_open: false,
             desk_palette_open: false,
             desk_open_rows: BTreeMap::new(),
@@ -10348,6 +10348,12 @@ impl State {
     pub fn poll_clock(&mut self, seconds: f64) -> bool {
         self.clock_s = seconds;
         let mut active = self.phone_bar.poll(seconds);
+        if self.onboard_closing {
+            active = true;
+            if seconds >= self.onboard_close_at {
+                self.finish_onboard_close();
+            }
+        }
         if self.update_check_note.is_some() {
             active = true;
             if seconds >= self.update_check_note_until {
@@ -14810,8 +14816,6 @@ impl State {
 
     /// Close every drawer the hub can show.
     pub fn close_hub_drawers(&mut self) {
-        self.agent_upgrade_ask = None;
-        self.agent_remove_ask = None;
         self.agent_model_open = false;
         self.agent_family_model = None;
         self.agent_selected = None;
@@ -14897,7 +14901,6 @@ impl State {
     /// Open an agent's sheet: the row's own words about itself, and the key
     /// it needs.
     pub fn open_agent(&mut self, name: &str) {
-        self.agent_upgrade_ask = None;
         self.agent_model_open = false;
         self.agent_family_selected = None;
         self.agent_family_model = None;
@@ -14907,7 +14910,6 @@ impl State {
         self.machine_connect = None;
         self.reset_machine_connect_form();
         self.agent_selected = Some(name.to_owned());
-        self.agent_remove_ask = None;
         let Some(row) = self
             .extagents_rows
             .as_ref()
@@ -14946,8 +14948,6 @@ impl State {
         self.agent_selected = None;
         self.agent_form = None;
         self.agent_model_open = false;
-        self.agent_upgrade_ask = None;
-        self.agent_remove_ask = None;
         self.agent_family_selected = None;
         self.agent_family_model = None;
     }
@@ -15177,12 +15177,12 @@ impl State {
             return;
         };
         match agent_stage(&row) {
-            "key" | "stale" => {
-                self.open_agent(name);
-                if agent_stage(&row) == "stale" {
-                    self.ask_agent_upgrade();
+            "stale" => {
+                if let Some(upgrade) = AgentUpgrade::from_row(&row) {
+                    self.ask_agent_migrate(upgrade);
                 }
             }
+            "key" => self.open_agent(name),
             "add" | "install" => {
                 let description = self.agent_drafts.get(name).cloned().unwrap_or_default();
                 let _ = self.connect_preset_with(&row, description, String::new(), None);
@@ -15390,36 +15390,42 @@ impl State {
             } => self.pick_agent_model(&name, model, provider),
             AgentRetry::Effort { name, effort } => self.set_agent_effort(&name, effort),
             AgentRetry::Migrate(upgrade) => {
-                self.agent_upgrade_ask = Some(upgrade.clone());
-                self.confirm_agent_upgrade();
+                let name = upgrade.name.clone();
+                self.write_agent_with_retry(
+                    &name,
+                    Action::MigrateAgent(upgrade.clone()),
+                    "Testing.",
+                    AgentRetry::Migrate(upgrade),
+                );
             }
             AgentRetry::Install { name } => self.install_agent(&name),
             AgentRetry::Test { name, source } => self.test_agent(&name, &source),
         }
     }
 
-    /// Take an agent off the roster, after the reader says so.
+    /// Take an agent off the roster, after the reader says so in the shared
+    /// confirmation sheet.
     pub fn ask_remove_agent(&mut self, name: &str) {
-        self.agent_upgrade_ask = None;
-        self.agent_remove_ask = Some(name.to_owned());
+        let title = crate::i18n::localize("Remove".into());
+        let body = crate::i18n::localize("Take this agent off the roster?".into());
+        self.ask_app_confirm(
+            title.clone(),
+            body,
+            title,
+            AppConfirmAction::RemoveAgent(name.to_owned()),
+        );
     }
 
-    pub fn cancel_remove_agent(&mut self) {
-        self.agent_remove_ask = None;
-    }
-
-    pub fn confirm_remove_agent(&mut self) {
-        let Some(name) = self.agent_remove_ask.clone() else {
-            return;
-        };
-        self.agent_remove_ask = None;
+    pub fn remove_agent_now(&mut self, name: &str) {
         if self.agent_busy.is_some() {
             return;
         }
-        self.agent_busy = Some(name.clone());
+        self.agent_busy = Some(name.to_owned());
         self.agent_busy_note = Some("Removing.".into());
-        self.agent_failed.remove(&name);
-        if !self.dispatch(Action::RemoveAgent { name }) {
+        self.agent_failed.remove(name);
+        if !self.dispatch(Action::RemoveAgent {
+            name: name.to_owned(),
+        }) {
             self.agent_busy = None;
             self.agent_busy_note = None;
         }
@@ -17210,11 +17216,7 @@ impl State {
             return true;
         }
         if self.export_open {
-            if self.export_close_confirm {
-                self.cancel_export_close();
-            } else {
-                self.dismiss_export();
-            }
+            self.dismiss_export();
             return true;
         }
         if self.settings_open {
@@ -18230,11 +18232,13 @@ impl State {
             }
             Update::ReportConflict(ids) => {
                 self.export_busy = false;
+                self.export_acting = false;
                 self.export_marked = ids;
                 self.export_fault = Some(ExportFault::Conflict);
             }
             Update::ReportStateRefused { reason, item_ids } => {
                 self.export_busy = false;
+                self.export_acting = false;
                 self.export_marked = item_ids;
                 self.export_fault = Some(match reason.as_str() {
                     "not_acknowledged" => ExportFault::NotAcknowledged,
@@ -18245,10 +18249,12 @@ impl State {
             }
             Update::ReportRiskNeeded => {
                 self.export_busy = false;
+                self.export_acting = false;
                 self.export_fault = Some(ExportFault::Risk);
             }
             Update::ReportFault(message) => {
                 self.export_busy = false;
+                self.export_acting = false;
                 self.export_fault = Some(ExportFault::Error(message));
             }
             Update::ReportNotice(message) => {
@@ -19759,13 +19765,6 @@ impl State {
                 self.agent_install_watching = rows
                     .iter()
                     .any(|row| agent_install_running(row) || row.building);
-                if let Some(asked) = &self.agent_upgrade_ask
-                    && !rows
-                        .iter()
-                        .any(|row| AgentUpgrade::from_row(row).as_ref() == Some(asked))
-                {
-                    self.agent_upgrade_ask = None;
-                }
                 self.subagent_roster = Some(rows.clone());
                 self.extagents_rows = Some(rows);
                 self.extagents_busy = false;
@@ -20881,6 +20880,7 @@ impl State {
                 if duplicate {
                     self.release_import();
                     self.import_duplicate = Some(session);
+                    self.ask_import_duplicate();
                 } else {
                     self.refresh_imported(session);
                 }
@@ -21047,7 +21047,6 @@ impl State {
         self.agent_busy_note = None;
         self.agent_test = None;
         self.agent_menu_pending.clear();
-        self.agent_upgrade_ask = None;
         self.extagents_busy = false;
         self.dag_busy = false;
         self.dag_status = None;
@@ -27457,10 +27456,29 @@ mod imported_tests {
             &mut Tx::default(),
         );
         assert_eq!(state.import_duplicate.as_ref().unwrap().title, "Report");
+        let dialog = state.app_confirm.as_ref().expect("the duplicate question");
+        assert_eq!(dialog.title, "Already imported");
+        assert_eq!(dialog.label, "Open existing");
+        assert_eq!(
+            dialog.alt.as_ref().map(|(label, _)| label.as_str()),
+            Some("Import anyway")
+        );
         assert!(actions.try_recv().is_err());
-        state.import_package_again();
+        state.answer_app_confirm_alt();
         assert!(matches!(actions.try_recv(), Ok(Action::ImportAgain)));
         assert!(state.import_duplicate.is_none());
+        assert!(state.app_confirm.is_none());
+        state.apply(
+            Update::Imported {
+                session_key: "imported:a".into(),
+                title: "Report".into(),
+                duplicate: true,
+            },
+            &mut Tx::default(),
+        );
+        state.answer_app_confirm(false);
+        assert!(state.import_duplicate.is_none());
+        assert!(matches!(actions.try_recv(), Ok(Action::ForgetImported)));
     }
 }
 

@@ -1814,13 +1814,6 @@ fn agent_sheet(state: &State, row: &ExtAgentRow, layout: Layout) -> El {
         .pt(14.0)
         .gap(16.0)
         .child(strip);
-    if let Some(upgrade) = state
-        .agent_upgrade_ask
-        .as_ref()
-        .filter(|upgrade| upgrade.name == name)
-    {
-        body = body.child(agent_upgrade_ask_block(upgrade));
-    }
     if let Some(view) = &install {
         if !view.label.is_empty() && !view.busy {
             body = body.child(install_status_block(view));
@@ -1944,6 +1937,28 @@ fn agent_sheet(state: &State, row: &ExtAgentRow, layout: Layout) -> El {
                     .on_press(move |s: &mut State| s.toggle_agent(&owner, false)),
             );
         }
+        if !row.builtin {
+            let owner = name.clone();
+            let remove_label = crate::i18n::localize("Remove".into());
+            body = body.child(
+                rune::row()
+                    .key("agent-remove")
+                    .role("button")
+                    .label(remove_label.as_str())
+                    .focusable(!busy)
+                    .disabled(busy)
+                    .w_full()
+                    .h(36.0)
+                    .px(14.0)
+                    .center_y()
+                    .radius(12.0)
+                    .fill(color(PAPER))
+                    .border_sides([1.0; 4], color(LINE_SOFT))
+                    .hover_fill(color(WASH))
+                    .child(label(remove_label.as_str(), 13.0, 450.0, CLAY))
+                    .on_press(move |s: &mut State| s.ask_remove_agent(&owner)),
+            );
+        }
     }
     body = body.scroll_bar_styled(overlay_bar());
 
@@ -1963,57 +1978,10 @@ fn agent_sheet(state: &State, row: &ExtAgentRow, layout: Layout) -> El {
         .child(body)
 }
 
-fn agent_upgrade_ask_block(upgrade: &crate::app::AgentUpgrade) -> El {
-    let title = shared_word("gui.agent.migrate_do", "Switch transport");
-    let to = crate::app::agent_kind_label(&upgrade.to);
-    let body = crate::i18n::shared_fill(
-        "gui.agent.migrate_body",
-        &[("name", upgrade.name.as_str()), ("to", to.as_str())],
-    );
-    let cancel = shared_word("gui.cancel", "Cancel");
-    col()
-        .key("agent-upgrade-ask")
-        .role("alertdialog")
-        .label(title.as_str())
-        .w_full()
-        .gap(10.0)
-        .padding(12.0)
-        .radius(12.0)
-        .fill(color(GOLD).alpha(0.06))
-        .border_sides([1.0; 4], color(GOLD).alpha(0.35))
-        .child(label(title.as_str(), 13.0, 600.0, TEXT).key("agent-upgrade-title"))
-        .child(
-            label(body.as_str(), 12.5, 450.0, TEXT)
-                .key("agent-upgrade-body")
-                .wrap_anywhere(),
-        )
-        .child(
-            rune::row()
-                .key("agent-upgrade-actions")
-                .w_full()
-                .gap(8.0)
-                .child(mini_button(
-                    "agent-upgrade-cancel",
-                    cancel.as_str(),
-                    false,
-                    false,
-                    true,
-                    State::cancel_agent_upgrade,
-                ))
-                .child(mini_button(
-                    "agent-upgrade-confirm",
-                    title.as_str(),
-                    true,
-                    false,
-                    true,
-                    |s: &mut State| s.confirm_agent_upgrade(),
-                )),
-        )
-}
-
 fn install_status_block(view: &crate::app::AgentInstallView) -> El {
     let mut block = col()
         .key("agent-install-status")
+        .role(if view.failed { "alert" } else { "status" })
         .w_full()
         .gap(4.0)
         .padding(8.0)
@@ -2030,15 +1998,22 @@ fn install_status_block(view: &crate::app::AgentInstallView) -> El {
         block = block.child(label(view.detail.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
     }
     if view.failed && !view.raw.is_empty() {
-        block = block.child(
-            col()
-                .w_full()
-                .padding(7.0)
-                .radius(6.0)
-                .fill(color(SURFACE))
-                .border_sides([1.0; 4], color(LINE_SOFT))
-                .child(mono_label(view.raw.as_str(), 11.5, 450.0, MUTED).wrap_anywhere()),
-        );
+        block = block
+            .child(label(
+                shared_word("gui.agent.fix_raw", "Original error").as_str(),
+                11.5,
+                450.0,
+                FAINT,
+            ))
+            .child(
+                col()
+                    .w_full()
+                    .padding(7.0)
+                    .radius(6.0)
+                    .fill(color(SURFACE))
+                    .border_sides([1.0; 4], color(LINE_SOFT))
+                    .child(mono_label(view.raw.as_str(), 11.5, 450.0, MUTED).wrap_anywhere()),
+            );
     }
     block
 }

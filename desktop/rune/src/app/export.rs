@@ -167,6 +167,8 @@ impl State {
         self.export_steps = TextEdit::new("");
         self.export_reporter = TextEdit::new(reporter);
         self.export_severity = "medium".into();
+        self.export_severity_open = false;
+        self.export_marked.clear();
         self.export_report_id = None;
         self.export_report = None;
         self.export_report_lost = None;
@@ -180,7 +182,6 @@ impl State {
         self.export_risk = false;
         self.export_status = None;
         self.export_fault = None;
-        self.export_close_confirm = false;
         let busy = self.dispatch(Action::LoadExportTurns {
             session_key: session_id,
         });
@@ -191,9 +192,7 @@ impl State {
     }
 
     pub fn close_export(&mut self) {
-        if !self.export_report_over()
-            && let Some(report_id) = self.export_report_id.clone()
-        {
+        if let Some(report_id) = self.export_report_id.clone() {
             let _ = self.dispatch(Action::CancelReport { report_id });
         }
         if let Some(job_id) = self.export_job.clone() {
@@ -210,7 +209,7 @@ impl State {
         self.export_busy = false;
         self.export_status = None;
         self.export_fault = None;
-        self.export_close_confirm = false;
+        self.export_severity_open = false;
         self.export_starting = false;
         self.export_report_starting = false;
         self.export_probe_busy = false;
@@ -237,18 +236,29 @@ impl State {
         }
         if !self.export_working() {
             self.close_export();
-        } else {
-            self.export_close_confirm = true;
+            return;
         }
-    }
-
-    pub fn cancel_export_close(&mut self) {
-        self.export_close_confirm = false;
-    }
-
-    pub fn confirm_export_close(&mut self) {
-        self.export_close_confirm = false;
-        self.close_export();
+        let report = self.export_flow == "report";
+        let title_key = if report {
+            "gui.export.stop_report_title"
+        } else {
+            "gui.export.stop_title"
+        };
+        let body_key = if report {
+            "gui.export.stop_report_body"
+        } else {
+            "gui.export.stop_body"
+        };
+        let label_key = if report {
+            "gui.export.stop_report_label"
+        } else {
+            "gui.export.stop_label"
+        };
+        let title = crate::i18n::shared(title_key).unwrap_or_default();
+        let body = crate::i18n::shared(body_key).unwrap_or_default();
+        let label = crate::i18n::shared(label_key).unwrap_or_default();
+        let flow = self.export_flow.clone();
+        self.ask_app_confirm(title, body, label, AppConfirmAction::CloseExport { flow });
     }
 
     pub fn export_refresh_turns(&mut self) {
@@ -305,6 +315,13 @@ impl State {
 
     pub fn set_export_severity(&mut self, severity: &str) {
         self.export_severity = severity.to_owned();
+        self.export_severity_open = false;
+    }
+
+    pub fn toggle_export_severity(&mut self) {
+        if !self.export_working() {
+            self.export_severity_open = !self.export_severity_open;
+        }
     }
 
     pub fn export_next(&mut self) {
@@ -376,6 +393,9 @@ impl State {
             return;
         }
         if self.export_flow == "report" {
+            if self.export_report_over() {
+                return;
+            }
             let Some(report_id) = self.export_report_id.clone() else {
                 return;
             };
@@ -465,12 +485,14 @@ impl State {
         self.export_report_lost = None;
         self.export_choices.clear();
         self.export_acknowledged.clear();
+        self.export_marked.clear();
         self.export_focus = None;
         self.export_contexts.clear();
         self.export_context_errors.clear();
         self.export_context_loading.clear();
         self.export_list_page = 0;
         self.export_risk = false;
+        self.export_acting = false;
         self.export_skipped.retain(|step| step == "turns");
         self.export_fault = None;
         self.export_status = None;
@@ -598,7 +620,14 @@ impl State {
     }
 
     pub fn report_decide(&mut self) {
-        if self.export_busy || self.export_acting || !self.report_acknowledged_all() {
+        if self.export_busy
+            || self.export_acting
+            || !self.report_acknowledged_all()
+            || self
+                .export_report
+                .as_ref()
+                .is_none_or(|report| report.phase != "deciding")
+        {
             return;
         }
         let Some(report_id) = self.export_report_id.clone() else {
@@ -644,7 +673,13 @@ impl State {
     }
 
     pub fn report_upload(&mut self) {
-        if self.export_busy || self.export_acting {
+        if self.export_busy
+            || self.export_acting
+            || self
+                .export_report
+                .as_ref()
+                .is_none_or(|report| report.phase != "ready")
+        {
             return;
         }
         let review = self
@@ -669,7 +704,13 @@ impl State {
     }
 
     pub fn report_retry(&mut self) {
-        if self.export_busy || self.export_acting {
+        if self.export_busy
+            || self.export_acting
+            || self
+                .export_report
+                .as_ref()
+                .is_none_or(|report| report.phase != "upload_failed")
+        {
             return;
         }
         let retryable = self

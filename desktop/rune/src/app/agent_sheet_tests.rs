@@ -431,14 +431,25 @@ fn a_removal_is_asked_before_it_is_written() {
     let mut state = State::default();
     state.commands = Some(sender);
     state.ask_remove_agent("codex");
-    assert_eq!(state.agent_remove_ask.as_deref(), Some("codex"));
+    let dialog = state.app_confirm.as_ref().expect("the removal question");
+    assert_eq!(dialog.title, "Remove");
+    assert_eq!(dialog.body, "Take this agent off the roster?");
+    assert_eq!(dialog.label, "Remove");
+    assert!(matches!(
+        &dialog.action,
+        AppConfirmAction::RemoveAgent(name) if name == "codex"
+    ));
     assert!(actions.try_recv().is_err());
-    state.confirm_remove_agent();
+    state.answer_app_confirm(false);
+    assert!(state.app_confirm.is_none());
+    assert!(actions.try_recv().is_err());
+    state.ask_remove_agent("codex");
+    state.answer_app_confirm(true);
     match actions.try_recv() {
         Ok(Action::RemoveAgent { name }) => assert_eq!(name, "codex"),
         _ => panic!("expected a RemoveAgent action"),
     }
-    assert!(state.agent_remove_ask.is_none());
+    assert!(state.app_confirm.is_none());
 }
 
 #[test]

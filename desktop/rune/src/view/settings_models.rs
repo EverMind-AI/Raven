@@ -2113,10 +2113,19 @@ pub(super) fn probe_text(probe: &ConnectProbe) -> String {
 }
 
 pub(super) fn probe_note(state: &State, slug: &str) -> Option<El> {
+    probe_note_keyed(state, slug, "provider-probe-note", "provider-probe-recheck")
+}
+
+pub(super) fn probe_note_keyed(
+    state: &State,
+    slug: &str,
+    note_key: &str,
+    recheck_key: &str,
+) -> Option<El> {
     let busy = state.provider_probe_busy.as_deref() == Some(slug);
     if busy {
         return Some(
-            row().key("provider-probe-note").center_y().gap(8.0).child(
+            row().key(note_key.to_owned()).center_y().gap(8.0).child(
                 text(shared_word(
                     "gui.settings.providers.probe_checking",
                     "Testing\u{2026}",
@@ -2145,7 +2154,7 @@ pub(super) fn probe_note(state: &State, slug: &str) -> Option<El> {
         label = label.help(error.to_owned());
     }
     let mut note = row()
-        .key("provider-probe-note")
+        .key(note_key.to_owned())
         .center_y()
         .gap(8.0)
         .child(label);
@@ -2154,7 +2163,7 @@ pub(super) fn probe_note(state: &State, slug: &str) -> Option<El> {
         let slug = slug.to_owned();
         note = note.child(
             row()
-                .key("provider-probe-recheck")
+                .key(recheck_key.to_owned())
                 .role("button")
                 .label(title.clone())
                 .focusable(true)
