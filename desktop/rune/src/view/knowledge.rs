@@ -390,7 +390,8 @@ fn base_card(state: &State, base: &KnowledgeBase) -> El {
         .on_press(move |s: &mut State| s.select_knowledge_base(&id));
     if base.pinned {
         tile = tile.pl(16.).child(
-            el().pin(Some(-1.), Some(-1.), None, Some(-1.))
+            el().key(format!("knowledge-pin-{}", base.id))
+                .pin(Some(-1.), Some(-1.), None, Some(-1.))
                 .w(3.)
                 .radius(1.5)
                 .fill(color(AMBER)),
