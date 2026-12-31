@@ -165,12 +165,37 @@ describe('one draft, page shape back to contract shape', () => {
     expect(jobToSave(draft({ freq: 'once', at_local }))).toMatchObject({ kind: 'at', at_iso })
   })
 
-  it('saves an untouched one-shot at the instant it was read with', () => {
+  it.each([
+    ['2026-07-01T10:00:00.000Z', '2026-07-01T12:00'],
+    ['2026-07-01T10:00:37.456Z', '2026-07-01T12:00'],
+    ['2026-10-25T00:30:00.000Z', '2026-10-25T02:30'],
+    ['2026-10-25T01:30:00.000Z', '2026-10-25T02:30'],
+  ])('keeps the exact instant %s when only the name changes', (at_iso, local) => {
     vi.stubEnv('TZ', 'Europe/Madrid')
-    const at_ms = Date.UTC(2026, 6, 1, 10, 0)
-    const row = cronToRow(job({ kind: 'at', expr: undefined, at_ms }))
-    expect(row.at_local).toBe('2026-07-01T12:00')
-    expect(jobToSave(row)).toMatchObject({ kind: 'at', at_iso: new Date(at_ms).toISOString() })
+    const row = cronToRow(job({ kind: 'at', expr: undefined, at_ms: Date.parse(at_iso) }))
+    expect(row.at_local).toBe(local)
+    expect(jobToSave({ ...row, name: 'renamed' })).toMatchObject({ kind: 'at', at_iso })
+  })
+
+  it('keeps an untouched instant if the browser changes zones while editing', () => {
+    vi.stubEnv('TZ', 'Europe/Madrid')
+    const at_iso = '2026-10-25T01:30:37.456Z'
+    const row = cronToRow(job({ kind: 'at', expr: undefined, at_ms: Date.parse(at_iso) }))
+    vi.stubEnv('TZ', 'America/New_York')
+    expect(jobToSave(row)).toMatchObject({ kind: 'at', at_iso })
+  })
+
+  it('converts an edited minute in the browser zone without reusing the stored instant', () => {
+    vi.stubEnv('TZ', 'Europe/Madrid')
+    const row = cronToRow(job({ kind: 'at', expr: undefined, at_ms: Date.parse('2026-10-25T01:30:37.456Z') }))
+    expect(jobToSave({ ...row, at_local: '2026-10-25T03:15' }))
+      .toMatchObject({ kind: 'at', at_iso: '2026-10-25T02:15:00.000Z' })
+  })
+
+  it('interprets a fresh copy of a repeated minute as a new local pick', () => {
+    vi.stubEnv('TZ', 'Europe/Madrid')
+    const row = cronToRow(job({ kind: 'at', expr: undefined, at_ms: Date.parse('2026-10-25T01:30:37.456Z') }))
+    expect(jobToSave({ ...row, fresh: true })).toMatchObject({ kind: 'at', at_iso: '2026-10-25T00:30:00.000Z' })
   })
 
   /* Refused by throwing, which is what the source turns into a rejection the

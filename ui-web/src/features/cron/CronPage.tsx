@@ -436,6 +436,7 @@ function JobForm({ draft, onCommit }: { draft: CronDraft; onCommit?(d: CronDraft
   const commit = (field: keyof typeof seen.current, now: string): void => {
     if (!onCommit || seen.current[field] === now) return
     seen.current[field] = now
+    if (field === 'at_local') delete draft.original_at_local
     onCommit(draft)
   }
   const pick = (v: string): void => {
