@@ -555,7 +555,8 @@ All notable changes to Raven are documented here.
   attribute is cleared, a held file is retried for under a second, and one that
   still cannot be removed or replaced is named in the error. The same goes for
   `auth.json.tmp`, the copy that replaces it, and one left by an interrupted
-  replace is removed first.
+  replace is removed first. `provider reset` also removes a leftover
+  `auth.json.tmp`, which holds the same credential.
 
 - `oauth_credentials_present()` decodes the GitHub Copilot device token with the
   same encoding detection as LiteLLM. Bytes it cannot decode count as signed

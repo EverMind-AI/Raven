@@ -421,6 +421,23 @@ def test_reset_clears_oauth_token_file(
     assert not token_file.exists()
 
 
+def test_reset_clears_a_leftover_replacement_copy(
+    tmp_config: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    token = token_dir / "auth.json"
+    for path in (token, token.with_suffix(token.suffix + ".tmp")):
+        path.write_text('{"access_token":"X","refresh_token":"R"}')
+
+    r = runner.invoke(app, ["provider", "reset", "openai_codex", "--yes"])
+    assert r.exit_code == 0, r.stdout
+    assert list(token_dir.iterdir()) == []
+
+
 def test_reset_oauth_idempotent_when_no_token_file(
     tmp_config: Path,
     tmp_path: Path,

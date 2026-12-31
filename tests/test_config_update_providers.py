@@ -396,6 +396,32 @@ def test_reset_clears_oauth_token_file(
     assert not token_file.exists()
 
 
+@pytest.mark.parametrize(
+    "leftovers",
+    [
+        pytest.param(("auth.json", "auth.json.tmp"), id="beside-the-credential"),
+        pytest.param(("auth.json.tmp",), id="on-its-own"),
+    ],
+)
+def test_reset_clears_a_leftover_replacement_copy(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    leftovers: tuple[str, ...],
+) -> None:
+    """A replace that failed on a held copy leaves the credential beside
+    ``auth.json``; reset has to remove that copy too."""
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    for name in leftovers:
+        (token_dir / name).write_text('{"access_token":"X","refresh_token":"R"}')
+
+    reset_provider("openai_codex", config_path=cfg_path)
+
+    assert list(token_dir.iterdir()) == []
+
+
 def test_reset_oauth_idempotent_when_no_token_file(
     cfg_path: Path,
     tmp_path: Path,

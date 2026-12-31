@@ -137,7 +137,7 @@ def _discard_unreadable_auth_file() -> None:
     missing-credential error tells the user to start dies on the same bytes.
     Invalid JSON stays put: that reader already treats it as absent. The file
     is removed, not renamed: a rename would leave the credential beside the
-    path, and ``provider reset`` only deletes ``auth.json``.
+    path, where ``provider reset`` does not delete it.
     """
     path = auth_file()
     try:

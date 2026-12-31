@@ -890,7 +890,8 @@ def reset_provider(
 
     2. **OAuth credential files** (``is_oauth=True``) — unlinked from disk so the
        user is effectively logged out. Every file a sign-in can leave behind
-       goes, Copilot's API key included. Idempotent: ``missing_ok`` so reset can
+       goes, Copilot's API key and the ``.tmp`` copy a failed replace can leave
+       beside a credential included. Idempotent: ``missing_ok`` so reset can
        run multiple times without raising.
 
     Callers don't need to know which case applies — one mental model covers
@@ -918,6 +919,8 @@ def reset_provider(
 
             for stale in oauth_credential_files(name):
                 stale.unlink(missing_ok=True)
+                # A failed replace can leave its copy of the credential behind.
+                stale.with_suffix(stale.suffix + ".tmp").unlink(missing_ok=True)
         except OSError as exc:
             logger.warning(
                 "update_providers: failed to unlink OAuth token for {}: {}",
