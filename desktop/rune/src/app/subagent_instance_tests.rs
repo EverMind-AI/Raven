@@ -77,7 +77,7 @@ fn opening_the_subagents_page_reads_the_instances_of_the_session() {
 }
 
 #[test]
-fn polling_the_instances_page_never_requests_the_calls_list() {
+fn polling_the_instances_page_keeps_the_calls_read_separate_and_single_flight() {
     let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
     let mut state = State::default();
     state.commands = Some(sender);
@@ -88,6 +88,7 @@ fn polling_the_instances_page_never_requests_the_calls_list() {
         Ok(Action::LoadSubagentInstances)
     ));
     assert!(matches!(actions.try_recv(), Ok(Action::LoadExtRoster)));
+    assert!(matches!(actions.try_recv(),Ok(Action::LoadDelegations(key)) if key=="demo:one"));
     assert!(state.poll_subagent_instance(0.0));
     assert!(actions.try_recv().is_err());
     state.subagent_instances_busy = false;

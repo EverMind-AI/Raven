@@ -180,6 +180,7 @@ impl State {
         // A command that ends by saying how it ended: the exit code is
         // the tool's own last line, and the reader reads the rest.
         self.add_tool(ToolCall {
+            delegation: None,
             name: "exec".into(),
             label: "cat release-notes.md".into(),
             ok: true,
@@ -2007,6 +2008,7 @@ impl State {
         // A command that failed, so a reader sees what a failure says about
         // itself without opening its detail.
         self.add_tool(ToolCall {
+            delegation: None,
             name: "exec".into(),
             label: "cargo test --workspace".into(),
             ok: false,
@@ -2035,6 +2037,7 @@ impl State {
         // A call that came through a server, so a reader meets the name the
         // wire carries and the name the reader wants.
         self.add_tool(ToolCall {
+            delegation: None,
             name: "mcp_docs_search_changelog".into(),
             label: "release 1.4".into(),
             ok: true,
@@ -2052,6 +2055,7 @@ impl State {
         // A call that was about a file, so a reader can press the name of
         // the file and have it open.
         self.add_tool(ToolCall {
+            delegation: None,
             name: "read_file".into(),
             label: "raven/main.rs".into(),
             ok: true,
@@ -2079,6 +2083,7 @@ impl State {
         // card names.
         let poster = "{\"success\": true, \"paths\": [\"/work/raven/shot.png\"]}";
         self.add_tool(ToolCall {
+            delegation: None,
             name: "image_generate".into(),
             label: "a poster for release 1.5".into(),
             ok: true,
@@ -2102,6 +2107,7 @@ impl State {
         // A call that read a page, so a reader meets the address the card
         // names and can follow it.
         self.add_tool(ToolCall {
+            delegation:None,
             name: "web_fetch".into(),
             label: "raven.evermind.ai/docs/checks".into(),
             ok: true,
@@ -2123,6 +2129,7 @@ impl State {
         // A call that read from a knowledge base, so a reader meets the
         // passages it read and can open where they sit.
         self.add_tool(ToolCall {
+            delegation: None,
             name: "knowledge_search".into(),
             label: "the release checklist".into(),
             ok: true,
@@ -2151,6 +2158,7 @@ impl State {
         // A question that was only partly answered, so a reader meets the
         // word that says how the question ended.
         self.add_tool(ToolCall {
+            delegation: None,
             name: "ask_user".into(),
             label: "Which order should the checks run in?".into(),
             ok: true,

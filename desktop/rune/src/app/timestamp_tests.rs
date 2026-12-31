@@ -15,6 +15,7 @@ fn stamped(role: &str, text: &str, timestamp: Option<&str>) -> StoredMessage {
         file_written: None,
         delegated: None,
         dag_run_id: None,
+        spawn_task_id: None,
         origin: None,
         notice: None,
         timestamp: timestamp.map(str::to_owned),

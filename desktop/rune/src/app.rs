@@ -3789,6 +3789,7 @@ pub enum Action {
         separator: String,
     },
     /// Read the sub-agent instances this session has used.
+    LoadDelegations(String),
     LoadSubagentInstances,
     /// Read one instance's own conversation.
     LoadSubagentInstanceTurns {
@@ -4722,6 +4723,11 @@ pub enum Update {
     KnowledgeFolders(String, Vec<KnowledgeFolder>),
     /// The sub-agent instances this session has used, and how many direct-chat
     /// entries it still owes its main agent.
+    Delegations {
+        session: String,
+        items: Option<Vec<crate::protocol::Delegation>>,
+        absent: bool,
+    },
     SubagentInstances {
         instances: Vec<InstanceRow>,
         pending_handoff: usize,
@@ -6672,6 +6678,7 @@ fn fence_closes(line: &str, tag: &str, nonce: &str) -> bool {
 /// One tool call, as the transcript draws it: what it was called, what it was
 /// about, what it changed and whether it worked.
 pub struct ToolCall {
+    pub delegation: Option<DelegationTarget>,
     pub name: String,
     pub label: String,
     pub ok: bool,
@@ -14224,6 +14231,7 @@ impl State {
         if self.selected.is_some() {
             self.load_subagent_instances();
             let _ = self.dispatch(Action::LoadExtRoster);
+            self.read_delegations(true);
         }
     }
 
@@ -14437,6 +14445,7 @@ impl State {
             return true;
         }
         self.subagent_instance_poll_at = seconds + 2.0;
+        self.read_delegations(true);
         if !self.subagent_instances_busy {
             self.subagent_instances_busy = self.dispatch(Action::LoadSubagentInstances);
         }
@@ -17483,6 +17492,7 @@ impl State {
         match update {
             Update::Connecting => {
                 self.connection = Connection::Connecting;
+                self.task_desk.delegations.reset_connection();
                 if self.sending {
                     self.error = Some("Connection lost before send was confirmed. Check the conversation before retrying.".into());
                 }
@@ -19345,6 +19355,15 @@ impl State {
                 self.knowledge_folder_name = TextEdit::new("");
                 self.knowledge_busy = false;
             }
+            Update::Delegations {
+                session,
+                items,
+                absent,
+            } => {
+                if self.update_belongs_here(&session) {
+                    self.task_desk.delegations.receive(items, absent);
+                }
+            }
             Update::SubagentInstances {
                 instances,
                 pending_handoff,
@@ -21123,6 +21142,13 @@ impl State {
                         let url = tool_url(&name, &arguments);
                         let question = ask_user_question(&arguments);
                         let mut entry = ToolCall {
+                            delegation: DelegationTarget::new(
+                                &name,
+                                &arguments,
+                                message.dag_run_id,
+                                message.spawn_task_id,
+                                message.tool_call_id,
+                            ),
                             label: tool_label(&name, &arguments, None),
                             name,
                             ok: true,
@@ -21511,9 +21537,17 @@ impl State {
                 let path = tool_path(&name, &arguments);
                 let url = tool_url(&name, &arguments);
                 let question = ask_user_question(&arguments);
+                let delegation = DelegationTarget::new(
+                    &name,
+                    &arguments,
+                    None,
+                    None,
+                    Some(tool_call_id.clone()),
+                );
                 self.tools.insert(
                     tool_call_id,
                     ToolCall {
+                        delegation,
                         name,
                         label,
                         ok: true,
@@ -21546,6 +21580,7 @@ impl State {
                     .tools
                     .remove(&tool_call_id)
                     .unwrap_or_else(|| ToolCall {
+                        delegation: None,
                         name: String::new(),
                         label: String::new(),
                         ok: true,
@@ -21702,6 +21737,9 @@ impl State {
             TurnEvent::Named { session_id, title } => self.set_event_title(&session_id, title),
             TurnEvent::SubagentStatus {
                 task_id,
+                tool_call_id,
+                instance,
+                label,
                 agent,
                 status,
                 call_id,
@@ -21719,10 +21757,39 @@ impl State {
                     started_at,
                     ended_at,
                 );
-                self.reconcile_task("spawn", call_id.as_deref().unwrap_or(&task_id));
+                let id = call_id.as_deref().unwrap_or(&task_id);
+                if let Some(call) = tool_call_id
+                    && let Some(record) = &call_id
+                {
+                    self.task_desk.delegations.live.insert(call, record.clone());
+                }
+                if let Some(row) = self
+                    .task_rows
+                    .iter_mut()
+                    .find(|r| r.kind == "spawn" && r.id == id)
+                {
+                    if !label.is_empty() {
+                        row.task_summary = Some(label);
+                    }
+                    row.handle = instance
+                        .clone()
+                        .or_else(|| row.handle.clone())
+                        .or(Some(task_id.clone()));
+                    if let Some(n) = row.nodes.first_mut() {
+                        n.instance = instance.or_else(|| n.instance.clone());
+                    }
+                }
+                self.reconcile_task("spawn", id);
                 self.ensure_roster();
             }
-            TurnEvent::DagRunStarted { run_id, nodes } => {
+            TurnEvent::DagRunStarted {
+                run_id,
+                nodes,
+                tool_call_id,
+            } => {
+                if let Some(call) = tool_call_id {
+                    self.task_desk.delegations.live.insert(call, run_id.clone());
+                }
                 self.task_epoch += 1;
                 apply_dag_started(&mut self.task_rows, &run_id, &nodes);
                 self.reconcile_task("dag", &run_id);
@@ -23475,6 +23542,7 @@ mod tool_row_tests {
             file_written: written,
             delegated: None,
             dag_run_id: None,
+            spawn_task_id: None,
             origin: None,
             notice: None,
             timestamp: None,
@@ -23642,6 +23710,7 @@ mod delegation_tests {
             notice: None,
             timestamp: None,
             dag_run_id: None,
+            spawn_task_id: None,
             delegated: Some(DelegatedRun {
                 content: None,
                 kind: "spawn".to_owned(),
@@ -23741,6 +23810,7 @@ mod fold_tests {
         state.add(Role::User, "write the notes".into());
         state.add(Role::Thinking, "The notes go in /tmp/notes.md.".into());
         state.add_tool(ToolCall {
+            delegation: None,
             name: "write_file".into(),
             label: "tmp/notes.md".into(),
             ok: true,
@@ -23791,6 +23861,7 @@ mod fold_tests {
         let mut state = State::default();
         state.add(Role::User, "check the diff".into());
         state.add_tool(ToolCall {
+            delegation: None,
             name: "spawn".into(),
             label: "Review the diff".into(),
             ok: true,
@@ -24151,6 +24222,7 @@ mod runtime_tests {
             file_written: None,
             delegated: None,
             dag_run_id: None,
+            spawn_task_id: None,
             origin: None,
             notice: Some(TranscriptNotice {
                 kind: "action_blocked".to_owned(),
@@ -24187,6 +24259,7 @@ mod runtime_tests {
             file_written: None,
             delegated: None,
             dag_run_id: None,
+            spawn_task_id: None,
             origin: Some("cron".to_owned()),
             notice: None,
             timestamp: None,
@@ -24217,6 +24290,7 @@ mod runtime_tests {
             file_written: None,
             delegated: None,
             dag_run_id: None,
+            spawn_task_id: None,
             origin: Some("dispatch".to_owned()),
             notice: None,
             timestamp: None,

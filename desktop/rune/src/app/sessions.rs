@@ -140,6 +140,7 @@ impl State {
             self.task_rows.clear();
             self.reset_dag();
             self.task_desk.loaded = false;
+            self.task_desk.delegations = Default::default();
             if self.subagent_roster.is_none() {
                 self.roster_requested = false;
             }

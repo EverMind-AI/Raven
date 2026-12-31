@@ -1052,3 +1052,62 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32) -> Option<El> {
             .child(strip),
     )
 }
+
+pub(super) fn transcript_link(
+    state: &State,
+    entry: u64,
+    target: &crate::app::DelegationTarget,
+    summary: &str,
+) -> El {
+    let (id, record) = state.task_desk.delegations.resolve(target);
+    let kind = target.kind;
+    let task = state
+        .task_rows
+        .iter()
+        .find(|r| r.kind == kind && r.id == id);
+    let name = task
+        .and_then(|r| r.task_summary.as_deref())
+        .or_else(|| record.map(|r| r.label.as_str()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if summary.is_empty() { &id } else { summary });
+    let mut text = format!("{}   {name}", word("gui.deleg.d_task"));
+    if let Some(record) = record {
+        if let Some(agent) = &record.agent {
+            text.push_str(&format!(" \u{b7} {agent}"));
+        }
+        if let Some(handle) = &record.instance {
+            text.push_str(&format!(" @{handle}"));
+        }
+    }
+    let status = task.map(|t| t.status.as_str()).or_else(|| {
+        record.map(|r| match r.status.as_str() {
+            "run" => "running",
+            "queued" => "pending",
+            "error" => "failed",
+            "cancelled" | "skipped" => "cancelled",
+            _ => "completed",
+        })
+    });
+    if let Some(status) = status {
+        text.push_str(&format!(" \u{b7} {}", task_state_word(status)));
+    }
+    let mut link = row()
+        .key(format!("delegation-open-{entry}"))
+        .w_full()
+        .gap(6.)
+        .center_y()
+        .padding(8.)
+        .radius(8.)
+        .fill(color(PANEL))
+        .hover_fill(color(HOVER))
+        .role("button")
+        .focusable(true)
+        .label(text.clone())
+        .help(word("gui.deleg.open_hint"))
+        .child(label(&text, 12., 500., TEXT).grow(1.).truncate())
+        .child(glyph(&icons::ARROW_RIGHT_02, 12., MUTED));
+    if !state.reads_imported() {
+        link = link.on_press(move |s: &mut State| s.open_task(kind, &id));
+    }
+    link
+}

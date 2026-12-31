@@ -1924,3 +1924,22 @@ async fn a_transcript_lookup_requests_just_one_task() {
     .await;
     assert!(matches!(updates.as_slice(),[Update::TaskResult(_,Some(row),false)] if row.id=="run"));
 }
+
+#[tokio::test]
+async fn delegated_calls_are_read_by_session_id_not_the_instance_key() {
+    let updates = run_action(Action::LoadDelegations("s1".into()), async |mut gateway| {
+        let id = gateway
+            .request("subagent.list", json!({"session_id":"s1"}))
+            .await;
+        gateway.answer(
+            id,
+            json!({"items":[{"id":"a","agent":null,"label":"Plan","status":"ok"}]}),
+        );
+    })
+    .await;
+    assert!(
+        matches!(updates.as_slice(),[Update::Delegations{session,items:Some(rows),absent:false}] if session=="s1" && rows[0].id=="a")
+    );
+    let stale = run_action(Action::LoadDelegations("s2".into()), async |_| {}).await;
+    assert!(stale.is_empty());
+}

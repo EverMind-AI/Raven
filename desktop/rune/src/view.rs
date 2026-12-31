@@ -5915,7 +5915,8 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
     };
     let id = entry.id;
     let (output, exit_code) = crate::app::split_exit_code(&call.preview);
-    let has_detail = !call.diff.is_empty()
+    let has_detail = call.delegation.is_some()
+        || !call.diff.is_empty()
         || !call.preview.is_empty()
         || !call.changes.is_empty()
         || call.question.is_some()
@@ -6007,10 +6008,23 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
             .focusable(true)
             .press_on_return()
             .checked(open)
-            .on_press(move |s: &mut State| s.toggle_tool_detail(id));
+            .on_press({
+                let spawn = call.delegation.as_ref().is_some_and(|d| d.kind == "spawn");
+                move |s: &mut State| {
+                    s.toggle_tool_detail(id);
+                    if spawn && s.tool_open.contains(&id) {
+                        s.read_delegations(false);
+                    }
+                }
+            });
     }
     let mut card = col().w_full().max_w(COLUMN).gap(6.0).child(row_el);
     if open {
+        if let Some(target) = &call.delegation
+            && !state.reads_imported()
+        {
+            card = card.child(task_desk::transcript_link(state, id, target, &call.label));
+        }
         let said = if call.preview.is_empty() {
             call.diff.clone()
         } else {

@@ -5016,6 +5016,24 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 self.reload_knowledge(&base_id).await?;
             }
+            Action::LoadDelegations(session) => {
+                if active == Some(&session) {
+                    let response = self
+                        .rpc
+                        .call::<crate::protocol::DelegationList>(
+                            "subagent.list",
+                            json!({"session_id":session}),
+                        )
+                        .await;
+                    let absent = matches!(response, Err(Failure::Rejected { code: -32601, .. }));
+                    let items = response.ok().map(|list| list.items);
+                    (self.notify)(Update::Delegations {
+                        session,
+                        items,
+                        absent,
+                    });
+                }
+            }
             Action::LoadSubagentInstances => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     (self.notify)(Update::SubagentInstances {

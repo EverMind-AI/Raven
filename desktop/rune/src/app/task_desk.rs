@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Default)]
 pub struct TaskDesk {
+    pub delegations: Delegations,
     pub groups: BTreeSet<String>,
     pub loose: bool,
     pub done: bool,
@@ -734,5 +735,140 @@ mod record_tests {
             "+a\n+b\n-b\n+c\n-a\n-c\n"
         );
         assert!(!has_task_diff("s.PDF"));
+    }
+}
+
+#[derive(Default)]
+pub struct Delegations {
+    pub(super) live: BTreeMap<String, String>,
+    rows: Option<Vec<crate::protocol::Delegation>>,
+    absent: bool,
+    reading: bool,
+    next: f64,
+}
+
+pub struct DelegationTarget {
+    pub kind: &'static str,
+    id: Option<String>,
+    task_id: Option<String>,
+    call: Option<String>,
+}
+
+impl DelegationTarget {
+    pub(super) fn new(
+        name: &str,
+        args: &Map<String, Value>,
+        run: Option<String>,
+        task_id: Option<String>,
+        call: Option<String>,
+    ) -> Option<Self> {
+        let get = |key: &str| {
+            args.get(key)?
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let (kind, id) = match name {
+            "spawn" => ("spawn", get("node_id").or_else(|| get("call_id"))),
+            "run_subagent_dag" | "dag_status" | "resolve_dag_node" => {
+                ("dag", run.or_else(|| get("run_id")))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            kind,
+            id,
+            task_id,
+            call,
+        })
+    }
+}
+
+impl Delegations {
+    pub(super) fn reset_connection(&mut self) {
+        self.reading = false;
+        self.absent = false;
+        self.next = 0.;
+    }
+    pub(super) fn receive(
+        &mut self,
+        items: Option<Vec<crate::protocol::Delegation>>,
+        absent: bool,
+    ) {
+        self.absent = absent;
+        self.reading = false;
+        if items.is_some() {
+            self.rows = items;
+        }
+    }
+    pub fn resolve(
+        &self,
+        target: &DelegationTarget,
+    ) -> (String, Option<&crate::protocol::Delegation>) {
+        let live = target.call.as_ref().and_then(|id| self.live.get(id));
+        let id = live.or(target.id.as_ref()).cloned().unwrap_or_default();
+        if target.kind == "dag" {
+            return (id, None);
+        }
+        let rows = self
+            .rows
+            .iter()
+            .flatten()
+            .filter(|r| (r.kind == "spawn" || r.kind.is_empty()) && !r.id.is_empty());
+        let row = rows.clone().find(|r| r.id == id).or_else(|| {
+            if live.is_some() {
+                return None;
+            }
+            let suffix = format!("-{}", target.task_id.as_ref().filter(|s| !s.is_empty())?);
+            rows.into_iter().find(|r| r.id.ends_with(&suffix))
+        });
+        (row.map_or(id, |r| r.id.clone()), row)
+    }
+}
+
+impl State {
+    pub fn read_delegations(&mut self, refresh: bool) {
+        let Some(session) = self.selected.as_ref().map(|s| s.id.clone()) else {
+            return;
+        };
+        let calls = &self.task_desk.delegations;
+        if self.reads_imported()
+            || calls.absent
+            || calls.reading
+            || (!refresh && calls.rows.is_some())
+            || (refresh && self.clock_s < calls.next)
+        {
+            return;
+        }
+        if self.dispatch(Action::LoadDelegations(session)) {
+            self.task_desk.delegations.reading = true;
+            self.task_desk.delegations.next = self.clock_s + 2.5;
+        }
+    }
+}
+
+#[cfg(test)]
+mod delegation_tests {
+    use super::*;
+
+    #[test]
+    fn restored_spawn_matches_exact_node_then_legacy_suffix_but_never_a_dag() {
+        let mut calls = Delegations::default();
+        let target = DelegationTarget::new(
+            "spawn",
+            &parse_arguments(r#"{"node_id":"review"}"#),
+            None,
+            Some("old".into()),
+            Some("tool".into()),
+        )
+        .unwrap();
+        let items=serde_json::from_value(json!([{"id":"run/review-old","kind":"dag"},{"id":"stamp-old"},{"id":"review","kind":"spawn"}])).unwrap();
+        calls.receive(Some(items), false);
+        assert_eq!(calls.resolve(&target).0, "review");
+        calls.rows.as_mut().unwrap().pop();
+        calls.receive(None, false);
+        assert_eq!(calls.resolve(&target).0, "stamp-old");
+        calls.live.insert("tool".into(), "active".into());
+        assert_eq!(calls.resolve(&target).0, "active");
     }
 }

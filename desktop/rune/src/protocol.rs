@@ -1912,6 +1912,27 @@ pub struct SubagentMessage {
 }
 
 #[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Delegation {
+    pub id: String,
+    pub kind: String,
+    pub run_id: Option<String>,
+    pub node: Option<String>,
+    pub status: String,
+    pub label: String,
+    pub agent: Option<String>,
+    pub instance: Option<String>,
+    pub started_at: Option<String>,
+    pub ended_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct DelegationList {
+    #[serde(default)]
+    pub items: Vec<Delegation>,
+}
+
+#[derive(Clone, Default, Deserialize)]
 pub struct SubagentToolCall {
     #[serde(default)]
     pub id: String,
@@ -3516,6 +3537,8 @@ pub struct StoredMessage {
     #[serde(default)]
     pub dag_run_id: Option<String>,
     #[serde(default)]
+    pub spawn_task_id: Option<String>,
+    #[serde(default)]
     pub origin: Option<String>,
     #[serde(default)]
     pub notice: Option<TranscriptNotice>,
@@ -3858,6 +3881,8 @@ pub enum TurnEvent {
     SubagentStatus {
         task_id: String,
         #[serde(default)]
+        tool_call_id: Option<String>,
+        #[serde(default)]
         agent: String,
         #[serde(default)]
         label: String,
@@ -3875,6 +3900,8 @@ pub enum TurnEvent {
     #[serde(rename = "dag.run_started")]
     DagRunStarted {
         run_id: String,
+        #[serde(default)]
+        tool_call_id: Option<String>,
         #[serde(default)]
         nodes: Vec<DagStartedNode>,
     },
@@ -4458,7 +4485,7 @@ mod task_tests {
         }))
         .expect("dag.run_started parses");
         match started {
-            TurnEvent::DagRunStarted { run_id, nodes } => {
+            TurnEvent::DagRunStarted { run_id, nodes, .. } => {
                 assert_eq!(run_id, "run-1");
                 assert_eq!(nodes[0].subagent, "helper");
             }
