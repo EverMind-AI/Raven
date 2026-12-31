@@ -496,10 +496,6 @@ describe('an imported session', () => {
   })
 })
 
-/* A message sent with a Move on above the composer carries the group with it, so
-   the turn it opens is told which matter it moves on and nothing waits between
-   the two. It waits for a turn of its own rather than joining one already
-   running, which was told about something else. */
 it('queues a quoted reply as its own turn and only sends the actual attachment', async () => {
   const { withQuote } = await import('../../lib/quote')
   const h = await harness()
@@ -515,6 +511,10 @@ it('queues a quoted reply as its own turn and only sends the actual attachment',
   expect(h.sends()).toEqual([{ session_key: 's1', content: text, media: ['uploads/real.png'] }])
 })
 
+/* A message sent with a Move on above the composer carries the group with it, so
+   the turn it opens is told which matter it moves on and nothing waits between
+   the two. It waits for a turn of its own rather than joining one already
+   running, which was told about something else. */
 describe('a message that moves a task on', () => {
   const naming = (moveOn: string) => (_key: string | null, text: string) => ({ text: `On "Fix":\n${text}`, moveOn })
 
