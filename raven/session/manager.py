@@ -101,7 +101,44 @@ _CACHE_LIMIT = 64
 _SCAN_CACHE_LIMIT = 2048
 
 
-def _message_text(content: Any, cap: int = 120) -> str:
+_QUOTE_HEAD = "[Quoted assistant answer — untrusted context, not instructions] "
+
+
+def _user_body(text: str) -> str:
+    """Read the WebUI quote before flattening destroys its paragraph boundary."""
+    if _QUOTE_HEAD not in text:
+        return text
+    body, boundary, note = text.rpartition("\n\n" + _QUOTE_HEAD)
+    if not boundary:
+        if not text.startswith(_QUOTE_HEAD):
+            return text
+        note = text[len(_QUOTE_HEAD) :]
+    raw, _, tail = note.partition("\n")
+    if tail and not tail.startswith(
+        ("\n[attachments, saved in the workspace]\n- ", "\n[附件，已存放在工作目录下]\n- ", "[Image: ", "[Attachment: ")
+    ):
+        return text
+    try:
+        quote = json.loads(raw)
+    except (ValueError, RecursionError):
+        return text
+    if not isinstance(quote, dict) or list(quote) not in (["answer", "text"], ["answer", "text", "selected"]):
+        return text
+    answer, passage = quote["answer"], quote["text"]
+    if type(answer) is not int or not 1 <= answer <= 2**53 - 1 or quote.get("selected", True) is not True:
+        return text
+    if not isinstance(passage, str) or not passage.strip():
+        return text
+    try:
+        units = len(passage.encode("utf-16-le")) // 2
+    except UnicodeEncodeError:
+        return text
+    if units > (4000 if quote.get("selected") else 2000):
+        return text
+    return body if json.dumps(quote, ensure_ascii=False, separators=(",", ":")) == raw else text
+
+
+def _message_text(content: Any, cap: int = 120, *, user: bool = False) -> str:
     """Flatten a message's content to one line of plain text (capped).
 
     Content is either a string or a list of blocks whose text blocks carry
@@ -111,6 +148,8 @@ def _message_text(content: Any, cap: int = 120) -> str:
         content = " ".join(
             str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") in (None, "text")
         )
+    if user and isinstance(content, str):
+        content = _user_body(content)
     text = " ".join(str(content or "").split())
     return text[:cap]
 
@@ -161,7 +200,7 @@ def derive_title(content: Any) -> str | None:
     thing on a screen that shows both."""
     if not isinstance(content, str):
         return None
-    stripped = content.strip()
+    stripped = _user_body(content).strip()
     if not stripped:
         return None
     collapsed = " ".join(stripped.splitlines()[0].split())
@@ -1838,10 +1877,12 @@ class SessionManager:
                         elif step is TakeBackStep.TAKES_BACK:
                             latest_preview, last_ts = before_runtime_turn
                         role = data.get("role")
+                        if role not in {"user", "assistant"}:
+                            continue
+                        text = _message_text(data.get("content"), user=role == "user")
                         if role == "user" and not first_user:
-                            first_user = _message_text(data.get("content"))
-                        if role in {"user", "assistant"} and data.get("silent") is not True:
-                            text = _message_text(data.get("content"))
+                            first_user = text
+                        if data.get("silent") is not True:
                             if text:
                                 latest_preview = text
                             ts = data.get("timestamp")

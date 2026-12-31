@@ -301,7 +301,7 @@ export function finishTurn(payload: unknown, rt: SessionRuntime = viewRuntime())
      OS notification -- a ping is a delivery, which silence exists to avoid. */
   if (!rt.silent) {
     if (s && rt.say.trim()) s.last = rt.say.trim().split('\n')[0]!.slice(0, 60)
-    touchSession(sessionCurrent(), rt.say)
+    touchSession(sessionCurrent(), rt.say, 'assistant')
     // OS notification when the answer lands while the window is in the
     // background; ntfPush itself checks focus and the user's preference.
     ntfPush(t('gui.set.ntf.done'), (s && s.title) || rt.say.trim().slice(0, 80))

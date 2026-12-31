@@ -103,7 +103,7 @@ function attachmentsTail(rest: string, cut: boolean): boolean {
 /* A cut can land inside the marker itself, leaving only a prefix of LABEL. */
 function truncatedLabelEnd(raw: string): number {
   if (raw.length < PREVIEW_LIMIT) return -1
-  for (let len = Math.min(LABEL.length - 1, raw.length); len > 0; len--) {
+  for (let len = Math.min(LABEL.length - 1, raw.length); len >= '[Quoted'.length; len--) {
     if (!raw.endsWith(LABEL.slice(0, len))) continue
     const at = raw.length - len
     if (at === 0 || /\s/.test(raw[at - 1]!)) return at
@@ -116,7 +116,8 @@ function truncatedLabelEnd(raw: string): number {
  * note and with the note's JSON possibly cut short. The strict reader above
  * decides a message the page holds whole; this trims a note the server's
  * preview has already flattened. */
-export function previewBody(raw: string): string {
+export function previewBody(raw: string, role?: 'user' | 'assistant'): string {
+  if (role !== 'user') return raw
   const parsed = quotedMessage(raw)
   if (parsed) return parsed.body
   /* Only a preview at the server's limit can have had its marker or JSON cut. */

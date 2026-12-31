@@ -21,7 +21,7 @@ function autoArchiveOn(raw: Record<string, unknown>): boolean {
   return !!(sessions && sessions.autoArchiveAfterDays)
 }
 
-const rowTitle = (r: ArchivedSession): string => r.title || previewBody(r.preview || '').trim() || r.id
+const rowTitle = (r: ArchivedSession): string => r.title || previewBody(r.preview || '', 'user').trim() || r.id
 
 export function Archive(): JSX.Element {
   const s = store.get()

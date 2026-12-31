@@ -2484,6 +2484,41 @@ def test_a_silent_runtime_turn_whose_message_call_answered_nobody_is_taken_back(
     assert (row["last_message_at"], row["last_message_preview"]) == ("2026-06-10T10:00:05", "still compiling")
 
 
+@pytest.mark.parametrize("body", ["follow up", "a" * 118])
+def test_list_sessions_removes_user_quote_before_flattening_and_truncation(tmp_path: Path, body: str):
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:cut")
+    note = '[Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"' + "x" * 200 + '"}'
+    raw = body + "\n\n" + note
+    session.add_message("user", raw)
+    manager.save(session)
+    [row] = manager.list_sessions()
+    assert row["first_user_message"] == row["last_message_preview"] == body
+    session.add_message("assistant", raw)
+    manager.save(session)
+    assert manager.list_sessions()[0]["last_message_preview"] == (body + " " + note)[:120]
+
+
+def test_user_quote_is_removed_before_title_and_preview_but_not_from_assistant(tmp_path: Path):
+    marker = '[Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"}'
+    raw = marker + "\n\n[attachments, saved in the workspace]\n- uploads/a.txt"
+    assert manager_mod.derive_title(raw) is None
+    assert manager_mod.derive_title("Explain: " + marker) == ("Explain: " + marker)[:40]
+    assert manager_mod.derive_title(marker + " here") == marker[:40]
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:quoted")
+    session.add_message("user", raw)
+    manager.save(session)
+    [row] = manager.list_sessions()
+    assert not row["first_user_message"] and not row["last_message_preview"]
+    session.add_message("user", "follow up\n\n" + marker)
+    manager.save(session)
+    assert manager.list_sessions()[0]["last_message_preview"] == "follow up"
+    session.add_message("assistant", marker)
+    manager.save(session)
+    assert manager.list_sessions()[0]["last_message_preview"] == marker
+
+
 def _msg(role, content):
     return {"role": role, "content": content}
 

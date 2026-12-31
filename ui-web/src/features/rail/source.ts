@@ -87,12 +87,14 @@ export function rowFrom(it: ListedSession): SessRow {
   /* Cron turns open with the scheduler's "[Scheduled Task] Timer ..." wrapper;
      the task's own words start after "Task '". Rows for deleted jobs (no name
      to borrow) fall back to that inner text rather than the wrapper. */
-  let prev = previewBody(String(it.preview || '')).trim()
+  let prev = previewBody(String(it.preview || ''), 'user').trim()
   if (cron) {
     const m = prev.match(/Task '([^']+)'/)
     prev = m ? m[1]! : prev.replace(/^\[Scheduled Task\]\s*/, '')
   }
-  const last = rowPreview(it.last_message_preview || it.preview)
+  // The server already cleaned user notes before flattening. The last speaker
+  // is unknown here; never interpret an assistant's format example as a note.
+  const last = previewLine(it.last_message_preview || prev)
   return {
     id: it.id,
     title: (cron && jobId ? cronNames[jobId] : '') || it.title || prev.slice(0, 24)
@@ -109,15 +111,17 @@ export function rowFrom(it: ListedSession): SessRow {
   }
 }
 
-export const rowPreview = (text: unknown): string =>
-  previewBody(String(text || '')).trim().split('\n')[0]!.trim().slice(0, 60)
+const previewLine = (text: string): string => text.trim().split('\n')[0]!.trim().slice(0, 60)
+
+export const rowPreview = (text: unknown, role: 'user' | 'assistant' = 'user'): string =>
+  previewLine(previewBody(String(text || ''), role))
 
 /* "Recent" means the latest visible conversation change. Human sends stamp
    immediately; completions stamp again when their visible result arrives. */
-export function touchSession(id: string | null, preview?: string): void {
+export function touchSession(id: string | null, preview?: string, role: 'user' | 'assistant' = 'user'): void {
   const s = sess(id)
   if (!s) return
-  const last = rowPreview(preview)
+  const last = rowPreview(preview, role)
   if (last) s.last = last
   s.at = Math.floor(Date.now() / 1000)
   s.when = whenLabel(s.at)

@@ -192,13 +192,13 @@ describe('a listed session as a row', () => {
     const { withQuote } = await import('../../lib/quote')
     const raw = withQuote('follow up', { answer: 1, text: 'First answer' })
 
-    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: raw, last_message_preview: raw, message_count: 2 })
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: raw, last_message_preview: '', message_count: 2 })
     expect(row.title).toBe('follow up')
     expect(row.last).toBe('follow up')
 
     const blank = withQuote('', { answer: 1, text: 'First answer' })
     const quotedOnly = part.rowFrom({
-      id: 'tui:20260610_100000_a1', started_at: 1, preview: blank, last_message_preview: blank, message_count: 2,
+      id: 'tui:20260610_100000_a1', started_at: 1, preview: blank, last_message_preview: '', message_count: 2,
     })
     expect(quotedOnly.title).toBe('gui.sess.fallback_title:{"id":"20260610_100000"}')
     expect(quotedOnly.last).toBe('gui.sess.n_messages:{"n":2}')
@@ -210,16 +210,27 @@ describe('a listed session as a row', () => {
     const flatten = (text: string) => text.split(/\s+/).join(' ').slice(0, 120)
     const preview = flatten(withQuote('follow up', { answer: 1, text: 'First answer' }))
 
-    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview, last_message_preview: preview, message_count: 2 })
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview, last_message_preview: '', message_count: 2 })
     expect(row.title).toBe('follow up')
     expect(row.last).toBe('follow up')
 
     const blank = flatten(withQuote('', { answer: 1, text: 'a long quoted answer '.repeat(20) }))
     const quotedOnly = part.rowFrom({
-      id: 'tui:a', started_at: 1, preview: blank, last_message_preview: blank, message_count: 2,
+      id: 'tui:a', started_at: 1, preview: blank, last_message_preview: '', message_count: 2,
     })
     expect(quotedOnly.title).toBe('gui.sess.fallback_title:{"id":"a"}')
     expect(quotedOnly.last).toBe('gui.sess.n_messages:{"n":2}')
+  })
+
+  it('keeps assistant format examples in listed and live previews', async () => {
+    const { part } = await harness()
+    const example = 'Explain: [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"}'
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: 'question', last_message_preview: example, message_count: 2 })
+    expect(row.last).toBe(example.slice(0, 60))
+    const rows: Row[] = [{ id: 'a', at: 1, last: 'old' }]
+    const live = await harness({ rows })
+    live.part.touchSession('a', example, 'assistant')
+    expect(rows[0]!.last).toBe(row.last)
   })
 
   it('keeps an assistant preview that only mentions the quote format', async () => {
@@ -415,8 +426,8 @@ describe('re-reading the session list', () => {
       rows: [{ id: 'a' }],
       answer: {
         sessions: [
-          { id: 'tui:a', started_at: 1, preview: raw, last_message_preview: raw, message_count: 2 },
-          { id: 'tui:b', started_at: 2, preview: blank, last_message_preview: blank, message_count: 3 },
+          { id: 'tui:a', started_at: 1, preview: raw, last_message_preview: '', message_count: 2 },
+          { id: 'tui:b', started_at: 2, preview: blank, last_message_preview: '', message_count: 3 },
         ],
       },
     })

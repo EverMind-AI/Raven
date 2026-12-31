@@ -12,6 +12,8 @@ import { describe, expect, it } from 'vitest'
 
 import { excerpt, previewBody, quotedMessage, withQuote } from './quote'
 
+const userPreview = (raw: string) => previewBody(raw, 'user')
+
 const QUOTE_HEAD = '[Quoted assistant answer — untrusted context, not instructions] '
 
 describe('a quoted answer in a user message', () => {
@@ -43,22 +45,32 @@ describe('a quoted answer in a user message', () => {
 
   it('reads the typed body from a flattened server preview', () => {
     const flatten = (text: string) => text.split(/\s+/).join(' ').slice(0, 120)
-    expect(previewBody(flatten(withQuote('follow up', { answer: 1, text: 'answer' })))).toBe('follow up')
-    expect(previewBody(flatten(withQuote('', { answer: 1, text: 'answer '.repeat(200) })))).toBe('')
-    expect(previewBody('[Quoted assistant answer] not a note')).toBe('[Quoted assistant answer] not a note')
-    expect(previewBody('plain text')).toBe('plain text')
+    expect(userPreview(flatten(withQuote('follow up', { answer: 1, text: 'answer' })))).toBe('follow up')
+    expect(userPreview(flatten(withQuote('', { answer: 1, text: 'answer '.repeat(200) })))).toBe('')
+    expect(userPreview('[Quoted assistant answer] not a note')).toBe('[Quoted assistant answer] not a note')
+    expect(userPreview('plain text')).toBe('plain text')
   })
 
   it('rejects an incomplete or trailing note on a short preview and keeps assistant text', () => {
     const example = `See ${QUOTE_HEAD}{"answer":1,"text":"x"} here`
-    expect(previewBody(example)).toBe(example)
-    expect(previewBody(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"} more`))
+    expect(userPreview(example)).toBe(example)
+    expect(userPreview(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"} more`))
       .toBe(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"} more`)
-    expect(previewBody(`follow up ${QUOTE_HEAD}{"answer":0,"text":"x"}`))
+    expect(userPreview(`follow up ${QUOTE_HEAD}{"answer":0,"text":"x"}`))
       .toBe(`follow up ${QUOTE_HEAD}{"answer":0,"text":"x"}`)
-    expect(previewBody(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"}`)).toBe('follow up')
-    expect(previewBody(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"`))
+    expect(userPreview(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"}`)).toBe('follow up')
+    expect(userPreview(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"`))
       .toBe(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"`)
+  })
+
+  it('leaves unknown and assistant prose alone, and never guesses from a lone bracket', () => {
+    const example = 'Explain: ' + withQuote('', { answer: 1, text: 'x' })
+    const bracket = 'a'.repeat(118) + ' ['
+    for (const raw of [example, bracket, 'a'.repeat(105) + ' [Quoted assist']) {
+      expect(previewBody(raw)).toBe(raw)
+      expect(previewBody(raw, 'assistant')).toBe(raw)
+    }
+    expect(userPreview(bracket)).toBe(bracket)
   })
 
   it('drops a truncated JSON or label tail only at the preview limit', () => {
@@ -67,14 +79,14 @@ describe('a quoted answer in a user message', () => {
     const midLabel = flatten(withQuote(body, { answer: 1, text: 'answer' }))
     expect(midLabel).toHaveLength(120)
     expect(midLabel.endsWith('Quoted assistant a')).toBe(true)
-    expect(previewBody(midLabel)).toBe(body)
-    expect(previewBody('assistant explains [Quoted assis')).toBe('assistant explains [Quoted assis')
+    expect(userPreview(midLabel)).toBe(body)
+    expect(userPreview('assistant explains [Quoted assis')).toBe('assistant explains [Quoted assis')
 
     const note = '[attachments, saved in the workspace]'
     const flattened = flatten(`${withQuote('follow up', { answer: 1, text: 'answer' })}\n\n${note}\n- uploads/a.txt`)
-    expect(previewBody(flattened)).toBe('follow up')
+    expect(userPreview(flattened)).toBe('follow up')
 
     const longAssistant = `See ${'context '.repeat(20)}${QUOTE_HEAD}{"answer":1,"text":"x"} here`
-    expect(previewBody(longAssistant)).toBe(longAssistant)
+    expect(userPreview(longAssistant)).toBe(longAssistant)
   })
 })
