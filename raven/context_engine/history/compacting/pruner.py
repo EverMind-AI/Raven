@@ -322,7 +322,9 @@ class ToolResultPruner:
         """
         found: dict[int, dict[str, Any]] = {}
         for index, parent in _tool_parents(messages).items():
-            call_id = str(messages[index].get("tool_call_id", ""))
+            call_id = str(messages[index].get("tool_call_id") or "")
+            if not call_id.strip():
+                continue
             for call in messages[parent].get("tool_calls") or []:
                 if isinstance(call, dict) and str(call.get("id", "")) == call_id:
                     found[index] = call

@@ -171,6 +171,76 @@ def test_exchange_floor_counts_tool_results_without_ids_in_their_call_batch():
     assert HistoryTrimmer.exchange_floor(messages, 2) == 1
 
 
+def test_trim_keeps_parallel_idless_results_with_their_batch_and_drops_it_as_a_unit(monkeypatch):
+    from raven.providers.tool_calls import convert_context_for_model
+
+    messages = _parallel_call_session()
+    del messages[1]["tool_calls"][0]["id"]
+    messages[1]["tool_calls"][2]["id"] = ""
+    messages[2]["tool_call_id"] = ""
+    del messages[4]["tool_call_id"]
+    assert HistoryTrimmer.tool_group(messages, 4) == {1, 2, 3, 4}
+    assert HistoryTrimmer.canonical_ids(messages, [0, 2]) == [0, 1, 2, 3, 4]
+
+    for window, expected in [(10_000, [0, 1, 2, 3, 4]), (200, [0])]:
+        built, outcome = _trimmer(monkeypatch, window=window).trim(
+            session_messages=messages,
+            ids=[0, 4],
+            protected_ids={0},
+            reserved_output=0,
+            build_messages=lambda history: history,
+        )
+        assert outcome.included_ids == expected
+        assert HistoryTrimmer.structural_errors(built) == []
+        request = convert_context_for_model(built)
+        assert len(request) == len(expected)
+        assert HistoryTrimmer.structural_errors(request) == []
+
+
+def test_idless_results_stop_at_a_batch_boundary_even_for_matching_whitespace():
+    for boundary in ({"role": "user"}, {"role": "system"}, {"role": "assistant"}):
+        for blank in ("", "  "):
+            call, result = _call_results(blank)
+            messages = [call, boundary, result]
+            assert HistoryTrimmer.exchange_starts(messages) == []
+            assert HistoryTrimmer.tool_group(messages, 2) == {2}
+            assert HistoryTrimmer.structural_errors(messages)
+
+
+def test_protecting_a_batch_does_not_invent_a_matching_call_id():
+    call, result = _call_results("known")
+    for value in (None, "", "  ", "other"):
+        messages = [call, {**result, "tool_call_id": value}]
+        assert HistoryTrimmer.exchange_starts(messages) == ([] if value == "other" else [0])
+        assert HistoryTrimmer.tool_group(messages, 1) == {1}
+        assert HistoryTrimmer.structural_errors(messages)
+
+
+def test_idless_results_consume_one_call_each_in_the_current_batch():
+    call, first, second = _call_results("", "")
+    assert HistoryTrimmer.structural_errors([call, first])
+    assert HistoryTrimmer.structural_errors([call, first, second]) == []
+    assert HistoryTrimmer.structural_errors([call, first, second, second])
+    assert HistoryTrimmer.tool_group([call, first, second, second], 3) == {3}
+    next_call, _ = _call_results("named")
+    assert HistoryTrimmer.tool_group([call, first, next_call, second], 3) == {3}
+
+
+def test_trim_drops_an_incomplete_idless_batch_instead_of_shipping_a_dangling_call(monkeypatch):
+    trimmer = _trimmer(monkeypatch, window=10_000)
+    for keys in [("", ""), ("named", ""), ("", "named"), ("  ",)]:
+        messages = [{"role": "user", "content": "start"}, *_call_results(*keys)[:-1]]
+        built, outcome = trimmer.trim(
+            session_messages=messages,
+            ids=list(range(len(messages))),
+            protected_ids=set(),
+            reserved_output=0,
+            build_messages=lambda history: history,
+        )
+        assert outcome.included_ids == [0]
+        assert HistoryTrimmer.structural_errors(built) == []
+
+
 def test_closure_brings_a_selected_results_call_and_its_sibling_results():
     messages = _parallel_call_session()
 

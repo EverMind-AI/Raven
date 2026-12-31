@@ -22,6 +22,7 @@ the strategy builder's own concern, not this module's.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Callable
@@ -135,7 +136,7 @@ def _blind_carrier_text(text: str, mark: Any) -> str:
     return text[:at] + blind_image_note(images) + text[at + len(attached_image_notice(images)) :]
 
 
-def _tool_parents(messages: list[dict[str, Any]]) -> dict[int, int]:
+def _tool_parents(messages: list[dict[str, Any]], *, protect_idless: bool = False) -> dict[int, int]:
     """Each tool result's index mapped to the index of the call it answers.
 
     A result answers the nearest earlier assistant that declared its id. That
@@ -145,18 +146,38 @@ def _tool_parents(messages: list[dict[str, Any]]) -> dict[int, int]:
     both pair through here: if closure could pair a result differently from the
     group a budget drop removed, re-closing would put that group back and the
     drop loop would never shrink the selection.
+
+    An idless result can protect the preceding batch by position alone.
+    Replaying it also requires an available call with the same stored key,
+    as in the provider's request conversion. Missing and empty share a key.
     """
     declared: dict[str, int] = {}
     parents: dict[int, int] = {}
+    batch: int | None = None
+    idless: Counter[str] = Counter()
     for idx, message in enumerate(messages):
         if message.get("role") == "assistant" and message.get("tool_calls"):
+            batch = idx
+            idless.clear()
             for tc in message.get("tool_calls") or []:
-                if isinstance(tc, dict) and tc.get("id"):
-                    declared[str(tc["id"])] = idx
-        elif message.get("role") == "tool" and message.get("tool_call_id"):
-            parent = declared.get(str(message["tool_call_id"]))
-            if parent is not None:
-                parents[idx] = parent
+                if not isinstance(tc, dict):
+                    continue
+                key = str(tc.get("id") or "")
+                if key.strip():
+                    declared[key] = idx
+                else:
+                    idless[key] += 1
+        elif message.get("role") == "tool":
+            key = str(message.get("tool_call_id") or "")
+            if key.strip():
+                if key in declared:
+                    parents[idx] = declared[key]
+            elif batch is not None and (protect_idless or idless[key]):
+                parents[idx] = batch
+                if not protect_idless:
+                    idless[key] -= 1
+        else:
+            batch = None
     return parents
 
 
@@ -378,29 +399,16 @@ class HistoryTrimmer:
     def exchange_starts(messages: list[dict[str, Any]]) -> list[int]:
         """Where each tool exchange begins, oldest first.
 
-        An exchange is one :meth:`tool_group`: the assistant that made the calls
-        and every result answering them, so a parallel batch is one exchange.
-        A result without an id joins the contiguous preceding call batch by position.
+        A parallel batch counts once. A result without an id protects the
+        contiguous preceding call batch even if it cannot be replayed.
         """
-        starts = {min(group) for group in _group_index(messages).values()}
-        pending_batch_start: int | None = None
-        for index, message in enumerate(messages):
-            if message.get("role") == "assistant" and message.get("tool_calls"):
-                pending_batch_start = index
-            elif message.get("role") == "tool":
-                call_id = message.get("tool_call_id")
-                if pending_batch_start is not None and not str(call_id or "").strip():
-                    starts.add(pending_batch_start)
-            else:
-                pending_batch_start = None
-        return sorted(starts)
+        return sorted(set(_tool_parents(messages, protect_idless=True).values()))
 
     @staticmethod
     def exchange_floor(messages: list[dict[str, Any]], keep: int) -> int:
         """Index where the newest ``keep`` tool exchanges begin.
 
-        An exchange is one :meth:`tool_group`: the assistant that made the calls
-        and every result answering them, so a parallel batch is one exchange.
+        Exchanges are counted by :meth:`exchange_starts`.
         With ``keep`` or fewer exchanges, everything from the first one on is
         protected; with none, or ``keep`` not positive, the floor is
         ``len(messages)`` and nothing is.
@@ -430,6 +438,12 @@ class HistoryTrimmer:
                 offenders |= group & selected
             elif messages[mid].get("role") == "tool" and group == {mid}:
                 offenders.add(mid)  # a result whose parent the session no longer holds
+            elif messages[mid].get("role") == "assistant" and (calls := messages[mid].get("tool_calls")):
+                keys = [str(tc.get("id") or "") for tc in calls if isinstance(tc, dict)]
+                if any(not key.strip() for key in keys):
+                    answered = Counter(str(messages[rid].get("tool_call_id") or "") for rid in group if rid != mid)
+                    if not Counter(keys) <= answered:
+                        offenders |= group
         return offenders
 
     @staticmethod
@@ -444,20 +458,31 @@ class HistoryTrimmer:
         """
         errors: list[str] = []
         open_calls: set[str] = set()
+        parents = _tool_parents(messages)
+        pending_idless = 0
         opening = next((msg for msg in messages if msg.get("role") != "system"), None)
         if opening is not None and opening.get(WIRE_REPLAYED_MARK):
             errors.append("the conversation opens on a replayed row whose parent is not in it")
-        for msg in messages:
+        for index, msg in enumerate(messages):
             if msg.get("role") == "assistant" and msg.get("tool_calls"):
                 for tc in msg.get("tool_calls") or []:
-                    if isinstance(tc, dict) and tc.get("id"):
-                        open_calls.add(str(tc["id"]))
+                    if not isinstance(tc, dict):
+                        continue
+                    call_id = str(tc.get("id") or "")
+                    if call_id.strip():
+                        open_calls.add(call_id)
+                    else:
+                        pending_idless += 1
             if msg.get("role") == "tool":
-                call_id = str(msg.get("tool_call_id", ""))
-                if call_id not in open_calls:
+                call_id = str(msg.get("tool_call_id") or "")
+                if not call_id.strip() and index in parents:
+                    pending_idless -= 1
+                elif call_id not in open_calls:
                     errors.append(f"tool result {call_id} has no parent assistant tool_call")
                 else:
                     open_calls.remove(call_id)
+        if pending_idless:
+            errors.append(f"idless assistant tool_calls missing results: {pending_idless}")
         if open_calls:
             errors.append(f"assistant tool_calls missing results: {sorted(open_calls)}")
         return errors
