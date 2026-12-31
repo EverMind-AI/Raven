@@ -5143,7 +5143,7 @@ fn the_desk_button_says_what_the_desk_is_doing() {
     .expect("the open desk tree is valid JSON");
     let name = tree_name(&open, "desk-toggle").expect("the desk button has a name");
     assert!(
-        name.starts_with("Hide desk"),
+        name.starts_with("Collapse workspace"),
         "the open desk button does not say what it does: {name}"
     );
     std::fs::remove_dir_all(&dir).ok();
