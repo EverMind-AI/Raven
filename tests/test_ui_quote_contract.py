@@ -76,7 +76,7 @@ def test_the_webui_quote_module_reuses_the_attachment_grammar() -> None:
     match = re.search(r"import\s*\{([^}]*)\}\s*from\s*'\./attachments'", _source())
     assert match, "quote.ts no longer imports from attachments.ts"
     imported = {part.strip() for part in match.group(1).split(",")}
-    assert {"FILE_NOTE", "IMAGE_PART", "hasAttachmentMarks"} <= imported
+    assert {"FILE_NOTE", "IMAGE_PART", "hasInlinedImage"} <= imported
     for name in ("FILE_NOTE", "IMAGE_PART"):
         assert re.search(rf"^const {name}\b", _source(), re.MULTILINE) is None
 
@@ -88,13 +88,30 @@ def test_user_body_keeps_a_literal_image_prefix_unless_flattened() -> None:
     assert quote_note.user_body(raw, flattened=True) == "what does this mean?"
 
 
+def test_user_body_keeps_a_literal_image_prefix_with_a_composer_note() -> None:
+    note = quote_note.QUOTE_HEAD + '{"answer":1,"text":"x"}'
+    raw = f"[image] what does this mean?\n\n{note}\n\n[attachments, saved in the workspace]\n- uploads/a.txt"
+    assert quote_note.user_body(raw) == "[image] what does this mean?"
+
+
+def test_user_body_strips_a_flattened_inline_image_placeholder() -> None:
+    note = quote_note.QUOTE_HEAD + '{"answer":1,"text":"x"}'
+    raw = (
+        f"[image] what does this mean?\n\n{note}"
+        "\n\n[attachments, saved in the workspace]\n- uploads/a.png"
+        "\n\n[Image: a.png (path: /w/uploads/a.png) | 1x1px]"
+    )
+    assert quote_note.user_body(raw, flattened=True) == "what does this mean?"
+
+
 @pytest.mark.parametrize("case", _tail_cases(), ids=lambda case: str(case["name"]))
 def test_the_quote_tail_contract_cases_match_the_server_reader(case: dict[str, object]) -> None:
     body = str(case.get("body", "follow up"))
     note = quote_note.QUOTE_HEAD + '{"answer":1,"text":"x"}' + str(case["after"])
     raw = f"{body}\n\n{note}" if body else note
     flattened = bool(case.get("placeholder"))
-    if flattened:
-        raw = "[image] " + raw
+    prefix = str(case.get("prefix", "[image] " if flattened else ""))
+    raw = prefix + raw
     accepted = case["accepted"]
-    assert quote_note.user_body(raw, flattened=flattened) == (body if accepted else raw)
+    expected = (body if flattened else prefix + body) if accepted else raw
+    assert quote_note.user_body(raw, flattened=flattened) == expected

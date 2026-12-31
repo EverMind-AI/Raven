@@ -9,10 +9,12 @@
  * ordinary text. The composer's draft, a queued row and the transcript's replay
  * all read through here, which is what keeps them one grammar. The tail
  * grammar and bounds match the server's `raven/session/quote_note.py`;
- * `tests/fixtures/quote_tail_cases.json` holds the shared cases.
+ * `tests/fixtures/quote_tail_cases.json` holds the shared cases. The leading
+ * `[image]` run is dropped only when a runtime inlined-image annotation proves
+ * a flattened picture block, matching the server's block-list rule.
  */
 
-import { FILE_NOTE, IMAGE_PART, hasAttachmentMarks } from './attachments'
+import { FILE_NOTE, IMAGE_PART, hasInlinedImage } from './attachments'
 
 export interface Quote {
   answer: number
@@ -74,7 +76,7 @@ function isAttachmentTail(tail: string): boolean {
   return lines.length > 0 && lines.every((line) => isRuntimeNote(line))
 }
 
-function readQuote(text: string): { body: string; quote: Quote; paths: boolean } | null {
+function readQuote(text: string): { body: string; quote: Quote } | null {
   const boundary = text.lastIndexOf(`\n\n${HEAD}`)
   if (boundary < 0 && !text.startsWith(HEAD)) return null
   const at = boundary < 0 ? 0 : boundary + 2
@@ -89,7 +91,7 @@ function readQuote(text: string): { body: string; quote: Quote; paths: boolean }
     if (!Number.isSafeInteger(quote.answer) || quote.answer < 1 || typeof quote.text !== 'string'
       || !validSelection(quote.text) || (!quote.selected && quote.text.length > EXCERPT_LIMIT)
       || withQuote(prefix, quote) !== `${prefix ? `${prefix}\n\n` : ''}${HEAD}${rawQuote}`) return null
-    return { body: prefix, quote, paths: tail.split('\n').some((line) => line.startsWith('- ')) }
+    return { body: prefix, quote }
   } catch {
     return null
   }
@@ -99,12 +101,10 @@ export function quotedMessage(raw: string): { body: string; quote: Quote } | nul
   if (!raw.includes(HEAD)) return null
   const plain = readQuote(raw)
   const unmarked = raw.replace(IMAGE_PART, '')
-  if (unmarked === raw) return plain && { body: plain.body, quote: plain.quote }
+  if (unmarked === raw) return plain
   const stripped = readQuote(unmarked)
-  if (!stripped) return plain && { body: plain.body, quote: plain.quote }
-  const flattened = hasAttachmentMarks(raw) || stripped.paths
-  const chosen = flattened ? stripped : plain
-  return chosen && { body: chosen.body, quote: chosen.quote }
+  if (!stripped) return plain
+  return hasInlinedImage(raw) ? stripped : plain
 }
 
 /* A listed session's preview arrives with any accepted note already stripped

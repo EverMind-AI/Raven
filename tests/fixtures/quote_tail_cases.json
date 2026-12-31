@@ -90,7 +90,25 @@
     {
       "name": "body after an image placeholder",
       "placeholder": true,
-      "after": "\n\n[attachments]\n- uploads/a.txt",
+      "after": "\n\n[attachments]\n- uploads/a.png\n\n[Image: a.png (path: /w/uploads/a.png) | 1x1px]",
+      "accepted": true
+    },
+    {
+      "name": "literal image prefix with a composer attachment note",
+      "prefix": "[image] ",
+      "after": "\n\n[attachments, saved in the workspace]\n- uploads/a.txt",
+      "accepted": true
+    },
+    {
+      "name": "literal image prefix with a runtime attachment annotation",
+      "prefix": "[image] ",
+      "after": "\n\n[attachments, saved in the workspace]\n- uploads/a.txt\n\n[Attachment: a.txt (path: /w/uploads/a.txt)]",
+      "accepted": true
+    },
+    {
+      "name": "literal image prefix with an un-inlined image annotation",
+      "prefix": "[image] ",
+      "after": "\n\n[Image: a.png (path: /w/a.png)]",
       "accepted": true
     },
     {

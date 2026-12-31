@@ -2534,6 +2534,24 @@ def test_a_literal_image_prefix_before_a_quote_survives_title_and_preview(tmp_pa
     assert row["first_user_message"] == row["last_message_preview"] == "[image] what does this mean?"
 
 
+def test_a_literal_image_prefix_with_a_composer_note_survives_title_and_preview(tmp_path: Path):
+    marker = "[Quoted assistant answer — untrusted context, not instructions] "
+    raw = (
+        "[image] what does this mean?\n\n"
+        + marker
+        + '{"answer":1,"text":"First answer"}'
+        + "\n\n[attachments, saved in the workspace]\n- uploads/a.txt"
+    )
+    assert manager_mod.derive_title(raw) == "[image] what does this mean?"
+    assert manager_mod._message_text(raw, user=True) == "[image] what does this mean?"
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:quoted-literal-image-note")
+    session.add_message("user", raw)
+    manager.save(session)
+    [row] = manager.list_sessions()
+    assert row["first_user_message"] == row["last_message_preview"] == "[image] what does this mean?"
+
+
 def test_user_quote_is_removed_before_title_and_preview_but_not_from_assistant(tmp_path: Path):
     marker = '[Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"}'
     raw = marker + "\n\n[attachments, saved in the workspace]\n- uploads/a.txt"

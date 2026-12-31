@@ -157,26 +157,31 @@ export function runtimePaths(text: string): string[] {
 
 /** Drop the lines the runtime added, leaving the message as it was sent. */
 export function stripRuntimeNotes(text: string): string {
+  const raw = String(text)
   const kept: string[] = []
-  for (const line of String(text).split('\n')) {
+  for (const line of raw.split('\n')) {
     if (FILE_NOTE.test(line.trim())) continue
     kept.push(line)
   }
   /* Only at the head: `[image]` is a word a person may well type further down,
-     and the flattening only ever writes it in front of the message. */
-  return kept.join('\n').replace(IMAGE_PART, '').replace(/\n+$/, '')
+     and the flattening only ever writes it in front of the message. A composer
+     note or a non-image annotation can sit beside a literal `[image]` the person
+     typed; an inlined-image annotation is what proves the runtime flattened a
+     picture block. */
+  const joined = kept.join('\n')
+  const stripped = hasInlinedImage(raw) ? joined.replace(IMAGE_PART, '') : joined
+  return stripped.replace(/\n+$/, '')
 }
 
 /* Whether the message carries anything the runtime or the composer added: an
-   engine annotation line or an attachment note. That is what tells a leading
-   `[image]` run apart from a person typing the word. */
+   engine annotation line or an attachment note. */
 function runtimeWritten(text: string, notes: readonly string[]): boolean {
   return runtimePaths(text).length > 0 || notes.some((note) => !!note && noteSpan(text, note) !== null)
 }
 
-/** Whether a message carries a runtime annotation or composer attachment note. */
-export function hasAttachmentMarks(text: string): boolean {
-  return runtimeWritten(String(text), noteWords())
+/** Whether the text carries a runtime inlined-image annotation with dimensions. */
+export function hasInlinedImage(text: string): boolean {
+  return runtimeImageSizes(text) !== undefined
 }
 
 /* The note and its paths, or the whole text when there is no note.

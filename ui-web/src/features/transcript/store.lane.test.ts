@@ -581,14 +581,18 @@ describe('a mid-turn message on the live path', () => {
 })
 
 describe('a question that begins with a literal [image]', () => {
-  it('keeps the prefix in the bubble unless attachment marks say otherwise', () => {
+  it('keeps the prefix in the bubble unless a runtime inlined image proves a flatten', () => {
     const lane = store.newLane('live:q', true)
     const raw = withQuote('[image] what does this mean?', { answer: 1, text: 'x' })
     expect(store.askText(lane, raw).body).toBe('[image] what does this mean?')
     const marked = `${raw}\n\n[attachments, saved in the workspace]\n- uploads/a.png`
     const asked = store.askText(lane, marked)
-    expect(asked.body).toBe('what does this mean?')
+    expect(asked.body).toBe('[image] what does this mean?')
     expect(asked.atts).toEqual(['uploads/a.png'])
+    const flattened = `${marked}\n\n[Image: a.png (path: /w/uploads/a.png) | 1x1px]`
+    const replay = store.askText(lane, flattened)
+    expect(replay.body).toBe('what does this mean?')
+    expect(replay.atts).toEqual(['/w/uploads/a.png'])
   })
 })
 

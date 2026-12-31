@@ -25,6 +25,7 @@ interface TailCase {
   accepted: boolean
   body?: string
   placeholder?: boolean
+  prefix?: string
 }
 
 const TAIL_CASES = (JSON.parse(readFileSync('../tests/fixtures/quote_tail_cases.json', 'utf8') as string) as {
@@ -122,18 +123,25 @@ describe('a quoted answer in a user message', () => {
     expect(userPreview(longAssistant)).toBe(longAssistant)
   })
 
-  it('keeps a literal [image] prefix before a quote unless the message carries attachment marks', () => {
+  it('keeps a literal [image] prefix unless a runtime annotation proves a flattened image', () => {
     const raw = `[image] what does this mean?\n\n${QUOTE_HEAD}{"answer":1,"text":"x"}`
     expect(quotedMessage(raw)).toEqual({ body: '[image] what does this mean?', quote: { answer: 1, text: 'x' } })
     expect(userPreview(raw)).toBe('[image] what does this mean?')
 
     const note = '[attachments, saved in the workspace]'
     const withNote = `${raw}\n\n${note}\n- uploads/a.txt`
-    expect(quotedMessage(withNote)?.body).toBe('what does this mean?')
-    expect(userPreview(withNote)).toBe('what does this mean?')
+    expect(quotedMessage(withNote)?.body).toBe('[image] what does this mean?')
+    expect(userPreview(withNote)).toBe('[image] what does this mean?')
+
+    const attachmentAnnotated = `${raw}\n\n[Attachment: a.txt (path: /w/uploads/a.txt)]`
+    expect(quotedMessage(attachmentAnnotated)?.body).toBe('[image] what does this mean?')
 
     const annotated = `${raw}\n\n[Image: shot.png (path: /w/shot.png) | 1x1px]`
     expect(quotedMessage(annotated)?.body).toBe('what does this mean?')
+
+    const inlineImage = `${raw}\n\n${note}\n- uploads/shot.png\n\n[Image: shot.png (path: /w/shot.png) | 1x1px]`
+    expect(quotedMessage(inlineImage)?.body).toBe('what does this mean?')
+    expect(userPreview(inlineImage)).toBe('what does this mean?')
   })
 
   it('reads the attachment tail grammar the server accepts, case for case', () => {
@@ -141,8 +149,10 @@ describe('a quoted answer in a user message', () => {
       const body = item.body ?? 'follow up'
       const note = `${QUOTE_HEAD}{"answer":1,"text":"x"}${item.after}`
       const text = body ? `${body}\n\n${note}` : note
-      const raw = item.placeholder ? `[image] ${text}` : text
-      expect(userPreview(raw), item.name).toBe(item.accepted ? body : raw)
+      const prefix = item.prefix ?? (item.placeholder ? '[image] ' : '')
+      const raw = `${prefix}${text}`
+      const expected = item.accepted ? (item.placeholder ? body : `${prefix}${body}`) : raw
+      expect(userPreview(raw), item.name).toBe(expected)
     }
   })
 })
