@@ -275,6 +275,40 @@ describe('quoting an answer', () => {
     expect(calls.sent).toEqual(['draft'])
   })
 
+  it('keeps the quote across a same-chat reopen and a reloaded transcript', async () => {
+    const mount = await import('../transcript/mount')
+    const { box, calls, pick, transcript } = await chat()
+    act(() => store.loadDraft('one'))
+    pick(undefined, 'First')
+    act(() => { store.parkDraft(); store.loadDraft('one') })
+    expect(box.hidden).toBe(false)
+    expect(box.textContent).toContain('First')
+    const reloaded = transcript.newLane('main', true)
+    transcript.answer(reloaded, 'First answer')
+    vi.mocked(mount.shownLane).mockReturnValue(reloaded)
+    ta().value = 'follow up'
+    act(() => store.fireSend())
+    expect(calls.sent).toHaveLength(1)
+    expect(calls.sent[0]).toMatch(/^follow up\n\n/)
+    expect(JSON.parse(calls.sent[0]!.slice(calls.sent[0]!.indexOf('{')))).toEqual({ answer: 1, text: 'First', selected: true })
+  })
+
+  it('refuses a quote when the answer it names changed after the reload', async () => {
+    const mount = await import('../transcript/mount')
+    const { calls, pick, transcript } = await chat()
+    act(() => store.loadDraft('one'))
+    pick(undefined, 'First')
+    act(() => store.loadDraft('one'))
+    const reloaded = transcript.newLane('main', true)
+    transcript.answer(reloaded, 'Another answer')
+    vi.mocked(mount.shownLane).mockReturnValue(reloaded)
+    ta().value = 'follow up'
+    act(() => store.fireSend())
+    expect(calls.sent).toEqual([])
+    expect(calls.toasts).toEqual(['gui.composer.missing'])
+    expect(ta().value).toBe('follow up')
+  })
+
   it('respects IME and key repeat and consumes Escape before interrupt', async () => {
     const { box, pick } = await chat()
     const key = (key: string, options = {}) => {

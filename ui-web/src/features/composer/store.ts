@@ -53,7 +53,7 @@ export interface ComposerState {
   /* The open conversation's tray, mirrored for the views: what is staged
      belongs to `trays`, keyed like the text draft. */
   atts: Attachment[]
-  quote: { source: AnswerData; original: string; note: Quote } | null
+  quote: { original: string; note: Quote } | null
   queue: QueuedMessage[]
   /* The queue row being edited, by index, or null. The text itself stays in
      the uncontrolled input until it is committed, exactly as before: a store
@@ -154,8 +154,10 @@ export function parkDraft(): void {
 }
 
 export function loadDraft(id: string | null): void {
-  if (get().quote) trayPaint(get().atts, null)
-  draftOwner = id || 'new'
+  const next = id || 'new'
+  /* Only a real chat switch clears the quote; a same-chat reopen keeps it. */
+  if (next !== ownerKey() && get().quote) trayPaint(get().atts, null)
+  draftOwner = next
   /* A browse belongs to the conversation it started in: the text captured as
      its draft must not be written into another conversation's field. */
   history.reset()
@@ -729,7 +731,7 @@ export function quoteAnswer(lane: Lane, source: AnswerData, selection?: string):
   const note: Quote = selection === undefined
     ? { answer, text: excerpt(source.text) }
     : { answer, text: selection.trim(), selected: true }
-  trayPaint(get().atts, { source, original: source.text, note })
+  trayPaint(get().atts, { original: source.text, note })
   ta.focus()
 }
 
@@ -1043,10 +1045,14 @@ export function fireSend(): void {
   if (!v && !hasAtts()) return
   const quote = get().quote
   if (quote && v.startsWith('/')) { toast(t('gui.composer.quote_command')); return }
-  if (quote && (quote.source.text !== quote.original
-    || shownLane()?.segs.filter(seg => seg.kind === 'answer')[quote.note.answer - 1] !== quote.source)) {
-    toast(t('gui.composer.missing'))
-    return
+  if (quote) {
+    /* A same-chat reload rebuilds the lane from disk, so the staged source
+       instance can be replaced while the answer itself is unchanged. */
+    const answer = shownLane()?.segs.filter(seg => seg.kind === 'answer')[quote.note.answer - 1]
+    if (!answer || answer.text.trim() !== quote.original.trim()) {
+      toast(t('gui.composer.missing'))
+      return
+    }
   }
   if (source().beforeSend?.()) return
   /* The tray is this island's, and so is what becomes of a staged file when the
