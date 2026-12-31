@@ -221,6 +221,13 @@ describe('a listed session as a row', () => {
     expect(quotedOnly.title).toBe('gui.sess.fallback_title:{"id":"a"}')
     expect(quotedOnly.last).toBe('gui.sess.n_messages:{"n":2}')
   })
+
+  it('keeps an assistant preview that only mentions the quote format', async () => {
+    const { part } = await harness()
+    const assistant = 'See [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"} here'
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: assistant, last_message_preview: assistant, message_count: 2 })
+    expect(row.last).toBe(assistant.slice(0, 60))
+  })
 })
 
 describe('touching a row', () => {
@@ -247,6 +254,16 @@ describe('touching a row', () => {
 
     expect(rows[0]!.last).toBe('kept')
     expect(rows[0]!.at).toBeGreaterThan(1)
+  })
+
+  it('keeps an assistant reply that mentions the quote format', async () => {
+    const rows: Row[] = [{ id: 'a', at: 1, last: 'old' }]
+    const { part } = await harness({ rows })
+    const assistant = 'See [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"} here'
+
+    part.touchSession('a', assistant)
+
+    expect(rows[0]!.last).toBe(assistant.slice(0, 60))
   })
 })
 

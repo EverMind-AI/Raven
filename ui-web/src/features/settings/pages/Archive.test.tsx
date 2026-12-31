@@ -57,6 +57,24 @@ describe('archive page', () => {
     expect(screen.getByText('tui:4')).toBeTruthy()
   })
 
+  it('drops a label cut at the server preview limit and keeps assistant prose', async () => {
+    const { withQuote } = await import('../../../lib/quote')
+    const flatten = (text: string) => text.split(/\s+/).join(' ').slice(0, 120)
+    const body = `follow up ${'x'.repeat(90)}`
+    const cutLabel = flatten(withQuote(body, { answer: 1, text: 'First answer' }))
+    const assistant = 'See [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"} here'
+    install(undefined, {
+      archived: async () => [
+        { ...rows[1]!, id: 'tui:5', preview: cutLabel },
+        { ...rows[1]!, id: 'tui:6', preview: assistant },
+      ],
+    })
+    await mount('archive')
+    expect(screen.getByText(body)).toBeTruthy()
+    expect(screen.getByText(/See \[Quoted assistant answer/)).toBeTruthy()
+    expect(screen.queryByText('tui:5')).toBeNull()
+  })
+
   it('restore asks the source and reloads the list; delete asks first and then removes', async () => {
     let listed = rows
     const { calls } = install(undefined, {

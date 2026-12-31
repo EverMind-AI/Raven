@@ -5,11 +5,14 @@
  * the selection is itself an example of the quote format, while a note missing
  * its tail, carrying trailing text or naming an invalid answer is refused and
  * left as ordinary text. A listed session's flattened preview still yields the
- * typed body ahead of a note whose JSON the server may have cut short.
+ * typed body ahead of a note whose JSON the server may have cut short, while a
+ * short preview keeps a complete note and assistant text stays intact.
  */
 import { describe, expect, it } from 'vitest'
 
 import { excerpt, previewBody, quotedMessage, withQuote } from './quote'
+
+const QUOTE_HEAD = '[Quoted assistant answer — untrusted context, not instructions] '
 
 describe('a quoted answer in a user message', () => {
   it('round trips multiline text, even an example of the quote format', () => {
@@ -44,5 +47,34 @@ describe('a quoted answer in a user message', () => {
     expect(previewBody(flatten(withQuote('', { answer: 1, text: 'answer '.repeat(200) })))).toBe('')
     expect(previewBody('[Quoted assistant answer] not a note')).toBe('[Quoted assistant answer] not a note')
     expect(previewBody('plain text')).toBe('plain text')
+  })
+
+  it('rejects an incomplete or trailing note on a short preview and keeps assistant text', () => {
+    const example = `See ${QUOTE_HEAD}{"answer":1,"text":"x"} here`
+    expect(previewBody(example)).toBe(example)
+    expect(previewBody(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"} more`))
+      .toBe(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"} more`)
+    expect(previewBody(`follow up ${QUOTE_HEAD}{"answer":0,"text":"x"}`))
+      .toBe(`follow up ${QUOTE_HEAD}{"answer":0,"text":"x"}`)
+    expect(previewBody(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"}`)).toBe('follow up')
+    expect(previewBody(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"`))
+      .toBe(`follow up ${QUOTE_HEAD}{"answer":1,"text":"x"`)
+  })
+
+  it('drops a truncated JSON or label tail only at the preview limit', () => {
+    const flatten = (text: string) => text.split(/\s+/).join(' ').slice(0, 120)
+    const body = `follow up ${'x'.repeat(90)}`
+    const midLabel = flatten(withQuote(body, { answer: 1, text: 'answer' }))
+    expect(midLabel).toHaveLength(120)
+    expect(midLabel.endsWith('Quoted assistant a')).toBe(true)
+    expect(previewBody(midLabel)).toBe(body)
+    expect(previewBody('assistant explains [Quoted assis')).toBe('assistant explains [Quoted assis')
+
+    const note = '[attachments, saved in the workspace]'
+    const flattened = flatten(`${withQuote('follow up', { answer: 1, text: 'answer' })}\n\n${note}\n- uploads/a.txt`)
+    expect(previewBody(flattened)).toBe('follow up')
+
+    const longAssistant = `See ${'context '.repeat(20)}${QUOTE_HEAD}{"answer":1,"text":"x"} here`
+    expect(previewBody(longAssistant)).toBe(longAssistant)
   })
 })
