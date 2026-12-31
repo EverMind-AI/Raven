@@ -11120,7 +11120,14 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
     }
     assert!(!control_checked(&staged, "effort-default"));
     let rect = |key| element_rect(&staged, key).unwrap();
+    let picker = rect("model-picker");
+    let anchor = rect("model-chip");
+    assert!((picker[2] - 340.0).abs() < 0.5);
+    assert!((picker[0] + picker[2] - anchor[0] - anchor[2]).abs() < 0.5);
+    assert!((anchor[1] - picker[1] - picker[3] - 6.0).abs() < 0.5);
     let group = rect("effort-options");
+    assert!((group[2] - 314.0).abs() < 0.5);
+    assert!((group[3] - 24.5).abs() < 0.5);
     let first = rect("effort-default");
     let last = rect("effort-high");
     assert!(group[1] >= rect("effort-help")[1] + 16.0);
@@ -11130,6 +11137,38 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
         assert!((first[2] - rect(key)[2]).abs() < 0.5);
     }
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn effort_choices_wrap_between_words_inside_the_composer_picker() {
+    let mut spec = raven_rune::headless_spec();
+    spec.scenes = &[("long-effort", |state| {
+        state.demo();
+        state.effort_options = ["minimal", "low", "medium", "high", "xhigh", "max"]
+            .map(String::from)
+            .into();
+    })];
+    let frames = scene_snapshots(
+        spec,
+        "long-effort",
+        serde_json::json!([{"t":0.12,"type":"tap","key":"model-chip"}]),
+        "0.10,0.70",
+    );
+    let rect = |key| element_rect(&frames[1], key).unwrap();
+    assert!(a11y_focused(&frames[1], "model-search"));
+    assert_eq!(
+        element_rect(&frames[0], "model-chip").unwrap(),
+        rect("model-chip")
+    );
+    let group = rect("effort-options");
+    assert!(rect("effort-max")[1] > rect("effort-default")[1]);
+    for key in [
+        "default", "minimal", "low", "medium", "high", "xhigh", "max",
+    ] {
+        let choice = element_rect(&frames[1], &format!("effort-{key}")).unwrap();
+        assert!(choice[0] >= group[0] && choice[0] + choice[2] <= group[0] + group[2]);
+        assert!((choice[3] - 20.5).abs() < 0.5);
+    }
 }
 
 #[test]

@@ -457,6 +457,7 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h(38.0)
+        .py(9.5)
         .px(0.0)
         .color(color(TEXT))
         .placeholder(search_placeholder, color(FAINT))
@@ -508,15 +509,12 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
             })
             .role("dialog")
             .label(panel_title)
+            .w(340.0)
+            .border_layout()
             .gap(0.0)
             .radius(12.0),
     )
     .transition(appear());
-    panel = if role_mode {
-        panel.w(340.0)
-    } else {
-        panel.w_full()
-    };
     panel = panel.child(find_row.border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT)));
     let mut models = col()
         .key(if role_mode {
@@ -526,6 +524,8 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
         })
         .w_full()
         .max_h(300.0)
+        .min_h(0.0)
+        .shrink()
         .scroll(ScrollSpec::default())
         .pt(4.0)
         .px(6.0)

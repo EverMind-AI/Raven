@@ -9340,16 +9340,6 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
         }
         panel = panel.child(list);
     }
-    if state.model_picker_open {
-        panel = panel.child(
-            col()
-                .key("composer-model-picker")
-                .w_full()
-                .px(10.0)
-                .pt(8.0)
-                .child(model_picker(state)),
-        );
-    }
     if state.permission_menu_open {
         panel = panel.child(
             col()
@@ -10609,6 +10599,23 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
             if let Some(pill) = up_pill(state, cx) {
                 layer.push(pill);
             }
+        }
+        if state.model_picker_open {
+            layer.push(
+                el().key("composer-model-picker")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .on_press(State::close_model_picker),
+            );
+            layer.push(
+                pop_overlay(model_picker(state))
+                    .max_w((layout.width - 32.0).max(0.0))
+                    .anchored_fit("model-chip", rune::Side::Top, rune::Align::End, 6.0)
+                    .anchored_margin(12.0)
+                    .anchored_flip_align(false)
+                    .on_mount(|_: &mut State, tx| tx.focus("model-search", false)),
+            );
         }
         main_window(state, cx, layout)
     };
