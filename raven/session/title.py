@@ -245,4 +245,12 @@ async def generate_title(
         logger.debug("session title: the model answered without calling the tool; keeping fallback")
         return None
     title = clean_model_title(raw, budget=budget)
-    return title if title and _matches_request(title, first_message) else None
+    if not title:
+        return None
+    if not _matches_request(title, first_message):
+        if CJK_RE.search(title):
+            logger.debug("session title: model answered in a script the request did not use; keeping fallback")
+        else:
+            logger.debug("session title: model repeated one word of the request; keeping fallback")
+        return None
+    return title

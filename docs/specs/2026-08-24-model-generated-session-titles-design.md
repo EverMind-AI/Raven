@@ -14,8 +14,8 @@
 
 | 关注点 | 位置 | 现状 |
 |---|---|---|
-| 标题真源 | `raven/session/manager.py:561`(`save()` 内) | 未命名会话取首条 user 消息首行、折叠空白、截 40 字符,打 `title_auto: True` |
-| 派生函数 | `manager.py:57` `_derive_title` / `:70` `_first_user_auto_title` | 纯字符串操作,不碰 provider |
+| 标题真源 | `raven/session/manager.py:561`(`save()` 内) | 未命名会话取首条 user 消息首行、折叠空白、截 40 字符(优先词边界),打 `title_auto: True` |
+| 派生函数 | `manager.py:153` `derive_title` / `:172` `_first_user_auto_title` | 纯字符串操作,不碰 provider |
 | 人工标题 | `manager.py:123` `set_title` | 清掉 `title_auto`,即"人工"标记 |
 | fork 继承 | `manager.py:746` | 不再读 `title_auto`:有名字就继承,标记是谁打的都一样 |
 | RPC | `raven/rpc/methods/session.py:630` `session.title` | 只有 get/set,**没有服务端主动推的通道** |
@@ -65,7 +65,7 @@ budget: int = 24              # 模型生成预算(码点),见 D6
 min_input_width: int = 6
 ```
 
-超时/空返回/超长/解析失败 → 不改标题、不发事件、不向用户报错,日志 debug 级。调用走 `chat_with_retry`(承 `llm_client.py:115` 的先例),输出用 tool-schema 约束(承 `prompts.py:39` 的先例)。标题语言跟随用户首条消息的语言,prompt 里给中英双示例,不强制英文。
+超时/空返回/超长/解析失败 → 不改标题、不发事件、不向用户报错,日志 debug 级。调用走 `chat_with_retry`(承 `llm_client.py:115` 的先例),输出用 tool-schema 约束(承 `prompts.py:39` 的先例)。标题语言跟随请求语言:prompt 要求与请求语言一致、不翻译、保留名称与缩写、写出具体动作/问题/指标,不再给中英双示例,也不强制英文。生成结果若引入请求中没有的汉字,或只是重复长请求里的单个非汉字词,则拒绝并保留机械标题(仅 debug 记录拒绝原因,不记录标题正文)。
 
 ### D5 事件:新增会话作用域事件 `session.title`
 
@@ -77,8 +77,8 @@ payload `{session_id, title}`,走 `emitter.emit(session_key, ...)` 而非广播�
 
 | 闸 | 值 | 施加点 | 越界处理 |
 |---|---|---|---|
-| 模型生成预算 | 24 码点 | prompt 声明 + 服务端 clamp | 超 2x(48)/ 含换行 / 被引号包裹 / 带 "标题:" 前缀 → 判定未遵循指令,**丢弃,保留机械标题**,不发事件 |
-| 机械截取 | **40 码点,不动** | `_derive_title` | 行为不变 |
+| 模型生成预算 | 24 码点 | prompt 声明 + 服务端 clamp | 超 2x(48)/ 语言或请求不匹配 → 判定未遵循指令,**丢弃,保留机械标题**,不发事件;换行、引号、"标题:" 前缀可恢复噪声先剥离 |
+| 机械截取 | **40 码点,上限不变** | `derive_title` / `clip_auto_title` | 优先按词边界截到完整词;词边界保留不足一半预算时回退硬切,长 token 不塌缩成首词 |
 | 存储硬顶 | 200 码点 | `set_title` 单一入口 | **不静默截断**——拒绝并回报;换行与首尾空白折叠成单行 |
 | 展示 | 各端自定,**已实现** | CSS / `stringWidth` | 省略号,永不回写存储 |
 
