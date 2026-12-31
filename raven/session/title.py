@@ -105,6 +105,7 @@ def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
         logger.debug("session title: model answered {} chars, past the discard line; keeping fallback", len(text))
         return None
     if CJK_RE.search(text):
+        logger.debug("session title: model answered with basic Han characters; keeping fallback")
         return None
     return text[:budget]
 
