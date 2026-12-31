@@ -13552,3 +13552,116 @@ fn a_task_orb_opens_its_running_step_and_back_keeps_the_graph() {
         ],
     );
 }
+
+fn task_files_scene(state: &mut raven_rune::app::State) {
+    use raven_rune::protocol::TaskFile;
+    state.demo();
+    let task = state
+        .task_rows
+        .iter_mut()
+        .find(|task| task.id == "run-1")
+        .unwrap();
+    let files = &mut task.nodes[0].files;
+    for (name, size) in [
+        ("guide.md", Some(1536)),
+        ("empty.txt", Some(0)),
+        ("README", None),
+    ] {
+        files.push(TaskFile {
+            path: name.into(),
+            op: "write".into(),
+            size,
+            ..Default::default()
+        });
+    }
+    files.extend((1..=40).map(|i| TaskFile {
+        path: format!("src/check-{i:02}.rs"),
+        op: "edit".into(),
+        add: i + 2,
+        del: i,
+        ..Default::default()
+    }));
+    state.open_task("dag", "run-1");
+    state.desk_solo = state.desk_active;
+}
+
+#[test]
+fn task_files_fold_inside_two_rows_and_close_outside_six() {
+    let mut spec = raven_rune::headless_spec();
+    spec.scenes = &[("task-files", task_files_scene)];
+    let frames = scene_snapshots(
+        spec,
+        "task-files",
+        serde_json::json!([
+            {"t":0.40,"type":"tap","key":"task-more-3"},
+            {"t":0.92,"type":"focus_key","focus_key":"task-less-3"},
+            {"t":1.00,"type":"key","name":"Enter"}
+        ]),
+        "0.36,0.55,0.85,1.05,1.50",
+    );
+    let strip = |i: usize| element_rect(&frames[i], "task-files-strip-3").unwrap();
+    let chip = element_rect(&frames[0], "task-file-3-0").unwrap();
+    assert!((chip[3] - 29.2).abs() < 0.1);
+    assert!((strip(0)[3] - (2.0 * chip[3] + 5.0)).abs() < 0.1);
+    assert!((strip(2)[3] - (6.0 * chip[3] + 25.0)).abs() < 0.1);
+    for i in [1, 3] {
+        assert!(strip(0)[3] < strip(i)[3] && strip(i)[3] < strip(2)[3]);
+    }
+    let more = element_rect(&frames[0], "task-more-3").unwrap();
+    assert!(more[1] + more[3] <= strip(0)[1] + strip(0)[3] + 0.1);
+    let less = element_rect(&frames[2], "task-less-3").unwrap();
+    assert!((less[1] - strip(2)[1] - strip(2)[3] - 6.0).abs() < 0.1);
+    assert!(element_rect(&frames[2], "task-more-3").is_none());
+    assert!(element_rect(&frames[4], "task-less-3").is_none());
+    assert!(a11y_focused(&frames[4], "task-more-3"));
+    let node = |i: usize, key| a11y_node(&frames[i]["accessibility"], key).unwrap();
+    let shown = (0..44)
+        .take_while(|i| element_rect(&frames[0], &format!("task-file-3-{i}")).is_some())
+        .count();
+    assert_eq!(
+        node(0, "task-more-3")["name"],
+        format!("Show {} more files", 44 - shown)
+    );
+    assert_eq!(
+        node(0, "task-more-3")["states"],
+        serde_json::json!(["collapsed"])
+    );
+    assert_eq!(
+        node(2, "task-less-3")["states"],
+        serde_json::json!(["expanded"])
+    );
+    assert!(a11y_node(&frames[3]["accessibility"], "task-file-3-0").is_none());
+    assert_eq!(node(0, "task-file-3-0")["name"], "guide.md 1.5 KB");
+    assert_eq!(node(0, "task-file-3-1")["name"], "empty.txt");
+    assert_eq!(node(0, "task-file-3-2")["name"], "README");
+    assert_eq!(node(0, "task-file-3-3")["name"], "notes.md +1 \u{2212}1");
+    assert_eq!(node(2, "task-less-3")["name"], "Show less \u{b7} 44 files");
+}
+
+#[test]
+fn reduced_motion_folds_task_files_immediately_after_scrolling() {
+    let mut spec = raven_rune::headless_spec();
+    spec.scenes = &[("task-files-reduced", |state| {
+        task_files_scene(state);
+        state.reduce_motion = true;
+    })];
+    let frames = scene_snapshots(
+        spec,
+        "task-files-reduced",
+        serde_json::json!([
+            {"t":0.15,"type":"focus_key","focus_key":"task-more-3"},
+            {"t":0.25,"type":"key","name":"Enter"},
+            {"t":0.40,"type":"wheel","key":"task-files-strip-3","dy":-1000},
+            {"t":0.85,"type":"focus_key","focus_key":"task-less-3"},
+            {"t":0.95,"type":"key","name":"Enter"}
+        ]),
+        "0.30,0.80,1.00",
+    );
+    let first = |i: usize| element_rect(&frames[i], "task-file-3-0").unwrap()[1];
+    let less = |i: usize| element_rect(&frames[i], "task-less-3").unwrap()[1];
+    assert!(first(1) < first(0));
+    assert_eq!(less(1), less(0));
+    assert_eq!(first(2), first(0));
+    assert!(element_rect(&frames[2], "task-less-3").is_none());
+    assert!(a11y_focused(&frames[2], "task-more-3"));
+}

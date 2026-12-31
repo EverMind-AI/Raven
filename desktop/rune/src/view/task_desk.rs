@@ -483,11 +483,7 @@ pub(super) fn body(
             frame = frame.child(why);
         }
         let pad = if solo { 16.0 } else { 11.0 };
-        let chip_width = cx
-            .layout_size(&format!("task-body-{id}"))
-            .map(|size| size[0])
-            .filter(|width| *width > 0.0)
-            .unwrap_or((slot[2] - 2.0 * pad).max(1.0));
+        let chip_width = (slot[2] - 2.0 * pad).max(1.0);
         if let Some(files) = chips(state, id, task, chip_width, slot[3]) {
             frame = frame.child(files);
         }
@@ -1092,22 +1088,27 @@ fn human_size(bytes: i64) -> String {
     if unit == 0 {
         format!("{} {}", value.round(), units[unit])
     } else if value < 10.0 {
-        format!("{value:.1} {}", units[unit])
+        format!("{:.1} {}", (value * 10.0).round() / 10.0, units[unit])
     } else {
-        format!("{value:.0} {}", units[unit])
+        format!("{} {}", value.round(), units[unit])
     }
 }
 
-const CHIP_H: f32 = 29.2;
+const CHIP_LINE: f32 = 19.2;
+const CHIP_PAD: f32 = 10.0;
+const CHIP_ICON: f32 = 13.0;
+const CHIP_INNER_GAP: f32 = 7.0;
+const CHIP_BASE: f32 = 2.0 + 2.0 * CHIP_PAD + CHIP_ICON + CHIP_INNER_GAP;
 const CHIP_GAP: f32 = 5.0;
 const CHIP_ROWS: usize = 2;
+const CHIP_ROWS_OPEN: usize = 6;
 
 fn chip_name_style() -> TextStyle {
-    TextStyle::new(12.0, 450.0).lh(19.2)
+    TextStyle::new(12.0, 400.0).lh(CHIP_LINE)
 }
 
 fn chip_small_style() -> TextStyle {
-    TextStyle::new(10.5, 450.0).mono().lh(16.8)
+    TextStyle::new(10.5, 400.0).mono().lh(16.8)
 }
 
 fn chip_stat_style() -> TextStyle {
@@ -1115,35 +1116,49 @@ fn chip_stat_style() -> TextStyle {
 }
 
 fn chip_fold_style() -> TextStyle {
-    TextStyle::new(11.0, 450.0).mono().lh(17.6)
+    TextStyle::new(11.0, 400.0).mono().lh(17.6)
 }
 
-fn chip_lines(widths: &[f32], avail: f32, gap: f32) -> usize {
-    let mut lines = 0usize;
-    let mut used = 0.0f32;
-    for width in widths {
-        if lines > 0 && used + gap + width <= avail {
-            used += gap + width;
+fn fold_width(rest: usize) -> f32 {
+    2.0 + 16.0 + rune::text::advance(&format!("+{rest}"), chip_fold_style()) + 3.0 + 12.0
+}
+
+fn fit_chips(
+    widths: &[f32],
+    avail: f32,
+    rows: usize,
+    more: impl Fn(usize) -> f32,
+) -> (usize, usize) {
+    let mut lines = 0;
+    let mut used = 0.0;
+    let mut fit = 0;
+    let mut marker = None;
+    for (i, &width) in widths.iter().enumerate() {
+        if lines > 0 && used + CHIP_GAP + width <= avail {
+            used += CHIP_GAP + width;
         } else {
             lines += 1;
-            used = *width;
+            used = width;
+        }
+        if lines > rows || i + 1 == widths.len() {
+            continue;
+        }
+        let rest = widths.len() - i - 1;
+        // A monospace +9 needs less room than +10, even on the same row.
+        let digits = rest.ilog10();
+        let marker_width = match marker {
+            Some((n, width)) if n == digits => width,
+            _ => {
+                let width = more(rest);
+                marker = Some((digits, width));
+                width
+            }
+        };
+        if lines < rows || used + CHIP_GAP + marker_width <= avail {
+            fit = i + 1;
         }
     }
-    lines
-}
-
-fn fit_chips(widths: &[f32], avail: f32, gap: f32, more: f32, rows: usize) -> usize {
-    if chip_lines(widths, avail, gap) <= rows {
-        return widths.len();
-    }
-    for k in (1..widths.len()).rev() {
-        let mut probe: Vec<f32> = widths[..k].to_vec();
-        probe.push(more);
-        if chip_lines(&probe, avail, gap) <= rows {
-            return k;
-        }
-    }
-    0
+    (if lines <= rows { widths.len() } else { fit }, lines)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1203,11 +1218,12 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32, height: f32) -> Opt
         let name_width = rune::text::advance(&name, name_style);
         let (size_text, width, label) = match kind {
             ChipKind::Write => {
-                let size_text = file.size.map(human_size);
-                let mut width = 2.0 + 20.0 + 13.0 + 7.0 + name_width;
+                let size_text = file.size.map(human_size).filter(|text| !text.is_empty());
+                let mut width = CHIP_BASE + name_width;
                 let mut label = name.clone();
                 if let Some(text) = size_text.as_deref() {
-                    width += 7.0 + 5.0 + rune::text::advance(text, small_style);
+                    width += CHIP_INNER_GAP + 5.0 + rune::text::advance(text, small_style);
+                    label.push(' ');
                     label.push_str(text);
                 }
                 (size_text, width, label)
@@ -1216,25 +1232,17 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32, height: f32) -> Opt
                 let add = format!("+{}", file.add);
                 let del = format!("\u{2212}{}", file.del);
                 let stat = format!("{add} {del}");
-                let width = 2.0
-                    + 20.0
-                    + 13.0
-                    + 7.0
+                let width = CHIP_BASE
                     + name_width
-                    + 7.0
+                    + CHIP_INNER_GAP
                     + rune::text::advance(&stat, stat_style);
                 let label = format!("{name} {stat}");
                 (None, width, label)
             }
             ChipKind::Delete => {
                 let del = format!("\u{2212}{}", file.del);
-                let width = 2.0
-                    + 20.0
-                    + 13.0
-                    + 7.0
-                    + name_width
-                    + 7.0
-                    + rune::text::advance(&del, stat_style);
+                let width =
+                    CHIP_BASE + name_width + CHIP_INNER_GAP + rune::text::advance(&del, stat_style);
                 let label = format!("{name} {del}");
                 (None, width, label)
             }
@@ -1251,29 +1259,61 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32, height: f32) -> Opt
             label,
         });
     }
-    let expanded = state.task_desk.panes[&id].expanded;
-    let avail = width.max(1.0);
-    let widths: Vec<f32> = chips.iter().map(|chip| chip.width).collect();
-    let fold_width = |rest: usize| -> f32 {
-        2.0 + 16.0 + rune::text::advance(&format!("+{rest}"), chip_fold_style()) + 3.0 + 12.0
+    let pane = &state.task_desk.panes[&id];
+    let expanded = pane.expanded;
+    let closing = pane.files_closing && motion_allowed();
+    let avail = if pane.file_strip_width > 0.0 {
+        pane.file_strip_width
+    } else {
+        width
     };
-    let shown = if expanded {
+    let tall = if pane.file_chip_height > 0.0 {
+        pane.file_chip_height
+    } else {
+        CHIP_LINE + 10.0
+    };
+    let widths: Vec<_> = chips.iter().map(|chip| chip.width.min(avail)).collect();
+    let (fit, lines) = fit_chips(&widths, avail, CHIP_ROWS, fold_width);
+    let shown = if expanded || closing {
         chips.len()
     } else {
-        fit_chips(&widths, avail, CHIP_GAP, fold_width(chips.len()), CHIP_ROWS)
+        fit
     };
     let rest = chips.len() - shown;
+    let cap = |rows: usize| rows as f32 * (tall + CHIP_GAP) - CHIP_GAP;
+    let motion = Curve::tween(
+        if motion_allowed() { 0.28 } else { 0.0 },
+        Easing::cubic(0.22, 1.0, 0.36, 1.0),
+    );
     let mut strip = row()
         .key(format!("task-files-strip-{id}"))
         .w_full()
+        .min_h(0.0)
         .flex_wrap()
         .gap(CHIP_GAP)
-        .scroll(ScrollSpec::default())
-        .max_h(if expanded {
-            6.0 * CHIP_H + 5.0 * CHIP_GAP
-        } else {
-            CHIP_ROWS as f32 * CHIP_H + (CHIP_ROWS as f32 - 1.0) * CHIP_GAP
-        });
+        .on_layout_tx(move |s: &mut State, rect, tx| {
+            if let Some(pane) = s.task_desk.panes.get_mut(&id)
+                && rect[2] > 0.0
+                && pane.file_strip_width != rect[2]
+            {
+                pane.file_strip_width = rect[2];
+            } else {
+                tx.live_only();
+            }
+        })
+        .max_h(cap(lines))
+        .animated_height(
+            cap(if expanded { CHIP_ROWS_OPEN } else { CHIP_ROWS }),
+            motion,
+        );
+    if expanded || closing {
+        strip = strip.scroll(ScrollSpec::default()).scroll_edge_fade(22.0);
+    } else {
+        strip = strip.clip_soft(0.0);
+    }
+    if closing {
+        strip = strip.inert();
+    }
     for (index, chip) in chips.iter().take(shown).enumerate() {
         let node_id = chip.node_id.clone();
         let file = chip.file.clone();
@@ -1282,33 +1322,53 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32, height: f32) -> Opt
             .role("button")
             .label(chip.label.clone())
             .focusable(true)
-            .w(chip.width)
-            .h(CHIP_H)
-            .px(11.0)
-            .gap(7.0)
+            .w(widths[index])
+            .shrink_by(0.0)
+            .border_layout()
+            .border_sides([1.0; 4], Color::TRANSPARENT)
+            .px(CHIP_PAD)
+            .py(4.0)
+            .gap(CHIP_INNER_GAP)
             .center_y()
             .radius(8.0)
             .fill(color(SURFACE))
             .hover_fill(color(RAISED))
             .focus_ring(1.5, -1.0, color(FOCUS_WARM))
-            .child(glyph(
-                match chip.kind {
-                    ChipKind::Write => &icons::TASK_FILE_DOC,
-                    ChipKind::Edit | ChipKind::Delete => &icons::TASK_FILE_DIFF,
-                },
-                13.0,
-                FAINT,
-            ))
             .child(
-                plain(chip.name.clone(), 12.0, 450.0, TEXT)
+                glyph(
+                    match chip.kind {
+                        ChipKind::Write => &icons::TASK_FILE_DOC,
+                        ChipKind::Edit | ChipKind::Delete => &icons::TASK_FILE_DIFF,
+                    },
+                    CHIP_ICON,
+                    FAINT,
+                )
+                .shrink_by(0.0),
+            )
+            .child(
+                plain(chip.name.clone(), 12.0, 400.0, TEXT)
                     .font(name_style)
+                    .min_w(0.0)
+                    .shrink()
                     .truncate(),
             );
+        if index == 0 {
+            control = control.on_layout_tx(move |s: &mut State, rect, tx| {
+                if let Some(pane) = s.task_desk.panes.get_mut(&id)
+                    && rect[3] > 0.0
+                    && pane.file_chip_height != rect[3]
+                {
+                    pane.file_chip_height = rect[3];
+                } else {
+                    tx.live_only();
+                }
+            });
+        }
         match chip.kind {
             ChipKind::Write => {
                 if let Some(size_text) = &chip.size_text {
                     control = control.child(
-                        plain(size_text.clone(), 10.5, 450.0, FAINT)
+                        plain(size_text.clone(), 10.5, 400.0, FAINT)
                             .font(small_style)
                             .ml(5.0)
                             .truncate(),
@@ -1319,7 +1379,7 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32, height: f32) -> Opt
                 let mut stats = row().gap(0.0).center_y().shrink_by(0.0);
                 if chip.kind == ChipKind::Edit {
                     stats = stats
-                        .child(plain(format!("+{}", chip.add), 10.5, 700.0, GREEN).font(stat_style))
+                        .child(plain(format!("+{}", chip.add), 10.5, 700.0, MOSS).font(stat_style))
                         .child(el().w(rune::text::advance(" ", stat_style)))
                         .child(
                             plain(format!("\u{2212}{}", chip.del), 10.5, 700.0, CLAY)
@@ -1345,11 +1405,14 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32, height: f32) -> Opt
                 .key(format!("task-more-{id}"))
                 .role("button")
                 .label(more_label)
+                .expanded(false)
                 .focusable(true)
                 .w(more_width)
-                .h(CHIP_H - 1.6)
-                .pl(10.0)
-                .pr(8.0)
+                .shrink_by(0.0)
+                .border_layout()
+                .py(4.0)
+                .pl(9.0)
+                .pr(7.0)
                 .gap(3.0)
                 .center_y()
                 .radius(8.0)
@@ -1360,37 +1423,42 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32, height: f32) -> Opt
                 .hover_group()
                 .focus_ring(1.5, -1.0, color(FOCUS_WARM))
                 .child(
-                    plain(format!("+{rest}"), 11.0, 450.0, MUTED)
+                    plain(format!("+{rest}"), 11.0, 400.0, MUTED)
                         .font(chip_fold_style())
                         .group_color(color(TEXT)),
                 )
                 .child(glyph(&icons::CHIP_CHEV, 12.0, MUTED).group_color(color(TEXT)))
                 .on_press(move |s: &mut State| {
                     if let Some(pane) = s.task_desk.panes.get_mut(&id) {
-                        pane.expanded = !expanded;
+                        pane.files_closing = false;
+                        pane.expanded = true;
                     }
                 }),
         );
     }
-    strip = strip.scroll_bar_styled(overlay_bar());
     let mut container = col()
         .key(format!("task-files-{id}"))
         .w_full()
         .mt(8.0)
-        .gap(0.0)
         .child(strip);
-    if expanded {
-        container = container.max_h((height * 0.45).max(CHIP_H));
-    }
-    if expanded {
+    let mut slot = col()
+        .key(format!("task-less-slot-{id}"))
+        .items_start()
+        .shrink_by(0.0)
+        .clip_soft(0.0)
+        .animated_height(if expanded { 27.25 } else { 0.0 }, motion);
+    if expanded || closing {
+        container = container.max_h((height * 0.45).max(tall));
         let less_label = shared_fill("gui.tasks.files_less", &[("n", &chips.len().to_string())]);
-        let less_style = TextStyle::new(11.5, 450.0).lh(17.25);
-        container = container.child(
+        slot = slot.child(
             row()
-                .key(format!("task-more-{id}"))
+                .key(format!("task-less-{id}"))
                 .role("button")
                 .label(less_label.clone())
+                .expanded(expanded)
                 .focusable(true)
+                .focus_ring(1.5, -1.0, color(FOCUS_WARM))
+                .shrink_by(0.0)
                 .mt(6.0)
                 .py(2.0)
                 .px(4.0)
@@ -1398,19 +1466,39 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32, height: f32) -> Opt
                 .center_y()
                 .radius(6.0)
                 .hover_group()
+                .child(plain(less_label, 11.5, 400.0, FAINT).group_color(color(TEXT)))
                 .child(
-                    plain(less_label, 11.5, 450.0, FAINT)
-                        .font(less_style)
+                    glyph(&icons::CHIP_CHEV, 12.0, FAINT)
+                        .rotate(std::f32::consts::PI)
                         .group_color(color(TEXT)),
                 )
-                .child(glyph(&icons::CHIP_CHEV, 12.0, FAINT).group_color(color(TEXT)))
-                .on_press(move |s: &mut State| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     if let Some(pane) = s.task_desk.panes.get_mut(&id) {
+                        tx.scroll_to_instant(format!("task-files-strip-{id}"), 0.0, 0.0);
                         pane.expanded = false;
+                        pane.files_closing = motion_allowed();
+                        if !pane.files_closing && tx.focus_visible() {
+                            tx.focus(format!("task-more-{id}"), true);
+                        }
                     }
                 }),
         );
     }
+    if closing {
+        slot = slot.on_drawn_layout_tx(move |s: &mut State, rect, tx| {
+            if rect[3] < 0.5
+                && let Some(pane) = s.task_desk.panes.get_mut(&id)
+            {
+                pane.files_closing = false;
+                if tx.focused() == Some(format!("task-less-{id}").as_str()) {
+                    tx.focus(format!("task-more-{id}"), tx.focus_visible());
+                }
+            } else {
+                tx.live_only();
+            }
+        });
+    }
+    container = container.child(slot);
     Some(container)
 }
 
@@ -1472,7 +1560,7 @@ pub(super) fn transcript_link(
 
 #[cfg(test)]
 mod task_chip_tests {
-    use super::{chip_lines, fit_chips, human_size};
+    use super::{fit_chips, human_size};
 
     #[test]
     fn file_sizes_read_like_the_web_client() {
@@ -1480,6 +1568,8 @@ mod task_chip_tests {
         assert_eq!(human_size(-4), "");
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(1536), "1.5 KB");
+        assert_eq!(human_size(1280), "1.3 KB");
+        assert_eq!(human_size(10752), "11 KB");
         assert_eq!(human_size(25 * 1024), "25 KB");
         assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");
     }
@@ -1487,11 +1577,13 @@ mod task_chip_tests {
     #[test]
     fn chips_fold_by_the_width_the_text_needs() {
         let widths = [100.0, 100.0, 100.0, 100.0, 100.0];
-        assert_eq!(chip_lines(&widths, 520.0, 5.0), 1);
-        assert_eq!(chip_lines(&widths, 310.0, 5.0), 2);
-        assert_eq!(chip_lines(&widths, 205.0, 5.0), 3);
-        assert_eq!(fit_chips(&widths, 205.0, 5.0, 60.0, 2), 3);
-        assert_eq!(fit_chips(&[100.0, 100.0], 150.0, 5.0, 60.0, 1), 0);
-        assert_eq!(fit_chips(&widths, 520.0, 5.0, 60.0, 2), 5);
+        assert_eq!(fit_chips(&widths, 520.0, 2, |_| 60.0), (5, 1));
+        assert_eq!(fit_chips(&widths, 310.0, 2, |_| 60.0), (5, 2));
+        assert_eq!(fit_chips(&widths, 205.0, 2, |_| 60.0), (3, 3));
+        assert_eq!(fit_chips(&[100.0, 100.0], 150.0, 1, |_| 60.0), (0, 2));
+        assert_eq!(
+            fit_chips(&[100.0; 10], 165.0, 1, |n| if n < 10 { 60.0 } else { 70.0 }),
+            (1, 10)
+        );
     }
 }
