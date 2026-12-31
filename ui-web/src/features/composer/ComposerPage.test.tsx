@@ -237,6 +237,36 @@ describe('quoting an answer', () => {
     expect(box.hidden).toBe(true)
   })
 
+  it('shows a disabled selection button when the selection exceeds the limit', async () => {
+    const { SelectionQuote } = await import('../transcript/SelectionQuote')
+    const { box, lane, transcript } = await chat()
+    const long = 'x'.repeat(4001)
+    const source = transcript.answer(lane, long)
+    setSources({ transcript: { clean: String, okOf: () => true, quote: store.quoteAnswer } })
+    const stage = document.getElementById('stage')!
+    stage.innerHTML = `<div class="answer" data-answer="${source.id}"><div class="prose">${long}</div></div>`
+    vi.spyOn(document.getElementById('scroll')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 500, 500))
+    vi.spyOn(document.querySelector('.dock')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 450, 500, 50))
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 90, 120, 20))
+    render(<SelectionQuote />)
+    const range = document.createRange()
+    range.selectNodeContents(stage.querySelector('.prose')!)
+    const selection = document.getSelection()!
+    act(() => {
+      selection.removeAllRanges()
+      selection.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    const action = document.querySelector<HTMLButtonElement>('.transcript-selection-quote')
+    expect(action).not.toBeNull()
+    expect(action!.disabled).toBe(true)
+    expect(action!.textContent).toBe('gui.answer.quote_too_long')
+    expect(action!.title).toBe('gui.answer.quote_too_long')
+    fireEvent.click(action!)
+    expect(store.get().quote).toBeNull()
+    expect(box.hidden).toBe(true)
+  })
+
   it('replaces the preview, keeps the draft, and renders the sent quote as data', async () => {
     const { box, calls, lane, pick, second, transcript } = await chat()
     ta().value = 'follow up'

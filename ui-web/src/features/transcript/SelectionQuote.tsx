@@ -13,7 +13,7 @@ import { createPortal } from 'react-dom'
 
 import { t } from '../../i18n/t'
 import { readingImported } from '../../lib/imported'
-import { validSelection } from '../../lib/quote'
+import { SELECTION_LIMIT, validSelection } from '../../lib/quote'
 import { sources } from '../../state/sources'
 import { shownLane } from './mount'
 
@@ -35,7 +35,8 @@ function readSelection() {
   const source = lane?.segs.find(seg => seg.id === id)
   if (!lane?.main || source?.kind !== 'answer' || source.shown != null) return null
   const text = selection.toString().trim()
-  if (!validSelection(text)) return null
+  const tooLong = text.length > SELECTION_LIMIT
+  if (!tooLong && !validSelection(text)) return null
   const view = box.closest('#scroll')?.getBoundingClientRect()
   const rect = range.getBoundingClientRect()
   if (!view || !rect.width || !rect.height) return null
@@ -45,7 +46,7 @@ function readSelection() {
   const right = Math.min(window.innerWidth, view.right, rect.right)
   if (left >= right || rect.bottom <= top || rect.top >= bottom || bottom - top < 34) return null
   const y = rect.top - 38 >= top ? rect.top - 38 : Math.min(rect.bottom + 6, bottom - 32)
-  return { lane, source, text, x: (left + right) / 2, y }
+  return { lane, source, text, tooLong, x: (left + right) / 2, y }
 }
 
 export function SelectionQuote(): ReactElement | null {
@@ -74,8 +75,11 @@ export function SelectionQuote(): ReactElement | null {
     return () => document.removeEventListener('keydown', dismiss, true)
   }, [target])
   if (!target) return null
+  const label = target.tooLong ? t('gui.answer.quote_too_long') : t('gui.answer.quote_selection')
   return createPortal(
     <button type="button" className="transcript-selection-quote"
+      disabled={target.tooLong}
+      title={target.tooLong ? label : undefined}
       style={{ left: `clamp(min(5rem, 50vw), ${target.x}px, max(50vw, 100vw - 5rem))`, top: target.y }}
       onPointerDown={event => { if (event.button === 0) event.preventDefault() }}
       onClick={() => {
@@ -84,7 +88,7 @@ export function SelectionQuote(): ReactElement | null {
         if (current?.source !== target.source || current.text !== target.text) return
         document.getSelection()?.removeAllRanges()
         sources.transcript?.quote?.(current.lane, current.source, current.text)
-      }}>{t('gui.answer.quote_selection')}</button>,
+      }}>{label}</button>,
     document.body,
   )
 }

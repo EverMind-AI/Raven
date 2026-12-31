@@ -14,6 +14,7 @@ import * as pageStore from '../../state/page'
 import { noteRow } from '../../state/session/conversation'
 import { hold as holdHost } from '../../state/session/hosts'
 import { resetSources, setSources, sources } from '../../state/sources'
+import * as toastStore from '../../state/toast'
 import { domSnapshot } from '../../test/domSnapshot'
 import { installWsPane } from '../../test/wsPaneHarness'
 import { markMissing as markDeliveryMissing } from '../workspace/deliveries'
@@ -6572,5 +6573,85 @@ describe('a search hit in the drawn history', () => {
   it('draws nothing for an index the history read did not record', () => {
     hitHistory()
     expect(source.revealHistoryMessage(999)).toBe(false)
+  })
+})
+
+describe('a quoted answer in the transcript', () => {
+  const flushFrame = async (): Promise<void> => {
+    await act(async () => {
+      await new Promise<void>((done) => requestAnimationFrame(() => done()))
+    })
+  }
+
+  const withAnswers = (): void => {
+    act(() => {
+      mount.history([
+        { role: 'user', text: 'start' },
+        { role: 'assistant', text: 'First answer' },
+        { role: 'user', text: 'follow up' },
+        { role: 'assistant', text: 'Later answer' },
+      ])
+    })
+  }
+
+  const answerId = (): number =>
+    mount.shownLane()!.segs.find((seg) => seg.kind === 'answer')!.id
+
+  const catchToasts = (): string[] => {
+    const said: string[] = []
+    vi.spyOn(toastStore, 'show').mockImplementation((text: string) => { said.push(text) })
+    return said
+  }
+
+  it('follows the transcript quote button back to its answer', async () => {
+    const { withQuote } = await import('../../lib/quote')
+    const said = catchToasts()
+    wire({ quote: vi.fn(), revealQuote: source.revealQuote })
+    act(() => {
+      mount.history([
+        { role: 'user', text: 'start' },
+        { role: 'assistant', text: 'First answer' },
+        { role: 'user', text: withQuote('follow up', { answer: 1, text: 'First answer' }) },
+        { role: 'assistant', text: 'Later answer' },
+      ])
+    })
+    const answer = mount.shownLane()!.segs.find((seg) => seg.kind === 'answer')!
+    const button = document.querySelector<HTMLButtonElement>('.transcript-quote')
+    expect(button).not.toBeNull()
+    act(() => { button!.click() })
+    await flushFrame()
+    const row = document.querySelector<HTMLElement>(`[data-answer="${answer.id}"]`)
+    expect(row?.classList.contains('transcript-hit-flash')).toBe(true)
+    expect(said).toEqual([])
+  })
+
+  it('reveals a selected passage that still matches the rendered answer', async () => {
+    const said = catchToasts()
+    withAnswers()
+    const id = answerId()
+    act(() => { source.revealQuote({ answer: 1, text: 'First', selected: true }) })
+    await flushFrame()
+    const row = document.querySelector<HTMLElement>(`[data-answer="${id}"]`)
+    expect(row?.classList.contains('transcript-hit-flash')).toBe(true)
+    expect(said).toEqual([])
+  })
+
+  it('reports a missing answer or a stale whole-answer excerpt', () => {
+    const said = catchToasts()
+    withAnswers()
+    act(() => { source.revealQuote({ answer: 9, text: 'First answer' }) })
+    act(() => { source.revealQuote({ answer: 1, text: 'No longer the excerpt' }) })
+    expect(said).toEqual(['en:gui.answer.missing', 'en:gui.answer.missing'])
+  })
+
+  it('reports a selected passage that no longer matches the rendered answer', async () => {
+    const said = catchToasts()
+    withAnswers()
+    const id = answerId()
+    act(() => { source.revealQuote({ answer: 1, text: 'Gone passage', selected: true }) })
+    await flushFrame()
+    const row = document.querySelector<HTMLElement>(`[data-answer="${id}"]`)
+    expect(row?.classList.contains('transcript-hit-flash')).toBe(false)
+    expect(said).toEqual(['en:gui.answer.missing'])
   })
 })

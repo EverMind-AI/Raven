@@ -12,6 +12,7 @@
 
 import { t } from '../../i18n/t'
 import { $ } from '../../lib/dom'
+import { quotedMessage } from '../../lib/quote'
 import { current as sessionCurrent } from '../../lib/session'
 import { gateway } from '../../rpc/gateway'
 import { switchTo, watchListedRunning } from '../../state/session/registry'
@@ -109,8 +110,11 @@ export function rowFrom(it: ListedSession): SessRow {
   }
 }
 
-export const rowPreview = (text: unknown): string =>
-  String(text || '').trim().split('\n')[0]!.trim().slice(0, 60)
+export const rowPreview = (text: unknown): string => {
+  const raw = String(text || '')
+  const body = quotedMessage(raw)?.body ?? raw
+  return body.trim().split('\n')[0]!.trim().slice(0, 60)
+}
 
 /* "Recent" means the latest visible conversation change. Human sends stamp
    immediately; completions stamp again when their visible result arrives. */

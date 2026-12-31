@@ -15,6 +15,10 @@
 }
 .transcript-selection-quote:hover { background: var(--hover); }
 .transcript-selection-quote:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: 2px; }
+.transcript-selection-quote:disabled {
+  max-width: min(22rem, 100vw - 12px); cursor: default; opacity: .75;
+  overflow: hidden; text-overflow: ellipsis;
+}
 
 /* The turn nav (TurnNav.tsx): a dash per turn at the chat's right edge,
    centred on the band between the title bar's lower edge (--topbar-h, the

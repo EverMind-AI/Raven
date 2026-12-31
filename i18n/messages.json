@@ -993,6 +993,10 @@
       "en": "Quote selection",
       "zh": "引用所选文字"
     },
+    "gui.answer.quote_too_long": {
+      "en": "Selection too long to quote (max 4000 characters)",
+      "zh": "所选文字过长，无法引用（最多 4000 个字符）"
+    },
     "gui.answer.quoted": {
       "en": "Quoted answer",
       "zh": "引用的回答"

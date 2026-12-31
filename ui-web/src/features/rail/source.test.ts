@@ -40,6 +40,7 @@ async function harness({ rows = [] as Row[], cur = null as string | null } = {})
       },
       'src/i18n/t': {
         t: label,
+        I18N: { ui: { 'gui.att.note': { en: '[attachments]', zh: '[附件]' } } },
       },
       'src/lib/dom': {
         $: looseQuery(),
@@ -174,6 +175,16 @@ describe('a listed session as a row', () => {
     expect(part.rowPreview('  first line  \nsecond line')).toBe('first line')
     expect(part.rowPreview('x'.repeat(80))).toHaveLength(60)
     expect(part.rowPreview(null)).toBe('')
+  })
+
+  it('previews a quoted send through its typed body, not its quote marker', async () => {
+    const { part } = await harness()
+    const { withQuote } = await import('../../lib/quote')
+    const note = '[attachments]\n- uploads/shot.png'
+
+    expect(part.rowPreview(withQuote('follow up', { answer: 1, text: 'First answer' }))).toBe('follow up')
+    expect(part.rowPreview(`${withQuote('follow up', { answer: 1, text: 'First answer' })}\n\n${note}`)).toBe('follow up')
+    expect(part.rowPreview(`${withQuote('', { answer: 1, text: 'First answer' })}\n\n${note}`)).toBe('')
   })
 })
 

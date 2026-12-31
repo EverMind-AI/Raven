@@ -40,18 +40,21 @@ loopback listener and adjust the local port in the URL if necessary.
 ## Quote part of an answer
 
 Select text in one completed assistant answer and click **Quote selection**.
-Hover over or focus **1 quote** to check the excerpt. Your draft stays in
+A selection can be up to 4000 characters (UTF-16 code units; an emoji counts
+as two); a longer selection shows a disabled button explaining that it is too
+long. Hover over or focus **1 quote** to check the excerpt. Your draft stays in
 place. Type your follow-up and send it to include just the selected passage
 as context. Click the quote in the transcript to return to its source.
 
 To quote a whole answer, click the quote button in its action row, or
 right-click the answer and choose **Quote answer**. The composer shows it as
 **Quoted answer: ...**, and the sent message carries the same label. An
-answer longer than 2000 characters is quoted as its opening excerpt.
+answer longer than 2000 characters (UTF-16 code units) is quoted as its
+opening excerpt.
 
 To replace the quote, select another passage. To remove it without losing
-your draft, click **Remove quote** or press Escape in the message box.
-Switching chats also clears an unsent quote.
+your draft, click the remove icon (×) beside the quote or press Escape in the
+message box. Switching chats also clears an unsent quote.
 
 ## Trajectory view
 

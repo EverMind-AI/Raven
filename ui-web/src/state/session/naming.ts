@@ -20,6 +20,7 @@ import { draw as sessionDraw } from '../../features/rail/store'
 import { plainTitle } from '../../features/rail/title'
 import { I18N, t } from '../../i18n/t'
 import { $ } from '../../lib/dom'
+import { quotedMessage } from '../../lib/quote'
 import { current as sessionCurrent } from '../../lib/session'
 import { gateway } from '../../rpc/gateway'
 import { ensure, get } from './registry'
@@ -158,7 +159,8 @@ export function beginNaming(text: string, owner = sessionCurrent()): void {
   const id = s.id
   /* Not capped here: how a title fits a row is the front end's own business and
      both places that draw one already ellipsise. */
-  const fallback = String(text).trim().split('\n')[0]!.trim()
+  const body = quotedMessage(String(text || ''))?.body ?? String(text || '')
+  const fallback = body.trim().split('\n')[0]!.trim()
   s.naming = true
   if (id === sessionCurrent()) titlePlaceholder(true)
   sessionDraw()
