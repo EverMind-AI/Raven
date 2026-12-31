@@ -2517,6 +2517,8 @@ def test_user_quote_is_removed_before_title_and_preview_but_not_from_assistant(t
     session.add_message("assistant", marker)
     manager.save(session)
     assert manager.list_sessions()[0]["last_message_preview"] == marker
+    zh_note = "\n\n[\u9644\u4ef6]\n- uploads/a.txt"
+    assert manager_mod.derive_title("follow up\n\n" + marker + zh_note) == "follow up"
 
 
 def _msg(role, content):
