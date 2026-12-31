@@ -4303,3 +4303,62 @@ mod provider_view_tests {
         assert_eq!(probe_tone(&probed("http_500", None)), "warn");
     }
 }
+
+fn act_st_button(
+    key: &str,
+    title: &str,
+    style: StButtonStyle,
+    small: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let (height, px, size, radius) = if small {
+        (27.0, 10.0, 12.5, 7.0)
+    } else {
+        (32.0, 13.0, 13.0, 8.0)
+    };
+    let (bg, hover, border, hover_border, ink, weight) = match style {
+        StButtonStyle::Normal => (INK, SET_PAPER_2, SET_CONTROL, SET_ACCENT, SET_INK, 400.0),
+        StButtonStyle::Primary => (GO, GO, GO, GO, GO_INK, 500.0),
+        StButtonStyle::Ghost => (PAPER, SET_PAPER_2, SET_RULE, SET_ACCENT, SET_MUTED, 400.0),
+        StButtonStyle::Danger => (PAPER, SET_PAPER_2, CLAY, SET_ACCENT, CLAY, 400.0),
+    };
+    let mut control = row()
+        .key(key)
+        .role("button")
+        .label(title.to_owned())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(height)
+        .px(px)
+        .gap(6.0)
+        .center()
+        .radius(radius)
+        .fill(
+            if style == StButtonStyle::Ghost || style == StButtonStyle::Danger {
+                Color::TRANSPARENT
+            } else {
+                color(bg)
+            },
+        )
+        .hover_fill(color(hover))
+        .hover_border(color(hover_border))
+        .press_scale(0.97)
+        .border_sides([1.0; 4], color(border));
+    if !small {
+        control = control.min_w(if crate::i18n::is_chinese() {
+            64.0
+        } else {
+            88.0
+        });
+    }
+    if style == StButtonStyle::Primary {
+        control = control.hover_brightness(1.18);
+    }
+    control = control.child(plain(title, size, weight, ink));
+    if enabled {
+        control.on_press(action)
+    } else {
+        control.opacity(0.4)
+    }
+}

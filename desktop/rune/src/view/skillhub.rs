@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn routing_box(state: &State) -> El {
+fn routing_box(state: &State, width: f32, wrapped: bool) -> El {
     let hub_label = shared_word(
         "gui.skillsTools.skills.hub_title",
         "Use 110k+ skills from EverMind Skill Hub",
@@ -18,51 +18,98 @@ fn routing_box(state: &State) -> El {
         .map(|stats| stats.used.to_string())
         .unwrap_or_else(|| "\u{2014}".into());
     let unit = shared_word("gui.skillsTools.hub.stat_unit", "skills");
-    let stat = |key: &str, label: &str, value: &str| {
-        col()
+    let stat = |key: &str, label: &str, value: &str, first: bool| {
+        let mut cell = col()
             .key(key)
-            .px(16.0)
-            .pl(16.0)
+            .pr(16.0)
+            .pl(if first && wrapped { 0.0 } else { 16.0 })
             .gap(2.0)
-            .border_sides([0.0, 0.0, 0.0, 1.0], color(ST_HUB_BORDER))
-            .child(plain(label, 11.5, 450.0, FAINT))
-            .child(
-                row()
-                    .gap(4.0)
-                    .items_baseline()
-                    .child(mono_label(value, 19.0, 700.0, TEXT))
-                    .child(plain(unit.clone(), 11.5, 450.0, MUTED)),
-            )
+            .shrink_by(0.0);
+        if !(first && wrapped) {
+            cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], color(ST_HUB_BORDER));
+        }
+        cell.child(plain(label, 11.5, 400.0, FAINT)).child(
+            row()
+                .gap(4.0)
+                .items_baseline()
+                .child(
+                    text(value.to_owned())
+                        .font(TextStyle::new(19.0, 700.0).mono().lh(21.85))
+                        .color(color(TEXT)),
+                )
+                .child(plain(unit.clone(), 11.5, 400.0, MUTED)),
+        )
     };
     let turn_on = !state.skill_hub_on;
-    row()
+    let mut stats = row()
+        .key("hub-stats")
+        .role("group")
+        .label(shared_word(
+            "gui.skillsTools.hub.stats_aria",
+            "Skillhub totals",
+        ))
+        .gap(0.0)
+        .shrink_by(0.0)
+        .child(stat(
+            "hub-stat-searched",
+            &shared_word("gui.skillsTools.hub.stat_searched", "Searched so far"),
+            &searched,
+            true,
+        ))
+        .child(stat(
+            "hub-stat-used",
+            &shared_word("gui.skillsTools.hub.stat_used", "Used so far"),
+            &used,
+            false,
+        ));
+    if wrapped {
+        stats = stats
+            .w_full()
+            .pt(10.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], color(ST_HUB_BORDER));
+    }
+    let radius = (width * 0.88 * 0.55).max(1.0);
+    let glow = el()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .radial_gradient(
+            [0.88, 0.20],
+            [radius, radius],
+            [(0.0, color(ST_HUB_GLOW)), (1.0, Color::TRANSPARENT)],
+        )
+        .a11y_hidden();
+    let mut bento = row()
         .key("hub-routing")
         .w_full()
         .center_y()
         .gap(15.0)
-        .flex_wrap()
         .padding(16.0)
         .px(18.0)
         .radius(16.0)
+        .clip_rounded(16.0)
+        .border_layout()
         .fill(color(ST_HUB_BG))
         .border_sides([1.0; 4], color(ST_HUB_BORDER))
         .box_shadows_slice(&elevation(light_mode()))
+        .child(glow)
         .child(st_tile(TileTone::Amber, 42.0, &icons::SPARKLES, 20.0))
         .child(
             col()
                 .grow(1.0)
-                .min_w(200.0)
-                .gap(2.0)
+                .min_w(0.0)
+                .gap(0.0)
                 .child(
                     row()
                         .gap(8.0)
                         .center_y()
+                        .mb(3.0)
                         .child(
                             text(
                                 shared_word("gui.skillsTools.skills.hub_card", "Skill Hub")
                                     .to_uppercase(),
                             )
-                            .font(TextStyle::new(11.0, 600.0).mono().lh(16.0).tracking(0.9))
+                            .font(TextStyle::new(11.0, 600.0).mono().lh(16.5).tracking(0.88))
                             .color(color(AMBER)),
                         )
                         .child(st_pill(
@@ -85,32 +132,14 @@ fn routing_box(state: &State) -> El {
                             "While on, Raven automatically searches skills in EverMind Skill Hub.",
                         ),
                         12.5,
-                        450.0,
+                        400.0,
                         MUTED,
                     )
+                    .mt(2.0)
                     .wrap_anywhere(),
                 ),
         )
-        .child(
-            row()
-                .key("hub-stats")
-                .role("group")
-                .label(shared_word(
-                    "gui.skillsTools.hub.stats_aria",
-                    "Skillhub totals",
-                ))
-                .gap(0.0)
-                .child(stat(
-                    "hub-stat-searched",
-                    &shared_word("gui.skillsTools.hub.stat_searched", "Searched so far"),
-                    &searched,
-                ))
-                .child(stat(
-                    "hub-stat-used",
-                    &shared_word("gui.skillsTools.hub.stat_used", "Used so far"),
-                    &used,
-                )),
-        )
+        .child(stats)
         .child(st_switch(
             "skill-hub-switch",
             state.skill_hub_on,
@@ -118,7 +147,11 @@ fn routing_box(state: &State) -> El {
             None,
             !state.ext_busy,
             move |s: &mut State| s.set_skill_hub(turn_on),
-        ))
+        ));
+    if wrapped {
+        bento = bento.flex_wrap();
+    }
+    bento
 }
 
 fn hub_sort_label(sort: HubSort) -> String {
@@ -146,10 +179,10 @@ fn hub_sort_menu(state: &State) -> El {
         .gap(6.0)
         .center_y()
         .radius(8.0)
+        .border_layout()
         .fill(color(PAPER))
         .border_sides([1.0; 4], color(RULE))
-        .hover_fill(color(WASH))
-        .child(plain(current_label, 13.0, 450.0, TEXT))
+        .child(plain(current_label, 13.0, 400.0, TEXT))
         .child(glyph(&icons::CHEVRON_DOWN, 12.0, MUTED))
         .on_press(State::toggle_hub_sort_menu);
     wrap = wrap.child(button);
@@ -195,7 +228,7 @@ fn hub_sort_menu(state: &State) -> El {
                     .child(plain(
                         label_text,
                         12.5,
-                        if selected { 600.0 } else { 450.0 },
+                        if selected { 600.0 } else { 400.0 },
                         if selected { TEXT } else { MUTED },
                     ))
                     .on_press(move |s: &mut State| s.hub_sort_by(option)),
@@ -206,33 +239,33 @@ fn hub_sort_menu(state: &State) -> El {
     wrap
 }
 
-fn hub_skeleton() -> El {
-    let one = |index: usize| {
-        col()
-            .key(format!("hub-skel-{index}"))
-            .grow(1.0)
-            .min_w(280.0)
-            .gap(11.0)
-            .padding(15.0)
-            .px(16.0)
-            .radius(15.0)
-            .fill(color(PAPER))
-            .border_sides([1.0; 4], color(RULE))
-            .child(st_wait_bar(130.0, 14.0))
-            .child(st_wait_bar(220.0, 11.0))
-            .child(st_wait_bar(160.0, 11.0))
-            .child(st_wait_bar(260.0, 22.0))
-    };
-    row()
+fn hub_skeleton(cols: usize, cell_w: f32) -> El {
+    let inner = (cell_w - 34.0).max(0.0);
+    let mut cards = Vec::new();
+    for index in 0..3 {
+        cards.push(
+            col()
+                .key(format!("hub-skel-{index}"))
+                .w_full()
+                .gap(11.0)
+                .padding(15.0)
+                .px(16.0)
+                .radius(15.0)
+                .border_layout()
+                .fill(color(PAPER))
+                .border_sides([1.0; 4], color(RULE))
+                .child(st_wait_bar(inner * 0.46, 14.0))
+                .child(st_wait_bar(inner * 0.88, 11.0))
+                .child(st_wait_bar(inner * 0.62, 11.0))
+                .child(st_wait_bar(inner, 22.0)),
+        );
+    }
+    col()
         .key("hub-loading")
         .w_full()
-        .gap(14.0)
-        .items_start()
         .role("status")
         .label(shared_word("gui.skillsTools.hub.loading", "Loading"))
-        .child(one(0))
-        .child(one(1))
-        .child(one(2))
+        .child(card_grid(cards, cols, cell_w, 14.0))
 }
 
 fn hub_state_box(state: &State) -> El {
@@ -295,8 +328,10 @@ fn hub_state_box(state: &State) -> El {
         .padding(20.0)
         .py(34.0)
         .radius(14.0)
+        .border_layout()
         .fill(color(PAPER))
         .border_sides([1.0; 4], color(RULE))
+        .border_dash(4.0, 4.0)
         .child(
             col()
                 .size(44.0, 44.0)
@@ -311,14 +346,18 @@ fn hub_state_box(state: &State) -> El {
                 )),
         )
         .child(plain(title, 14.5, 600.0, TEXT))
-        .child(plain(sub, 13.0, 450.0, MUTED).wrap_anywhere().max_w(345.0));
+        .child(
+            plain(sub, 13.0, 400.0, MUTED)
+                .wrap_anywhere()
+                .max_w(ch_units(13.0, 46.0)),
+        );
     if error && let Some(detail) = &state.hub_err {
         box_el = box_el.child(st_inline_err("hub-error-detail", detail.as_str()));
     }
     box_el.child(action)
 }
 
-fn hub_card(state: &State, item: &HubItem, cell_w: f32) -> El {
+fn hub_card(state: &State, item: &HubItem, cell_w: f32, column: usize) -> Vec<El> {
     let copies = state.hub_copies_for(item);
     let installed = copies.global || copies.project;
     let other = if copies.global == copies.project {
@@ -338,14 +377,38 @@ fn hub_card(state: &State, item: &HubItem, cell_w: f32) -> El {
     let scopes_label = scopes.join(" + ");
     let installing = state.hub_install_busy && state.hub_install_id == item.id;
     let removing = state.hub_remove_busy;
+    let inner_w = (cell_w - 34.0).max(0.0);
+    let card_bg = col()
+        .key(format!("hub-card-{}", item.id))
+        .grid_place(column, 1, 0, 4)
+        .w(cell_w)
+        .radius(15.0)
+        .border_layout()
+        .fill(color(PAPER))
+        .border_sides(
+            [1.0; 4],
+            color(if installed { ST_HUB_BORDER } else { RULE }),
+        )
+        .box_shadow(shadow(
+            1.0,
+            2.0,
+            0.0,
+            Color::srgb_u8(35, 28, 18).alpha(0.04),
+        ));
     let open_id = item.id.clone();
     let name_el = row()
         .key(format!("hub-open-{}", item.id))
         .role("button")
         .label(item.name.clone())
         .focusable(true)
+        .hover_group_pointer()
+        .min_w(0.0)
         .on_press(move |s: &mut State| s.open_hub_detail(&open_id))
-        .child(plain_mono(item.name.as_str(), 13.5, 600.0, TEXT).truncate());
+        .child(
+            plain_mono(item.name.as_str(), 13.5, 600.0, TEXT)
+                .truncate()
+                .group_color(color(AMBER)),
+        );
     let mut tags = row().gap(5.0).center_y().flex_wrap();
     if !item.category.is_empty() {
         tags = tags.child(st_pill(item.category.as_str(), PillTone::Hub));
@@ -366,10 +429,40 @@ fn hub_card(state: &State, item: &HubItem, cell_w: f32) -> El {
             PillTone::Ok,
         ));
     }
+    let head = row()
+        .grid_place(column, 1, 0, 1)
+        .w(inner_w)
+        .ml(17.0)
+        .pt(16.0)
+        .items_start()
+        .gap(11.0)
+        .min_w(0.0)
+        .child(st_tile(
+            category_tone(item.category.as_str()),
+            30.0,
+            &icons::SPARKLES,
+            15.0,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(name_el)
+                .child(tags),
+        );
+    let desc = plain(item.description.as_str(), 12.5, 400.0, MUTED)
+        .grid_place(column, 1, 1, 1)
+        .w(inner_w)
+        .ml(17.0)
+        .min_w(0.0)
+        .max_lines(2);
     let mut tag_list = row()
         .key(format!("hub-tags-{}", item.id))
-        .w_full()
-        .min_h(18.0)
+        .grid_place(column, 1, 2, 1)
+        .w(inner_w)
+        .ml(17.0)
+        .min_w(0.0)
         .gap(5.0)
         .flex_wrap();
     for tag in &item.tags {
@@ -379,10 +472,10 @@ fn hub_card(state: &State, item: &HubItem, cell_w: f32) -> El {
                 .py(1.0)
                 .radius(6.0)
                 .fill(color(RAISED))
-                .child(plain_mono(format!("#{tag}"), 11.0, 450.0, FAINT)),
+                .child(plain_mono(format!("#{tag}"), 11.0, 400.0, FAINT)),
         );
     }
-    let score = item.quality_score.clamp(0.0, 1.0) as f32;
+    let pct = (item.quality_score * 100.0).round().clamp(0.0, 100.0) as f32;
     let score_text = format!("{:.2}", item.quality_score);
     let meter = row()
         .gap(5.0)
@@ -393,14 +486,20 @@ fn hub_card(state: &State, item: &HubItem, cell_w: f32) -> El {
             &[("score", &score_text)],
         ))
         .child(
-            row().w(44.0).h(5.0).radius(2.5).fill(color(RAISED)).child(
-                el().w((44.0 * score).max(0.0))
-                    .h_full()
-                    .radius(2.5)
-                    .fill(color(AMBER)),
-            ),
+            row()
+                .w(44.0)
+                .h(5.0)
+                .radius(2.5)
+                .clip_rounded(2.5)
+                .fill(color(RAISED))
+                .child(
+                    el().w(44.0 * pct / 100.0)
+                        .h_full()
+                        .radius(2.5)
+                        .fill(color(AMBER)),
+                ),
         )
-        .child(mono_label(score_text, 11.5, 500.0, FAINT));
+        .child(plain_mono(score_text, 11.5, 400.0, FAINT));
     let metrics = row()
         .gap(10.0)
         .center_y()
@@ -412,16 +511,16 @@ fn hub_card(state: &State, item: &HubItem, cell_w: f32) -> El {
                 .gap(3.0)
                 .center_y()
                 .child(glyph(&icons::DOWNLOAD, 12.0, FAINT))
-                .child(plain(fmt_count(item.install_count), 11.5, 450.0, FAINT)),
+                .child(plain(fmt_count(item.install_count), 11.5, 400.0, FAINT)),
         )
         .child(
             row()
                 .gap(3.0)
                 .center_y()
                 .child(glyph(&icons::STAR, 12.0, FAINT))
-                .child(plain(fmt_count(item.github_star), 11.5, 450.0, FAINT)),
+                .child(plain(fmt_count(item.github_star), 11.5, 400.0, FAINT)),
         );
-    let mut actions = row().gap(6.0).center_y().flex_wrap().justify_end();
+    let mut actions = row().gap(6.0).center_y().shrink_by(0.0);
     if installed {
         let item_ask = item.clone();
         let copies_ask = copies.clone();
@@ -477,60 +576,40 @@ fn hub_card(state: &State, item: &HubItem, cell_w: f32) -> El {
         );
     }
     let foot = row()
-        .w_full()
+        .grid_place(column, 1, 3, 1)
+        .w(inner_w)
+        .ml(17.0)
         .center_y()
         .justify_between()
         .gap(10.0)
-        .flex_wrap()
         .pt(10.0)
+        .pb(13.0)
+        .border_layout()
         .border_sides([1.0, 0.0, 0.0, 0.0], color(ST_TRAY_LINE))
         .child(metrics)
         .child(actions);
-    col()
-        .key(format!("hub-card-{}", item.id))
-        .w(cell_w)
-        .max_w(cell_w)
-        .gap(10.0)
-        .padding(15.0)
-        .px(16.0)
-        .pb(12.0)
-        .radius(15.0)
-        .fill(color(PAPER))
-        .border_sides(
-            [1.0; 4],
-            color(if installed { ST_HUB_BORDER } else { RULE }),
-        )
-        .shadow(1.0, 2.0, color(RING_2))
-        .child(
-            row()
-                .w_full()
-                .items_start()
-                .gap(11.0)
-                .child(st_tile(
-                    category_tone(item.category.as_str()),
-                    30.0,
-                    &icons::SPARKLES,
-                    15.0,
-                ))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(name_el)
-                        .child(tags),
-                ),
-        )
-        .child(
-            plain(item.description.as_str(), 12.5, 450.0, MUTED)
-                .w_full()
-                .max_lines(2),
-        )
-        .child(tag_list)
-        .child(foot)
+    vec![card_bg, head, desc, tag_list, foot]
 }
 
-fn hub_shelf(state: &State, width: f32) -> El {
+fn hub_grid(state: &State, rows: &[HubItem], cols: usize, cell_w: f32) -> El {
+    let cols = cols.max(1);
+    let tracks: Vec<rune::GridTrack> = (0..cols)
+        .map(|_| rune::GridTrack::new(300.0, 1.0))
+        .collect();
+    let mut grid = col().w_full().gap(14.0);
+    for chunk in rows.chunks(cols) {
+        let mut line = el().w_full().grid_columns(&tracks).gaps(10.0, 14.0);
+        for (col, item) in chunk.iter().enumerate() {
+            for part in hub_card(state, item, cell_w, col) {
+                line = line.child(part);
+            }
+        }
+        grid = grid.child(line);
+    }
+    grid
+}
+
+fn hub_shelf(state: &State, width: f32, window_width: f32) -> El {
     let rows = hub_sorted(&state.hub_items, state.hub_sort);
     let open_site = is_http_url(&state.hub_base);
     let total_text = if state.hub_loaded {
@@ -546,11 +625,12 @@ fn hub_shelf(state: &State, width: f32) -> El {
         .flex_wrap()
         .px(2.0)
         .pt(2.0)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(color(WARM)).shadow(
-            0.0,
-            0.0,
-            color(WARM).alpha(0.2),
-        ))
+        .child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(WARM))
+                .box_shadow(shadow(0.0, 0.0, 3.0, color(WARM).alpha(0.20))),
+        )
         .child(plain(
             shared_word("gui.skillsTools.hub.title", "Skillhub"),
             13.0,
@@ -563,12 +643,16 @@ fn hub_shelf(state: &State, width: f32) -> El {
                 .py(1.0)
                 .radius(99.0)
                 .fill(color(RAISED))
-                .child(mono_label(total_text, 11.0, 600.0, MUTED)),
+                .child(
+                    text(total_text)
+                        .font(TextStyle::new(11.0, 600.0).mono().lh(16.5))
+                        .color(color(MUTED)),
+                ),
         )
         .child(plain(
             shared_word("gui.skillsTools.hub.sub", "Browse and install locally"),
             12.0,
-            450.0,
+            400.0,
             FAINT,
         ))
         .child(el().grow(1.0));
@@ -582,10 +666,10 @@ fn hub_shelf(state: &State, width: f32) -> El {
         Some(&icons::RELOAD),
     );
     refresh = refresh.on_press(|s: &mut State| s.hub_load(false));
-    head = head.child(refresh);
+    let mut actions = row().gap(6.0).center_y().shrink_by(0.0).child(refresh);
     if open_site {
         let base = state.hub_base.clone();
-        head = head.child(
+        actions = actions.child(
             row()
                 .key("hub-open-site")
                 .role("button")
@@ -596,10 +680,6 @@ fn hub_shelf(state: &State, width: f32) -> El {
                 .focusable(true)
                 .gap(4.0)
                 .center_y()
-                .px(3.0)
-                .py(2.0)
-                .radius(5.0)
-                .hover_fill(color(WASH))
                 .child(plain(
                     shared_word("gui.skillsTools.hub.open_site", "Open in Skillhub"),
                     12.0,
@@ -612,6 +692,7 @@ fn hub_shelf(state: &State, width: f32) -> El {
                 }),
         );
     }
+    head = head.child(actions);
     let mut chips = row()
         .key("hub-categories")
         .role("group")
@@ -662,18 +743,14 @@ fn hub_shelf(state: &State, width: f32) -> El {
         .child(bar);
     let (cols, cell_w) = grid_columns(width, 300.0, 14.0);
     if state.hub_loading && rows.is_empty() {
-        shelf = shelf.child(hub_skeleton());
+        shelf = shelf.child(hub_skeleton(cols, cell_w));
     } else if !state.hub_loading && state.hub_err.is_some() && rows.is_empty() {
         shelf = shelf.child(hub_state_box(state));
     } else if !state.hub_loading && state.hub_err.is_none() && state.hub_loaded && rows.is_empty() {
         shelf = shelf.child(hub_state_box(state));
     }
     if !rows.is_empty() {
-        let cards: Vec<El> = rows
-            .iter()
-            .map(|item| hub_card(state, item, cell_w))
-            .collect();
-        shelf = shelf.child(card_grid(cards, cols, cell_w, 14.0));
+        shelf = shelf.child(hub_grid(state, &rows, cols, cell_w));
         let more_text = shared_fill(
             "gui.skillsTools.hub.more",
             "Showing 1-{shown} of {total}",
@@ -689,7 +766,7 @@ fn hub_shelf(state: &State, width: f32) -> El {
             .justify_center()
             .gap(12.0)
             .pt(2.0)
-            .child(plain(more_text, 12.0, 450.0, FAINT));
+            .child(plain(more_text, 12.0, 400.0, FAINT));
         if state.hub_more {
             let button = st_button(
                 "hub-load-more",
@@ -712,12 +789,13 @@ fn hub_shelf(state: &State, width: f32) -> El {
     {
         shelf = shelf.child(st_inline_err("hub-error-inline", error.as_str()));
     }
+    let _ = window_width;
     shelf
 }
 
 fn hub_chip(key: &str, label_text: &str, selected: bool, category: &str) -> El {
     let category = category.to_owned();
-    row()
+    let mut chip = row()
         .key(key)
         .role("button")
         .label(label_text.to_owned())
@@ -727,12 +805,12 @@ fn hub_chip(key: &str, label_text: &str, selected: bool, category: &str) -> El {
         .px(9.0)
         .center()
         .radius(7.0)
+        .border_layout()
         .fill(if selected {
             color(SEG_ON)
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(color(if selected { SEG_ON } else { WASH }))
         .border_sides(
             [1.0; 4],
             if selected {
@@ -740,14 +818,17 @@ fn hub_chip(key: &str, label_text: &str, selected: bool, category: &str) -> El {
             } else {
                 Color::TRANSPARENT
             },
-        )
-        .child(plain(
-            label_text,
-            12.5,
-            if selected { 600.0 } else { 450.0 },
-            if selected { TEXT } else { MUTED },
-        ))
-        .on_press(move |s: &mut State| s.hub_category(&category))
+        );
+    if selected {
+        chip = chip.box_shadow(shadow(1.0, 2.0, 0.0, Color::srgb_u8(0, 0, 0).alpha(0.04)));
+    }
+    chip.child(plain(
+        label_text,
+        12.5,
+        if selected { 600.0 } else { 400.0 },
+        if selected { TEXT } else { MUTED },
+    ))
+    .on_press(move |s: &mut State| s.hub_category(&category))
 }
 
 pub(super) fn hub_install_modal(state: &State, layout: Layout) -> Option<El> {
@@ -783,6 +864,7 @@ pub(super) fn hub_install_modal(state: &State, layout: Layout) -> Option<El> {
         .padding(16.0)
         .px(18.0)
         .pb(14.0)
+        .border_layout()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
         .child(st_tile(TileTone::Amber, 42.0, &icons::DOWNLOAD, 20.0))
         .child(
@@ -859,8 +941,12 @@ pub(super) fn hub_install_modal(state: &State, layout: Layout) -> Option<El> {
             .padding(12.0)
             .px(13.0)
             .radius(12.0)
+            .border_layout()
             .fill(color(if is_selected { ST_HUB_BG } else { PAPER }))
             .border_sides([1.0; 4], color(if is_selected { AMBER } else { RULE }));
+        if is_selected {
+            row_el = row_el.box_shadow(shadow(0.0, 0.0, 1.0, color(AMBER)));
+        }
         if !enabled {
             row_el = row_el.opacity(0.6);
         }
@@ -1177,14 +1263,15 @@ pub(super) fn hub_install_modal(state: &State, layout: Layout) -> Option<El> {
         .w_full()
         .max_h(dialog_body_max(layout))
         .scroll(ScrollSpec::default())
-        .scroll_bar_styled(overlay_bar())
-        .child(content);
+        .child(content)
+        .scroll_bar_styled(overlay_bar());
     let footer = row()
         .w_full()
         .center_y()
         .gap(9.0)
         .padding(12.0)
         .px(18.0)
+        .border_layout()
         .fill(color(ST_TRAY))
         .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
         .child(
@@ -1194,7 +1281,7 @@ pub(super) fn hub_install_modal(state: &State, layout: Layout) -> Option<El> {
                     "Files the suffix and size policy refuses are listed in the install result.",
                 ),
                 11.5,
-                450.0,
+                400.0,
                 FAINT,
             )
             .grow(1.0)
@@ -1267,16 +1354,18 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
     let close = |s: &mut State| s.close_hub_detail();
     let card = skills_dialog_card("hub-detail-dialog", &title, layout, 560.0, close);
     let Some(detail) = detail else {
+        let inner = ((layout.width - 32.0).min(560.0) - 38.0).max(0.0);
         let body = col()
             .key("hub-detail-loading")
             .w_full()
-            .gap(10.0)
-            .padding(18.0)
+            .gap(14.0)
+            .padding(16.0)
+            .px(18.0)
             .role("status")
             .label(shared_word("gui.skillsTools.hub.loading", "Loading"))
-            .child(st_wait_bar(230.0, 16.0))
-            .child(st_wait_bar(420.0, 11.0))
-            .child(st_wait_bar(340.0, 11.0));
+            .child(st_wait_bar(inner * 0.46, 16.0))
+            .child(st_wait_bar(inner * 0.88, 11.0))
+            .child(st_wait_bar(inner * 0.72, 11.0));
         return Some(skills_veil("hub-detail-veil", card.child(body)));
     };
     let item = &detail.item;
@@ -1319,15 +1408,15 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
                 }),
         );
     } else if !item.source.is_empty() {
-        sub = sub.child(plain(item.source.as_str(), 12.0, 450.0, MUTED));
+        sub = sub.child(plain(item.source.as_str(), 12.0, 400.0, MUTED));
     } else if !item.source_url.is_empty() {
-        sub = sub.child(plain(item.source_url.as_str(), 12.0, 450.0, MUTED));
+        sub = sub.child(plain(item.source_url.as_str(), 12.0, 400.0, MUTED));
     }
     if !item.license.is_empty() {
-        sub = sub.child(plain("\u{b7}", 12.0, 450.0, MUTED)).child(plain(
+        sub = sub.child(plain("\u{b7}", 12.0, 400.0, MUTED)).child(plain(
             item.license.as_str(),
             12.0,
-            450.0,
+            400.0,
             MUTED,
         ));
     }
@@ -1338,6 +1427,7 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
         .padding(16.0)
         .px(18.0)
         .pb(14.0)
+        .border_layout()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT))
         .child(st_tile(
             category_tone(item.category.as_str()),
@@ -1362,15 +1452,6 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
             )
             .on_press(State::close_hub_detail),
         );
-    let fact = |key: &str, label_text: &str, value: El| -> El {
-        row()
-            .key(key)
-            .w_full()
-            .items_start()
-            .gap(14.0)
-            .child(plain(label_text, 12.5, 450.0, FAINT).w(116.0))
-            .child(value.grow(1.0).min_w(0.0))
-    };
     let local_text = if where_label.is_empty() {
         shared_word("gui.skillsTools.hub.not_installed", "Not installed")
     } else {
@@ -1380,28 +1461,40 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
             &[("scopes", &where_label)],
         )
     };
-    let facts = col()
+    let fact_pair = |key: &str, label_text: &str, value: El| -> [El; 2] {
+        [
+            plain(label_text, 12.5, 400.0, FAINT).key(key),
+            value.min_w(0.0).wrap_anywhere(),
+        ]
+    };
+    let mut facts = el()
         .key("hub-detail-facts")
         .w_full()
-        .gap(8.0)
+        .grid_columns(&[
+            rune::GridTrack::max_content(),
+            rune::GridTrack::new(0.0, 1.0),
+        ])
+        .gaps(8.0, 14.0)
+        .items_baseline()
         .pt(10.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
-        .child(fact(
+        .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT));
+    for pair in [
+        fact_pair(
             "hub-fact-score",
             &shared_word("gui.skillsTools.hub.fact_score_label", "Quality score"),
-            plain_mono(format!("{:.2}", item.quality_score), 12.5, 450.0, TEXT),
-        ))
-        .child(fact(
+            plain_mono(format!("{:.2}", item.quality_score), 12.5, 400.0, TEXT),
+        ),
+        fact_pair(
             "hub-fact-installs",
             &shared_word("gui.skillsTools.hub.fact_installs", "Installs"),
-            plain_mono(item.install_count.to_string(), 12.5, 450.0, TEXT),
-        ))
-        .child(fact(
+            plain_mono(item.install_count.to_string(), 12.5, 400.0, TEXT),
+        ),
+        fact_pair(
             "hub-fact-stars",
             &shared_word("gui.skillsTools.hub.fact_stars", "GitHub stars"),
-            plain_mono(item.github_star.to_string(), 12.5, 450.0, TEXT),
-        ))
-        .child(fact(
+            plain_mono(item.github_star.to_string(), 12.5, 400.0, TEXT),
+        ),
+        fact_pair(
             "hub-fact-tokens",
             &shared_word("gui.skillsTools.hub.fact_tokens", "Body tokens"),
             plain_mono(
@@ -1411,87 +1504,113 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
                     &[("tokens", &detail.body_tokens.to_string())],
                 ),
                 12.5,
-                450.0,
+                400.0,
                 TEXT,
             ),
-        ))
-        .child(fact(
+        ),
+        fact_pair(
             "hub-fact-local",
             &shared_word("gui.skillsTools.hub.fact_local", "On this machine"),
-            plain(local_text, 12.5, 450.0, TEXT).wrap_anywhere(),
-        ));
+            plain(local_text, 12.5, 400.0, TEXT),
+        ),
+    ] {
+        for part in pair {
+            facts = facts.child(part);
+        }
+    }
     let subscore = |key: &str, label_text: &str, value: i64| -> El {
         let fraction = (value.max(0) as f32 / 10.0).clamp(0.0, 1.0);
-        row()
-            .key(key)
+        el().key(key)
             .w_full()
-            .center_y()
+            .grid_columns(&[
+                rune::GridTrack::fixed(74.0),
+                rune::GridTrack::new(0.0, 1.0),
+                rune::GridTrack::fixed(30.0),
+            ])
             .gap(10.0)
-            .child(plain(label_text, 12.0, 450.0, MUTED).w(74.0))
+            .items_center()
+            .child(plain(label_text, 12.0, 400.0, MUTED))
             .child(
                 row()
-                    .grow(1.0)
+                    .w_full()
                     .min_w(0.0)
                     .h(7.0)
                     .radius(3.5)
                     .fill(color(RAISED))
                     .child(el().w_frac(fraction).h_full().radius(3.5).fill(color(MOSS))),
             )
-            .child(plain_mono(format!("{value}/10"), 12.0, 450.0, MUTED).w(30.0))
+            .child(plain_mono(format!("{value}/10"), 12.0, 400.0, MUTED))
     };
     let subscores = col()
         .w_full()
-        .gap(7.0)
-        .child(plain(
-            shared_word("gui.skillsTools.hub.subscores", "Quality breakdown"),
-            12.5,
-            600.0,
-            TEXT,
-        ))
-        .child(subscore(
-            "hub-sub-utility",
-            &shared_word("gui.skillsTools.hub.sub_utility", "Utility"),
-            detail.subscores.utility,
-        ))
-        .child(subscore(
-            "hub-sub-robustness",
-            &shared_word("gui.skillsTools.hub.sub_robustness", "Robustness"),
-            detail.subscores.robustness,
-        ))
-        .child(subscore(
-            "hub-sub-safety",
-            &shared_word("gui.skillsTools.hub.sub_safety", "Safety"),
-            detail.subscores.safety,
-        ));
-    let mut content = col().w_full().gap(14.0).padding(16.0).px(18.0);
-
-    if !item.description.is_empty() {
-        content =
-            content.child(plain(item.description.as_str(), 13.0, 450.0, MUTED).wrap_anywhere());
-    }
-    content = content.child(facts).child(subscores);
-    if !detail.files.is_empty() {
-        let mut files = row().w_full().gap(6.0).flex_wrap().child(
+        .gap(0.0)
+        .child(
             plain(
-                shared_word("gui.skillsTools.hub.files", "Files"),
+                shared_word("gui.skillsTools.hub.subscores", "Quality breakdown"),
                 12.5,
                 600.0,
                 TEXT,
             )
-            .w_full(),
+            .mb(8.0),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(7.0)
+                .child(subscore(
+                    "hub-sub-utility",
+                    &shared_word("gui.skillsTools.hub.sub_utility", "Utility"),
+                    detail.subscores.utility,
+                ))
+                .child(subscore(
+                    "hub-sub-robustness",
+                    &shared_word("gui.skillsTools.hub.sub_robustness", "Robustness"),
+                    detail.subscores.robustness,
+                ))
+                .child(subscore(
+                    "hub-sub-safety",
+                    &shared_word("gui.skillsTools.hub.sub_safety", "Safety"),
+                    detail.subscores.safety,
+                )),
         );
+    let mut content = col().w_full().gap(14.0).padding(16.0).px(18.0);
+
+    if !item.description.is_empty() {
+        content = content.child(
+            plain(item.description.as_str(), 13.0, 400.0, MUTED)
+                .font(TextStyle::new(13.0, 400.0).lh(20.8))
+                .wrap_anywhere(),
+        );
+    }
+    content = content.child(facts).child(subscores);
+    if !detail.files.is_empty() {
+        let mut tags = row().w_full().gap(6.0).flex_wrap();
         for file in &detail.files {
-            files = files.child(
+            tags = tags.child(
                 row()
                     .px(9.0)
                     .py(3.0)
                     .radius(7.0)
                     .fill(color(ST_TRAY))
                     .border_sides([1.0; 4], color(RULE))
-                    .child(plain_mono(file.clone(), 12.0, 450.0, MUTED)),
+                    .child(plain_mono(file.clone(), 12.0, 400.0, MUTED)),
             );
         }
-        content = content.child(files);
+        content = content.child(
+            col()
+                .w_full()
+                .gap(0.0)
+                .child(
+                    plain(
+                        shared_word("gui.skillsTools.hub.files", "Files"),
+                        12.5,
+                        600.0,
+                        TEXT,
+                    )
+                    .mb(8.0),
+                )
+                .child(tags),
+        );
     }
     content = content.child(
         col()
@@ -1501,10 +1620,9 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
             .px(12.0)
             .radius(10.0)
             .fill(color(ST_CMD_BG))
-            .border_sides([1.0; 4], color(ST_CMD_LINE))
             .child(
                 text(strip_frontmatter(&detail.skill_md).to_owned())
-                    .font(TextStyle::new(12.0, 450.0).mono().lh(18.6))
+                    .font(TextStyle::new(12.0, 400.0).mono().lh(18.6))
                     .color(color(ST_CMD_FG))
                     .wrap_anywhere(),
             ),
@@ -1514,8 +1632,8 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
         .w_full()
         .max_h(dialog_body_max(layout))
         .scroll(ScrollSpec::default())
-        .scroll_bar_styled(overlay_bar())
-        .child(content);
+        .child(content)
+        .scroll_bar_styled(overlay_bar());
     let foot_note = if where_label.is_empty() {
         shared_word(
             "gui.skillsTools.hub.detail_foot_new",
@@ -1535,10 +1653,11 @@ pub(super) fn hub_detail_modal(state: &State, layout: Layout) -> Option<El> {
         .gap(9.0)
         .padding(12.0)
         .px(18.0)
+        .border_layout()
         .fill(color(ST_TRAY))
         .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
         .child(
-            plain(foot_note, 11.5, 450.0, FAINT)
+            plain(foot_note, 11.5, 400.0, FAINT)
                 .grow(1.0)
                 .min_w(0.0)
                 .wrap_anywhere(),
@@ -1638,11 +1757,12 @@ pub(super) fn hub_remove_confirm_modal(state: &State, layout: Layout) -> Option<
     Some(skills_veil("hub-remove-confirm-veil", card))
 }
 
-pub(super) fn hub_body(state: &State, width: f32) -> El {
+pub(super) fn hub_body(state: &State, width: f32, window_width: f32) -> El {
+    let wrapped = window_width <= 720.0;
     col()
         .key("hub-pane")
         .w_full()
         .gap(18.0)
-        .child(routing_box(state))
-        .child(hub_shelf(state, width))
+        .child(routing_box(state, width, wrapped))
+        .child(hub_shelf(state, width, window_width))
 }

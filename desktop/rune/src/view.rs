@@ -421,11 +421,16 @@ fn page_bar(
     let bar = row()
         .key("page-bar")
         .w_full()
+        .min_h(33.0)
+        .flex_wrap()
         .center_y()
         .justify_between()
         .gap(12.0)
         .child(
             label(title, FS_PAGE, 600.0, TEXT)
+                .font(TextStyle::new(FS_PAGE, 600.0).lh(27.0))
+                .self_start()
+                .mt(3.0)
                 .grow(1.0)
                 .shrink()
                 .truncate(),
@@ -14855,38 +14860,46 @@ enum TileTone {
 }
 
 struct StTile {
-    bg: Tone,
+    start: Tone,
+    end: Tone,
     fg: Tone,
 }
 
 fn tile_style(tone: TileTone) -> StTile {
     match tone {
         TileTone::Blue => StTile {
-            bg: ST_TILE_BLUE_BG,
+            start: ST_TILE_BLUE_BG,
+            end: ST_TILE_BLUE_END,
             fg: ST_TILE_BLUE_FG,
         },
         TileTone::Amber => StTile {
-            bg: ST_TILE_AMBER_BG,
+            start: ST_TILE_AMBER_BG,
+            end: ST_TILE_AMBER_END,
             fg: ST_TILE_AMBER_FG,
         },
         TileTone::Moss => StTile {
-            bg: ST_TILE_MOSS_BG,
+            start: ST_TILE_MOSS_BG,
+            end: ST_TILE_MOSS_END,
             fg: ST_TILE_MOSS_FG,
         },
         TileTone::Clay => StTile {
-            bg: ST_TILE_CLAY_BG,
+            start: ST_TILE_CLAY_BG,
+            end: ST_TILE_CLAY_END,
             fg: ST_TILE_CLAY_FG,
         },
         TileTone::Plum => StTile {
-            bg: ST_TILE_PLUM_BG,
+            start: ST_TILE_PLUM_BG,
+            end: ST_TILE_PLUM_END,
             fg: ST_TILE_PLUM_FG,
         },
         TileTone::Teal => StTile {
-            bg: ST_TILE_TEAL_BG,
+            start: ST_TILE_TEAL_BG,
+            end: ST_TILE_TEAL_END,
             fg: ST_TILE_TEAL_FG,
         },
         TileTone::Slate => StTile {
-            bg: ST_TILE_SLATE_BG,
+            start: ST_TILE_SLATE_BG,
+            end: ST_TILE_SLATE_END,
             fg: ST_TILE_SLATE_FG,
         },
     }
@@ -14945,10 +14958,18 @@ fn tool_tone(id: &str) -> TileTone {
     }
 }
 
+/// The advance of Inter Regular's `0` glyph in em, the CSS `ch` unit the web
+/// client's text measures are set in.
+const CH_UNIT: f32 = 1292.0 / 2048.0;
+
+fn ch_units(size: f32, count: f32) -> f32 {
+    size * count * CH_UNIT
+}
+
 fn plain(value: impl Into<String>, size: f32, weight: f32, ink: Tone) -> El {
     let value = value.into();
     text(value.clone())
-        .font(TextStyle::new(size, weight).lh(size + 6.0))
+        .font(TextStyle::new(size, weight).lh(size * 1.5))
         .color(color(ink))
         .help_when_truncated(value)
 }
@@ -14956,7 +14977,7 @@ fn plain(value: impl Into<String>, size: f32, weight: f32, ink: Tone) -> El {
 fn plain_mono(value: impl Into<String>, size: f32, weight: f32, ink: Tone) -> El {
     let value = value.into();
     text(value.clone())
-        .font(TextStyle::new(size, weight).mono().lh(size + 5.0))
+        .font(TextStyle::new(size, weight).mono().lh(size * 1.5))
         .color(color(ink))
         .help_when_truncated(value)
 }
@@ -14974,7 +14995,10 @@ fn st_tile(tone: TileTone, size: f32, icon: &'static Icon, icon_size: f32) -> El
         .size(dim, dim)
         .center()
         .radius(radius)
-        .fill(color(style.bg))
+        .linear_gradient(
+            155f32.to_radians(),
+            [(0.0, color(style.start)), (1.0, color(style.end))],
+        )
         .border_sides([1.0; 4], color(RING))
         .child(glyph(icon, icon_size, style.fg))
 }
@@ -14994,7 +15018,7 @@ enum PillTone {
 fn st_pill(value: impl Into<String>, tone: PillTone) -> El {
     let value = value.into();
     let weight = match tone {
-        PillTone::Neutral => 500.0,
+        PillTone::Neutral | PillTone::Mono => 500.0,
         _ => 600.0,
     };
     let (bg, fg) = match tone {
@@ -15016,7 +15040,7 @@ fn st_pill(value: impl Into<String>, tone: PillTone) -> El {
         .py(1.0)
         .gap(4.0)
         .center_y()
-        .radius(99.0)
+        .radius(if tone == PillTone::Mono { 6.0 } else { 99.0 })
         .fill(bg)
         .child(label_el)
 }
@@ -15046,11 +15070,11 @@ fn st_button(
     } else {
         (32.0, 13.0, 13.0, 8.0)
     };
-    let (bg, hover, border, hover_border, ink, weight) = match style {
-        StButtonStyle::Normal => (INK, SET_PAPER_2, SET_CONTROL, SET_ACCENT, SET_INK, 400.0),
-        StButtonStyle::Primary => (GO, GO, GO, GO, GO_INK, 500.0),
-        StButtonStyle::Ghost => (PAPER, SET_PAPER_2, SET_RULE, SET_ACCENT, SET_MUTED, 400.0),
-        StButtonStyle::Danger => (PAPER, SET_PAPER_2, CLAY, SET_ACCENT, CLAY, 400.0),
+    let (bg, border, ink) = match style {
+        StButtonStyle::Normal => (color(PAPER), color(RULE), TEXT),
+        StButtonStyle::Primary => (color(ST_GO), color(ST_GO), ST_GO_INK),
+        StButtonStyle::Ghost => (Color::TRANSPARENT, Color::TRANSPARENT, MUTED),
+        StButtonStyle::Danger => (Color::TRANSPARENT, color(CLAY).alpha(0.35), CLAY),
     };
     let mut control = row()
         .key(key)
@@ -15063,31 +15087,31 @@ fn st_button(
         .gap(6.0)
         .center()
         .radius(radius)
-        .fill(
-            if style == StButtonStyle::Ghost || style == StButtonStyle::Danger {
-                Color::TRANSPARENT
-            } else {
-                color(bg)
-            },
-        )
-        .hover_fill(color(hover))
-        .hover_border(color(hover_border))
-        .press_scale(0.97)
-        .border_sides([1.0; 4], color(border));
-    if !small {
-        control = control.min_w(if crate::i18n::is_chinese() {
-            64.0
+        .border_layout()
+        .fill(bg)
+        .border_sides([1.0; 4], border);
+    control = match style {
+        StButtonStyle::Normal => control.hover_border(color(AMBER)),
+        StButtonStyle::Primary => control.hover_brightness(1.1),
+        StButtonStyle::Ghost => control
+            .hover_group()
+            .hover_fill(color(RAISED))
+            .hover_border(Color::TRANSPARENT),
+        StButtonStyle::Danger => control
+            .hover_fill(color(CLAY).alpha(0.09))
+            .hover_border(color(CLAY)),
+    };
+    let tint = |el: El| -> El {
+        if style == StButtonStyle::Ghost {
+            el.group_color(color(TEXT))
         } else {
-            88.0
-        });
-    }
-    if style == StButtonStyle::Primary {
-        control = control.hover_brightness(1.18);
-    }
+            el
+        }
+    };
     if let Some(icon) = icon {
-        control = control.child(glyph(icon, if small { 13.0 } else { 14.0 }, ink));
+        control = control.child(tint(glyph(icon, if small { 13.0 } else { 14.0 }, ink)));
     }
-    control = control.child(plain(title, size, weight, ink));
+    control = control.child(tint(plain(title, size, 500.0, ink)));
     if !enabled {
         control = control.opacity(0.4);
     }
@@ -15104,30 +15128,16 @@ fn st_icon_button(key: &str, icon: &'static Icon, title: &str, enabled: bool) ->
         .size(28.0, 28.0)
         .center()
         .radius(8.0)
+        .border_layout()
+        .border_sides([1.0; 4], Color::TRANSPARENT)
+        .hover_group()
         .hover_fill(color(RAISED))
-        .press_scale(0.97)
         .help(title.to_owned())
-        .child(glyph(icon, 15.0, FAINT));
+        .child(glyph(icon, 15.0, FAINT).group_color(color(TEXT)));
     if !enabled {
         control = control.opacity(0.55);
     }
     control
-}
-
-fn act_st_button(
-    key: &str,
-    title: &str,
-    style: StButtonStyle,
-    small: bool,
-    enabled: bool,
-    action: impl Fn(&mut State) + 'static,
-) -> El {
-    let control = st_button(key, title, style, small, enabled, None);
-    if enabled {
-        control.on_press(action)
-    } else {
-        control
-    }
 }
 
 fn field_shell(input: El) -> El {
@@ -15161,9 +15171,10 @@ fn st_switch(
         .disabled(!enabled)
         .w(34.0)
         .h(19.0)
-        .px(1.5)
+        .px(1.0)
         .center_y()
         .radius(9.5)
+        .border_layout()
         .fill(color(if on { SET_ACCENT_2 } else { RAISED }))
         .border_sides([1.0; 4], color(if on { SET_ACCENT_2 } else { RULE }));
     track = if on {
@@ -15171,11 +15182,13 @@ fn st_switch(
     } else {
         track.justify_start()
     };
-    track = track.child(el().size(15.0, 15.0).radius(7.5).fill(color(PAPER)).shadow(
-        0.0,
-        1.0,
-        color(SH_SOFT),
-    ));
+    let knob = el().size(15.0, 15.0).radius(7.5).fill(color(PAPER));
+    let knob = if on {
+        knob
+    } else {
+        knob.box_shadow(shadow(1.0, 2.0, 0.0, Color::srgb_u8(0, 0, 0).alpha(0.22)))
+    };
+    track = track.child(knob);
     if let Some(hint) = hint {
         track = track.help(hint.to_owned());
     }
@@ -15196,9 +15209,10 @@ fn st_fixed_switch(key: &str, on: bool, label_text: &str) -> El {
         .focusable(true)
         .w(34.0)
         .h(19.0)
-        .px(1.5)
+        .px(1.0)
         .center_y()
         .radius(9.5)
+        .border_layout()
         .fill(color(if on { RULE } else { RAISED }))
         .border_sides([1.0; 4], color(RULE))
         .opacity(0.45)
@@ -15211,11 +15225,7 @@ fn st_fixed_switch(key: &str, on: bool, label_text: &str) -> El {
     } else {
         track.justify_start()
     };
-    track.child(el().size(15.0, 15.0).radius(7.5).fill(color(PAPER)).shadow(
-        0.0,
-        1.0,
-        color(SH_SOFT),
-    ))
+    track.child(el().size(15.0, 15.0).radius(7.5).fill(color(PAPER)))
 }
 
 fn st_search_box(
@@ -15236,20 +15246,22 @@ fn st_search_box(
         .gap(8.0)
         .px(11.0)
         .radius(radius)
+        .border_layout()
         .fill(color(PAPER))
         .border_sides([1.0; 4], color(RULE))
+        .focus_within_ring(1.0, -1.0, color(FOCUS_WARM))
         .child(glyph(&icons::SEARCH, 14.0, FAINT))
         .child(
-            text_input(field, TextStyle::new(size, 450.0).lh(size + 5.0))
+            text_input(field, TextStyle::new(size, 400.0).lh(size * 1.5))
                 .key(key)
                 .label(placeholder.to_owned())
                 .grow(1.0)
                 .min_w(0.0)
-                .h(height)
+                .h((height - 2.0).max(16.0))
                 .px(0.0)
                 .color(color(TEXT))
                 .fill(Color::TRANSPARENT)
-                .placeholder(placeholder.to_owned(), color(FAINT))
+                .placeholder(placeholder.to_owned(), color(PH))
                 .on_edit(edit),
         )
 }
@@ -15263,14 +15275,15 @@ fn st_callout(key: &str, message: &str, bad: bool) -> El {
         .padding(10.0)
         .px(13.0)
         .radius(10.0)
+        .border_layout()
         .fill(color(if bad { ST_BAD_BG } else { ST_WARN_BG }))
         .border_sides(
             [1.0; 4],
             color(if bad { ST_BAD_LINE } else { ST_WARN_LINE }),
         )
-        .child(glyph(&icons::ALERT, 15.0, if bad { CLAY } else { GOLD }))
+        .child(glyph(&icons::ALERT, 15.0, if bad { CLAY } else { GOLD }).mt(2.0))
         .child(
-            plain(message, 12.5, 450.0, if bad { CLAY } else { TEXT })
+            plain(message, 12.5, 400.0, if bad { CLAY } else { TEXT })
                 .wrap_anywhere()
                 .grow(1.0)
                 .min_w(0.0),
@@ -15278,7 +15291,7 @@ fn st_callout(key: &str, message: &str, bad: bool) -> El {
 }
 
 fn st_inline_err(key: &str, text: &str) -> El {
-    plain(text, 12.5, 500.0, CLAY)
+    plain(text, 12.5, 400.0, CLAY)
         .key(key)
         .role("alert")
         .wrap_anywhere()
@@ -15314,8 +15327,10 @@ fn st_empty_box(
         .gap(8.0)
         .items_center()
         .radius(15.0)
+        .border_layout()
         .fill(color(PAPER))
         .border_sides([1.0; 4], color(RULE))
+        .border_dash(4.0, 4.0)
         .child(
             col()
                 .size(44.0, 44.0)
@@ -15329,7 +15344,11 @@ fn st_empty_box(
         box_el = box_el.child(plain(title, 14.5, 600.0, TEXT));
     }
     if let Some(sub) = sub {
-        box_el = box_el.child(plain(sub, 13.0, 450.0, MUTED).wrap_anywhere().max_w(420.0));
+        box_el = box_el.child(
+            plain(sub, 13.0, 400.0, MUTED)
+                .wrap_anywhere()
+                .max_w(ch_units(13.0, 44.0)),
+        );
     }
     if let Some(action) = action {
         box_el = box_el.child(action.mt(8.0));
@@ -15341,7 +15360,7 @@ fn st_wait_bar(width: f32, height: f32) -> El {
     el().w(width)
         .h(height)
         .radius(6.0)
-        .fill(color(TEXT).alpha(0.08))
+        .fill(color(TEXT).alpha(0.10))
 }
 
 fn grid_columns(avail: f32, min_w: f32, gap: f32) -> (usize, f32) {
@@ -15353,16 +15372,13 @@ fn grid_columns(avail: f32, min_w: f32, gap: f32) -> (usize, f32) {
     (cols, cell)
 }
 
-fn card_grid(mut items: Vec<El>, cols: usize, cell_w: f32, gap: f32) -> El {
+fn card_grid(items: Vec<El>, cols: usize, cell_w: f32, gap: f32) -> El {
     let cols = cols.max(1);
-    let mut grid = col().w_full().gap(gap);
-    while !items.is_empty() {
-        let take = cols.min(items.len());
-        let mut line = row().w_full().gap(gap).items_start();
-        for card in items.drain(..take) {
-            line = line.child(card.w(cell_w));
-        }
-        grid = grid.child(line);
+    let _ = cell_w;
+    let tracks: Vec<rune::GridTrack> = (0..cols).map(|_| rune::GridTrack::new(0.0, 1.0)).collect();
+    let mut grid = el().w_full().gap(gap).grid_columns(&tracks);
+    for card in items {
+        grid = grid.child(card);
     }
     grid
 }
@@ -16037,7 +16053,11 @@ fn project_context_bar(state: &State, dir: &str) -> El {
         .padding(12.0)
         .px(15.0)
         .radius(14.0)
-        .fill(color(ST_PROJ_TINT))
+        .border_layout()
+        .linear_gradient(
+            std::f32::consts::PI,
+            [(0.0, color(ST_PROJ_TINT)), (1.0, color(PAPER))],
+        )
         .border_sides([1.0; 4], color(ST_PROJ_BORDER))
         .child(
             row()
@@ -16071,7 +16091,8 @@ fn project_context_bar(state: &State, dir: &str) -> El {
                                 }),
                         )
                         .child(
-                            plain_mono(dir.to_owned(), 11.5, 450.0, MUTED)
+                            plain_mono(dir.to_owned(), 11.5, 400.0, MUTED)
+                                .mt(2.0)
                                 .truncate()
                                 .help(dir.to_owned()),
                         ),
@@ -16089,13 +16110,20 @@ fn project_context_bar(state: &State, dir: &str) -> El {
                         .padding(4.0)
                         .px(10.0)
                         .radius(9.0)
+                        .border_layout()
                         .fill(color(PAPER).alpha(0.75))
                         .border_sides([1.0; 4], color(LINE_SOFT))
                         .child(
                             col()
                                 .gap(0.0)
-                                .child(plain(switch_label.clone(), 12.0, 450.0, MUTED))
-                                .child(plain(switch_hint.clone(), 10.0, 450.0, FAINT)),
+                                .child(
+                                    plain(switch_label.clone(), 12.0, 400.0, MUTED)
+                                        .font(TextStyle::new(12.0, 400.0).lh(14.4)),
+                                )
+                                .child(
+                                    plain(switch_hint.clone(), 10.0, 400.0, FAINT)
+                                        .font(TextStyle::new(10.0, 400.0).lh(12.0)),
+                                ),
                         )
                         .child(st_switch(
                             "skill-project-switch",
@@ -16156,11 +16184,21 @@ fn project_empty_card(state: &State) -> El {
         .padding(24.0)
         .py(28.0)
         .radius(15.0)
-        .fill(color(ST_PROJ_TINT))
+        .border_layout()
+        .linear_gradient(
+            std::f32::consts::PI,
+            [(0.0, color(ST_PROJ_TINT)), (1.0, color(PAPER))],
+        )
         .border_sides([1.5; 4], color(ST_PROJ_BORDER))
+        .border_dash(4.5, 4.5)
         .child(st_tile(TileTone::Teal, 42.0, &icons::FOLDER, 20.0))
         .child(plain(title, 14.5, 650.0, TEXT))
-        .child(plain(desc, 12.5, 450.0, MUTED).wrap_anywhere().max_w(420.0));
+        .child(
+            plain(desc, 12.5, 400.0, MUTED)
+                .font(TextStyle::new(12.5, 400.0).lh(19.375))
+                .wrap_anywhere()
+                .max_w(ch_units(12.5, 46.0)),
+        );
     let mut choose = st_button(
         "skill-project-choose",
         choose_label.as_str(),
@@ -16201,12 +16239,16 @@ fn project_empty_card(state: &State) -> El {
                     .gap(5.0)
                     .center()
                     .radius(99.0)
+                    .border_layout()
+                    .hover_group_pointer()
                     .fill(color(PAPER))
                     .border_sides([1.0; 4], color(RULE))
-                    .hover_fill(color(WASH))
+                    .hover_border(color(ST_TILE_TEAL_FG))
                     .help(path.clone())
-                    .child(glyph(&icons::FOLDER, 13.0, MUTED))
-                    .child(plain(name.as_str(), 12.0, 500.0, TEXT))
+                    .child(glyph(&icons::FOLDER, 13.0, MUTED).group_color(color(ST_TILE_TEAL_FG)))
+                    .child(
+                        plain(name.as_str(), 12.0, 500.0, TEXT).group_color(color(ST_TILE_TEAL_FG)),
+                    )
                     .on_press(move |s: &mut State| {
                         s.select_project_dir(Some(choose.clone()));
                     }),
@@ -16223,12 +16265,15 @@ fn project_empty_card(state: &State) -> El {
                 .w_full()
                 .max_w(540.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
-                .child(plain(
-                    shared_word("gui.skillsTools.skills.project_recent", "Recent projects:"),
-                    11.5,
-                    450.0,
-                    FAINT,
-                ))
+                .child(
+                    plain(
+                        shared_word("gui.skillsTools.skills.project_recent", "Recent projects:"),
+                        11.5,
+                        400.0,
+                        FAINT,
+                    )
+                    .mr(2.0),
+                )
                 .child(chips),
         );
     }
@@ -16457,11 +16502,12 @@ fn skills_tab_row(state: &State) -> El {
         .key("skills-tabs")
         .role("tablist")
         .label(label)
-        .h(38.0)
+        .h(40.0)
         .padding(4.0)
         .gap(3.0)
         .center_y()
         .radius(12.0)
+        .border_layout()
         .fill(color(ST_SEG_BG))
         .border_sides([1.0; 4], color(RULE));
     for (tab, title, icon, dot) in tabs {
@@ -16483,22 +16529,29 @@ fn skills_tab_row(state: &State) -> El {
             .gap(6.0)
             .center()
             .radius(8.0)
+            .hover_group_pointer()
+            .focus_ring(2.0, -2.0, color(FOCUS_WARM))
             .fill(if selected {
                 color(SEG_ON)
             } else {
                 Color::TRANSPARENT
-            })
-            .hover_fill(color(if selected { SEG_ON } else { WASH }))
-            .press_scale(0.98);
+            });
         if selected {
-            control = control.shadow(1.0, 3.0, color(RING_2));
+            control = control.box_shadows_slice(&[
+                shadow(1.0, 3.0, 0.0, Color::srgb_u8(30, 24, 16).alpha(0.10)),
+                shadow(0.0, 0.0, 1.0, color(RING)),
+            ]);
         }
         if dot {
             control = control.help(attention_label.clone());
         }
         control = control
-            .child(glyph(icon, 14.0, if selected { GOLD } else { MUTED }))
-            .child(plain(title, 13.0, 500.0, ink));
+            .child(
+                glyph(icon, 14.0, if selected { GOLD } else { MUTED })
+                    .opacity(if selected { 1.0 } else { 0.78 })
+                    .group_color(color(if selected { GOLD } else { TEXT })),
+            )
+            .child(plain(title, 13.0, 500.0, ink).group_color(color(TEXT)));
         if tab != SkillsTab::Skills {
             control = control.child(
                 el().size(6.0, 6.0)
@@ -16584,6 +16637,7 @@ fn skills_view_tabs(state: &State) -> El {
         .gap(3.0)
         .center_y()
         .radius(10.0)
+        .border_layout()
         .fill(color(ST_SEG_BG))
         .border_sides([1.0; 4], color(RULE));
     for (view, label_text, sub, count) in views {
@@ -16603,23 +16657,31 @@ fn skills_view_tabs(state: &State) -> El {
             .gap(6.0)
             .center()
             .radius(7.0)
+            .hover_group_pointer()
+            .focus_ring(2.0, -2.0, color(FOCUS_WARM))
             .fill(if selected {
                 color(SEG_ON)
             } else {
                 Color::TRANSPARENT
             })
-            .hover_fill(color(if selected { SEG_ON } else { WASH }))
-            .press_scale(0.98)
-            .child(plain(
-                label_text,
-                13.0,
-                if selected { 600.0 } else { 500.0 },
-                if selected { TEXT } else { MUTED },
-            ))
+            .child(
+                plain(
+                    label_text,
+                    13.0,
+                    if selected { 600.0 } else { 500.0 },
+                    if selected { TEXT } else { MUTED },
+                )
+                .group_color(color(TEXT)),
+            )
             .child(plain(sub, 12.0, 400.0, FAINT))
-            .child(mono_label(count, 11.0, 500.0, FAINT));
+            .child(
+                text(count)
+                    .font(TextStyle::new(11.0, 500.0).mono().lh(16.5))
+                    .color(color(FAINT)),
+            );
         if selected {
-            control = control.shadow(1.0, 2.0, color(RING_2));
+            control =
+                control.box_shadow(shadow(1.0, 2.0, 0.0, Color::srgb_u8(0, 0, 0).alpha(0.06)));
         }
         control = control
             .on_press(move |s: &mut State| s.set_skills_view(view))
@@ -16647,22 +16709,28 @@ fn skill_filter_pill(
         .gap(5.0)
         .center()
         .radius(6.0)
+        .hover_group_pointer()
         .fill(if selected {
             color(SEG_ON)
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(color(if selected { SEG_ON } else { WASH }))
-        .press_scale(0.98)
-        .child(plain(
-            label_text,
-            12.5,
-            if selected { 600.0 } else { 450.0 },
-            if selected { TEXT } else { MUTED },
-        ))
-        .child(mono_label(count, 11.0, 500.0, FAINT));
+        .child(
+            plain(
+                label_text,
+                12.5,
+                if selected { 600.0 } else { 400.0 },
+                if selected { TEXT } else { MUTED },
+            )
+            .group_color(color(TEXT)),
+        )
+        .child(
+            text(count)
+                .font(TextStyle::new(11.0, 500.0).mono().lh(16.5))
+                .color(color(FAINT)),
+        );
     if selected {
-        control = control.shadow(1.0, 2.0, color(RING_2));
+        control = control.box_shadow(shadow(1.0, 2.0, 0.0, Color::srgb_u8(0, 0, 0).alpha(0.06)));
     }
     control.on_press(action)
 }
@@ -16729,6 +16797,7 @@ fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El 
     let root_project = project_owned.clone();
     let body = col()
         .w_full()
+        .grow(1.0)
         .padding(15.0)
         .px(16.0)
         .pb(13.0)
@@ -16759,6 +16828,7 @@ fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El 
                                 .role("button")
                                 .label(name.clone())
                                 .focusable(true)
+                                .min_w(0.0)
                                 .on_press(move |s: &mut State| {
                                     s.open_skill_detail(&button_name, button_project.as_deref());
                                 })
@@ -16769,7 +16839,8 @@ fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El 
                 .child(toggle),
         )
         .child(
-            plain(skill.description.as_str(), 12.5, 450.0, MUTED)
+            plain(skill.description.as_str(), 12.5, 400.0, MUTED)
+                .font(TextStyle::new(12.5, 400.0).lh(19.375))
                 .w_full()
                 .max_lines(2),
         );
@@ -16781,6 +16852,10 @@ fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El 
         },
         if blocked { "Off" } else { "Active" },
     );
+    let mut dot = status_dot(if blocked { FAINT } else { MOSS });
+    if blocked {
+        dot = dot.opacity(0.6);
+    }
     let foot = row()
         .w_full()
         .center_y()
@@ -16788,26 +16863,30 @@ fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El 
         .gap(10.0)
         .padding(9.0)
         .px(16.0)
+        .border_layout()
         .fill(color(ST_TRAY))
         .border_sides([1.0, 0.0, 0.0, 0.0], color(ST_TRAY_LINE))
         .child(
             row()
                 .center_y()
                 .gap(7.0)
-                .child(status_dot(if blocked { FAINT } else { MOSS }))
-                .child(plain(status_text, 12.0, 450.0, FAINT)),
+                .child(dot)
+                .child(plain(status_text, 12.0, 400.0, FAINT)),
         )
         .child(
             row()
                 .center_y()
                 .gap(3.0)
-                .child(plain(
-                    shared_word("gui.skillsTools.details", "Details"),
-                    12.0,
-                    500.0,
-                    MUTED,
-                ))
-                .child(glyph(&icons::ARROW_RIGHT, 13.0, MUTED)),
+                .child(
+                    plain(
+                        shared_word("gui.skillsTools.details", "Details"),
+                        12.0,
+                        500.0,
+                        MUTED,
+                    )
+                    .group_color(color(TEXT)),
+                )
+                .child(glyph(&icons::ARROW_RIGHT, 13.0, MUTED).group_color(color(TEXT))),
         );
     col()
         .key(card_key)
@@ -16815,9 +16894,17 @@ fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El 
         .role("group")
         .label(name)
         .radius(15.0)
+        .border_layout()
+        .hover_group_pointer()
         .fill(color(PAPER))
         .border_sides([1.0; 4], color(RULE))
-        .shadow(1.0, 2.0, color(RING_2))
+        .hover_border(color(ST_CARD_HOVER))
+        .box_shadow(shadow(
+            1.0,
+            2.0,
+            0.0,
+            Color::srgb_u8(35, 28, 18).alpha(0.04),
+        ))
         .opacity(if blocked { 0.66 } else { 1.0 })
         .child(body)
         .child(foot)
@@ -16832,6 +16919,10 @@ fn skill_section_head(scope: &str, label_text: &str, count: &str, sub: &str) -> 
         "global" => ST_SCOPE_GLOBAL,
         _ => ST_TILE_TEAL_FG,
     };
+    let mut dot_el = el().size(6.0, 6.0).radius(3.0).fill(color(dot));
+    if scope == "hub" {
+        dot_el = dot_el.box_shadow(shadow(0.0, 0.0, 3.0, color(WARM).alpha(0.20)));
+    }
     row()
         .w_full()
         .center_y()
@@ -16839,7 +16930,7 @@ fn skill_section_head(scope: &str, label_text: &str, count: &str, sub: &str) -> 
         .flex_wrap()
         .px(2.0)
         .pt(2.0)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(color(dot)))
+        .child(dot_el)
         .child(plain(label_text, 13.0, 650.0, TEXT))
         .child(
             row()
@@ -16847,9 +16938,13 @@ fn skill_section_head(scope: &str, label_text: &str, count: &str, sub: &str) -> 
                 .py(1.0)
                 .radius(99.0)
                 .fill(color(RAISED))
-                .child(mono_label(count, 11.0, 600.0, MUTED)),
+                .child(
+                    text(count)
+                        .font(TextStyle::new(11.0, 600.0).mono().lh(16.5))
+                        .color(color(MUTED)),
+                ),
         )
-        .child(plain(sub, 12.0, 450.0, FAINT))
+        .child(plain(sub, 12.0, 400.0, FAINT))
 }
 
 fn skill_section(
@@ -16922,11 +17017,12 @@ fn skills_all_body(state: &State, width: f32) -> El {
             "gui.skillsTools.skills.filter_aria",
             "Filter skills by scope",
         ))
-        .h(32.0)
+        .h(34.0)
         .padding(3.0)
         .gap(3.0)
         .center_y()
         .radius(9.0)
+        .border_layout()
         .fill(color(ST_SEG_BG))
         .border_sides([1.0; 4], color(RULE))
         .child(skill_filter_pill(
@@ -17224,6 +17320,14 @@ fn dialog_body_max(layout: Layout) -> f32 {
     ((layout.height - 48.0).max(240.0) - 190.0).max(140.0)
 }
 
+fn dialog_sheet_max(layout: Layout) -> f32 {
+    (layout.height * 0.82).min(720.0).max(0.0)
+}
+
+fn sheet_body_max(layout: Layout) -> f32 {
+    (dialog_sheet_max(layout) - 180.0).max(80.0)
+}
+
 fn skills_dialog_card(
     key: &str,
     title: &str,
@@ -17231,8 +17335,8 @@ fn skills_dialog_card(
     max_width: f32,
     close: impl Fn(&mut State) + 'static,
 ) -> El {
-    let width = (layout.width - 32.0).clamp(260.0, max_width);
-    let max_h = (layout.height - 48.0).max(220.0);
+    let width = (layout.width - 32.0).min(max_width).max(0.0);
+    let max_h = (layout.height - 48.0).max(0.0);
     col()
         .key(key)
         .role("dialog")
@@ -17241,9 +17345,33 @@ fn skills_dialog_card(
         .max_w(width)
         .max_h(max_h)
         .radius(16.0)
+        .border_layout()
         .fill(color(PAPER))
         .border_sides([1.0; 4], color(RULE))
-        .box_shadows_slice(&modal_shadow(light_mode()))
+        .box_shadows_slice(&floating(light_mode()))
+        .modal(true, close)
+}
+
+fn skills_sheet_card(
+    key: &str,
+    title: &str,
+    layout: Layout,
+    close: impl Fn(&mut State) + 'static,
+) -> El {
+    let width = (layout.width - 32.0).min(560.0).max(0.0);
+    let max_h = dialog_sheet_max(layout);
+    col()
+        .key(key)
+        .role("dialog")
+        .label(title.to_owned())
+        .w(width)
+        .max_w(width)
+        .max_h(max_h)
+        .radius(16.0)
+        .border_layout()
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .box_shadows_slice(&floating(light_mode()))
         .modal(true, close)
 }
 
@@ -17556,8 +17684,11 @@ fn skill_detail_modal(state: &State, layout: Layout) -> El {
 
     if let Some(info) = info {
         if !info.description.is_empty() {
-            content =
-                content.child(plain(info.description.as_str(), 13.0, 450.0, MUTED).wrap_anywhere());
+            content = content.child(
+                plain(info.description.as_str(), 13.0, 400.0, MUTED)
+                    .font(TextStyle::new(13.0, 400.0).lh(20.8))
+                    .wrap_anywhere(),
+            );
         }
         let mut files = row().key("skill-detail-files").gap(6.0).flex_wrap();
         for file in skill_files(&info.files) {
@@ -17602,24 +17733,34 @@ fn skill_detail_modal(state: &State, layout: Layout) -> El {
         content = content.child(files);
         if project_dir.is_some() && !info.path.is_empty() {
             content =
-                content.child(plain_mono(info.path.clone(), 12.0, 450.0, FAINT).wrap_anywhere());
+                content.child(plain_mono(info.path.clone(), 12.0, 400.0, FAINT).wrap_anywhere());
         }
         if let Some(line) = skill_install_line(info) {
-            content = content.child(plain(line, 12.0, 450.0, FAINT));
+            content = content.child(plain(line, 12.0, 400.0, FAINT));
         }
         let kit = raven_kit(light_mode());
         let code_surface = "skill-detail".to_owned();
         let code_copied = state.code_copied_block(&code_surface);
+        let md_style = prose(&kit)
+            .body_font(TextStyle::new(13.5, 400.0).lh(22.275))
+            .list_item_line_height(22.275);
         content = content.child(
-            Markdown::new(strip_frontmatter(&info.body))
-                .key("skill-detail-markdown")
-                .selectable(true)
-                .wrap_code(true)
-                .code_frame(code_copy_frame(code_surface.clone(), code_copied))
-                .code_frame_key((light_mode(), code_surface, code_copied))
-                .render(&prose(&kit)),
+            col()
+                .w_full()
+                .pt(12.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
+                .child(
+                    Markdown::new(strip_frontmatter(&info.body))
+                        .key("skill-detail-markdown")
+                        .selectable(true)
+                        .wrap_code(true)
+                        .code_frame(code_copy_frame(code_surface.clone(), code_copied))
+                        .code_frame_key((light_mode(), code_surface, code_copied))
+                        .render(&md_style),
+                ),
         );
     } else {
+        let inner = ((layout.width - 32.0).min(560.0) - 46.0).max(0.0);
         let mut wait = col()
             .key("skill-detail-wait")
             .gap(10.0)
@@ -17627,17 +17768,17 @@ fn skill_detail_modal(state: &State, layout: Layout) -> El {
             .role("status")
             .label(shared_word("gui.skillsTools.loading", "Loading..."));
         for width in [0.78, 0.56, 0.88, 0.64] {
-            wait = wait.child(st_wait_bar(260.0 * width, 12.0));
+            wait = wait.child(st_wait_bar(inner * width, 12.0));
         }
         content = content.child(wait);
     }
     let body = col()
         .key("skill-detail-body")
         .w_full()
-        .max_h(dialog_body_max(layout))
+        .max_h(sheet_body_max(layout))
         .scroll(ScrollSpec::default())
-        .scroll_bar_styled(overlay_bar())
-        .child(content);
+        .child(content)
+        .scroll_bar_styled(overlay_bar());
     let mut footer = row()
         .w_full()
         .center_y()
@@ -17652,8 +17793,8 @@ fn skill_detail_modal(state: &State, layout: Layout) -> El {
                 "gui.skillsTools.skills.project_foot_note",
                 "Project-scoped file - edit or remove in your repository",
             ),
-            11.5,
-            450.0,
+            12.0,
+            400.0,
             FAINT,
         ));
     } else if hub && info.is_some() {
@@ -17680,7 +17821,7 @@ fn skill_detail_modal(state: &State, layout: Layout) -> El {
         )
         .on_press(State::close_skill_detail),
     );
-    let card = skills_dialog_card(
+    let card = skills_sheet_card(
         "skill-detail-page",
         if name.is_empty() {
             "Skill"
@@ -17688,7 +17829,6 @@ fn skill_detail_modal(state: &State, layout: Layout) -> El {
             name.as_str()
         },
         layout,
-        560.0,
         |s: &mut State| {
             if s.skill_uninstall_confirm {
                 s.cancel_uninstall_skill();
@@ -18659,8 +18799,8 @@ fn tool_detail_modal(state: &State, layout: Layout) -> Option<El> {
         .w_full()
         .max_h(dialog_body_max(layout))
         .scroll(ScrollSpec::default())
-        .scroll_bar_styled(overlay_bar())
-        .child(content);
+        .child(content)
+        .scroll_bar_styled(overlay_bar());
     let footer = row()
         .w_full()
         .center_y()
@@ -19393,8 +19533,8 @@ fn mcp_detail_modal(state: &State, layout: Layout) -> Option<El> {
         .w_full()
         .max_h(dialog_body_max(layout))
         .scroll(ScrollSpec::default())
-        .scroll_bar_styled(overlay_bar())
-        .child(content);
+        .child(content)
+        .scroll_bar_styled(overlay_bar());
     let footer = row()
         .w_full()
         .center_y()
@@ -20088,8 +20228,8 @@ fn plugin_detail_modal(state: &State, layout: Layout) -> Option<El> {
         .w_full()
         .max_h(dialog_body_max(layout))
         .scroll(ScrollSpec::default())
-        .scroll_bar_styled(overlay_bar())
-        .child(content);
+        .child(content)
+        .scroll_bar_styled(overlay_bar());
     let footer = row()
         .w_full()
         .center_y()
@@ -20179,7 +20319,7 @@ fn skills_tab_panel(state: &State, layout: Layout) -> El {
                 .child(skills_view_tabs(state))
                 .child(match state.skills_view {
                     SkillsView::All => skills_all_body(state, width),
-                    SkillsView::Hub => hub_body(state, width),
+                    SkillsView::Hub => hub_body(state, width, layout.width),
                 });
             page_scroll(
                 body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()),
@@ -20224,9 +20364,10 @@ fn skills_page(state: &State, layout: Layout) -> El {
         .pl(26.0)
         .gap(18.0)
         .fill(color(PAGE));
-    panel = panel.child(page_bar(
+    let compact = layout.width <= COMPACT;
+    let mut header = col().w_full().gap(12.0).child(page_bar(
         &shared_word("gui.skillsTools.title", "Skills & Tools"),
-        if layout.width > COMPACT {
+        if !compact {
             vec![skills_tab_row(state)]
         } else {
             Vec::new()
@@ -20234,9 +20375,10 @@ fn skills_page(state: &State, layout: Layout) -> El {
         "skills-close",
         State::close_skills,
     ));
-    if layout.width <= COMPACT {
-        panel = panel.child(skills_tab_row(state));
+    if compact {
+        header = header.child(skills_tab_row(state));
     }
+    panel = panel.child(header);
     if let Some(error) = &state.error {
         panel = panel.child(
             plain(error.as_str(), 13.0, 500.0, CLAY)
