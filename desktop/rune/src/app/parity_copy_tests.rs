@@ -200,6 +200,7 @@ fn a_missing_subagent_surface_and_model_catalogue_say_their_shared_words() {
     state.model_busy = true;
     state.apply(Update::ModelsFailed, &mut Tx::default());
     assert!(state.models_failed);
+    assert!(state.catalogue_failed());
     assert!(!state.model_busy);
     assert_eq!(
         state.notices.last().map(|notice| notice.text.as_str()),

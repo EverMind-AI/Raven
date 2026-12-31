@@ -8457,8 +8457,10 @@ pub struct State {
     pub trajectory_block_let_go: BTreeMap<String, u64>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
-    /// Whether the last provider catalogue read failed, until a retry lands.
+    /// A background catalogue refresh failed.
     pub model_failed: bool,
+    /// An explicit picker request failed.
+    pub models_failed: bool,
     pub model_picker_open: bool,
     pub model_search: TextEdit,
     pub tier_mode: Option<String>,
@@ -9291,6 +9293,7 @@ impl Default for State {
             models: None,
             model_busy: false,
             model_failed: false,
+            models_failed: false,
             model_picker_open: false,
             model_search: TextEdit::new(""),
             tier_mode: None,
@@ -9625,10 +9628,19 @@ impl State {
         });
     }
 
+    pub fn catalogue_failed(&self) -> bool {
+        self.model_failed || self.models_failed
+    }
+
+    fn clear_catalogue_failure(&mut self) {
+        self.model_failed = false;
+        self.models_failed = false;
+    }
+
     pub fn toggle_model_picker(&mut self) {
         if !self.model_picker_open {
-            if self.model_failed {
-                self.model_failed = false;
+            if self.catalogue_failed() {
+                self.clear_catalogue_failure();
                 if !self.model_busy {
                     self.model_busy = self.dispatch(Action::LoadModels);
                 }
@@ -16337,23 +16349,27 @@ impl State {
     pub fn desk_tab_unseen(&self, tab: &str) -> usize {
         match tab {
             "deliverables" => self.desk_unseen_deliverables.len(),
-            "changes" => self.desk_unseen_changes.len(),
+            "changes" => {
+                self.desk_unseen_changes.len()
+                    + self
+                        .task_changes()
+                        .filter(|change| !self.desk_seen_changes.contains(&change.key))
+                        .count()
+            }
             "tasks" => self.desk_running_tasks(),
             _ => 0,
         }
     }
 
     pub fn desk_unseen_total(&self) -> usize {
-        self.desk_unseen_deliverables.len()
-            + self.desk_unseen_changes.len()
-            + self.desk_running_tasks()
+        self.desk_unread_count() + self.desk_running_tasks()
     }
 
     /// What has arrived on the desk and has not been read: the deliverables
     /// and the changes nobody has opened. A task that is still running is not
     /// new, so it is not counted here.
     pub fn desk_unread_count(&self) -> usize {
-        self.desk_unseen_deliverables.len() + self.desk_unseen_changes.len()
+        self.desk_unseen_deliverables.len() + self.desk_tab_unseen("changes")
     }
 
     /// How many task groups are waiting on the reader: an answer owed is the
@@ -16451,6 +16467,7 @@ impl State {
                     .desk_changes
                     .iter()
                     .map(|change| change.path.clone())
+                    .chain(self.task_changes().map(|change| change.key))
                     .collect();
                 for path in paths {
                     if !self.desk_seen_changes.iter().any(|seen| seen == &path) {
@@ -16532,7 +16549,7 @@ impl State {
 
     pub fn show_desk_tab(&mut self, tab: &str) {
         self.desk_tab = tab.to_owned();
-        if tab == "tasks" {
+        if matches!(tab, "tasks" | "changes") {
             self.read_desk_tasks();
         }
         if self.desk_palette_visible() {
@@ -19364,6 +19381,9 @@ impl State {
                         }
                     }
                 }
+                if self.desk_showing("changes") {
+                    self.mark_desk_tab_seen("changes");
+                }
                 self.refresh_picked_nodes(false);
                 self.ensure_roster();
             }
@@ -20777,7 +20797,7 @@ impl State {
                     self.provider_version = TextEdit::new(&version);
                 }
                 self.model_busy = false;
-                self.model_failed = false;
+                self.clear_catalogue_failure();
                 self.provider_busy = false;
                 self.provider_key = TextEdit::new("").secure();
                 self.provider_revealed.clear();
@@ -20910,7 +20930,6 @@ impl State {
                 self.provider_status = Some("Waiting for browser sign-in...".into());
             }
             Update::ModelChosen { model, provider } => {
-                let short = model_short_name(&model);
                 if let Some(options) = self.models.as_mut() {
                     options.model = model;
                     options.provider = provider.clone();
@@ -20919,11 +20938,8 @@ impl State {
                     }
                 }
                 self.model_busy = false;
-                self.model_failed = false;
+                self.clear_catalogue_failure();
                 self.model_picker_open = false;
-                let notice =
-                    crate::i18n::shared_fill("gui.model.pick_switched", &[("name", &short)]);
-                self.notify(&notice);
                 self.session_options_busy =
                     self.dispatch(Action::LoadSessionOptions { model: None });
             }

@@ -312,6 +312,56 @@ pub struct TaskLookup {
     pub attempt: u8,
 }
 
+// Pane ids start at one. The palette can request a patch without an open task pane.
+const PALETTE: u64 = 0;
+
+pub struct TaskChange<'a> {
+    pub key: String,
+    pub file: &'a crate::protocol::TaskFile,
+    row: &'a TaskRow,
+    node: &'a TaskNode,
+}
+
+impl State {
+    pub fn task_changes(&self) -> impl Iterator<Item = TaskChange<'_>> {
+        self.task_rows.iter().flat_map(|row| {
+            row.nodes.iter().flat_map(move |node| {
+                node.files
+                    .iter()
+                    .filter(|file| !file.path.is_empty() && has_task_diff(&file.path))
+                    .map(move |file| TaskChange {
+                        key: format!(
+                            "task:{}:{}:{}:{}",
+                            row.kind, row.id, node.node_id, file.path
+                        ),
+                        file,
+                        row,
+                        node,
+                    })
+            })
+        })
+    }
+
+    pub fn open_task_change(&mut self, key: &str) {
+        let Some(session) = self.selected.as_ref() else {
+            return;
+        };
+        let Some(change) = self.task_changes().find(|change| change.key == key) else {
+            return;
+        };
+        let req = NodeRead {
+            session: session.id.clone(),
+            pane: PALETTE,
+            kind: change.row.kind.clone(),
+            task: change.row.id.clone(),
+            node: change.node.node_id.clone(),
+            version: 0,
+            file: Some(change.file.clone()),
+        };
+        self.read_task_change(req);
+    }
+}
+
 #[derive(Clone)]
 pub struct NodeRead {
     pub session: String,
@@ -657,6 +707,10 @@ impl State {
             version: 0,
             file: Some(file.clone()),
         };
+        self.read_task_change(req);
+    }
+
+    fn read_task_change(&mut self, req: NodeRead) {
         if self.connection == Connection::Demo {
             let record = self.demo_task_record(&req);
             self.receive_record(req, Some(record));
@@ -667,16 +721,22 @@ impl State {
 
     pub(super) fn receive_record(&mut self, req: NodeRead, record: Option<NodeRecord>) {
         if !self.update_belongs_here(&req.session)
-            || !self
-                .desk_panes
-                .iter()
-                .any(|p| p.id == req.pane && p.path == format!("{}:{}", req.kind, req.task))
+            || req.pane != PALETTE
+                && !self
+                    .desk_panes
+                    .iter()
+                    .any(|p| p.id == req.pane && p.path == format!("{}:{}", req.kind, req.task))
         {
             return;
         }
         if let Some(file) = req.file {
             let diff = record.map_or_else(String::new, |r| r.patch(&file));
             let owner = format!("{}:{}:{}", req.kind, req.task, req.node);
+            let key = format!("task:{owner}:{}", file.path);
+            if req.pane == PALETTE && !self.task_changes().any(|change| change.key == key) {
+                return;
+            }
+            self.mark_change_seen(&key);
             self.open_change_pane(
                 DeskChange {
                     path: file.path,
@@ -684,6 +744,9 @@ impl State {
                     added: file.add.max(0) as u64,
                     deleted: file.del.max(0) as u64,
                     diff,
+                    hunks: Vec::new(),
+                    body: None,
+                    listed: false,
                     turn: 0,
                 },
                 &owner,
@@ -708,6 +771,54 @@ impl State {
 #[cfg(test)]
 mod record_tests {
     use super::*;
+
+    #[test]
+    fn palette_changes_are_scoped_to_the_task_node_and_session() {
+        let mut state = State::default();
+        state.selected = Some(Session::new("s1".into(), "One"));
+        state.task_rows.push(TaskRow {
+            kind: "dag".into(),
+            id: "run".into(),
+            nodes: ["a", "b"]
+                .into_iter()
+                .map(|id| TaskNode {
+                    node_id: id.into(),
+                    files: ["notes.md", "image.png"]
+                        .into_iter()
+                        .map(|path| crate::protocol::TaskFile {
+                            op: "edit".into(),
+                            path: path.into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(tx);
+        assert_eq!(state.desk_tab_unseen("changes"), 2);
+        state.open_task_change("task:dag:run:a:notes.md");
+        let Action::ReadTaskNode(req) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(req.node, "a");
+        let record = state.demo_task_record(&req);
+        state.receive_record(req, Some(record));
+        assert_eq!(state.desk_panes[0].handle, "dag:run:a");
+        assert!(state.desk_panes[0].body.contains("+1.4"));
+        assert_eq!(state.desk_tab_unseen("changes"), 1);
+        state.open_task_change("task:dag:run:b:notes.md");
+        let Action::ReadTaskNode(req) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        state.mark_desk_tab_seen("changes");
+        assert_eq!(state.desk_tab_unseen("changes"), 0);
+        state.selected = Some(Session::new("s2".into(), "Two"));
+        state.receive_record(req, None);
+        assert_eq!(state.desk_panes.len(), 1);
+    }
 
     #[test]
     fn stale_reads_cannot_replace_a_later_pick_and_unsent_nodes_do_not_read() {

@@ -4,44 +4,88 @@
 use super::*;
 use crate::protocol::ModelLabel;
 
-/// One capability the tag row draws, in the order the web client draws them:
-/// the registry id, the shared catalogue key, and the English fallback.
-const CAPABILITIES: [(&str, &str, &str); 13] = [
-    ("reasoning", "gui.model.cap.reasoning", "Reasoning"),
-    ("function-call", "gui.model.cap.function_call", "Tool calls"),
+pub(super) const MODEL_TAG_ORDER: [(&str, &'static Icon, &str, &str); 13] = [
+    (
+        "reasoning",
+        &icons::TAG_REASONING,
+        "gui.model.cap.reasoning",
+        "Reasoning",
+    ),
+    (
+        "function-call",
+        &icons::TAG_FUNCTION_CALL,
+        "gui.model.cap.function_call",
+        "Tool calls",
+    ),
     (
         "structured-output",
+        &icons::TAG_STRUCTURED_OUTPUT,
         "gui.model.cap.structured_output",
         "Structured output",
     ),
     (
         "image-recognition",
+        &icons::TAG_IMAGE_RECOGNITION,
         "gui.model.cap.image_in",
         "Reads images",
     ),
-    ("audio-recognition", "gui.model.cap.audio_in", "Reads audio"),
-    ("video-recognition", "gui.model.cap.video_in", "Reads video"),
-    ("file-input", "gui.model.cap.file_in", "Takes files"),
+    (
+        "audio-recognition",
+        &icons::TAG_AUDIO_RECOGNITION,
+        "gui.model.cap.audio_in",
+        "Reads audio",
+    ),
+    (
+        "video-recognition",
+        &icons::TAG_VIDEO_RECOGNITION,
+        "gui.model.cap.video_in",
+        "Reads video",
+    ),
+    (
+        "file-input",
+        &icons::TAG_FILE_INPUT,
+        "gui.model.cap.file_in",
+        "Takes files",
+    ),
     (
         "image-generation",
+        &icons::TAG_IMAGE_GENERATION,
         "gui.model.cap.image_out",
         "Makes images",
     ),
-    ("audio-generation", "gui.model.cap.audio_out", "Makes audio"),
-    ("video-generation", "gui.model.cap.video_out", "Makes video"),
-    ("embedding", "gui.model.cap.embedding", "Embeddings"),
-    ("rerank", "gui.model.cap.rerank", "Reranking"),
-    ("computer-use", "gui.model.cap.computer_use", "Computer use"),
+    (
+        "audio-generation",
+        &icons::TAG_AUDIO_GENERATION,
+        "gui.model.cap.audio_out",
+        "Makes audio",
+    ),
+    (
+        "video-generation",
+        &icons::TAG_VIDEO_GENERATION,
+        "gui.model.cap.video_out",
+        "Makes video",
+    ),
+    (
+        "embedding",
+        &icons::TAG_EMBEDDING,
+        "gui.model.cap.embedding",
+        "Embeddings",
+    ),
+    (
+        "rerank",
+        &icons::TAG_RERANK,
+        "gui.model.cap.rerank",
+        "Reranking",
+    ),
+    (
+        "computer-use",
+        &icons::TAG_COMPUTER_USE,
+        "gui.model.cap.computer_use",
+        "Computer use",
+    ),
 ];
 
-pub(super) struct ModelFacts {
-    pub help: String,
-    pub window: String,
-}
-
-/// `128000` reads as `128K` and `1000000` as `1M`, the compact window label
-/// the web client shows beside a model.
-fn context_label(tokens: u64) -> String {
+pub(super) fn context_label(tokens: u64) -> String {
     if tokens >= 1_000_000 {
         let millions = tokens as f64 / 1_000_000.0;
         if millions >= 10.0 || millions.fract() == 0.0 {
@@ -49,34 +93,23 @@ fn context_label(tokens: u64) -> String {
         } else {
             format!("{millions:.1}M")
         }
-    } else if tokens >= 1_000 {
+    } else if tokens >= 1000 {
         format!("{}K", (tokens as f64 / 1000.0).round() as u64)
     } else {
         tokens.to_string()
     }
 }
 
-fn modality_name(id: &str) -> String {
-    let key = format!("gui.model.modality.{id}");
-    crate::i18n::shared(&key).unwrap_or_else(|| id.to_owned())
-}
-
-pub(super) fn model_facts(facts: Option<&ModelLabel>) -> Option<ModelFacts> {
-    let facts = facts?;
-    let mut parts: Vec<String> = Vec::new();
-    let caps: Vec<String> = CAPABILITIES
-        .iter()
-        .filter(|(id, _, _)| facts.capabilities.iter().any(|cap| cap == id))
-        .map(|(_, key, fallback)| shared_word(key, fallback))
-        .collect();
-    if !caps.is_empty() {
-        parts.push(caps.join(", "));
-    }
-    if !facts.input_modalities.is_empty() {
-        let list = facts
-            .input_modalities
+pub(super) fn modality_sentence(input: &[String], output: &[String]) -> String {
+    let name = |value: &str| {
+        crate::i18n::shared(&format!("gui.model.modality.{value}"))
+            .unwrap_or_else(|| value.to_owned())
+    };
+    let mut parts = Vec::new();
+    if !input.is_empty() {
+        let list = input
             .iter()
-            .map(|id| modality_name(id))
+            .map(|value| name(value))
             .collect::<Vec<_>>()
             .join(", ");
         parts.push(shared_fill(
@@ -85,11 +118,10 @@ pub(super) fn model_facts(facts: Option<&ModelLabel>) -> Option<ModelFacts> {
             &[("list", &list)],
         ));
     }
-    if !facts.output_modalities.is_empty() {
-        let list = facts
-            .output_modalities
+    if !output.is_empty() {
+        let list = output
             .iter()
-            .map(|id| modality_name(id))
+            .map(|value| name(value))
             .collect::<Vec<_>>()
             .join(", ");
         parts.push(shared_fill(
@@ -98,11 +130,24 @@ pub(super) fn model_facts(facts: Option<&ModelLabel>) -> Option<ModelFacts> {
             &[("list", &list)],
         ));
     }
-    let window = facts
-        .context_window
-        .filter(|window| *window > 0)
-        .map(context_label)
-        .unwrap_or_default();
+    parts.join(" \u{b7} ")
+}
+
+pub(super) fn model_facts(facts: Option<&ModelLabel>) -> Option<String> {
+    let facts = facts?;
+    let mut parts: Vec<String> = Vec::new();
+    let caps: Vec<String> = MODEL_TAG_ORDER
+        .iter()
+        .filter(|(id, _, _, _)| facts.capabilities.iter().any(|cap| cap == id))
+        .map(|(_, _, key, fallback)| shared_word(key, fallback))
+        .collect();
+    if !caps.is_empty() {
+        parts.push(caps.join(", "));
+    }
+    let modalities = modality_sentence(&facts.input_modalities, &facts.output_modalities);
+    if !modalities.is_empty() {
+        parts.push(modalities);
+    }
     if let Some(tokens) = facts.context_window.filter(|tokens| *tokens > 0) {
         parts.push(shared_fill(
             "gui.model.context_window",
@@ -110,13 +155,7 @@ pub(super) fn model_facts(facts: Option<&ModelLabel>) -> Option<ModelFacts> {
             &[("tokens", &tokens.to_string())],
         ));
     }
-    if parts.is_empty() && window.is_empty() {
-        return None;
-    }
-    Some(ModelFacts {
-        help: parts.join(" \u{b7} "),
-        window,
-    })
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
 #[cfg(test)]
@@ -136,10 +175,10 @@ mod tests {
             ..Default::default()
         };
         let tagged = model_facts(Some(&facts)).expect("the facts render");
-        assert!(tagged.window == "128K");
-        assert!(tagged.help.contains("Reasoning"));
-        assert!(tagged.help.contains("text"));
-        assert!(tagged.help.contains("128000 tokens of context"));
+        assert_eq!(context_label(facts.context_window.unwrap()), "128K");
+        assert!(tagged.contains("Reasoning"));
+        assert!(tagged.contains("text"));
+        assert!(tagged.contains("128000 tokens of context"));
         assert!(model_facts(None).is_none());
     }
 }

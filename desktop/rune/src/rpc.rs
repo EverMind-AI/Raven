@@ -2516,6 +2516,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     }
 
     async fn load_models(&mut self) -> Result<()> {
+        self.read_models(Update::ModelLoadFailed).await
+    }
+
+    async fn read_models(&mut self, failure: Update) -> Result<()> {
         let current = self.current.as_ref().map(|session| session.id.clone());
         let params = match current {
             Some(id) => json!({"session_id": id}),
@@ -2527,7 +2531,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 Ok(())
             }
             Err(Failure::Rejected { .. }) => {
-                (self.notify)(Update::ModelLoadFailed);
+                (self.notify)(failure);
                 Ok(())
             }
             Err(error) => Err(error),
@@ -6537,11 +6541,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
-            Action::LoadModels => match self.load_models().await {
-                Ok(()) => {}
-                Err(Failure::Rejected { .. }) => (self.notify)(Update::ModelsFailed),
-                Err(error) => return Err(error),
-            },
+            Action::LoadModels => self.read_models(Update::ModelsFailed).await?,
             Action::LoadSessionOptions { model } => self.load_session_options(model).await?,
             Action::SetTier { mode } => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {

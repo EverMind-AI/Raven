@@ -814,6 +814,10 @@ fn a_switched_model_is_announced_in_the_catalogue_s_words() {
         },
         &mut Tx::default(),
     );
+    assert!(state.notices.is_empty());
+    let notice = crate::i18n::shared_fill("gui.model.pick_switched", &[("name", "chat-one")]);
+    state.apply(Update::Toast(notice), &mut Tx::default());
+    assert_eq!(state.notices.len(), 1);
     assert!(
         state
             .notices

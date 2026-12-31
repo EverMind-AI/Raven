@@ -1,6 +1,7 @@
 //! The settings dialog's model providers and roles pages, their pickers,
 //! and the overlays they raise.
 
+use super::model_tags::{MODEL_TAG_ORDER, context_label, modality_sentence};
 use super::*;
 
 pub(super) const PICKER_FOLD: usize = 6;
@@ -61,87 +62,6 @@ pub(super) fn provider_model_label(provider: &ProviderModels, model: &str) -> St
         .unwrap_or_else(|| model_short(model))
 }
 
-const MODEL_TAG_ORDER: [(&str, &'static Icon, &str, &str); 13] = [
-    (
-        "reasoning",
-        &icons::TAG_REASONING,
-        "gui.model.cap.reasoning",
-        "Reasoning",
-    ),
-    (
-        "function-call",
-        &icons::TAG_FUNCTION_CALL,
-        "gui.model.cap.function_call",
-        "Tool calls",
-    ),
-    (
-        "structured-output",
-        &icons::TAG_STRUCTURED_OUTPUT,
-        "gui.model.cap.structured_output",
-        "Structured output",
-    ),
-    (
-        "image-recognition",
-        &icons::TAG_IMAGE_RECOGNITION,
-        "gui.model.cap.image_in",
-        "Reads images",
-    ),
-    (
-        "audio-recognition",
-        &icons::TAG_AUDIO_RECOGNITION,
-        "gui.model.cap.audio_in",
-        "Reads audio",
-    ),
-    (
-        "video-recognition",
-        &icons::TAG_VIDEO_RECOGNITION,
-        "gui.model.cap.video_in",
-        "Reads video",
-    ),
-    (
-        "file-input",
-        &icons::TAG_FILE_INPUT,
-        "gui.model.cap.file_in",
-        "Takes files",
-    ),
-    (
-        "image-generation",
-        &icons::TAG_IMAGE_GENERATION,
-        "gui.model.cap.image_out",
-        "Makes images",
-    ),
-    (
-        "audio-generation",
-        &icons::TAG_AUDIO_GENERATION,
-        "gui.model.cap.audio_out",
-        "Makes audio",
-    ),
-    (
-        "video-generation",
-        &icons::TAG_VIDEO_GENERATION,
-        "gui.model.cap.video_out",
-        "Makes video",
-    ),
-    (
-        "embedding",
-        &icons::TAG_EMBEDDING,
-        "gui.model.cap.embedding",
-        "Embeddings",
-    ),
-    (
-        "rerank",
-        &icons::TAG_RERANK,
-        "gui.model.cap.rerank",
-        "Reranking",
-    ),
-    (
-        "computer-use",
-        &icons::TAG_COMPUTER_USE,
-        "gui.model.cap.computer_use",
-        "Computer use",
-    ),
-];
-
 pub(super) fn kind_glyph(kind: &str) -> Option<&'static Icon> {
     match kind {
         "text" => Some(&icons::TAG_TEXT),
@@ -152,54 +72,6 @@ pub(super) fn kind_glyph(kind: &str) -> Option<&'static Icon> {
         "reranker" => Some(&icons::TAG_RERANK),
         _ => None,
     }
-}
-
-pub(super) fn context_label(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        let millions = tokens as f64 / 1_000_000.0;
-        if millions >= 10.0 || millions.fract() == 0.0 {
-            format!("{}M", millions.round() as u64)
-        } else {
-            format!("{millions:.1}M")
-        }
-    } else if tokens >= 1000 {
-        format!("{}K", (tokens as f64 / 1000.0).round() as u64)
-    } else {
-        tokens.to_string()
-    }
-}
-
-fn modality_sentence(input: &[String], output: &[String]) -> String {
-    let name = |value: &str| {
-        crate::i18n::shared(&format!("gui.model.modality.{value}"))
-            .unwrap_or_else(|| value.to_owned())
-    };
-    let mut parts = Vec::new();
-    if !input.is_empty() {
-        let list = input
-            .iter()
-            .map(|value| name(value))
-            .collect::<Vec<_>>()
-            .join(", ");
-        parts.push(shared_fill(
-            "gui.model.reads",
-            "Reads {list}",
-            &[("list", &list)],
-        ));
-    }
-    if !output.is_empty() {
-        let list = output
-            .iter()
-            .map(|value| name(value))
-            .collect::<Vec<_>>()
-            .join(", ");
-        parts.push(shared_fill(
-            "gui.model.writes",
-            "Writes {list}",
-            &[("list", &list)],
-        ));
-    }
-    parts.join(" \u{b7} ")
 }
 
 pub(super) fn model_tags(
@@ -648,7 +520,6 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                     .label(label_text.clone())
                     .help(
                         model_tags::model_facts(provider.model_labels.get(&model))
-                            .map(|facts| facts.help)
                             .unwrap_or_else(|| model.clone()),
                     )
                     .checked(mark)
@@ -745,7 +616,6 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                 .label(label_text.clone())
                 .help(
                     model_tags::model_facts(provider.model_labels.get(&model))
-                        .map(|facts| facts.help)
                         .unwrap_or_else(|| model.clone()),
                 )
                 .checked(mark)

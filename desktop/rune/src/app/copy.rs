@@ -230,7 +230,8 @@ impl State {
             }
             Update::ModelLoadFailed | Update::ModelsFailed => {
                 self.model_busy = false;
-                self.model_failed = true;
+                self.model_failed = matches!(update, Update::ModelLoadFailed);
+                self.models_failed = matches!(update, Update::ModelsFailed);
                 let notice = crate::i18n::shared("gui.model.provider_catalogue_failed")
                     .unwrap_or_else(|| {
                         "Could not load the model list. Click the model to retry.".into()

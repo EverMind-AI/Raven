@@ -403,7 +403,7 @@ fn order(state: &State, id: u64, node: &TaskNode) -> bool {
         .unwrap_or(node.status == "pending")
 }
 
-pub(super) fn controls(state: &State, task: &TaskRow, id: u64) -> Vec<El> {
+pub(super) fn controls(state: &State, task: &TaskRow, id: u64, segment_padding: f32) -> Vec<El> {
     let mut controls = Vec::new();
     let selected = picked(state, task, id);
     if let Some(node) = selected {
@@ -425,6 +425,7 @@ pub(super) fn controls(state: &State, task: &TaskRow, id: u64) -> Vec<El> {
                     }
                 },
             )
+            .px(segment_padding)
         })
         .collect();
         controls.push(segmented_control(&format!("task-tabs-{id}"), tabs).role("tablist"));
@@ -1145,7 +1146,7 @@ fn chips(state: &State, id: u64, task: &TaskRow, width: f32) -> Option<El> {
                 true,
                 move |s, _| s.task_file(id, &key, &file),
             )
-            .max_w(w),
+            .max_w((width - 32.).max(60.)),
         );
         shown += 1;
     }

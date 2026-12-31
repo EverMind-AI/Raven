@@ -520,7 +520,12 @@ fn hub_card(state: &State, item: &HubItem, cell_w: f32, column: usize) -> Vec<El
                 .child(glyph(&icons::STAR, 12.0, FAINT))
                 .child(plain(fmt_count(item.github_star), 11.5, 400.0, FAINT)),
         );
-    let mut actions = row().gap(6.0).center_y().shrink_by(0.0);
+    let mut actions = row()
+        .gap(7.0)
+        .center_y()
+        .flex_wrap()
+        .grow(1.0)
+        .justify_end();
     if installed {
         let item_ask = item.clone();
         let copies_ask = copies.clone();
@@ -580,6 +585,7 @@ fn hub_card(state: &State, item: &HubItem, cell_w: f32, column: usize) -> Vec<El
         .w(inner_w)
         .ml(17.0)
         .center_y()
+        .flex_wrap()
         .justify_between()
         .gap(10.0)
         .pt(10.0)

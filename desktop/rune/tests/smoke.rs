@@ -735,6 +735,11 @@ fn the_scripted_run_opens_and_closes_every_surface() {
         let raw = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("read the tree at {time}s: {err}"));
         let tree: serde_json::Value = serde_json::from_str(&raw).expect("the tree is valid JSON");
+        assert_eq!(
+            tree["warnings"],
+            serde_json::json!([]),
+            "the tree at {time}s has layout warnings"
+        );
         let keys = tree_keys(&tree);
         for key in *expected {
             assert!(
@@ -1733,6 +1738,7 @@ fn a_returning_conversation_restores_its_desk_and_selected_graph_run() {
         &std::fs::read_to_string(&dag_tree).expect("read the restored graph tree"),
     )
     .expect("the restored graph tree is valid JSON");
+    assert_eq!(dag["warnings"], serde_json::json!([]));
     let keys = tree_keys(&dag);
     assert!(
         keys.iter().any(|k| k.starts_with("task-record-")),
@@ -5132,10 +5138,14 @@ fn the_desk_button_says_what_the_desk_is_doing() {
         name.contains("Needs you"),
         "the desk button does not say what waits on the reader: {name}"
     );
+    assert!(
+        name.contains("2 new"),
+        "the session and task edits are unread: {name}"
+    );
     assert_eq!(
         tree_name(&closed, "desk-badge").as_deref(),
-        Some("+1"),
-        "the desk button does not count what has arrived"
+        Some("+2"),
+        "the desk button must count both the session edit and the task edit"
     );
     let open: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the open desk tree"),
@@ -6049,14 +6059,21 @@ fn a_command_says_how_it_ended() {
     let shut = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the shut tree");
     let shut: serde_json::Value = serde_json::from_str(&shut).expect("the shut tree is valid JSON");
     assert!(
-        !tree_has_name(&shut, "Exit code"),
+        !tree_keys(&shut).iter().any(|key| key == "tool-call-exit-8")
+            && !tree_has_name(&shut, "Exit 0")
+            && !tree_has_name(&shut, "Exit code"),
         "the exit code shows before the reader asked for the detail: {:?}",
         tree_keys(&shut)
     );
     let open = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the open tree");
     let open: serde_json::Value = serde_json::from_str(&open).expect("the open tree is valid JSON");
-    assert!(
-        tree_has_name(&open, "Exit code: 0"),
+    assert!(tree_keys(&open).iter().any(|key| key == "tool-call-exit-8"));
+    assert_eq!(
+        tree_names(&open)
+            .iter()
+            .filter(|name| *name == "Exit 0")
+            .count(),
+        1,
         "the command does not say how it ended: {:?}",
         tree_keys(&open)
     );
@@ -6065,7 +6082,7 @@ fn a_command_says_how_it_ended() {
     assert!(
         !tree_names(&open)
             .iter()
-            .any(|name| name.contains("Exit code") && name.contains("Release notes for 1.4")),
+            .any(|name| name.contains("Exit ") && name.contains("Release notes for 1.4")),
         "the output repeats the exit code the chip already says: {:?}",
         tree_names(&open)
     );
@@ -9666,6 +9683,7 @@ fn the_running_dag_scene_offers_interrupt_and_labels_its_nodes() {
         ]],
         &[&["dag-page", "dag-runs"]],
     );
+    assert_eq!(frames[0]["warnings"], serde_json::json!([]));
     let mut bottom = 0.;
     for key in [
         "task-step-3-read_notes",
@@ -9865,6 +9883,12 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
         );
     }
     let changes = read(2);
+    assert!(tree_has_name(&changes, "Task changes"));
+    assert!(
+        tree_keys(&changes)
+            .iter()
+            .any(|key| key == "desk-change-task:dag:run-1:read-notes:notes.md")
+    );
     assert!(
         tree_keys(&changes)
             .iter()
@@ -11588,7 +11612,8 @@ fn the_shell_keeps_the_react_navigation_and_settings_shape() {
             {"t": 1.00, "type": "tap", "key": "rail-more"},
             {"t": 1.30, "type": "tap", "key": "rail-search"},
             {"t": 1.65, "type": "key", "name": "Escape"},
-            {"t": 1.95, "type": "tap", "key": "ws-toggle"}
+            {"t": 1.95, "type": "tap", "key": "ws-toggle"},
+            {"t": 2.45, "type": "tap", "key": "workspace-tab-files"}
         ]}"#,
     )
     .expect("write the shell shape script");
@@ -11599,7 +11624,7 @@ fn the_shell_keeps_the_react_navigation_and_settings_shape() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.05,0.35,0.85,1.55,2.30".to_owned(),
+            "0.05,0.35,0.85,1.55,2.30,2.85".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -11775,8 +11800,20 @@ fn the_shell_keeps_the_react_navigation_and_settings_shape() {
         "the search field is not a combobox: {field:?}"
     );
 
-    let ws = read(4);
+    let launch = tree_keys(&read(4));
+    for key in [
+        "workspace-launch",
+        "workspace-launch-changes",
+        "workspace-launch-browser",
+    ] {
+        assert!(
+            launch.iter().any(|found| found == key),
+            "the launcher has no {key}: {launch:?}"
+        );
+    }
+    let ws = read(5);
     let keys = tree_keys(&ws);
+    assert!(!keys.iter().any(|key| key == "workspace-launch"));
     for key in [
         "ws-pane",
         "workspace-tabs",
@@ -12366,7 +12403,7 @@ fn the_hub_shelf_sorts_filters_and_resets() {
         {"t": 0.35, "type": "tap", "key": "hub-sort-score"},
         {"t": 0.50, "type": "tap", "key": "hub-cat-SECURITY"},
         {"t": 0.85, "type": "tap", "key": "hub-reset"},
-        {"t": 1.20, "type": "wheel", "dy": 600, "x": 600, "y": 420},
+        {"t": 1.20, "type": "wheel", "key": "skills-list", "dy": -600},
         {"t": 1.40, "type": "tap", "key": "hub-open-sh-doc-writer"},
         {"t": 1.75, "type": "tap", "key": "hub-detail-close"}
     ]"#,
@@ -12503,6 +12540,12 @@ fn uninstalling_a_hub_card_confirms_the_scopes_it_holds() {
             &["hub-card-sh-sql-style", "hub-remove-sh-sql-style"],
         ],
         &[&[], &["hub-remove-confirm"]],
+    );
+    assert_eq!(one[1]["warnings"], serde_json::json!([]));
+    assert!(
+        tree_keys(&one[1])
+            .iter()
+            .any(|key| key == "hub-install-other-sh-sql-style")
     );
     assert!(
         tree_has_name(&one[0], "Removes the Global copy"),

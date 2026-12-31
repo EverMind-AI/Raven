@@ -6954,7 +6954,7 @@ fn model_chip_label(state: &State) -> String {
     }
     if state.model_busy {
         shared_word("gui.model.loading", "Loading model...")
-    } else if state.model_failed {
+    } else if state.catalogue_failed() {
         shared_word("gui.model.load_failed", "Model unavailable")
     } else {
         shared_word("gui.model.choose", "Choose a model")
@@ -7563,7 +7563,7 @@ fn model_chip(state: &State, compact: bool) -> El {
     let current = current_model_id(state);
     let open = state.model_picker_open;
     let loading = state.model_busy && current.is_empty();
-    let tip = if state.model_failed {
+    let tip = if state.catalogue_failed() {
         shared_word("gui.model.retry_load", "Click to retry loading the model")
     } else if current.is_empty() {
         title.clone()
@@ -9550,29 +9550,23 @@ fn desk_deliverable_row(file: &Deliverable) -> El {
     row_el
 }
 
-fn desk_change_row(change: &DeskChange) -> El {
-    let path = change.path.clone();
-    let (letter, tone) = match change.kind.as_str() {
+fn desk_change_row(key: &str, path: &str, kind: &str, added: u64, deleted: u64) -> El {
+    let (letter, tone) = match kind {
         "delete" => ("D", CLAY),
         "add" => ("A", GREEN),
         _ => ("M", GOLD),
     };
     let mut counts = row().gap(5.0).shrink();
-    if change.added > 0 {
-        counts = counts.child(mono_label(format!("+{}", change.added), 10.5, 450.0, GREEN));
+    if added > 0 {
+        counts = counts.child(mono_label(format!("+{}", added), 10.5, 450.0, GREEN));
     }
-    if change.deleted > 0 {
-        counts = counts.child(mono_label(
-            format!("-{}", change.deleted),
-            10.5,
-            450.0,
-            CLAY,
-        ));
+    if deleted > 0 {
+        counts = counts.child(mono_label(format!("-{}", deleted), 10.5, 450.0, CLAY));
     }
     row()
-        .key(format!("desk-change-{}", change.path))
+        .key(format!("desk-change-{key}"))
         .role("button")
-        .label(path.clone())
+        .label(path.to_owned())
         .focusable(true)
         .press_on_return()
         .w_full()
@@ -9592,7 +9586,7 @@ fn desk_change_row(change: &DeskChange) -> El {
                 .child(mono_label(letter, 10.0, 450.0, tone)),
         )
         .child(
-            text(change.path.clone())
+            text(path.to_owned())
                 .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
                 .color(color(TEXT))
                 .grow(1.0)
@@ -9600,7 +9594,6 @@ fn desk_change_row(change: &DeskChange) -> El {
                 .truncate(),
         )
         .child(counts)
-        .on_press(move |s: &mut State| s.desk_open_change(&path))
 }
 
 fn desk_empty(icon: &'static Icon, title: &str) -> El {
@@ -9829,14 +9822,40 @@ fn desk_palette(state: &State, layout: Layout, composer_h: f32) -> El {
     match state.desk_tab.as_str() {
         "tasks" => body = body.child(task_desk::panel(state)),
         "changes" => {
-            if state.desk_changes.is_empty() {
+            let mut tasks = state.task_changes().peekable();
+            if state.desk_changes.is_empty() && tasks.peek().is_none() {
                 body = body.child(desk_empty(
                     &icons::DIFF,
                     &shared_word("gui.ws.no_changes", "No changes this turn"),
                 ));
-            } else {
-                for change in &state.desk_changes {
-                    body = body.child(desk_change_row(change));
+            }
+            for change in &state.desk_changes {
+                let path = change.path.clone();
+                body = body.child(
+                    desk_change_row(&path, &path, &change.kind, change.added, change.deleted)
+                        .on_press(move |s: &mut State| s.desk_open_change(&path)),
+                );
+            }
+            if tasks.peek().is_some() {
+                body = body.child(
+                    shared_plain("gui.ws.task_changes", "Task changes", 11.5, 500.0, MUTED)
+                        .key("desk-task-changes")
+                        .px(11.0)
+                        .py(6.0),
+                );
+                for change in tasks {
+                    let key = change.key;
+                    let file = change.file;
+                    body = body.child(
+                        desk_change_row(
+                            &key,
+                            &file.path,
+                            &file.op,
+                            file.add.max(0) as u64,
+                            file.del.max(0) as u64,
+                        )
+                        .on_press(move |s: &mut State| s.open_task_change(&key)),
+                    );
                 }
             }
         }
@@ -9918,6 +9937,7 @@ fn desk_pane_view(
     grid: desk::Grid,
 ) -> El {
     let id = pane.id;
+    let segment_padding = if slot[2] < 210.0 { 3.0 } else { 10.0 };
     let drag_start = slot;
     let icon = match pane.kind {
         DeskPaneKind::File => &icons::FILE,
@@ -9995,7 +10015,7 @@ fn desk_pane_view(
     if pane.kind == DeskPaneKind::Task
         && let Some(task) = state.pane_task(pane)
     {
-        controls = task_desk::controls(state, task, id);
+        controls = task_desk::controls(state, task, id, segment_padding);
     }
     if pane.kind == DeskPaneKind::Instance {
         if let Some(chip) = instance_model_chip(state, &pane.agent, &pane.handle, id) {
@@ -10222,14 +10242,16 @@ fn desk_pane_view(
                                     !state.file_source,
                                     None,
                                     |s: &mut State| s.set_file_source(false),
-                                ),
+                                )
+                                .px(segment_padding),
                                 segmented_item(
                                     &format!("desk-pane-{id}-source"),
                                     source_label.as_str(),
                                     state.file_source,
                                     None,
                                     |s: &mut State| s.set_file_source(true),
-                                ),
+                                )
+                                .px(segment_padding),
                             ],
                         )
                     } else {
@@ -22129,7 +22151,12 @@ fn task_action_button(
     if let Some(icon) = icon {
         control = control.child(glyph(icon, 12.0, MUTED));
     }
-    control = control.child(label(word, 11.5, 600.0, TEXT));
+    control = control.child(
+        label(word, 11.5, 600.0, TEXT)
+            .min_w(0.0)
+            .shrink()
+            .truncate(),
+    );
     if enabled {
         control.on_press(action)
     } else {
