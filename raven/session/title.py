@@ -108,12 +108,20 @@ def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
 
 
 def clip_auto_title(text: str, budget: int) -> str:
+    """Clip to ``budget`` characters, preferring a word boundary.
+
+    A space boundary that keeps less than half the budget is skipped in favor
+    of the hard cut: a short leading word before a long path or URL would
+    otherwise collapse the title to that word alone.
+    """
     if len(text) <= budget:
         return text
     boundary = text.rfind(" ", 0, budget + 1)
-    if boundary < 1:
-        return text[:budget]
-    return re.sub(r"(?: [/-])+\Z", "", text[:boundary])
+    if boundary > 0:
+        clipped = re.sub(r"(?: [/-])+\Z", "", text[:boundary])
+        if len(clipped) >= budget // 2:
+            return clipped
+    return text[:budget]
 
 
 def title_tool_schema(budget: int = TITLE_BUDGET) -> list[dict[str, Any]]:

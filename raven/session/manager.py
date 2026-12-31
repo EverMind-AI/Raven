@@ -152,8 +152,9 @@ _AUTO_TITLE_MAX_CHARS = 40
 
 def derive_title(content: Any) -> str | None:
     """Derive an auto-title from message content: first non-empty line,
-    whitespace collapsed, truncated to 40 characters. None when the
-    content is not a usable string (e.g. structured multimodal parts).
+    whitespace collapsed, clipped at a word boundary to 40 characters when
+    possible. None when the content is not a usable string (e.g. structured
+    multimodal parts).
 
     Public because a sub-agent instance is named by the same rule: an instance
     the reader started themselves has no dispatch to take a name from, and one

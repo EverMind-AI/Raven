@@ -67,6 +67,26 @@ def test_clamp_keeps_complete_words(raw: str, budget: int, expected: str) -> Non
     assert clean_model_title(raw, budget=budget) == expected
 
 
+@pytest.mark.parametrize(
+    ("raw", "budget", "expected"),
+    [
+        ("Fix https://example.com/very/long/path", TITLE_BUDGET, "Fix https://example.com/"),
+        ("Fix src/features/composer/store.ts", TITLE_BUDGET, "Fix src/features/compose"),
+        (
+            "Please investigate src/features/composer/store.ts error",
+            40,
+            "Please investigate src/features/composer",
+        ),
+        ("Fix checkout https://example.com/very/long/path", TITLE_BUDGET, "Fix checkout"),
+    ],
+)
+def test_clamp_hard_cuts_when_the_word_boundary_keeps_less_than_half_the_budget(
+    raw: str, budget: int, expected: str
+) -> None:
+    """A short first word before a long path or token must not collapse the title."""
+    assert clean_model_title(raw, budget=budget) == expected
+
+
 def test_answer_past_the_discard_line_is_refused_rather_than_clamped() -> None:
     """Past the discard line the model plainly ignored the instruction.
 
