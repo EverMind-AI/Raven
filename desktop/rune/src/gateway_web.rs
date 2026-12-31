@@ -187,19 +187,41 @@ async fn page_probe() -> Option<(Option<String>, bool)> {
     let headers = response.headers();
     let tag = headers
         .get("etag")
+        .filter(|tag| !tag.is_empty())
         .or_else(|| headers.get("last-modified"))
         .filter(|tag| !tag.is_empty());
     let behind = headers.get("x-raven-page-behind").is_some();
     Some((tag, behind))
 }
 
-/// Watch the built page on disk: one probe now, then every 30 seconds, the
-/// way the web client's update row does.
-pub async fn watch_page(notify: impl Fn(Update)) {
+/// Watch the served build for the lifetime of the page. A tab returning to
+/// the foreground probes immediately without moving the periodic deadline.
+pub async fn watch_page(notify: impl Fn(Update) + Clone + 'static) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+
+    let probe = move || {
+        let notify = notify.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Some((tag, behind)) = page_probe().await {
+                notify(Update::PageProbe { tag, behind });
+            }
+        });
+    };
+    if let Some(document) = web_sys::window().and_then(|window| window.document()) {
+        let visible = document.clone();
+        let on_visible = probe.clone();
+        let listener = Closure::<dyn Fn()>::new(move || {
+            if !visible.hidden() {
+                on_visible();
+            }
+        });
+        let _ = document.add_event_listener_with_callback(
+            "visibilitychange",
+            listener.into_js_value().unchecked_ref(),
+        );
+    }
     loop {
-        if let Some((tag, behind)) = page_probe().await {
-            notify(Update::PageProbe { tag, behind });
-        }
+        probe();
         gloo_timers::future::TimeoutFuture::new(30_000).await;
     }
 }
