@@ -304,10 +304,9 @@ pub(super) fn modal_shadow(light: bool) -> Vec<rune::Shadow> {
 }
 
 pub(super) fn auto_bubble(bubble: El) -> El {
-    // The bubble sits over the flat page ground, so a backdrop blur changes nothing visible and
-    // would force the whole transcript scroller to repaint on every scroll frame.
     bubble
         .fill(color(INK).alpha(0.66))
+        .backdrop_blur(rune::BackdropBlur::new(14.0).saturate(1.3))
         .box_shadow(rune::Shadow {
             inset: true,
             ..shadow(0.0, 0.0, 1.0, color(RING_2))
