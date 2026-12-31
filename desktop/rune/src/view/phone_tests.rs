@@ -442,8 +442,10 @@ fn the_memory_page_folds_into_the_phone_column() {
     );
     let detail = rect(&rt, "memory-detail");
     assert!(
-        inside(page, detail),
-        "the detail leaves the page: {detail:?}"
+        detail[0] >= page[0] - 0.5
+            && detail[0] + detail[2] <= page[0] + page[2] + 0.5
+            && detail[1] >= page[1] - 0.5,
+        "the detail leaves the page columns: {detail:?} in {page:?}"
     );
 
     rt.click("memory-back");
@@ -473,19 +475,37 @@ fn the_memory_page_fits_the_landscape_window() {
     assert!(!has(&rt, "memory-figure"), "a narrow page hides the figure");
     let side = rect(&rt, "memory-side");
     let detail = rect(&rt, "memory-detail");
+    let pane = rect(&rt, "memory-pane");
+    let main = rect(&rt, "memory-main");
     assert!(inside(page, side), "the list leaves the page: {side:?}");
     assert!(
-        inside(page, detail),
-        "the detail leaves the page: {detail:?}"
+        side[3] <= 390.0 * 0.38 + 0.5,
+        "the stacked list is taller than 38vh: {side:?}"
+    );
+    assert!(
+        side[2] >= pane[2] - 2.5,
+        "the stacked list spans the frame: side {side:?}, pane {pane:?}"
+    );
+    assert!(
+        pane[3] >= 279.5,
+        "the two-pane frame keeps its 280px floor: {pane:?}"
+    );
+    assert!(
+        inside(pane, main),
+        "the reading pane leaves the frame: main {main:?}, pane {pane:?}"
+    );
+    assert!(
+        side[1] + side[3] <= main[1] + 0.5,
+        "the list stands above the reading pane: side {side:?}, main {main:?}"
+    );
+    assert!(
+        detail[0] >= main[0] + 15.5 && detail[1] >= main[1] + 13.5,
+        "the stacked reading pane keeps its insets: detail {detail:?}, main {main:?}"
     );
     let search = rect(&rt, "memory-search");
     assert!(
         inside(side, search),
         "the search leaves the list: {search:?}"
-    );
-    assert!(
-        side[0] + side[2] <= detail[0] + 0.5,
-        "the list overlaps the detail: side {side:?}, detail {detail:?}"
     );
 }
 
