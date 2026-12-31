@@ -102,6 +102,7 @@ class RemoteRun:
     grant: Grant | None = None
     dag_nodes_root: str = ""
     dag_attempt: int = 0
+    dag_run_id: str = ""
     result_reported: bool = False
     """The outcome reached the caller. Only its managed ACK may remain to be queued."""
 
@@ -119,6 +120,8 @@ class RemoteRun:
             if type(run.result_reported) is not bool:
                 return None
             if type(run.dag_attempt) is not int or run.dag_attempt < 0 or not isinstance(run.dag_nodes_root, str):
+                return None
+            if not isinstance(run.dag_run_id, str) or (run.dag_run_id and not run.dag_attempt):
                 return None
             if bool(run.dag_attempt) != bool(run.dag_nodes_root) or (run.dag_attempt and run.grant is None):
                 return None
@@ -195,6 +198,15 @@ def forget(task: str) -> None:
 
 def gateway_keys(grant: Grant) -> GatewayKeys:
     return GatewayKeys(raven_home() / "model-gateway" / "keys.sqlite3", authority_id=grant.plan.device.authority_id)
+
+
+def pending_acknowledgements() -> list[tuple[Device, GatewayKeys]]:
+    """Reopen only the authorities with outstanding remote result acknowledgements."""
+    path = raven_home() / "model-gateway" / "keys.sqlite3"
+    return [
+        (device, GatewayKeys(path, authority_id=device.authority_id))
+        for device in GatewayKeys.pending_ack_devices(path)
+    ]
 
 
 def conclude(run: RemoteRun) -> None:

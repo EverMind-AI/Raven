@@ -460,3 +460,122 @@ async def test_local_gateway_without_load_never_touches_native_sessions(launch, 
     finally:
         await endpoint.end()
         endpoint.release()
+
+
+async def test_gateway_masks_interleaved_token_fragments_before_session_and_stream_end(launch, tmp_path):
+    binding, _, _, _, agent, spawn = launch
+    endpoint = await (await binding.prepare({}, str(tmp_path))).spawn()
+    token = spawn.await_args.kwargs["env"][AUTH_VARIABLE]
+    agent.stdin = SimpleNamespace(is_closing=lambda: False, write=Mock(), drain=AsyncMock())
+
+    def emit(session, text):
+        update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+        params = {"sessionId": session, "update": update}
+        frame = {"jsonrpc": "2.0", "method": "session/update", "params": params}
+        agent.stdout.feed_data(json.dumps(frame).encode() + b"\n")
+
+    try:
+        for n, session in enumerate(("a", "b")):
+            request = {"jsonrpc": "2.0", "method": "session/load", "id": n, "params": {"sessionId": session}}
+            await endpoint.write(json.dumps(request).encode() + b"\n")
+        emit("a", "hidden " + token[:9])
+        emit("b", "safe " + token[:3])
+        agent.stdout.feed_data(b'{"jsonrpc":"2.0","id":1,"result":{}}\n')
+        emit("a", token[9:21])
+        emit("a", token[21:])
+        agent.stdout.feed_data(b'{"jsonrpc":"2.0","id":0,"result":{}}\n')
+        emit("a", "trailing " + token[:2])
+        agent.stdout.feed_eof()
+        text = {"a": "", "b": ""}
+        responses = []
+        while raw := await endpoint.readline():
+            frame = json.loads(raw)
+            if "id" in frame:
+                responses.append((frame["id"], dict(text)))
+            else:
+                params = frame["params"]
+                text[params["sessionId"]] += params["update"]["content"]["text"]
+        assert responses == [
+            (1, {"a": "hidden ", "b": "safe " + token[:3]}),
+            (0, {"a": "hidden <redacted>", "b": "safe " + token[:3]}),
+        ]
+        assert text["a"] == "hidden <redacted>trailing " + token[:2]
+        assert not endpoint.gateway_active()
+    finally:
+        endpoint.release()
+
+
+async def test_cancelled_binding_is_rechecked_after_waiting_for_its_lock(tmp_path, monkeypatch):
+    from raven.acp_client.acp_agent import AcpAgentBackend
+    from raven.acp_client.pool import _Connection
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    registry = InstanceRegistry(tmp_path / "instances.json")
+    await registry.upsert_spawn("s", "agent", "h", "running")
+    backend = AcpAgentBackend(name="agent", command="unused", registry=registry, gateway_config=object())
+    client = SimpleNamespace(
+        name="agent",
+        endpoint=SimpleNamespace(gateway_sessions={}),
+        session_identity=("cancel-test",),
+        request=AsyncMock(return_value={"sessionId": "new"}),
+        take_unsettled_cancel=lambda _: True,
+    )
+    connection = _Connection(client, None, None)
+    await backend._bind_session(client, "s", "h", "old")
+    waiting = asyncio.Event()
+    original = connection.session_lock
+
+    def observed(session):
+        if session == "old":
+            waiting.set()
+        return original(session)
+
+    monkeypatch.setattr(connection, "session_lock", observed)
+
+    async def queued():
+        async with backend._locked_session(
+            connection, cwd=str(tmp_path), skey="s", handle="h", budget=1, mcp_servers=[]
+        ) as opened:
+            return opened
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        async with original("old"):
+            task = tasks.create_task(queued())
+            await waiting.wait()
+            await backend._release_failed_session(client, "s", "h", "old", resumed=True)
+    assert task.result() == ("new", False)
+    assert [call.args[0] for call in client.request.await_args_list] == ["session/new"]
+    backend._forget_session_and_spend(client, "new")
+
+
+async def test_idle_gateway_releases_private_session_and_owner(tmp_path, monkeypatch):
+    from raven.acp_client.acp_agent import _SESSION_STATE, AcpAgentBackend
+    from raven.acp_client.pool import AcpClient
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    registry = InstanceRegistry(tmp_path / "instances.json")
+    pool = AcpConnectionPool()
+    backend = AcpAgentBackend(name="agent", command="unused", registry=registry, gateway_config=object(), pool=pool)
+    client = SimpleNamespace(
+        name="agent",
+        endpoint=SimpleNamespace(gateway_sessions={}),
+        alive=True,
+        busy=False,
+        idle_seconds=20,
+        close=AsyncMock(),
+        request=AsyncMock(return_value={"agentCapabilities": {"loadSession": True}}),
+    )
+    monkeypatch.setattr(AcpClient, "over", lambda *args, **kwargs: client)
+    monkeypatch.setattr(pool, "_watch_idle", lambda: None)
+    monkeypatch.setattr("raven.acp_client.pool.open_journal", lambda name: None)
+    conn = await pool.acquire(
+        name="agent", command="unused", cwd=str(tmp_path), launcher=AsyncMock(return_value=client.endpoint)
+    )
+    conn.router.reserve("sid", "s")
+    await backend._bind_session(client, "s", "h", "sid")
+    backend._session_spend[client.session_identity, "sid"] = 1
+    assert _SESSION_STATE[client.session_identity] and pool._session_owners
+    conn.leased_at = 0
+    assert await pool.close_idle(budget=1) == ["agent"]
+    assert client.session_identity not in _SESSION_STATE
+    assert not pool._session_owners and not backend._session_spend

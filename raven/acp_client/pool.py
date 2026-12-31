@@ -688,7 +688,9 @@ class _Connection:
         Kept because it is the authoritative capability report for the process
         actually serving requests, where a stored snapshot only describes the one
         that was verified."""
-        self._session_locks: dict[str, asyncio.Lock] = {}
+        self._session_locks: weakref.WeakValueDictionary[str | tuple[str, ...], asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
         self.loop = _running_loop()
         """The loop this connection was made on. Its client's pipes are that loop's,
         so only that loop's idle check may close it."""
@@ -707,11 +709,11 @@ class _Connection:
         """How long nothing has happened here: no frame from the agent and no lease, as of ``now``."""
         return min(self.client.idle_seconds, now - self.leased_at)
 
-    def holds_a_session(self, *, excluding: str | None = None) -> bool:
+    def holds_a_session(self, *, excluding: str | None = None, opening: tuple[str, ...] | None = None) -> bool:
         """Whether a run holds one of this connection's sessions right now."""
-        return any(lock.locked() for sid, lock in self._session_locks.items() if sid != excluding)
+        return any(lock.locked() for sid, lock in self._session_locks.items() if sid != excluding and sid != opening)
 
-    def session_lock(self, session_id: str) -> asyncio.Lock:
+    def session_lock(self, session_id: str | tuple[str, ...]) -> asyncio.Lock:
         """Serialises turns on one session id.
 
         Necessary, not defensive. ACP's ``session/update`` notifications carry a
@@ -723,8 +725,8 @@ class _Connection:
         -- puts no ordering on that.
 
         Sequential turns are also what a conversation means, so waiting is the
-        correct behaviour rather than a limitation. Locks are kept per connection
-        and die with it.
+        correct behaviour rather than a limitation. Tuple keys hold a logical
+        handle across session creation and its deferred first commit.
         """
         lock = self._session_locks.get(session_id)
         if lock is None:
@@ -844,6 +846,12 @@ class AcpConnectionPool:
         identity = getattr(connection.client, "session_identity", None)
         if not identity or len(identity) != 4:
             return
+        if hasattr(getattr(connection.client, "endpoint", None), "gateway_sessions"):
+            # The gateway's private home dies with its process, even on a reusable pool slot.
+            with self._registry_lock:
+                name, *slot = identity
+                if self._connections.get(name, {}).get(tuple(slot)) is None:
+                    _forget_identity(identity)
         self._prune_retired_identity(identity)
 
     def _prune_retired_identity(self, identity: tuple[str, ...]) -> None:

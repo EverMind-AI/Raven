@@ -785,6 +785,33 @@ async def test_terminal_counts_and_delivery_both_required_for_result_ack(grants,
     assert not keys.pending_results(DEVICE)
 
 
+async def test_result_ack_retries_without_a_new_dispatch(grants, daemon, monkeypatch):
+    pool, keys = grants.pool, grants.keys
+    await pool.install_model_grant("lab", PLAN, **grants.params)
+    grant = keys.issued(DEVICE, "dispatch")
+    keys.note_result(grant, counts=(5, 8), delivered=True)
+    daemon.gateway.pull = AsyncMock(return_value=UsageBatch(()))
+    attempted = asyncio.Event()
+
+    def acknowledge(*args, **kwargs):
+        if daemon.ack_result.call_count == 1:
+            raise ContractError()
+        attempted.set()
+
+    daemon.ack_result = Mock(side_effect=acknowledge)
+    monkeypatch.setattr(pool, "_backoff_s", (0.01,))
+    try:
+        pool.schedule_gateway_sync(DEVICE, keys)
+        await asyncio.wait_for(attempted.wait(), 5)
+        await asyncio.gather(*pool._sync_tasks)
+        assert not keys.pending_results(DEVICE)
+        assert not pool._ack_retries
+        assert grants.methods.count(protocol.RESULT_ACK) == 2
+        assert protocol.AGENT_ATTACH not in grants.methods
+    finally:
+        await pool.close_all()
+
+
 async def test_delivered_result_recovers_lost_exit_before_ack_on_reconnect(grants, daemon):
     pool, keys = grants.pool, grants.keys
     await pool.install_model_grant("lab", PLAN, **grants.params)

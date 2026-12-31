@@ -1049,3 +1049,71 @@ async def test_routing_resolves_model_and_effort_on_the_selected_agent(tmp_path,
     assert "session_model" not in first and "session_effort" not in first
     manager.set_instance_model("s", target.name, "work", "target-native", offered=["target-native"])
     assert (await dispatch())["session_model"] == "target-native"
+
+
+async def test_routed_acp_sessions_belong_to_the_entry_that_opened_them(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.acp_agent import AcpAgentBackend
+    from raven.acp_client.capabilities import CapabilitySnapshot
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.rpc.methods import instances
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(instances, "get_registry", lambda: registry)
+    delete = AsyncMock()
+    monkeypatch.setattr(instances, "_delete_acp_session", delete)
+    caps = CapabilitySnapshot("Deck", "fingerprint", "ready", "tested", 1, can_load=True)
+    target = AcpAgentBackend(name="Deck", command="unused", registry=registry, raven_model=object(), snapshot=caps)
+    entry = RoutingBackend("Design", _Backend("Design"), [("Deck", "slides", target)], instances=registry)
+    entry.set_router(_Router("Design"))
+    client = SimpleNamespace(
+        session_identity=("route-test",),
+        raven_model_launch=ModelLaunch("launch", {}, ("model",), "model", "1"),
+        request=AsyncMock(return_value={"sessionId": "fresh"}),
+    )
+    await registry.upsert_spawn("s", "Design", "h", "running")
+    await target._bind_session(client, "s", "h", "private", route_entry="Design")
+    await registry.upsert_spawn("s", "Design", "h", "completed")
+    assert (await entry.pick("continue", session_key="s", instance="h")).name == "Deck"
+    assert "private" not in str(instances._without_internal_tokens(registry.list_instances("s")))
+    options = dict(cwd=str(tmp_path), skey="s", handle="h", budget=1, mcp_servers=[])
+    assert await target._open_session(client, **options, route_entry="Design") == ("private", True)
+    assert await target._open_session(client, **options, route_entry="Other") == ("fresh", False)
+    await target._bind_session(client, "s", "h", "fresh", route_entry="Other")
+    assert await instances.instances_forget(dict(session_key="s", agent="Design", handle="h")) == {"removed": True}
+    delete.assert_awaited_once_with("Deck", "private", "s")
+    await registry.upsert_spawn("s", "Design", "h", "running")
+    await target._bind_session(client, "s", "h", "private", route_entry="Design")
+    assert (await entry.pick("restart", session_key="s", instance="h")).name == "Design"
+    assert await target._open_session(client, **options, route_entry="Other") == ("fresh", True)
+    for name in ("private", "fresh"):
+        target._forget_session_and_spend(client, name)
+
+
+async def test_target_only_direct_hint_is_scoped_to_one_existing_generation(tmp_path, monkeypatch):
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.rpc.methods import instances
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(instances, "get_registry", lambda: registry)
+    entry, _, _ = _entry(_Router("Design"), registry)
+
+    async def pick():
+        return (await entry.pick("continue", session_key="s", instance="h")).name
+
+    await registry.upsert_spawn("s", "Design", "h", "running")
+    await registry.bind_direct("s", "Deck", "h", "profile", "private", None)
+    assert await pick() == "Deck"
+    visible = await instances.instances_list({"session_key": "s"})
+    assert "entryGeneration" not in str(visible) and "private" not in str(visible)
+    assert await instances.instances_forget(dict(session_key="s", agent="Design", handle="h")) == {"removed": True}
+    assert await pick() == "Design"
+    await registry.upsert_spawn("s", "Design", "h", "running")
+    assert await pick() == "Design"
+    assert await registry.forget("s", "Deck", "h")
+    await registry.upsert_spawn("s", "Other", "h", "running")
+    await registry.bind_direct("s", "Deck", "h", "profile", "another", None)
+    assert await pick() == "Design"

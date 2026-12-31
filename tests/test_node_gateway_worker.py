@@ -224,7 +224,7 @@ async def _install(node, grant, workspace):
     return {"channel": 1, "target": grant.target.to_wire(), "task": grant.task, "cwd": workspace, "local_tools": []}
 
 
-@pytest.mark.parametrize("finish", ["success", "cancel", "invalid"])
+@pytest.mark.parametrize("finish", ["success", "cancel", "invalid", "split"])
 async def test_managed_agent_acceptance_replay_and_release(worker, monkeypatch, finish):
     from raven.node import server
 
@@ -293,6 +293,18 @@ async def test_managed_agent_acceptance_replay_and_release(worker, monkeypatch, 
             assert (await notices.get())[0] == protocol.AGENT_STDERR
             agent.output(id=4, result={"stopReason": "end_turn"})
             assert (await notices.get())[1]["n"] == 4
+        elif finish == "split":
+            for text in ("before " + token[:9], token[9:18], token[18:] + " after " + token[:6]):
+                update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+                agent.output(method="session/update", params={"sessionId": "session", "update": update})
+            agent.output(id=4, result={"stopReason": "end_turn"})
+            forwarded = [(await notices.get())[1] for _ in range(5)]
+            assert [frame["n"] for frame in forwarded] == [4, 5, 6, 7, 8]
+            recorded = (task.record / "frames.jsonl").read_text().splitlines()[3:]
+            assert [frame["line"] for frame in forwarded] == recorded
+            assert json.loads(recorded[-1])["id"] == 4
+            parts = [json.loads(line)["params"]["update"]["content"]["text"] for line in recorded[:-1]]
+            assert "".join(parts) == "before <redacted> after " + token[:6]
         elif finish == "cancel":
             await request(5, "session/cancel", sessionId="session")
         else:
@@ -303,10 +315,13 @@ async def test_managed_agent_acceptance_replay_and_release(worker, monkeypatch, 
         assert not Path(env["HOME"]).exists()
         assert token.encode() not in (task.record / "stderr.log").read_bytes()
         status = await node.daemon.gateway.status(grant.target)
-        assert status.status == {"success": "completed", "cancel": "cancelled", "invalid": "failed"}[finish]
+        assert (
+            status.status
+            == {"success": "completed", "split": "completed", "cancel": "cancelled", "invalid": "failed"}[finish]
+        )
         assert node.daemon.unconfirmed_results()
         counts = await node.gateway_request(protocol.RESULT_STATUS, {"grant": grant.to_wire()})
-        assert (counts["after"], counts["stderr_after"]) == ((4, 1) if finish == "success" else (3, 0))
+        assert (counts["after"], counts["stderr_after"]) == {"success": (4, 1), "split": (8, 0)}.get(finish, (3, 0))
         assert await node.gateway_request(protocol.RESULT_ACK, counts) == counts
         assert not node.daemon.unconfirmed_results()
 

@@ -16,7 +16,7 @@ from raven.providers.auth import credential_status
 from raven.providers.endpoints import provider_endpoints_for_request
 from raven.providers.protocol import effective_protocol, native_api_base
 from raven.providers.registry import canonical_provider_name, find_by_name
-from raven.providers.wire import gateway_wire_prefix, stored_model_id, wire_model
+from raven.providers.wire import chat_request_defaults, gateway_wire_prefix, stored_model_id, wire_model
 
 _OPENCLAW_HOST_SUPPORTED = sys.platform in {"linux", "darwin"}
 _KEY = "RAVEN_CONNECTOR_API_KEY"
@@ -341,7 +341,9 @@ def _connection(
     if not settled:
         raise ModelReuseError("The selected provider has no unambiguous request route.")
     match_id = route_override_id(stored, gateway=gateway, protocol=protocol)
-    if winning_model_override(defaults.model_overrides, match_id):
+    if winning_model_override(defaults.model_overrides, match_id) or (
+        protocol == "chat" and chat_request_defaults(provider, stored, gateway)
+    ):
         raise ModelReuseError("The model has request overrides that this agent adapter cannot reproduce.")
     wire = wire_model(stored, gateway=gateway, client_provider=provider)
     if gateway is not None:

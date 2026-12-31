@@ -41,10 +41,7 @@ from raven.providers.litellm_shape import (  # noqa: F401 - re-exported for call
     session_affinity_headers,
 )
 from raven.providers.reasoning import split_orphan_think
-from raven.providers.registry import (
-    find_by_keywords,
-    find_by_model,
-)
+from raven.providers.registry import model_parameter_overrides
 from raven.providers.replay import BLOCKS, TEXT, reasoning_carrier, replayed_reasoning
 from raven.providers.tool_arguments import object_arguments
 from raven.providers.tool_calls import convert_context_for_model
@@ -149,7 +146,7 @@ def _merge_extra_body(kwargs: dict[str, Any], wire_extra_body: dict[str, Any]) -
     extra_body.chat_template_kwargs.enable_thinking. Assigning wire_extra_body
     over it would silently drop those keys. On a key collision, the user's
     value wins: everything wire_extra_body carries is a shipped default
-    workaround (see capabilities._WIRE_OVERRIDES -- disabling OpenRouter's
+    workaround (see registry._WIRE_OVERRIDES -- disabling OpenRouter's
     qwen reasoning mode is the whole table today), and model_overrides is
     documented as the channel that overrides shipped defaults, so a collision
     is the user deliberately reversing one.
@@ -244,15 +241,8 @@ class LiteLLMProvider(LiteLLMShape):
         registry's entry -- Kimi keeps its mandated temperature even when the
         user only wanted to set top_p.
         """
-        model_lower = model.lower()
-        # A gateway-routed id names the gateway and its upstream, not the vendor
-        # whose quirks these defaults encode -- so match on keywords there.
-        spec = find_by_keywords(self._strip_gateway_prefix(model)) if self._gateway else find_by_model(model)
-        if spec:
-            for pattern, overrides in spec.model_overrides:
-                if pattern in model_lower:
-                    kwargs.update(overrides)
-                    break
+        upstream = self._strip_gateway_prefix(model) if self._gateway else None
+        kwargs.update(model_parameter_overrides(model, upstream_model=upstream))
         # Longest match wins, so "kimi-k2.5" beats a broad "kimi" regardless of
         # the order the entries happen to be written in. The same rule answers
         # the window read before the request is built (see

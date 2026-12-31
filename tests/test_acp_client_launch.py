@@ -395,3 +395,54 @@ def test_public_header_metadata_does_not_rewrite_messages_or_capabilities(monkey
     host.providers.custom.extra_headers["X-Feature"] = "private-header"
     private = prepare_launch(row, ref, host)
     assert ConnectorRedactor(private.env).text("private-header") == "<redacted>"
+
+
+async def test_history_replay_masks_split_credentials_before_disk_and_delivery(monkeypatch, tmp_path):
+    import json
+
+    from raven.acp_client.journal import FrameJournal
+
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: dict(os.environ))
+    journal = FrameJournal(tmp_path / "frames.jsonl")
+    script = """
+import json, os, sys
+key = os.environ["RAVEN_CONNECTOR_API_KEY"]
+header = os.environ["RAVEN_CONNECTOR_HEADER_0"]
+for line in sys.stdin:
+    req = json.loads(line)
+    def emit(kind, text):
+        update = {"sessionUpdate":kind,"content":{"type":"text","text":text}}
+        params = {"sessionId":req["params"]["sessionId"],"update":update}
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":params}))
+    emit("agent_message_chunk", "message " + key[:6])
+    emit("agent_thought_chunk", "thought " + header[:7])
+    emit("agent_message_chunk", key[6:] + " safe syn")
+    emit("agent_thought_chunk", header[7:])
+    print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{}}), flush=True)
+"""
+    seen = []
+
+    async def receive(method, params):
+        seen.append(params["update"])
+
+    client = await acp_client.AcpClient.launch(
+        name="private",
+        command=[sys.executable, "-c", script],
+        env={"RAVEN_CONNECTOR_API_KEY": "synthetic-key", "RAVEN_CONNECTOR_HEADER_0": "private-header"},
+        journal=journal,
+        on_notification=receive,
+    )
+    try:
+        for method in ("session/load", "session/resume", "session/prompt"):
+            seen.clear()
+            await client.request(method, {"sessionId": "s"}, timeout=5)
+            for kind, expected in (("message", "message <redacted> safe syn"), ("thought", "thought <redacted>")):
+                assert (
+                    "".join(u["content"]["text"] for u in seen if u["sessionUpdate"] == f"agent_{kind}_chunk")
+                    == expected
+                )
+    finally:
+        await client.close()
+    frames = [json.loads(line)["frame"] for line in journal.path.read_text().splitlines()]
+    parts = [f["params"]["update"]["content"]["text"] for f in frames if f.get("method") == "session/update"]
+    assert "".join(parts) == "message thought <redacted> safe <redacted>syn" * 3

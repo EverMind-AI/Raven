@@ -37,7 +37,7 @@ from typing import Any, Protocol
 from loguru import logger
 
 from raven.acp_client import leftovers, npx_fetch, protocol, windows
-from raven.acp_client.journal import ConnectorRedactor, FrameJournal, redact_acp_frame
+from raven.acp_client.journal import FrameJournal, redact_acp_frame
 from raven.acp_client.protocol import (
     CANCEL_REQUEST_METHOD,
     AcpConnectionError,
@@ -47,6 +47,7 @@ from raven.acp_client.protocol import (
     AcpTimeoutError,
 )
 from raven.utils import mirrors
+from raven.utils.acp_redaction import STREAM_METHODS, ConnectorRedactor
 from raven.utils.commands import command_argv
 from raven.utils.model_gateway import MODEL_GRANT_INSTALL
 
@@ -1324,7 +1325,7 @@ class AcpClient:
                 (
                     i
                     for i, method in self._request_methods.items()
-                    if method == "session/prompt" and self._request_sessions.get(i) == session
+                    if method in STREAM_METHODS and self._request_sessions.get(i) == session
                 ),
                 None,
             )

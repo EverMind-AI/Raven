@@ -40,9 +40,12 @@ the row's configured `lendKeys`. These borrowed credentials stay out of
 package prefetch and private model launches.
 
 When an entry routes work to another Agent, the target's model and reasoning
-settings apply. A saved direct session keeps a follow-up on the same Agent.
-On a shared connection, loading a session and sending its next prompt wait
-for the previous turn on that session to finish.
+settings apply. Follow-ups stay on the bound target while its direct
+profile or local gateway session is available. Routed sessions belong to
+the entry that dispatched them. Forgetting that entry and reusing its
+handle starts a fresh conversation. Concurrent first turns on one pooled
+connection wait for the first binding. A queued turn rechecks the binding
+if another turn could have retired it.
 
 The first supported builds are:
 
@@ -82,7 +85,10 @@ Only a single representable endpoint and API-key connection is exported.
 OAuth subscriptions, cloud signing, endpoint/key rotation policies, unsupported
 TLS or header settings, request overrides and credentials embedded in URLs are
 excluded. Direct connectors and gateway routes match request overrides
-using the same identifiers as Raven's request builders. Chat checks the
+using the same identifiers as Raven's request builders. A direct Chat
+connector declines models requiring built-in request parameters it cannot
+enforce. The model gateway can apply those parameters on the execution
+device. Chat checks the
 LiteLLM routing prefix before stripping it for the Agent. Responses and
 Messages check the stored model ID. Native Gemini and other dedicated drivers are not treated as Chat
 Completions merely because a model has a default `chat` protocol value.
@@ -107,7 +113,8 @@ redacted copy. The connector treats recognized language tags in
 media types in `Accept` and `Content-Type` as public metadata. Other
 header values are private by default.
 Consecutive response chunks of the same kind are checked together for a
-credential split across chunks. This does not remove historical copies or
+credential split across chunks during a prompt and when ACP loads or
+resumes a session. This does not remove historical copies or
 identify encoded, transformed or incomplete credentials.
 
 Profiles use private directories and atomic files, reject symbolic links, and

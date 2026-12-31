@@ -37,9 +37,11 @@ from raven.providers.registry import (
     canonical_provider_name,
     find_by_model,
     find_by_name,
+    model_parameter_overrides,
     normalize_provider_name,
     public_model_prefix,
     split_model_id,
+    wire_overrides,
 )
 
 
@@ -99,6 +101,13 @@ def gateway_wire_prefix(gateway: ProviderSpec | None) -> str:
     another path could not find.
     """
     return gateway.model_prefix if gateway is not None else ""
+
+
+def chat_request_defaults(provider: str, stored: str, gateway: ProviderSpec | None) -> dict[str, Any]:
+    """Built-in Chat parameters for connectors that bypass the provider client."""
+    model = wire_model(stored, gateway=gateway)
+    upstream = model.removeprefix(f"{gateway_wire_prefix(gateway)}/") if gateway else None
+    return {**model_parameter_overrides(model, upstream_model=upstream), **wire_overrides(provider, stored)}
 
 
 def _through_gateway(model: str, gateway: ProviderSpec) -> str:

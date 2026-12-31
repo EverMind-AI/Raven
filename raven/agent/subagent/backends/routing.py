@@ -58,6 +58,7 @@ from loguru import logger
 from raven.agent.subagent import activity
 from raven.agent.subagent.attachments import turn_attachments_in_force
 from raven.agent.subagent.backends.base import optional_keyword
+from raven.agent.subagent.instances import instance_generation
 from raven.agent.subagent.mode_tiers import turn_tier_in_force
 from raven.config.schema import TIER_LADDER
 from raven.contracts.subagent_backend import SubagentBackend
@@ -364,16 +365,27 @@ class RoutingBackend(SubagentBackend):
         except Exception as exc:  # noqa: BLE001 - the registry is best-effort storage
             logger.warning("{!r}: could not read the instance registry: {}", self.name, exc)
             return None
-        bound = {
-            r.get("agent")
-            for r in records
-            if r.get("handle") == instance and (r.get("agentId") or r.get("directSessions"))
-        }
+        rows = {r.get("agent"): r for r in records if r.get("handle") == instance}
+        entry = rows.get(self.name, {})
+        skey = session_key or "default"
+        generation = instance_generation(entry)
+
+        def live(backend: Any) -> bool:
+            active = getattr(backend, "has_gateway_session", None)
+            return callable(active) and active(skey, instance, self.name, generation) is True
+
+        routed = entry.get("routedSessions") or {}
         for target in self._targets:
-            if target.name in bound:
+            if routed.get(target.name) or live(target.backend):
                 return Picked(target.name, target.backend)
-        if self.name in bound:
+        if entry.get("agentId") or entry.get("directSessions") or live(self._primary):
             return Picked(self.name, self._primary)
+        for target in self._targets:
+            row = rows.get(target.name, {})
+            if row.get("agentId"):
+                return Picked(target.name, target.backend)
+            if generation and row.get("directSessions") and row.get("entryGeneration") == generation:
+                return Picked(target.name, target.backend)
         return None
 
     async def run(
@@ -410,6 +422,8 @@ class RoutingBackend(SubagentBackend):
             if authored_task is not None:
                 authored_task = f"{authored_task}{picked.note}"
         if picked.name != self.name:
+            if instance and callable(getattr(picked.backend, "has_gateway_session", None)):
+                kwargs.update(optional_keyword(picked.backend, "route_entry", self.name))
             # A native selection belongs to one Agent. Carrying it to the target would bypass its gateway.
             for key, resolve in (("session_model", self._model_for), ("session_effort", self._effort_for)):
                 kwargs.pop(key, None)

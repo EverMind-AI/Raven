@@ -6,6 +6,8 @@ import json
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import Any
 
+from raven.providers.registry import find_gateway
+from raven.providers.wire import chat_request_defaults
 from raven.utils.model_gateway import ContractError, Grant, Refusal, TokenUsage
 
 type Body = dict[str, Any]
@@ -164,6 +166,9 @@ def chat_body(raw: bytes, grant: Grant, *, local_token: str) -> Body:
     _messages(body.get("messages"), "tools" in plan.capabilities, "parallel_tools" in plan.capabilities)
     if body.get("tools") and "parallel_tools" not in plan.capabilities:
         body["parallel_tool_calls"] = False
+    # Only the verified route can introduce vendor-specific fields after client validation.
+    gateway = find_gateway(plan.provider, None, plan.endpoint)
+    body.update(chat_request_defaults(plan.provider, plan.stored_model, gateway))
     body["model"] = plan.wire_model
     return body
 

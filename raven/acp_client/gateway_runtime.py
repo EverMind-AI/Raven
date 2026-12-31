@@ -28,6 +28,7 @@ from raven.providers.model_gateway.grants import prepare_grant
 from raven.providers.model_gateway.outbound import approve_endpoint
 from raven.providers.model_gateway.transport import ChatTransport
 from raven.providers.model_gateway.usage import Terminal
+from raven.utils.acp_redaction import GatewayFrames
 from raven.utils.gateway_opencode import AUTH_VARIABLE, private_env, settings
 from raven.utils.model_gateway import ContractError, Device, Grant, Refusal, RoutePlan, TokenUsage
 
@@ -239,8 +240,9 @@ class _GatewayEndpoint(_ProcessEndpoint):
         self._build = grant.plan.build
         self._root = root
         self._token = token.encode()
+        self._frames = GatewayFrames(token)
         self._note_load = note_load
-        self.gateway_sessions: dict[tuple[str, str], str] | None = None
+        self.gateway_sessions: dict[tuple[str, ...], str] | None = None
 
     def verify_gateway_build(self, initialize: object) -> None:
         from raven.acp_client.capabilities import handshake_of, verify_model_agent_build
@@ -259,18 +261,22 @@ class _GatewayEndpoint(_ProcessEndpoint):
     def gateway_active(self) -> bool:
         return self._store.resolve(self._target) is not None
 
+    async def write(self, data: bytes) -> None:
+        self._frames.sent(data)
+        await super().write(data)
+
     async def readerr(self) -> bytes:
         return (await super().readerr()).replace(self._token, b"<redacted>")
 
     async def readline(self) -> bytes:
         try:
-            raw = await super().readline()
+            raw = await self._frames.readline(super().readline)
         except BaseException:
             self._store.release(self._target, "interrupted")
             raise
         if not raw:
             self._store.release(self._target, "interrupted")
-        return raw.replace(self._token, b"<redacted>")
+        return raw
 
     async def end(self) -> None:
         self._store.release(self._target, "completed")

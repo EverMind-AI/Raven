@@ -124,6 +124,28 @@ async def test_serial_tool_route_disables_the_providers_parallel_default(lab, op
     assert received[0][1]["parallel_tool_calls"] is False
 
 
+@pytest.mark.parametrize(
+    "provider, model, expected",
+    [
+        ("moonshot", "kimi-k2.5", {"temperature": 1.0}),
+        ("openrouter", "moonshotai/kimi-k2.5", {"temperature": 1.0}),
+        ("custom", "moonshotai.kimi-k2.5", {"temperature": 1.0}),
+        ("openrouter", "qwen/qwen3", {"temperature": 0.2, "reasoning": {"enabled": False}}),
+        ("openai", "gpt-4.1", {"temperature": 0.2}),
+    ],
+)
+def test_gateway_applies_only_trusted_provider_parameters(provider, model, expected):
+    from raven.providers.model_gateway.codecs.chat import chat_body
+
+    plan = replace(PLAN, provider=provider, stored_model=f"{provider}/{model}", wire_model=model)
+    grant = replace(GRANT, plan=plan)
+    body = {**CHAT, "temperature": 0.2}
+    result = chat_body(json.dumps(body).encode(), grant, local_token="private")
+    assert result == {**body, "model": model, **expected}
+    with pytest.raises(ContractError):
+        chat_body(json.dumps({**body, "reasoning": {"enabled": True}}).encode(), grant, local_token="private")
+
+
 async def test_tool_call_ids_can_be_reused_after_their_results(lab):
     client, url, provider, received, *_ = lab
     messages = list(CHAT["messages"])

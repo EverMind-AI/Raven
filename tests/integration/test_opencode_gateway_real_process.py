@@ -103,6 +103,9 @@ class _Provider:
             delta, reason = {"role": "assistant", "tool_calls": calls}, "tool_calls"
         else:
             content = "RAVEN_GATEWAY_OK" if body.get("tools") else "Proof title"
+            # End the stalled delta outside the token alphabet so no possible prefix delays cancellation.
+            if "HOLD" in prompt:
+                content += "."
             delta, reason = {"role": "assistant", "content": content}, "stop"
         values = [
             {**chunk, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
@@ -605,3 +608,53 @@ async def test_same_instance_recovers_each_opencode_profile_after_native_overrid
                 assert f"message-{index - 2}" in sent
     finally:
         await pool.close_all()
+
+
+async def test_routed_gateway_queues_first_turns_and_forgets_private_history(installed, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from raven.agent.subagent.backends.routing import RoutingBackend
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.rpc.methods import instances
+
+    gateway, agent, provider = installed
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(agent, "_registry", registry)
+    monkeypatch.setattr(instances, "get_registry", lambda: registry)
+    route = RoutingBackend("Dispatch", object(), [(agent.name, "code", agent)], instances=registry)
+    classifier = AsyncMock(return_value=agent.name)
+    route.set_router(classifier)
+    identity = ("demo", route.name, "selected")
+    await registry.upsert_spawn(*identity, "running")
+    waiting = asyncio.Event()
+    async with asyncio.timeout(45), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(_turn(route, provider, "HOLD first"))
+        await provider.started.wait()
+        (conn,) = gateway.pool.connections(agent.name)
+        lock_for = conn.session_lock
+
+        def traced(key):
+            lock = lock_for(key)
+            if lock.locked():
+                waiting.set()
+            return lock
+
+        monkeypatch.setattr(conn, "session_lock", traced)
+        second = tasks.create_task(_turn(route, provider, "second"))
+        await waiting.wait()
+        provider.release.set()
+    assert all("RAVEN_GATEWAY_OK" in task.result() for task in (first, second))
+    await registry.upsert_spawn(*identity, "completed")
+    classifier.reset_mock()
+    await _turn(route, provider, "third")
+    classifier.assert_not_awaited()
+    history = provider.calls[-1][1]["messages"]
+    assert [item["content"] for item in history if item["role"] == "user"] == ["HOLD first", "second", "third"]
+    assert await instances.instances_forget(dict(session_key="demo", agent=route.name, handle="selected")) == {
+        "removed": True
+    }
+    await registry.upsert_spawn(*identity, "running")
+    provider.calls.clear()
+    await _turn(route, provider, "fresh")
+    classifier.assert_awaited_once()
+    assert "HOLD first" not in json.dumps(provider.calls)

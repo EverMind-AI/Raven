@@ -6,12 +6,15 @@ import json
 import time
 import uuid
 import weakref
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
+
+from raven.utils.atomic_io import atomic_update
 
 REGISTRY_FILENAME = "nodes.json"
 
@@ -295,6 +298,37 @@ async def record_node_outcome(
         "ended_at_ms": ended_at_ms,
     }
     await write_registry(backend, root, registry)
+
+
+def recover_node_outcome(root: Path, node_id: str, *, run_id: str, ok: bool, publish: Callable[[], bool]) -> str:
+    """Publish a recovered local attempt and return its owner if it is still current.
+
+    The caller holds index_guard. Recovery must not treat an unreadable index as
+    empty and replace another run's claims. The transaction also serializes
+    separate Hosts recovering different nodes in the same session.
+    """
+
+    def update(raw: str | None) -> tuple[str | None, str]:
+        if raw is None and not run_id:
+            # Old recovery records may only identify the files and attempt.
+            publish()
+            return None, ""
+        try:
+            registry = json.loads(raw or "")
+            entry = registry["nodes"][node_id]
+            owner = entry["run_id"]
+            if entry.get("kind") != "dag" or not isinstance(owner, str) or not owner:
+                raise ValueError
+        except (KeyError, ValueError, TypeError):
+            raise OSError("Cannot verify the original DAG node.") from None
+        if run_id and owner != run_id:
+            raise OSError("The DAG node changed owners.")
+        if not publish():
+            return None, ""
+        entry.update(status="completed" if ok else "failed", has_output=ok, ended_at_ms=int(time.time() * 1000))
+        return json.dumps(registry, ensure_ascii=False, indent=2), owner
+
+    return atomic_update(root / REGISTRY_FILENAME, update)
 
 
 @dataclass(frozen=True)

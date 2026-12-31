@@ -555,6 +555,19 @@ class GatewayKeys:
                 (*self._scope(grant.plan.device), grant.dispatch_id),
             ).fetchone() == (1,)
 
+    @staticmethod
+    def pending_ack_devices(path: Path) -> tuple[Device, ...]:
+        """Discover undelivered ACKs after the Host has removed the corresponding run files."""
+        if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+            return ()
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute(
+                """SELECT DISTINCT authority_id, installation_id, machine FROM delivery
+                   JOIN events USING (authority_id, installation_id, dispatch_id)
+                   WHERE action='issue' AND delivered=1 AND acked=0 AND machine!='local'"""
+            )
+            return tuple(Device(*row) for row in rows)
+
     def pending_results(self, device: Device) -> tuple[tuple[Grant, int | None, int | None], ...]:
         with closing(self._connect()) as db:
             rows = db.execute(

@@ -112,7 +112,11 @@ def _instance_metadata(existing: dict[str, Any]) -> dict[str, Any]:
     is the only thing that can pair a minted handle back to its node:
     ``mint_handle`` says outright that nothing keys on the slug it derives.
     """
-    return {k: existing[k] for k in ("runId", "nodeId", "instanceGeneration", "directSessions") if existing.get(k)}
+    return {
+        k: existing[k]
+        for k in ("runId", "nodeId", "instanceGeneration", "directSessions", "routedSessions")
+        if existing.get(k)
+    }
 
 
 def instance_generation(row: dict[str, Any] | None) -> str:
@@ -206,8 +210,14 @@ def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
             "spawnOwner",
             "instanceGeneration",
             "directSessions",
+            "routedSessions",
         }
         return set(current) <= allowed
+    if current.get("status") == "running" and current.get("routedSessions") != owned.get("routedSessions"):
+        changed = {"routedSessions", "updatedAtMs"}
+        return {k: v for k, v in current.items() if k not in changed} == {
+            k: v for k, v in owned.items() if k not in changed
+        }
     if current.get("status") == "running" and current.get("agentId") is None and owned.get("agentId") is not None:
         stripped_current = {key: value for key, value in current.items() if key != "updatedAtMs"}
         stripped_owned = {key: value for key, value in owned.items() if key != "updatedAtMs"}
@@ -391,6 +401,16 @@ class InstanceRegistry:
                 bindings = rec["directSessions"]
                 if not isinstance(bindings, dict) or not all(isinstance(v, str) and v for v in bindings.values()):
                     rec.pop("directSessions")
+            if "routedSessions" in rec:
+                routed = rec["routedSessions"]
+                if not isinstance(routed, dict) or not all(
+                    target
+                    and isinstance(sessions, dict)
+                    and sessions
+                    and all(isinstance(v, str) and v for v in sessions.values())
+                    for target, sessions in routed.items()
+                ):
+                    rec.pop("routedSessions")
             held = records.get(key)
             if held is not None and (held.get("updatedAtMs") or 0) > (rec.get("updatedAtMs") or 0):
                 continue
@@ -546,8 +566,10 @@ class InstanceRegistry:
         session_id: str | None,
         generation: str | None,
         retiring: str | None = None,
+        *,
+        target: str | None = None,
     ) -> None:
-        """Update just one private ACP profile without replacing the native binding."""
+        """Keep a routed profile on its entry so forgetting that entry retires the binding."""
         key = (session_key, canonical_agent_name(agent), handle)
         owner = _SPAWN_OWNER.get()
 
@@ -556,17 +578,51 @@ class InstanceRegistry:
             row = records.get(key) or {}
             if generation is not None and generation != instance_generation(row):
                 return
-            sessions = dict(row.get("directSessions") or {})
+            routed = dict(row.get("routedSessions") or {})
+            sessions = dict((routed.get(target) if target else row.get("directSessions")) or {})
             if session_id is None:
                 if profile not in sessions or (retiring is not None and sessions[profile] != retiring):
                     return
                 sessions.pop(profile)
+            else:
+                sessions[profile] = session_id
+            if target:
+                if sessions:
+                    routed[target] = sessions
+                else:
+                    routed.pop(target, None)
+                now = int(time.time() * 1000)
+                records[key] = {
+                    "kind": "acp",
+                    "agent": agent,
+                    "handle": handle,
+                    "sessionKey": session_key,
+                    "createdAtMs": now,
+                    "agentId": None,
+                    **({"instanceGeneration": uuid.uuid4().hex} if not row else {}),
+                    **row,
+                    "routedSessions": routed,
+                    "updatedAtMs": now,
+                }
+                self._commit()
+                return
+            if session_id is None:
                 records[key] = {**row, "directSessions": sessions, "updatedAtMs": int(time.time() * 1000)}
                 self._commit()
                 return
-            sessions[profile] = session_id
             native = row.get("agentId") if row.get("kind") == "acp" else None
-            self._bind(records, key, native, "acp", owner=owner, direct=sessions)
+            hint = row.get("entryGeneration")
+            if not row and generation is None:
+                # Older dispatchers wrote a target-only binding. An unambiguous running
+                # entry can be a routing hint but cannot own a session by handle alone.
+                entries = [
+                    instance_generation(r)
+                    for (sk, _, h), r in records.items()
+                    if (sk, h) == (session_key, handle) and r.get("status") == "running"
+                ]
+                if len(entries) == 1:
+                    hint = entries[0]
+            self._bind(records, key, native, "acp", owner=owner, direct=sessions, entry_generation=hint)
 
         await self._run_write(_apply)
 
@@ -615,6 +671,7 @@ class InstanceRegistry:
         strict: bool = False,
         owner: str | None = None,
         direct: dict[str, str] | None = None,
+        entry_generation: str | None = None,
     ) -> None:
         """Write ``key``'s binding into ``records`` and to disk; the caller holds the transaction and the state lock.
 
@@ -645,6 +702,7 @@ class InstanceRegistry:
             **({"spawnOwner": owner} if owner is not None else {}),
             **_instance_metadata(existing),
             **({"directSessions": direct} if direct is not None else {}),
+            **({"entryGeneration": entry_generation} if entry_generation else {}),
             **({"instanceGeneration": uuid.uuid4().hex} if direct is not None and not existing else {}),
         }
         try:

@@ -2673,7 +2673,7 @@ class AcpAgentBackend:
                 return client.endpoint
         return None
 
-    def _gateway_sessions(self, client: Any) -> dict[tuple[str, str], str] | None:
+    def _gateway_sessions(self, client: Any) -> dict[tuple[str, ...], str] | None:
         return getattr(self._gateway_endpoint(client), "gateway_sessions", None)
 
     def _stateful_on(self, client: Any) -> bool:
@@ -2688,28 +2688,60 @@ class AcpAgentBackend:
         launch = getattr(client, "raven_model_launch", None)
         return launch.identity if launch is not None else None
 
+    @staticmethod
+    def _gateway_key(skey: str, handle: str, entry: str | None) -> tuple[str, ...]:
+        return (skey, entry, handle) if entry else (skey, handle)
+
+    def has_gateway_session(self, skey: str, handle: str, entry: str, generation: str) -> bool:
+        if self.machine or (self._gateway_binding is None and self._gateway_config is None):
+            return False
+        key = self._gateway_key(skey, handle, entry if entry != self.name else None)
+        for conn in self.pool.connections(self.name):
+            sessions = self._gateway_sessions(conn.client)
+            if sessions and conn.alive and (known := sessions.get(key)):
+                if _session_state(conn.client, known).instance_generation == generation:
+                    return True
+        return False
+
     async def _bind_session(
-        self, client: Any, skey: str, handle: str, session_id: str | None, *, retiring: str | None = None
+        self,
+        client: Any,
+        skey: str,
+        handle: str,
+        session_id: str | None,
+        *,
+        retiring: str | None = None,
+        route_entry: str | None = None,
     ) -> None:
         endpoint = self._gateway_endpoint(client)
         if endpoint is not None:
             sessions = endpoint.gateway_sessions
             if sessions is None:
                 return
+            key = self._gateway_key(skey, handle, route_entry)
             if session_id is None:
-                if retiring is None or sessions.get((skey, handle)) == retiring:
-                    sessions.pop((skey, handle), None)
+                if retiring is None or sessions.get(key) == retiring:
+                    sessions.pop(key, None)
             else:
                 state = _session_state(client, session_id)
-                row = await asyncio.to_thread(self._registry.spawn_entry, skey, self.name, handle)
+                row = await asyncio.to_thread(self._registry.spawn_entry, skey, route_entry or self.name, handle)
                 generation = instance_generation(row)
                 if state.instance_generation is None or state.instance_generation == generation:
                     state.instance_generation = generation
-                    sessions[skey, handle] = session_id
-        elif profile := self._direct_profile(client):
+                    sessions[key] = session_id
+        elif (profile := self._direct_profile(client)) or route_entry:
             identity = session_id or retiring
             generation = _session_state(client, identity).instance_generation if identity else None
-            await self._registry.bind_direct(skey, self.name, handle, profile, session_id, generation, retiring)
+            await self._registry.bind_direct(
+                skey,
+                route_entry or self.name,
+                handle,
+                profile or "native",
+                session_id,
+                generation,
+                retiring,
+                target=self.name if route_entry else None,
+            )
         elif session_id is None:
             await self._registry.unbind(skey, self.name, handle)
         else:
@@ -2784,6 +2816,7 @@ class AcpAgentBackend:
         # (`remote_runs.forget_dispatch`); otherwise the record goes as this
         # returns, as for a caller that takes the reply as its own result.
         reported_by_caller: bool = False,
+        route_entry: str | None = None,
     ) -> str:
         # The parent binding is forwarded when the pooled ACP worker launches.
         # Without this, a long-lived worker keeps the provider/model captured
@@ -2824,7 +2857,7 @@ class AcpAgentBackend:
         grant = mcp_grant if mcp_grant is not None else await self.resolve_mcp_grant_async(mcps)
         lent: tuple[str, ...] | None = None
         run_activity = activity.current()
-        async with self._mcp_endpoints(task_id, grant, launched) as endpoints:
+        async with self._mcp_endpoints(task_id, grant, launched) as endpoints, AsyncExitStack() as turn:
             with (
                 remote_runs.report_on_return(run_activity.managed_result if run_activity else None) as hold_result,
                 external_agent_span(agent=self.name, transport="acp", task_id=task_id, instance=handle) as span,
@@ -2924,6 +2957,8 @@ class AcpAgentBackend:
                 )
                 async with self._locked_session(
                     connection,
+                    turn=turn,
+                    route_entry=route_entry,
                     cwd=session_cwd,
                     skey=skey,
                     handle=handle,
@@ -3128,13 +3163,15 @@ class AcpAgentBackend:
                         elif unsettled and not closed:
                             # A turn that outlived the cancel budget can still be
                             # running unless close confirmed it was released.
-                            await self._bind_session(client, skey, handle, None, retiring=session_id)
+                            await self._bind_session(
+                                client, skey, handle, None, retiring=session_id, route_entry=route_entry
+                            )
                             self._forget_session_and_spend(client, session_id)
                         elif not resumed:
                             # The regular commit is unreachable here. Keep the
                             # partial first exchange addressable after a settled
                             # cancel or a successful close.
-                            await self._bind_session(client, skey, handle, session_id)
+                            await self._bind_session(client, skey, handle, session_id, route_entry=route_entry)
                         # The frames of a turn that was cut short are the ones worth
                         # having, and this path returns no result to hang them off:
                         # published here or the record of a timed-out call points at
@@ -3146,7 +3183,9 @@ class AcpAgentBackend:
                             await self._write_steps(span, collector, started)
                         raise
                     except Exception:
-                        await self._release_failed_session(client, skey, handle, session_id, resumed=resumed)
+                        await self._release_failed_session(
+                            client, skey, handle, session_id, resumed=resumed, route_entry=route_entry
+                        )
                         # The prompt ended with no answer of its own -- its
                         # deadline passed, or the connection went under it. What
                         # the agent said and ran until then is on the collector
@@ -3317,7 +3356,7 @@ class AcpAgentBackend:
                         # instead -- that session did produce something, and is the one
                         # the next turn has to continue.
                         bound = True
-                        await self._bind_session(client, skey, handle, session_id)
+                        await self._bind_session(client, skey, handle, session_id, route_entry=route_entry)
                 finally:
                     if not bound:
                         self._forget_session_and_spend(client, session_id)
@@ -3345,7 +3384,7 @@ class AcpAgentBackend:
                 return reply
 
     async def _release_failed_session(
-        self, client: Any, skey: str, handle: str, session_id: str, *, resumed: bool
+        self, client: Any, skey: str, handle: str, session_id: str, *, resumed: bool, route_entry: str | None = None
     ) -> None:
         unsettled = client.take_unsettled_cancel(session_id)
         if not self._stateful_on(client) or not resumed:
@@ -3353,7 +3392,7 @@ class AcpAgentBackend:
         elif unsettled:
             # A timed-out turn that outlived the cancel budget can still be running.
             try:
-                await self._bind_session(client, skey, handle, None, retiring=session_id)
+                await self._bind_session(client, skey, handle, None, retiring=session_id, route_entry=route_entry)
             except Exception:  # noqa: BLE001 - the prompt's own error is the one to raise
                 logger.warning(
                     "acp agent {!r}: unbinding failed session {!r} for {} failed",
@@ -3598,6 +3637,10 @@ class AcpAgentBackend:
         if run.grant is not None and owner and (owner.session_key, owner.task_id) == (skey, task_id):
             run.dag_nodes_root = owner.nodes_root
             run.dag_attempt = owner.attempt
+            run.dag_run_id = owner.run_id
+        elif run.grant is not None and current and current.control and not owner:
+            # The Host may stop before the manager can annotate this dispatch.
+            run.origin = {"node_id": current.control.call_id, "agent": current.control.agent}
         try:
             tracker = remote_runs.Tracker(run, stderr_count=lambda: getattr(endpoint, "stderr_received", 0))
         except OSError as exc:
@@ -3758,25 +3801,36 @@ class AcpAgentBackend:
         return await clamp_output(text, self.max_output_chars, agent=self.name, reserved=notice, sink=sink)
 
     @asynccontextmanager
-    async def _locked_session(self, connection: Any, **options: Any) -> AsyncIterator[tuple[str, bool]]:
+    async def _locked_session(
+        self, connection: Any, *, turn: AsyncExitStack | None = None, **options: Any
+    ) -> AsyncIterator[tuple[str, bool]]:
         """Keep replay, session settings and the prompt under the same session lock."""
+        opening = None
+        if turn is not None and self._stateful_on(connection.client):
+            # The first session ID is published only after the first prompt succeeds.
+            opening = (options["skey"], options.get("route_entry") or self.name, options["handle"])
+            await turn.enter_async_context(connection.session_lock(opening))
         held: str | None = None
         async with AsyncExitStack() as locks:
 
-            async def acquire(session_id: str) -> None:
+            async def acquire(session_id: str) -> bool:
                 nonlocal held
-                await locks.enter_async_context(connection.session_lock(session_id))
+                if held is not None:
+                    await locks.aclose()
+                lock = connection.session_lock(session_id)
+                waiting = lock.locked()
+                await locks.enter_async_context(lock)
                 held = session_id
+                return waiting
 
             session_id, resumed = await self._open_session(
                 connection.client,
                 before_reopen=acquire,
-                in_flight=lambda: connection.holds_a_session(excluding=held),
+                in_flight=lambda: connection.holds_a_session(excluding=held, opening=opening),
                 **options,
             )
             if not resumed:
                 # A rejected reopen can fall back to a different session.
-                await locks.aclose()
                 await acquire(session_id)
             yield session_id, resumed
 
@@ -3795,7 +3849,8 @@ class AcpAgentBackend:
         session_effort: str | None = None,
         session_meta: dict[str, Any] | None = None,
         in_flight: Callable[[], bool] | None = None,
-        before_reopen: Callable[[str], Awaitable[None]] | None = None,
+        before_reopen: Callable[[str], Awaitable[bool]] | None = None,
+        route_entry: str | None = None,
     ) -> tuple[str, bool]:
         """The session to prompt, and whether it continues an earlier one."""
 
@@ -3830,24 +3885,35 @@ class AcpAgentBackend:
         if self._stateful_on(client):
             sessions = self._gateway_sessions(client)
             profile = self._direct_profile(client)
-            if sessions is not None or profile:
-                row = await asyncio.to_thread(self._registry.spawn_entry, skey, self.name, handle)
+
+            async def lookup() -> tuple[str | None, str | None]:
+                if sessions is None and not profile and not route_entry:
+                    return await self._registry.lookup(skey, self.name, handle, kind="acp"), None
+                row = await asyncio.to_thread(self._registry.spawn_entry, skey, route_entry or self.name, handle)
                 generation = instance_generation(row)
-            if sessions is not None:
-                known = sessions.get((skey, handle))
-                if known and _session_state(client, known).instance_generation != generation:
-                    sessions.pop((skey, handle))
-                    self._forget_session_and_spend(client, known)
-                    known = None
-            elif profile:
-                known = (row or {}).get("directSessions", {}).get(profile)
-                if known:
-                    _session_state(client, known).instance_generation = generation
-            else:
-                known = await self._registry.lookup(skey, self.name, handle, kind="acp")
+                if sessions is not None:
+                    key = self._gateway_key(skey, handle, route_entry)
+                    known = sessions.get(key)
+                    if known and _session_state(client, known).instance_generation != generation:
+                        sessions.pop(key)
+                        self._forget_session_and_spend(client, known)
+                        known = None
+                elif route_entry:
+                    known = (row or {}).get("routedSessions", {}).get(self.name, {}).get(profile or "native")
+                else:
+                    known = (row or {}).get("directSessions", {}).get(profile)
+                return known, generation
+
+            known, generation = await lookup()
+            while known is not None and before_reopen is not None and await before_reopen(known):
+                # A cancelled turn may have retired the binding while this caller waited.
+                current = await lookup()
+                if current == (known, generation):
+                    break
+                known, generation = current
             if known is not None:
-                if before_reopen is not None:
-                    await before_reopen(known)
+                if profile or route_entry:
+                    _session_state(client, known).instance_generation = generation
                 reopen = {"sessionId": known, "cwd": cwd, "mcpServers": mcp_servers}
                 if session_meta is not None:
                     reopen["_meta"] = session_meta
@@ -3904,7 +3970,7 @@ class AcpAgentBackend:
                         known,
                         exc.message,
                     )
-                    await self._bind_session(client, skey, handle, None, retiring=known)
+                    await self._bind_session(client, skey, handle, None, retiring=known, route_entry=route_entry)
                     self._forget_session_and_spend(client, known)
                     lost = exc.message
                 else:

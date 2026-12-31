@@ -27,8 +27,9 @@ from raven.acp_client import remote, remote_resume, remote_runs
 from raven.acp_client.acp_agent import AcpAgentBackend
 from raven.agent.subagent import activity
 from raven.agent.subagent.backends.cli_agent import CliAgentBackend
+from raven.agent.subagent.dag_store import index_guard, recover_node_outcome
 from raven.agent.subagent.direct_chat import DirectChatRecord, direct_root
-from raven.agent.subagent.history import NODE_ID_PATTERN, SpawnRecord, node_file_in, nodes_root
+from raven.agent.subagent.history import NODE_ID_PATTERN, SpawnRecord, node_file_in, nodes_root, session_history_root
 from raven.agent.subagent.instances import get_registry
 from raven.agent.subagent.run_ending import picked_up_ending
 from raven.utils.atomic_io import atomic_replace
@@ -42,6 +43,26 @@ _SCHEDULED = False
 _TASKS: set[asyncio.Task[Any]] = set()
 
 
+async def _schedule_pending_acks(attempt: int = 0) -> None:
+    """Rediscover ACKs independently of the runs that still need to be reported."""
+    from raven.ops.remote_path import gateway_nodes
+
+    if attempt:
+        await asyncio.sleep(_RETRY_DELAYS_S[min(attempt - 1, len(_RETRY_DELAYS_S) - 1)])
+    if remote.leaving():
+        return
+    try:
+        for device, keys in await asyncio.to_thread(remote_runs.pending_acknowledgements):
+            gateway_nodes().schedule_gateway_sync(device, keys)
+    except (OSError, sqlite3.OperationalError, RuntimeError):
+        logger.warning("Pending gateway acknowledgements await synchronization")
+        task = asyncio.create_task(_schedule_pending_acks(attempt + 1), name="remote-ack-retry")
+        _TASKS.add(task)
+        task.add_done_callback(_TASKS.discard)
+    except (sqlite3.Error, ValueError):
+        logger.warning("Cannot read the pending gateway acknowledgements")
+
+
 def schedule_remote_resume(manager: Any, *, delay_s: float = START_DELAY_S) -> asyncio.Task[Any] | None:
     """Pick up the runs left on machines, once per process, in the background."""
     global _SCHEDULED
@@ -51,6 +72,7 @@ def schedule_remote_resume(manager: Any, *, delay_s: float = START_DELAY_S) -> a
 
     async def _later() -> None:
         await asyncio.sleep(delay_s)
+        await _schedule_pending_acks()
         try:
             await resume_remote_runs(manager, retry_managed=True)
         except Exception:  # noqa: BLE001 - a pick-up that fails must not take the host down
@@ -147,7 +169,7 @@ async def _resume_one(manager: Any, run: remote_runs.RemoteRun) -> bool | None:
             )
         else:
             try:
-                with activity.collecting() if run.dag_attempt else nullcontext() as did:
+                with activity.collecting() if run.grant is not None else nullcontext() as did:
                     picked = await _pick_up(run, backend)
             except remote_resume.UnreachableError as exc:
                 if run.grant is not None:
@@ -207,7 +229,7 @@ def _backend_of(manager: Any, run: remote_runs.RemoteRun) -> Any:
     return backend
 
 
-def _restore_dag_output(session_dir: Path, run: remote_runs.RemoteRun, result: str, ok: bool) -> str:
+def _restore_dag_output(session_dir: Path, run: remote_runs.RemoteRun, result: str, ok: bool) -> tuple[str, str]:
     """Restore only the original session's files, even if a run record names a different root."""
     root = nodes_root(session_dir)
     if (
@@ -221,13 +243,52 @@ def _restore_dag_output(session_dir: Path, run: remote_runs.RemoteRun, result: s
         raise OSError("The original DAG attempt is unavailable.")
     suffix = "out.md" if ok else "error.md"
     archive = node_file_in(root, run.task_id, f"attempt-{attempt}.{suffix}")
-    atomic_replace(archive, result, newline="")
-    # A later attempt may have finished while the original Host was offline.
-    try:
-        node_file_in(root, run.task_id, f"attempt-{attempt + 1}.prompt.md").stat()
-    except FileNotFoundError:
-        atomic_replace(node_file_in(root, run.task_id, suffix), result, newline="")
-    return str(archive)
+
+    def publish() -> bool:
+        atomic_replace(archive, result, newline="")
+        # A later attempt may have finished while the original Host was offline.
+        try:
+            node_file_in(root, run.task_id, f"attempt-{attempt + 1}.prompt.md").stat()
+        except FileNotFoundError:
+            atomic_replace(node_file_in(root, run.task_id, suffix), result, newline="")
+            return True
+        return False
+
+    owner = recover_node_outcome(
+        session_history_root(session_dir), run.task_id, run_id=run.dag_run_id, ok=ok, publish=publish
+    )
+    return str(archive), owner
+
+
+async def _restore_dag_node(session_dir: Path, run: remote_runs.RemoteRun, result: str, ok: bool) -> str:
+    async with index_guard(str(session_history_root(session_dir))):
+        path, owner = await asyncio.to_thread(_restore_dag_output, session_dir, run, result, ok)
+        if owner:
+            instances = get_registry()
+            rows = await asyncio.to_thread(instances.list_instances, run.session_key)
+            previous = next(
+                (
+                    row
+                    for row in rows
+                    if row.get("kind") == "dag-node" and row.get("runId") == owner and row.get("nodeId") == run.task_id
+                ),
+                {},
+            )
+            updated = dict(
+                session_key=run.session_key,
+                run_id=owner,
+                node_id=run.task_id,
+                agent=previous.get("agent") or run.agent,
+                status="completed" if ok else "failed",
+                attempt_agents=previous.get("attemptAgents"),
+                instance=previous.get("nodeInstance"),
+                instance_auto=previous.get("nodeInstanceAuto", False),
+                selected_routes=previous.get("selectedRoutes"),
+                route_evidence=previous.get("routeEvidence"),
+            )
+            if not await instances.upsert_dag_nodes([updated]):
+                raise OSError("The recovered DAG node status was not saved.")
+        return path
 
 
 async def _conclude(
@@ -243,22 +304,34 @@ async def _conclude(
     direct, direct_found = (None, False) if run.dag_attempt else _direct_record(session_dir, run)
     record, meta = (None, {}) if direct_found or run.dag_attempt else _spawn_record(session_dir, run)
     record_path = None
-    if run.dag_attempt:
+    already_saved = record is not None and meta.get("status") != "running"
+    if already_saved and record is not None:
+        # Retry only the announcement. This handle may already be running its next task.
+        saved = record.file("out.md" if ok else "error.md")
+        if saved.is_file():
+            record_path = str(saved)
+    elif run.dag_attempt:
         result = activity.persisted_output(did, reply) if ok else f"Error: {reply}"
-        record_path = await asyncio.to_thread(_restore_dag_output, session_dir, run, result or "", ok)
-    elif direct is not None:
-        if ok:
-            direct.finish(status="completed", output=reply, ending=picked_up_ending(ok, reply))
+        record_path = await _restore_dag_node(session_dir, run, result or "", ok)
+    elif (destination := direct or record) is not None:
+        if record is not None and run.grant is not None and not (run.origin or {}).get("node_id"):
+            # Pin legacy records before closing them. An announcement retry must not pick a newer spawn.
+            run.origin = {**(run.origin or {}), "node_id": record.node_id}
+            remote_runs.record(run)
+        destination.finish(
+            status="completed" if ok else "failed",
+            output=reply if ok else None,
+            error=None if ok else f"Error: {reply}",
+            activity=did,
+            ending=picked_up_ending(ok, reply),
+            require_saved=run.grant is not None,
+        )
+        suffix = "out.md" if ok else "error.md"
+        if record is not None:
+            await manager._finalize_node_claim(run.session_key, record)
+            record_path = str(record.file(suffix))
         else:
-            direct.finish(status="failed", error=f"Error: {reply}", ending=picked_up_ending(ok, reply))
-        record_path = str(direct.dir / ("out.md" if ok else "error.md"))
-    elif record is not None:
-        if ok:
-            record.finish(status="completed", output=reply, ending=picked_up_ending(True, reply))
-        else:
-            record.finish(status="failed", error=f"Error: {reply}", ending=picked_up_ending(False, reply))
-        await manager._finalize_node_claim(run.session_key, record)
-        record_path = str(record.file("out.md"))
+            record_path = str(destination.dir / suffix)
     try:
         if ok and run.grant is None and run.stateful and run.session_id:
             # Where nothing is bound yet: a dispatch to the same named
@@ -266,8 +339,11 @@ async def _conclude(
             # session, and that newer binding stays (``bind_if_absent``;
             # the derived case is ``CliAgentBackend._bind_picked_up``).
             await get_registry().bind_if_absent(run.session_key, run.agent, run.handle, run.session_id, kind=run.kind)
-        elif not run.dag_attempt:
-            await get_registry().upsert_spawn(run.session_key, run.agent, run.handle, "completed" if ok else "failed")
+        elif not run.dag_attempt and not already_saved and (run.grant is None or record_path is not None):
+            source = run.origin.get("agent") if isinstance(run.origin, dict) else None
+            await get_registry().upsert_spawn(
+                run.session_key, source or run.agent, run.handle, "completed" if ok else "failed"
+            )
     except Exception:  # noqa: BLE001 - the registry row must not keep the result from its reader
         logger.opt(exception=True).warning("the registry row of {}/{} could not be closed", run.agent, run.handle)
     channel, sep, chat_id = run.session_key.partition(":")
@@ -317,12 +393,16 @@ def _origin_of(
 
 def _direct_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[DirectChatRecord | None, bool]:
     """Find the direct turn by its dispatch id, including one already concluded on a prior pickup."""
-    if not run.task_id:
+    if not run.task_id or (run.grant and isinstance(run.origin, dict) and run.origin.get("node_id")):
         return None, False
     root = direct_root(session_dir, run.agent, run.handle)
     try:
         paths = list(root.iterdir())
+    except FileNotFoundError:
+        return None, False
     except OSError:
+        if run.grant is not None:
+            raise
         return None, False
     suffix = f"-{safe_path_segment(run.task_id)}"
     for path in paths:
@@ -330,7 +410,9 @@ def _direct_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[Direc
             continue
         try:
             meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if run.grant is not None:
+                raise OSError("Cannot verify the original direct turn.") from exc
             continue
         if not isinstance(meta, dict) or meta.get("agent") != run.agent or meta.get("handle") != run.handle:
             continue
@@ -347,7 +429,7 @@ def _direct_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[Direc
 
 
 def _spawn_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[SpawnRecord | None, dict[str, Any]]:
-    """The dispatch's record under the session, still open.
+    """Resolve the original dispatch, including a managed retry after its record closed.
 
     The one the manager named when it left the run -- ``node_id`` in the
     run's origin (:func:`raven.acp_client.remote_runs.annotate`): a newer
@@ -360,9 +442,12 @@ def _spawn_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[SpawnR
     origin = run.origin if isinstance(run.origin, dict) else {}
     named = str(origin.get("node_id") or "")
     if named:
-        meta = _open_meta(root / f"{named}.meta.json", run)
-        if meta is not None:
-            return _record(root, session_dir, named), meta
+        if not re.fullmatch(NODE_ID_PATTERN, named):
+            return None, {}
+        meta = _open_meta(root / f"{named}.meta.json", run, pinned=run.grant is not None)
+        if meta is None:
+            return None, {}
+        return _record(root, session_dir, named), meta
     best: tuple[int, str, dict[str, Any]] | None = None
     for path in root.glob("*.meta.json") if root.is_dir() else []:
         meta = _open_meta(path, run)
@@ -377,15 +462,18 @@ def _spawn_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[SpawnR
     return _record(root, session_dir, node_id), meta
 
 
-def _open_meta(path: Path, run: remote_runs.RemoteRun) -> dict[str, Any] | None:
-    """The record at ``path``, when it is this agent and handle's and still running; else ``None``."""
+def _open_meta(path: Path, run: remote_runs.RemoteRun, *, pinned: bool = False) -> dict[str, Any] | None:
+    """An exact managed identity may read a closed record, a handle search may not."""
     try:
         meta = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if pinned:
+            raise OSError("Cannot verify the original spawn record.") from exc
         return None
-    if not isinstance(meta, dict) or meta.get("status") != "running":
+    if not isinstance(meta, dict) or (not pinned and meta.get("status") != "running"):
         return None
-    if meta.get("agent") != run.agent or str(meta.get("handle") or "") != run.handle:
+    source = run.origin.get("agent") if isinstance(run.origin, dict) else None
+    if meta.get("agent") != (source or run.agent) or str(meta.get("handle") or "") != run.handle:
         return None
     return meta
 

@@ -205,10 +205,13 @@ class DirectChatRecord:
         error: str | None = None,
         activity: Any = None,
         ending: Any = None,
+        require_saved: bool = False,
     ) -> None:
         """Record the turn's outcome; ``ending`` is its Run Ending, kept beside ``status``."""
         try:
             if not self.dir.is_dir():
+                if require_saved:
+                    raise FileNotFoundError(self.dir)
                 return
             # The whole answer rather than the capped value handed back, for the
             # reason ``SpawnRecord.finish`` writes it that way: this directory is
@@ -218,6 +221,8 @@ class DirectChatRecord:
             if error is not None:
                 (self.dir / "error.md").write_text(error, encoding="utf-8")
             meta = self._read_meta()
+            if require_saved and not meta:
+                raise OSError("The original task metadata is unavailable.")
             meta.update(status=status, ended_at_ms=int(time.time() * 1000))
             if ending is not None:
                 meta["ending"] = ending.as_meta()
@@ -231,6 +236,8 @@ class DirectChatRecord:
                     )
             self._write_meta(meta)
         except OSError as exc:
+            if require_saved:
+                raise
             logger.warning("Direct chat history at {} could not be finished: {}", self.dir, exc)
         self.turn = add_turn_to_instance_log(
             self.session_dir,

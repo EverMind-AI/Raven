@@ -87,6 +87,7 @@ from raven.node.model_gateway import (
     public_params,
 )
 from raven.utils import mirrors
+from raven.utils.acp_redaction import GatewayFrames
 from raven.utils.gateway_opencode import AUTH_VARIABLE, private_env, settings
 
 _PARSE_ERROR = -32700
@@ -1118,9 +1119,12 @@ class _Task:
     async def _forward(self, stream: asyncio.StreamReader | None, *, frames: bool) -> None:
         if stream is None:  # pragma: no cover - PIPE is always requested
             return
+        mask = (
+            GatewayFrames(self.dispatch.token.agent_token(), single_session=True) if frames and self.dispatch else None
+        )
         while True:
             try:
-                raw = await stream.readline()
+                raw = await mask.readline(stream.readline) if mask else await stream.readline()
             except ValueError:
                 # Past the reader's limit; the reader has dropped it and goes on.
                 continue
@@ -1128,9 +1132,9 @@ class _Task:
                 return
             text = raw.decode("utf-8", "replace").rstrip("\r\n")
             if self.dispatch:
-                text = text.replace(self.dispatch.token.agent_token(), "<redacted>").replace(
-                    self.dispatch.url, "<gateway>"
-                )
+                if not frames:
+                    text = text.replace(self.dispatch.token.agent_token(), "<redacted>")
+                text = text.replace(self.dispatch.url, "<gateway>")
                 if frames and await self._local(text):
                     continue
             # Every line, a blank one included: a CLI agent's answer is its

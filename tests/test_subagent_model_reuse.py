@@ -1961,3 +1961,16 @@ async def test_native_session_relearns_models_without_replacing_private_effort_m
     assert updated.available_modes == snapshot.available_modes
     with pytest.raises(ConfigValidationError, match="no reasoning effort"):
         await _apply_the_effort({"effort": "high"}, agent.model_dump(by_alias=True), agent.name, None)
+
+
+@pytest.mark.parametrize("provider, model", [("custom", "moonshotai.kimi-k2.5"), ("openrouter", "qwen/qwen3")])
+def test_direct_launch_refuses_vendor_parameters_it_cannot_reproduce(provider, model, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    row, config, _ = configured()
+    section = config.providers.get(provider)
+    section.models = [model]
+    section.protocol = "chat"
+    section.api_key = "synthetic-provider-key"
+    ref = RavenModelRef(provider=provider, model=model)
+    with pytest.raises(ModelReuseError, match="request overrides"):
+        prepare_launch(row, ref, config)
