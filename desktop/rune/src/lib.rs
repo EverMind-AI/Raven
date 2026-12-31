@@ -555,6 +555,41 @@ fn export_scene(state: &mut State) {
     );
 }
 
+/// The onboarding model step on the Azure provider's add form: the address and
+/// key it wants, plus the Azure deployment and API version fields.
+fn onboard_azure_scene(state: &mut State) {
+    state.demo();
+    if let Some(options) = state.models.as_mut()
+        && let Ok(provider) = serde_json::from_value(serde_json::json!({
+            "slug": "azure_openai",
+            "name": "Azure OpenAI",
+            "auth_type": "endpoint",
+            "needs_api_base": true
+        }))
+    {
+        options.providers.retain(|row| row.slug != "azure_openai");
+        options.providers.push(provider);
+    }
+    state.onboard_checked = true;
+    state.open_onboard();
+    state.onboard_select_provider("azure_openai");
+}
+
+/// The export scene on its package page with a job running, so closing asks.
+fn export_working_scene(state: &mut State) {
+    export_scene(state);
+    state.export_step = "export".into();
+    state.export_job = Some("job-demo".into());
+    state.export_job_status = Some(
+        serde_json::from_value(serde_json::json!({
+            "job_id": "job-demo",
+            "state": "running",
+            "phase": "collecting"
+        }))
+        .expect("preview export status"),
+    );
+}
+
 /// The preview scene with the onboarding wizard open on a provider and model
 /// already chosen, and a search key on file, so both steps can be read.
 fn onboard_scene(state: &mut State) {
@@ -1102,6 +1137,46 @@ fn agent_hub_scene(state: &mut State) {
     state.extagents_open = true;
 }
 
+/// The Agent Hub scene with a stale agent whose card asks before migrating.
+fn stale_agent_scene(state: &mut State) {
+    state.demo();
+    if let Some(rows) = state.extagents_rows.as_mut() {
+        if let Some(row) = rows.iter_mut().find(|row| row.name == "codex") {
+            row.enabled = false;
+            row.configured = true;
+            row.needs_auth = false;
+            row.kind = "cli".into();
+            row.probe_status = "ready".into();
+            row.probe_detail = String::new();
+            row.group = "installed".into();
+            row.upgrade_to = Some("acp".into());
+        }
+    }
+    state.subagent_roster = state.extagents_rows.clone();
+    state.agent_failed.clear();
+    state.agent_selected = None;
+    state.agent_family_selected = None;
+    state.extagents_tab = crate::app::ExtAgentsTab::Agents;
+    state.extagents_open = true;
+}
+
+/// The bug report scene on its problem page, with one settled turn chosen.
+fn export_report_scene(state: &mut State) {
+    state.demo();
+    state.open_export_flow("report");
+    let turns = serde_json::from_value(serde_json::json!([
+        {"trace_id":"first","number":1,"start":"2026-05-01T09:15:00Z","input_preview":"Review the change"}
+    ]))
+    .expect("preview turns");
+    state.apply(
+        app::Update::ExportTurns {
+            title: "Demo".into(),
+            turns,
+        },
+        &mut rune::Tx::default(),
+    );
+}
+
 /// The benchmark scene with a long transcript: 600 entries over 300 turns.
 fn bench_transcript_600_scene(state: &mut State) {
     state.bench_transcript(300);
@@ -1362,6 +1437,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("knowledge-document", knowledge_document_scene),
             ("clarify-batch", clarify_batch_scene),
             ("agent-hub", agent_hub_scene),
+            ("agent-stale", stale_agent_scene),
             ("skills", skills_scene),
             ("skills-hub", skills_hub_scene),
             ("skills-hub-project", skills_hub_project_scene),
@@ -1395,7 +1471,10 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("import-finished", import_finished_scene),
             ("import-duplicate", import_duplicate_scene),
             ("export", export_scene),
+            ("export-report", export_report_scene),
+            ("export-working", export_working_scene),
             ("onboard", onboard_scene),
+            ("onboard-azure", onboard_azure_scene),
             ("onboard-full", onboard_full_scene),
             ("browser", browser_scene),
             ("dag", dag_scene),
