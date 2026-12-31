@@ -1593,7 +1593,6 @@ pub(super) fn role_control_in(
             .radius(8.0)
             .border_sides([1.0; 4], color(SET_RULE))
             .hover_border(color(SET_ACCENT))
-            .clip_rounded(8.0)
             .child(
                 row()
                     .key(format!("role-connect-{role}"))
@@ -1645,7 +1644,6 @@ pub(super) fn role_control_in(
         })
         .border_sides([1.0; 4], color(SET_RULE))
         .hover_border(color(SET_ACCENT))
-        .clip_rounded(8.0)
         .on_hover_change({
             let role = role.to_owned();
             move |s: &mut State, over: bool, _| {
@@ -1739,9 +1737,12 @@ pub(super) fn role_control_in(
                 .label(clear_title.clone())
                 .help(clear_title)
                 .focus_ring(2.0, -4.0, color(FOCUS_WARM))
+                .focus_ring_radius(4.0)
+                .hover_group()
+                .corners([0.0, 7.0, 7.0, 0.0])
                 .focusable(!state.roles_busy)
                 .disabled(state.roles_busy)
-                .absolute(288.0, 0.0)
+                .absolute(289.0, 1.0)
                 .w(30.0)
                 .h(28.0)
                 .center()
@@ -1749,7 +1750,8 @@ pub(super) fn role_control_in(
                 .child(
                     text("\u{d7}")
                         .font(TextStyle::new(14.0, 400.0).lh(14.0))
-                        .color(color(SET_FAINT)),
+                        .color(color(SET_FAINT))
+                        .group_color(color(CLAY)),
                 )
                 .on_press(move |s: &mut State| s.clear_role(&role_clear)),
         );
