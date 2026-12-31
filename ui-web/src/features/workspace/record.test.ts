@@ -140,6 +140,13 @@ describe('recording a file the turn removed', () => {
   const rowFor = (path: string): WsChange | undefined =>
     store.shared().changes.find((c) => c.key === path)
 
+  it('keeps a live removal hunk for a file containing only a newline', () => {
+    wsOnToolDone('exec', { command: 'rm /w/blank' }, true, '', null, undefined, undefined,
+      [{ path: '/w/blank', before: '\n' }])
+
+    expect(rowFor('/w/blank')).toMatchObject({ del: 1, hunks: [{ rows: [['del', '', 1, null]] }] })
+  })
+
   it('draws every line the removed file held, with the contents the runtime caught', () => {
     wsOnToolDone('exec', { command: 'rm /w/old.md' }, true, '', null, undefined, undefined,
       [{ path: '/w/old.md', before: 'one\ntwo\nthree\n' }])
