@@ -3031,8 +3031,10 @@ fn transcript(state: &State, layout: Layout) -> El {
                     if s.entry_window == range {
                         return false;
                     }
+                    // Bookkeeping only: the turn nav reads live layout, and committing the whole
+                    // transcript for every scroll frame kept the scroller off its fast path.
                     s.entry_window = range;
-                    true
+                    false
                 }),
         );
     } else if state.reads_imported() {
