@@ -121,12 +121,15 @@ def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
 
 def _record_is(path: Path, raw: bytes) -> Callable[[], bool]:
     """Whether ``path`` still holds the exact bytes the decision was made on."""
+    identity = _file_identity(path)
 
     def unchanged() -> bool:
         try:
             return path.read_bytes() == raw
         except OSError:
-            return False
+            # Clearing the read-only attribute can leave the file unreadable on
+            # POSIX; the inode, size and mtime still tell the same record.
+            return identity is not None and _file_identity(path) == identity
 
     return unchanged
 
