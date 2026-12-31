@@ -5198,6 +5198,71 @@ fn a_code_file_in_the_workspace_is_read_as_its_lines() {
 }
 
 #[test]
+fn the_workspace_preview_shows_one_localized_failure_for_each_file() {
+    use raven_rune::app::{State, Update};
+    use raven_rune::i18n::{set_language, shared};
+
+    fn picture(state: &mut State) {
+        state.demo();
+        state.language = "zh".into();
+        set_language(&state.language);
+        let path = "/work/missing.png".to_owned();
+        state.preview_page = Some(path.clone());
+        state.workspace_image = Some(path.clone());
+        state.apply(
+            Update::WorkspaceImage {
+                path,
+                image: None,
+                error: shared("gui.ws.file_gone"),
+            },
+            &mut rune::Tx::default(),
+        );
+    }
+
+    fn document(state: &mut State) {
+        state.demo();
+        state.language = "zh".into();
+        set_language(&state.language);
+        let path = "/work/slides.pdf".to_owned();
+        state.preview_page = Some(path.clone());
+        state.workspace_page_path = Some(path.clone());
+        state.apply(
+            Update::WorkspacePage {
+                path,
+                page: 1,
+                pages: None,
+                image: None,
+                error: shared("gui.ws.render_failed"),
+                gone: false,
+            },
+            &mut rune::Tx::default(),
+        );
+    }
+
+    for (scene, key) in [
+        ("missing-picture", "gui.ws.file_gone"),
+        ("failed-page", "gui.ws.render_failed"),
+    ] {
+        let mut spec = raven_rune::headless_spec();
+        spec.scenes = &[("missing-picture", picture), ("failed-page", document)];
+        let trees = scene_snapshots(spec, scene, serde_json::json!([]), "0.30");
+        let expected = shared(key).unwrap();
+        let generic = shared("gui.ws.img_broken").unwrap();
+        set_language("en");
+        assert!(!expected.is_ascii());
+        assert_eq!(
+            tree_names(&trees[0])
+                .iter()
+                .filter(|name| **name == expected)
+                .count(),
+            1
+        );
+        assert!(!tree_has_name(&trees[0], &generic));
+        assert!(!tree_has_name(&trees[0], &shared(key).unwrap()));
+    }
+}
+
+#[test]
 fn a_picture_in_the_workspace_is_drawn() {
     let dir = std::env::temp_dir().join(format!("raven-rune-picture-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the picture directory");
