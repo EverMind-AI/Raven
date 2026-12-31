@@ -301,7 +301,7 @@ cargo test --locked --lib
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
 ```
 
-On Linux, `cargo test --locked --lib` runs 1,075 unit tests for the shared
+On Linux, `cargo test --locked --lib` runs 1,081 unit tests for the shared
 state machine, protocol and view helpers. To include all 207 smoke tests
 and six virtualization tests, run `cargo test --locked -- --test-threads=1`.
 
@@ -349,12 +349,13 @@ cargo test --locked --test smoke -- --test-threads=1
 ```
 
 The main script in `scripts/smoke.json` checks the element tree for expected
-controls and layout warnings at 52 checkpoints across 77 events. It opens
+controls and layout warnings at 52 checkpoints across 78 events. It opens
 the session menu and delete confirmation, folds the rail, walks every
 Settings section and visits Browser, Skills (including the detail dialog
 and four tabs), Workspace, Task Board, Memory, Knowledge, a task graph in
-Desk, Subagents, Agents and Trajectory. It also edits a schedule and walks
-the agent and machine forms. The page tests in `desktop/rune/tests/smoke.rs` cover
+Desk, Subagents, Agents and Trajectory. It also edits a schedule, switches
+providers in the agent model picker, selects a model and opens the machine
+registration form. The page tests in `desktop/rune/tests/smoke.rs` cover
 onboarding, channel forms, batch clarification, file previews and fallbacks,
 the task board and list, memory backends and pagination, narrow layouts,
 animated and reduced-motion memory figures, trajectory renderers and virtual

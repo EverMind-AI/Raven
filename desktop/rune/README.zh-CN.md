@@ -170,13 +170,13 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 open /tmp/raven-rune.png
 ```
 
-在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 1,075 个单元测试。207 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。用例覆盖悬停或键盘聚焦时显示附件删除按钮、在轨迹详情内按 Escape 关闭详情、用 Enter 和空格键激活控件，以及拖动工作区分隔线。
+在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 1,081 个单元测试。207 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。用例覆盖悬停或键盘聚焦时显示附件删除按钮、在轨迹详情内按 Escape 关闭详情、用 Enter 和空格键激活控件，以及拖动工作区分隔线。
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
 ```
 
-主脚本 `scripts/smoke.json` 包含 77 个事件，在 52 个检查点核对元素树中的控件和布局警告。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情弹窗和四个标签页）、Workspace、任务看板、Memory、Knowledge、Desk 内的任务图、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`desktop/rune/tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、多题澄清、文件预览和降级提示、任务看板和列表、记忆后端与分页、窄屏布局、记忆图形动画与减少动态效果、轨迹渲染与虚拟滚动、Desk 面板的显示与收起、实例模式和模型菜单，以及浏览器、任务图、节点记录和文件变更。
+主脚本 `scripts/smoke.json` 包含 78 个事件，在 52 个检查点核对元素树中的控件和布局警告。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情弹窗和四个标签页）、Workspace、任务看板、Memory、Knowledge、Desk 内的任务图、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务，在智能体的模型选择器中切换提供商并选择模型，然后打开机器注册表单。`desktop/rune/tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、多题澄清、文件预览和降级提示、任务看板和列表、记忆后端与分页、窄屏布局、记忆图形动画与减少动态效果、轨迹渲染与虚拟滚动、Desk 面板的显示与收起、实例模式和模型菜单，以及浏览器、任务图、节点记录和文件变更。
 
 桌面 CI 在 Linux 上运行单元测试、构建 wasm 包、用真实 Gateway 验证页面，并运行虚拟化回归测试和性能基准。Linux 和 Windows 都会渲染示例截图并运行冒烟测试。macOS 任务检查原生目标、构建应用包并用包内程序渲染示例截图。CI 还会核对包内程序的最低系统版本。macOS 菜单和快捷键的实际交互仍需在 Mac 上验证。
 
