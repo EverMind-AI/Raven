@@ -543,6 +543,12 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- PinchBench reports runs its LLM judge could not grade. A judge that failed or
+  gave no usable score was saved as a plain 0.0, the same as a wrong answer. Such a
+  run now has `"graded": false` and prints `UNGRADED`, and the results file adds
+  `ungraded_runs` and `graded_score`, the mean without those runs. `overall_score`
+  is unchanged.
+
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
   newest configured tool exchanges whole

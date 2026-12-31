@@ -33,7 +33,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from bot_executor import DEFAULT_API_KEY, DEFAULT_MODEL, execute_task  # noqa: E402
-from grading import GradeResult, grade_task  # noqa: E402
+from grading import GradeResult, grade_task, graded_mean  # noqa: E402
 from task_loader import Task, load_all_tasks  # noqa: E402
 
 # Configure logging
@@ -144,6 +144,7 @@ async def run_benchmark(args: argparse.Namespace) -> None:
 
     results: List[Dict[str, Any]] = []
     grades_by_task: Dict[str, Dict[str, Any]] = {}
+    all_grades: List[List[GradeResult]] = []
 
     for i, task in enumerate(tasks_to_run, 1):
         task_grades: List[GradeResult] = []
@@ -216,6 +217,8 @@ async def run_benchmark(args: argparse.Namespace) -> None:
             # Log score
             pct = grade.score / grade.max_score * 100 if grade.max_score > 0 else 0
             emoji = "PASS" if grade.score >= grade.max_score else "PARTIAL" if grade.score > 0 else "FAIL"
+            if not grade.graded:
+                emoji = "UNGRADED"
             logger.info(
                 "  %s %s: %.2f/%.2f (%.0f%%) [%s]",
                 emoji,
@@ -230,6 +233,8 @@ async def run_benchmark(args: argparse.Namespace) -> None:
             if grade.breakdown:
                 for k, v in grade.breakdown.items():
                     logger.info("    %s: %.2f", k, v)
+
+        all_grades.append(task_grades)
 
         # Aggregate runs
         task_scores = [g.score for g in task_grades]
@@ -258,6 +263,12 @@ async def run_benchmark(args: argparse.Namespace) -> None:
     logger.info("-" * 70)
     logger.info("  Overall mean score: %.2f (%.1f%%)", overall_mean, overall_mean * 100)
     logger.info("  Tasks run: %d", len(tasks_to_run))
+    ungraded_runs = sum(not g.graded for grades in all_grades for g in grades)
+    graded_score = graded_mean(all_grades)
+    if ungraded_runs:
+        logger.warning("  Runs without a judge score: %d, counted as 0 in the mean above", ungraded_runs)
+        if graded_score is not None:
+            logger.warning("  Mean score without them: %.2f (%.1f%%)", graded_score, graded_score * 100)
 
     total_time = sum(r.get("execution_time", 0) for r in results)
     logger.info("  Total execution time: %.1fs", total_time)
@@ -272,6 +283,8 @@ async def run_benchmark(args: argparse.Namespace) -> None:
         "suite": args.suite,
         "runs_per_task": args.runs,
         "overall_score": round(overall_mean, 4),
+        "graded_score": None if graded_score is None else round(graded_score, 4),
+        "ungraded_runs": ungraded_runs,
         "tasks": [
             {
                 "task_id": r["task_id"],

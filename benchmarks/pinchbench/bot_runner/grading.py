@@ -10,8 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import statistics
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List, Optional
 
 from task_loader import Task
 
@@ -28,6 +29,8 @@ class GradeResult:
     grading_type: str
     breakdown: Dict[str, float]
     notes: str
+    # False when the LLM judge gave no usable score: the 0.0 says nothing about the agent.
+    graded: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -37,7 +40,15 @@ class GradeResult:
             "grading_type": self.grading_type,
             "breakdown": self.breakdown,
             "notes": self.notes,
+            "graded": self.graded,
         }
+
+
+def graded_mean(grades_by_task: Iterable[List[GradeResult]]) -> Optional[float]:
+    """Mean task score over the graded runs only, or None when no run was graded."""
+    graded = [[g.score for g in grades if g.graded] for grades in grades_by_task]
+    means = [statistics.mean(scores) for scores in graded if scores]
+    return statistics.mean(means) if means else None
 
 
 def grade_task(
@@ -174,10 +185,14 @@ def _grade_llm_judge(
             grading_type="llm_judge",
             breakdown={},
             notes=f"Judge error: {exc}",
+            graded=False,
         )
 
     parsed = _parse_judge_response_text(judge_text)
-    normalized = _normalize_judge_response(parsed)
+    try:
+        normalized = _normalize_judge_response(parsed)
+    except (TypeError, ValueError):
+        normalized = {}
 
     if verbose:
         logger.info("  Judge raw: %s", parsed)
@@ -186,6 +201,9 @@ def _grade_llm_judge(
     breakdown = normalized.get("scores", {})
     total = normalized.get("total")
     notes = normalized.get("notes", "")
+    if total is None:
+        logger.error("LLM judge gave no score for %s: %.200s", task.task_id, judge_text)
+        notes = f"Judge gave no score. {notes}".strip()
 
     return GradeResult(
         task_id=task.task_id,
@@ -194,6 +212,7 @@ def _grade_llm_judge(
         grading_type="llm_judge",
         breakdown=_normalize_score_dict(breakdown),
         notes=str(notes) if notes else "",
+        graded=total is not None,
     )
 
 
@@ -220,6 +239,7 @@ def _combine_grades(task: Task, auto_result: GradeResult, llm_result: GradeResul
         grading_type="hybrid",
         breakdown=breakdown,
         notes=notes,
+        graded=auto_result.graded and llm_result.graded,
     )
 
 
