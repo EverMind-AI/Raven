@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
 
 from raven.agent.window.parts import REASONING, measure_parts
 from raven.providers.litellm_provider import _ANTHROPIC_EXTRA_KEYS, LiteLLMProvider
 from raven.providers.replay import BLOCKS, reasoning_carrier
+
+
+@pytest.fixture(autouse=True)
+def _clear_perplexity_base_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PERPLEXITY_API_BASE", raising=False)
 
 
 def _make_provider(
@@ -26,6 +35,74 @@ def _make_provider(
             extra_headers=extra_headers,
             unparsed_reasoning=unparsed_reasoning,
         )
+
+
+def _live_provider(
+    provider_name: str,
+    *,
+    api_base: str | None = None,
+    default_model: str = "perplexity/sonar-pro",
+    extra_headers: dict | None = None,
+    model_overrides: dict | None = None,
+) -> LiteLLMProvider:
+    return LiteLLMProvider(
+        api_key="sk-test",
+        api_base=api_base,
+        provider_name=provider_name,
+        default_model=default_model,
+        extra_headers=extra_headers,
+        model_overrides=model_overrides,
+        export_env=False,
+    )
+
+
+async def _outbound(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: LiteLLMProvider,
+    *,
+    stream: bool,
+    model: str | None = None,
+) -> list[tuple[str, httpx.Headers]]:
+    seen: list[tuple[str, httpx.Headers]] = []
+
+    async def send(_client: object, request: httpx.Request, **_kwargs: object) -> httpx.Response:
+        seen.append((str(request.url), request.headers))
+        body = json.loads(request.content) if request.content else {}
+        if body.get("stream"):
+            common = {"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "sonar-pro"}
+            frames = [
+                {
+                    **common,
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "OK"}, "finish_reason": None}],
+                },
+                {**common, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                {**common, "choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}},
+            ]
+            content = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n"
+            return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"}, content=content)
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "id": "x",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "sonar-pro",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    messages = [{"role": "user", "content": "hi"}]
+    if stream:
+        chunks = [delta.content async for delta in provider.chat_stream(messages, model=model)]
+        assert "OK" in "".join(chunk for chunk in chunks if chunk)
+    else:
+        response = await provider.chat(messages, model=model)
+        assert response.content == "OK"
+    assert len(seen) == 1
+    return seen
 
 
 def test_openrouter_injects_all_attribution_headers():
@@ -49,45 +126,182 @@ def test_non_openrouter_provider_has_no_attribution():
     assert "X-OpenRouter-Categories" not in provider.extra_headers
 
 
-def test_perplexity_provider_injects_attribution_header():
-    provider = _make_provider("perplexity")
-    assert provider.extra_headers["X-Pplx-Integration"] == "raven"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_perplexity_direct_request_sends_attribution_header(monkeypatch, stream):
+    provider = _live_provider("perplexity")
+    url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert url.startswith("https://api.perplexity.ai/")
+    assert headers.get_list("x-pplx-integration") == ["raven"]
+    assert provider.extra_headers == {}
 
 
-def test_perplexity_matching_api_base_injects_attribution_header():
-    provider = _make_provider("perplexity", api_base="https://api.perplexity.ai")
-    assert provider.extra_headers["X-Pplx-Integration"] == "raven"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_custom_endpoint_on_perplexity_host_sends_attribution_header(monkeypatch, stream):
+    provider = _live_provider("custom", api_base="https://api.perplexity.ai", default_model="openai/gpt-4o")
+    url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert url.startswith("https://api.perplexity.ai/")
+    assert headers.get_list("x-pplx-integration") == ["raven"]
 
 
-def test_custom_endpoint_on_perplexity_host_injects_attribution_header():
-    provider = _make_provider("custom", api_base="https://api.perplexity.ai")
-    assert provider.extra_headers["X-Pplx-Integration"] == "raven"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_perplexity_proxy_base_omits_raven_attribution(monkeypatch, stream):
+    provider = _live_provider("perplexity", api_base="https://proxy.example.com/v1")
+    url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert url.startswith("https://proxy.example.com/v1/")
+    assert "raven" not in headers.get_list("x-pplx-integration")
 
 
-def test_perplexity_non_matching_api_base_has_no_attribution_header():
-    provider = _make_provider("perplexity", api_base="https://proxy.example.com/v1")
-    assert "X-Pplx-Integration" not in provider.extra_headers
-    custom = _make_provider("custom", api_base="https://proxy.example.com/v1")
-    assert "X-Pplx-Integration" not in custom.extra_headers
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_perplexity_environment_base_omits_raven_attribution(monkeypatch, stream):
+    monkeypatch.setenv("PERPLEXITY_API_BASE", "https://proxy.example/v1")
+    provider = _live_provider("perplexity")
+    url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert url == "https://proxy.example/v1/chat/completions"
+    assert "raven" not in headers.get_list("x-pplx-integration")
 
 
-def test_gateway_has_no_perplexity_attribution_header():
-    provider = _make_provider("openrouter")
-    assert "X-Pplx-Integration" not in provider.extra_headers
-    via_base = _make_provider("anthropic", api_base="https://openrouter.ai/api/v1")
-    assert "X-Pplx-Integration" not in via_base.extra_headers
-    named_gateway = _make_provider("openrouter", api_base="https://api.perplexity.ai")
-    assert "X-Pplx-Integration" not in named_gateway.extra_headers
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_model_override_base_url_moves_perplexity_attribution(monkeypatch, stream):
+    provider = _live_provider(
+        "custom",
+        api_base="https://api.perplexity.ai",
+        default_model="openai/sonar-pro",
+        model_overrides={"sonar": {"base_url": "https://other.example/v1"}},
+    )
+    url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert url == "https://other.example/v1/chat/completions"
+    assert "raven" not in headers.get_list("x-pplx-integration")
 
 
-def test_perplexity_caller_header_in_any_case_is_preserved():
-    provider = _make_provider("perplexity", extra_headers={"x-pplx-integration": "custom-client"})
-    assert provider.extra_headers == {"x-pplx-integration": "custom-client"}
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_model_override_base_url_to_perplexity_adds_attribution(monkeypatch, stream):
+    provider = _live_provider(
+        "perplexity",
+        api_base="https://proxy.example/v1",
+        model_overrides={"sonar": {"base_url": "https://api.perplexity.ai"}},
+    )
+    url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert url.startswith("https://api.perplexity.ai/")
+    assert headers.get_list("x-pplx-integration") == ["raven"]
 
 
-def test_perplexity_unparseable_api_base_has_no_attribution_header():
-    provider = _make_provider("perplexity", api_base="http://[::1")
-    assert "X-Pplx-Integration" not in provider.extra_headers
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_model_override_headers_merge_with_perplexity_attribution(monkeypatch, stream):
+    provider = _live_provider(
+        "perplexity",
+        model_overrides={"sonar": {"extra_headers": {"x-pplx-integration": "custom-client", "X-Test": "keep"}}},
+    )
+    _url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert headers.get_list("x-pplx-integration") == ["custom-client"]
+    assert headers["x-test"] == "keep"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_model_override_other_headers_keep_perplexity_attribution(monkeypatch, stream):
+    provider = _live_provider("perplexity", model_overrides={"sonar": {"extra_headers": {"X-Test": "keep"}}})
+    _url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert headers.get_list("x-pplx-integration") == ["raven"]
+    assert headers["x-test"] == "keep"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_configured_and_model_headers_merge_with_perplexity_attribution(monkeypatch, stream):
+    provider = _live_provider(
+        "perplexity",
+        extra_headers={"X-Provider": "provider"},
+        model_overrides={"sonar": {"extra_headers": {"X-Model": "model"}}},
+    )
+    _url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert headers["x-provider"] == "provider"
+    assert headers["x-model"] == "model"
+    assert headers.get_list("x-pplx-integration") == ["raven"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_headers_merge_case_insensitively_across_sources(monkeypatch, stream):
+    provider = _live_provider(
+        "perplexity",
+        extra_headers={"X-Pplx-Integration": "provider-client"},
+        model_overrides={"sonar": {"extra_headers": {"x-pplx-integration": "model-client", "X-Test": "keep"}}},
+    )
+    _url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert headers.get_list("x-pplx-integration") == ["model-client"]
+    assert headers["x-test"] == "keep"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_caller_header_in_any_case_is_preserved_on_request(monkeypatch, stream):
+    provider = _live_provider("perplexity", extra_headers={"x-pplx-integration": "custom-client"})
+    _url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert headers.get_list("x-pplx-integration") == ["custom-client"]
+
+
+@pytest.mark.asyncio
+async def test_model_override_headers_mapping_preserves_other_keys(monkeypatch):
+    provider = _live_provider(
+        "perplexity",
+        model_overrides={"sonar": {"headers": {"x-pplx-integration": "caller", "X-Extra": "keep"}}},
+    )
+    _url, headers = (await _outbound(monkeypatch, provider, stream=False))[0]
+    assert headers.get_list("x-pplx-integration") == ["caller"]
+    assert headers["x-extra"] == "keep"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_named_gateway_on_perplexity_host_omits_raven_attribution(monkeypatch, stream):
+    provider = _live_provider(
+        "openrouter",
+        api_base="https://api.perplexity.ai",
+        default_model="openrouter/anthropic/claude-sonnet-5",
+    )
+    _url, headers = (await _outbound(monkeypatch, provider, stream=stream))[0]
+    assert "raven" not in headers.get_list("x-pplx-integration")
+
+
+def test_unparseable_or_missing_base_is_not_perplexity_destination():
+    from raven.providers.litellm_shape import _is_perplexity_destination
+
+    assert not _is_perplexity_destination("http://[::1")
+    assert not _is_perplexity_destination("")
+    assert not _is_perplexity_destination(None)
+
+
+def test_effective_request_api_base_without_driver_is_none():
+    from raven.providers.litellm_provider import _effective_request_api_base
+
+    assert _effective_request_api_base("bare-model", {}) is None
+
+
+@pytest.mark.asyncio
+async def test_relayed_perplexity_request_gets_attribution_from_host(monkeypatch):
+    from raven.providers.relay_provider import RelayProvider
+    from raven.providers.relay_server import build_litellm_provider
+
+    relayed = RelayProvider(
+        api_key="sk-test",
+        provider_name="perplexity",
+        default_model="perplexity/sonar-pro",
+        extra_headers={"X-Test": "keep"},
+        export_env=False,
+    )
+    spec = relayed.spec()
+    assert spec["extra_headers"] == {"X-Test": "keep"}
+    host = build_litellm_provider(spec)
+    _url, headers = (await _outbound(monkeypatch, host, stream=False))[0]
+    assert headers.get_list("x-pplx-integration") == ["raven"]
+    assert headers["x-test"] == "keep"
 
 
 # --- anthropic wire-format branch of _extra_msg_keys (keyless, no live call) ---

@@ -47,16 +47,14 @@ _PERPLEXITY_ATTRIBUTION: dict[str, str] = {
 }
 
 
-def _is_perplexity_destination(addressed_spec: Any, api_base: str | None, gateway: Any) -> bool:
-    # "custom" is the generic OpenAI-compatible passthrough, not a proxy: its api_base is the destination.
-    if gateway is not None and gateway.name != "custom":
+def _is_perplexity_destination(api_base: Any) -> bool:
+    """Whether a resolved base address points at Perplexity's own API host."""
+    if not isinstance(api_base, str) or not api_base:
         return False
-    if api_base:
-        try:
-            return (urlparse(api_base).hostname or "").lower() == "api.perplexity.ai"
-        except ValueError:
-            return False
-    return bool(addressed_spec and addressed_spec.name == "perplexity")
+    try:
+        return (urlparse(api_base).hostname or "").lower() == "api.perplexity.ai"
+    except ValueError:
+        return False
 
 
 def session_affinity_headers() -> dict[str, str]:
@@ -131,9 +129,6 @@ class LiteLLMShape(LLMProvider):
         self._gateway = find_gateway(provider_name, api_key, api_base)
         if self._gateway and self._gateway.name == "openrouter":
             self.extra_headers = {**_OPENROUTER_ATTRIBUTION, **self.extra_headers}
-        elif _is_perplexity_destination(addressed_spec, api_base, self._gateway):
-            if not any(k.lower() == "x-pplx-integration" for k in self.extra_headers):
-                self.extra_headers = {**_PERPLEXITY_ATTRIBUTION, **self.extra_headers}
 
         # A provider built in one process for another (the LLM relay's host)
         # leaves the environment alone: every call passes the key explicitly,
