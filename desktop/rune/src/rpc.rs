@@ -2493,9 +2493,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Some(id) => json!({"session_id": id}),
             None => json!({}),
         };
-        let options: ModelOptions = self.rpc.call("model.options", params).await?;
-        (self.notify)(Update::Models(options));
-        Ok(())
+        match self.rpc.call::<ModelOptions>("model.options", params).await {
+            Ok(options) => {
+                (self.notify)(Update::Models(options));
+                Ok(())
+            }
+            Err(Failure::Rejected { .. }) => {
+                (self.notify)(Update::ModelLoadFailed);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn load_session_options(&mut self, model: Option<String>) -> Result<()> {
@@ -6376,9 +6384,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 if reply.applied {
                     (self.notify)(Update::ModelChosen { model, provider });
                 } else {
-                    (self.notify)(Update::Failed(
-                        "The gateway refused this model switch.".into(),
-                    ));
+                    let message = crate::i18n::shared("gui.model.refused").unwrap_or_else(|| {
+                        "Set a model in Settings first - this gateway started without one".into()
+                    });
+                    (self.notify)(Update::Failed(message));
                 }
             }
             Action::SaveKey {

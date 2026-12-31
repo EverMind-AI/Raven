@@ -228,6 +228,15 @@ impl State {
                     }
                 }
             }
+            Update::ModelLoadFailed => {
+                self.model_busy = false;
+                self.model_failed = true;
+                let notice = crate::i18n::shared("gui.model.provider_catalogue_failed")
+                    .unwrap_or_else(|| {
+                        "Could not load the model list. Click the model to retry.".into()
+                    });
+                self.notify(&notice);
+            }
             Update::UpgradeInfo { message, to } => {
                 self.save_upgrade_mark(Some(&to));
                 self.upgrade_status = None;

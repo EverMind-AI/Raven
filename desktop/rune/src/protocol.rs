@@ -412,7 +412,7 @@ pub struct ModelSaveKey {
 }
 
 /// One model a provider reports, as the picker draws it.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct ModelCandidate {
     pub id: String,
     #[serde(default)]
@@ -428,6 +428,14 @@ pub struct ModelCandidate {
     pub source: String,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub input_modalities: Vec<String>,
+    #[serde(default)]
+    pub output_modalities: Vec<String>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
 }
 
 /// What a provider says it serves right now, or why it did not answer.
@@ -532,6 +540,8 @@ pub struct UsageModel {
     pub output_tokens: Option<u64>,
     #[serde(default)]
     pub cache_read_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_write_tokens: Option<u64>,
     #[serde(default)]
     pub cost_usd: Option<f64>,
 }

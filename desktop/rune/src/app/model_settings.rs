@@ -321,6 +321,7 @@ pub fn sheet_all_rows(
             added: true,
             source: String::new(),
             description: None,
+            ..Default::default()
         });
     }
     rows
@@ -1049,10 +1050,10 @@ impl State {
         let next = match current.as_str() {
             "auto" => "text",
             "text" => "image",
-            "image" => "audio",
-            "audio" => "video",
-            "video" => "embedding",
+            "image" => "embedding",
             "embedding" => "reranker",
+            "reranker" => "audio",
+            "audio" => "video",
             _ => "text",
         };
         self.provider_candidates_typed = Some(next.to_owned());

@@ -510,6 +510,7 @@ fn sheet_rows_strip_the_provider_prefix_and_group_by_vendor() {
             added: false,
             source: "live".into(),
             description: None,
+            ..Default::default()
         },
         ModelCandidate {
             id: "gw/vendor/haiku".into(),
@@ -518,6 +519,7 @@ fn sheet_rows_strip_the_provider_prefix_and_group_by_vendor() {
             added: false,
             source: "live".into(),
             description: None,
+            ..Default::default()
         },
     ];
     let unadded = sheet_unadded_rows(&provider, &candidates);
@@ -541,6 +543,7 @@ fn sheet_rows_group_gateway_ids_by_vendor_and_name_them_without_the_group() {
             added: false,
             source: "live".into(),
             description: None,
+            ..Default::default()
         },
         ModelCandidate {
             id: "anthropic/alpha/two".into(),
@@ -549,6 +552,7 @@ fn sheet_rows_group_gateway_ids_by_vendor_and_name_them_without_the_group() {
             added: false,
             source: "live".into(),
             description: None,
+            ..Default::default()
         },
         ModelCandidate {
             id: "bare-one".into(),
@@ -557,6 +561,7 @@ fn sheet_rows_group_gateway_ids_by_vendor_and_name_them_without_the_group() {
             added: false,
             source: "live".into(),
             description: None,
+            ..Default::default()
         },
     ];
     let groups = sheet_groups(&sheet_unadded_rows(&provider, &candidates), &provider);
@@ -730,4 +735,88 @@ fn token_counts_and_model_names_use_react_formatting() {
         "openrouter/vendor/model-a",
         "vendor/model-a"
     ));
+}
+
+#[test]
+fn the_typed_model_kind_cycles_in_the_react_order() {
+    let mut state = State::default();
+    state.provider_candidates_q = TextEdit::new("zzz");
+    let mut seen = Vec::new();
+    for _ in 0..7 {
+        state.cycle_provider_sheet_typed_kind();
+        seen.push(state.provider_candidates_typed.clone().unwrap_or_default());
+    }
+    assert_eq!(
+        seen,
+        [
+            "text",
+            "image",
+            "embedding",
+            "reranker",
+            "audio",
+            "video",
+            "text"
+        ]
+    );
+    state.provider_candidates_q = TextEdit::new("text-embedding-3-small");
+    state.provider_candidates_typed = None;
+    state.cycle_provider_sheet_typed_kind();
+    assert_eq!(state.provider_candidates_typed.as_deref(), Some("reranker"));
+}
+
+#[test]
+fn a_failed_catalogue_load_marks_the_chip_and_retries() {
+    crate::i18n::set_language("en");
+    let mut state = State::default();
+    state.apply(Update::ModelLoadFailed, &mut Tx::default());
+    assert!(state.model_failed);
+    assert!(!state.model_busy);
+    assert!(
+        state
+            .notices
+            .iter()
+            .any(|notice| notice.text == "Could not load the model list. Click the model to retry.")
+    );
+    let mut receiver = channel(&mut state);
+    state.toggle_model_picker();
+    assert!(!state.model_failed);
+    assert!(!state.model_picker_open);
+    assert!(matches!(receiver.try_recv(), Ok(Action::LoadModels)));
+    state.model_busy = false;
+    state.models = None;
+    state.model_busy = true;
+    state.toggle_model_picker();
+    assert!(!state.model_picker_open);
+    assert!(
+        state
+            .notices
+            .iter()
+            .any(|notice| notice.text == "The model list is still loading. Try again shortly.")
+    );
+}
+
+#[test]
+fn a_switched_model_is_announced_in_the_catalogue_s_words() {
+    crate::i18n::set_language("en");
+    let mut state = fixture_state(
+        vec![provider(serde_json::json!({
+            "slug": "acme", "name": "Acme", "authenticated": true
+        }))],
+        "acme",
+        "acme/original",
+    );
+    let _receiver = channel(&mut state);
+    state.apply(
+        Update::ModelChosen {
+            model: "acme/chat-one".into(),
+            provider: "acme".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert!(
+        state
+            .notices
+            .iter()
+            .any(|notice| notice.text == "Switched to chat-one")
+    );
 }

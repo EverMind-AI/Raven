@@ -3772,6 +3772,7 @@ fn the_models_a_provider_serves_can_be_picked_at_once() {
         "provider-sheet",
         "provider-sheet-search",
         "provider-sheet-row-acme-chat-2",
+        "model-tags-acme-chat-2-reasoning",
         "provider-sheet-all",
         "provider-sheet-add",
     ] {
@@ -3780,6 +3781,10 @@ fn the_models_a_provider_serves_can_be_picked_at_once() {
             "the provider models tree has no {key}: {keys:?}"
         );
     }
+    assert!(
+        element_rect(&sheet, "model-tags-acme-chat-2-window").is_some(),
+        "the model row carries the context window badge"
+    );
     assert!(
         !keys
             .iter()
@@ -4049,12 +4054,18 @@ fn the_model_settings_roles_open_the_shared_picker() {
         "role-search",
         "model-slot",
         "role-model-title-acme-acme-chat-1",
+        "model-tags-acme-acme-chat-1-reasoning",
+        "model-tags-acme-acme-chat-1-function-call",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
             "the role picker has no {key}: {keys:?}"
         );
     }
+    assert!(
+        element_rect(&picker, "model-tags-acme-acme-chat-1-window").is_some(),
+        "the picker row carries the context window badge"
+    );
     assert!(
         tree_has_name(&picker, "Search or type a model ID..."),
         "the picker searches or types a model id: {:?}",
@@ -4082,6 +4093,202 @@ fn the_model_settings_roles_open_the_shared_picker() {
     assert!(
         keys.iter().any(|found| found == "settings-shell"),
         "Escape closes the picker, not the settings dialog: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_usage_settings_page_draws_its_cards() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-usage-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the usage page directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("usage-page.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "settings"},
+            {"t": 0.50, "type": "tap", "key": "settings-nav-usage"}
+        ]}"#,
+    )
+    .expect("write the usage page script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted usage page run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the usage tree");
+    let page: serde_json::Value = serde_json::from_str(&raw).expect("the usage tree is valid JSON");
+    let keys = tree_keys(&page);
+    for key in [
+        "settings-usage-page",
+        "usage-range-card",
+        "usage-1",
+        "usage-7",
+        "usage-30",
+        "usage-90",
+        "usage-custom",
+        "usage-tiles",
+        "usage-bars-card",
+        "usage-bar-2026-12-30",
+        "usage-models-card",
+        "usage-models-table",
+        "usage-tools-card",
+        "usage-tools-table",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the usage page has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "usage-empty-card"),
+        "a populated usage range draws the cards: {keys:?}"
+    );
+    assert!(
+        tree_has_name(&page, "Estimated cost")
+            && tree_has_name(&page, "By model")
+            && tree_has_name(&page, "By tool"),
+        "the usage cards are named: {:?}",
+        tree_names(&page)
+    );
+    assert!(
+        tree_has_name(&page, "No price"),
+        "an unpriced model row says so: {:?}",
+        tree_names(&page)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_typed_model_row_cycles_its_kind_with_glyphs() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-typed-kind-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the typed kind directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("typed-kind.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "settings"},
+            {"t": 0.50, "type": "tap", "key": "settings-nav-providers"},
+            {"t": 0.90, "type": "tap", "key": "provider-add-model"},
+            {"t": 1.30, "type": "focus_key", "focus_key": "provider-sheet-search"},
+            {"t": 1.50, "type": "type", "text": "zzz-new-model"},
+            {"t": 2.00, "type": "tap", "key": "provider-sheet-typed-kind"},
+            {"t": 2.40, "type": "tap", "key": "provider-sheet-typed-kind"}
+        ]}"#,
+    )
+    .expect("write the typed kind script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.85,2.25,2.65".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted typed kind run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read typed kind tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the typed kind tree is valid JSON")
+    };
+    let auto = read(0);
+    let keys = tree_keys(&auto);
+    assert!(
+        keys.iter().any(|found| found == "provider-sheet-add-typed")
+            && keys
+                .iter()
+                .any(|found| found == "provider-sheet-typed-kind"),
+        "the typed row is offered: {keys:?}"
+    );
+    assert!(
+        tree_has_name(&auto, "Auto") && !tree_has_name(&auto, "Text"),
+        "the chip starts on Auto without a glyph: {:?}",
+        tree_names(&auto)
+    );
+    let text = read(1);
+    assert!(
+        tree_has_name(&text, "Text")
+            && element_rect(&text, "provider-sheet-typed-kind-glyph").is_some(),
+        "the first press states Text with its glyph: {:?}",
+        tree_names(&text)
+    );
+    let image = read(2);
+    assert!(
+        tree_has_name(&image, "Image"),
+        "the next press follows the React kind order: {:?}",
+        tree_names(&image)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_role_clear_button_waits_for_hover_or_focus() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-role-clear-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the role clear directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("role-clear.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [
+            {"t": 0.10, "type": "tap", "key": "settings"},
+            {"t": 0.50, "type": "tap", "key": "settings-nav-models"},
+            {"t": 0.90, "type": "focus_key", "focus_key": "role-pill-title"}
+        ]}"#,
+    )
+    .expect("write the role clear script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80,1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted role clear run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read role clear tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the role clear tree is valid JSON")
+    };
+    let idle = tree_keys(&read(0));
+    assert!(
+        !idle.iter().any(|key| key == "role-clear-title"),
+        "the clear button waits off-screen until the pill answers: {idle:?}"
+    );
+    let focused_tree = read(1);
+    let focused = tree_keys(&focused_tree);
+    for key in ["role-pill-title", "role-clear-title"] {
+        assert!(
+            focused.iter().any(|found| found == key),
+            "focusing the pill shows its clear button: {focused:?}"
+        );
+    }
+    let wrap = element_rect(&focused_tree, "role-pill-wrap-title").expect("the pill box");
+    let clear = element_rect(&focused_tree, "role-clear-title").expect("the clear box");
+    assert!(
+        (clear[0] + clear[2] - (wrap[0] + wrap[2])).abs() <= 2.0,
+        "the clear button sits on the pill's right edge: {clear:?} against {wrap:?}"
+    );
+    assert!(
+        (clear[1] - wrap[1]).abs() <= 2.0 && (clear[3] - wrap[3]).abs() <= 2.0,
+        "the clear button covers the pill's right slot: {clear:?} against {wrap:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

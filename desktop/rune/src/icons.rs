@@ -546,6 +546,91 @@ pub static BOT: Icon = Icon {
     body: r#"<rect x="5" y="7" width="14" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M9 12h.01M15 12h.01M12 7V4M9 18v2M15 18v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+/// The model capability and kind glyphs shared by every list that offers models.
+pub static TAG_TEXT: Icon = Icon {
+    name: "mtag-text",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 4.2V3h9.2v1.2" /><path d="M8 3v10M5.9 13h4.2" /></g>"#,
+};
+
+pub static TAG_REASONING: Icon = Icon {
+    name: "mtag-reasoning",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2l1.15 3.15L12.3 6.5 9.15 7.65 8 10.8 6.85 7.65 3.7 6.5l3.15-1.15z" /><path d="M12.2 10.4l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" /></g>"#,
+};
+
+pub static TAG_FUNCTION_CALL: Icon = Icon {
+    name: "mtag-function-call",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.4 2.3a3.4 3.4 0 0 0-3.2 4.4l-4.5 4.5a1.6 1.6 0 0 0 2.3 2.3l4.5-4.5a3.4 3.4 0 0 0 4.4-3.2l-2.2 2.2-2-.5-.5-2z" /></g>"#,
+};
+
+pub static TAG_STRUCTURED_OUTPUT: Icon = Icon {
+    name: "mtag-structured-output",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="3" width="10.8" height="10" rx="2" /><path d="M5.2 6.2h5.6M5.2 8.5h5.6M5.2 10.8h3.2" /></g>"#,
+};
+
+pub static TAG_IMAGE_RECOGNITION: Icon = Icon {
+    name: "mtag-image-recognition",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.4" y="3.4" width="11.2" height="9.2" rx="1.8" /><path d="M2.9 10.6l2.7-2.5 2.3 2.1 2.1-1.9 2.9 2.6" /><circle cx="10.4" cy="6.2" r="1" /></g>"#,
+};
+
+pub static TAG_AUDIO_RECOGNITION: Icon = Icon {
+    name: "mtag-audio-recognition",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="6.2" y="2.3" width="3.6" height="7" rx="1.8" /><path d="M4 7.6a4 4 0 0 0 8 0M8 11.6v2.1" /></g>"#,
+};
+
+pub static TAG_VIDEO_RECOGNITION: Icon = Icon {
+    name: "mtag-video-recognition",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.4" y="3.6" width="11.2" height="8.8" rx="1.8" /><path d="M6.7 6.4l3.5 1.6-3.5 1.6z" /></g>"#,
+};
+
+pub static TAG_FILE_INPUT: Icon = Icon {
+    name: "mtag-file-input",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 2.6h4.4l3.2 3.2v7.6H4.2z" /><path d="M8.6 2.6v3.2h3.2" /></g>"#,
+};
+
+pub static TAG_IMAGE_GENERATION: Icon = Icon {
+    name: "mtag-image-generation",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.4" y="3.4" width="8.6" height="8.6" rx="1.8" /><path d="M2.9 10.2l2.3-2.2 2 1.8 1.6-1.5 2.2 2" /><path d="M12.4 2l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z" /></g>"#,
+};
+
+pub static TAG_AUDIO_GENERATION: Icon = Icon {
+    name: "mtag-audio-generation",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.4h2.2L8.4 4v8L5.2 9.6H3z" /><path d="M10.6 6a3 3 0 0 1 0 4M12.6 4.4a5.4 5.4 0 0 1 0 7.2" /></g>"#,
+};
+
+pub static TAG_VIDEO_GENERATION: Icon = Icon {
+    name: "mtag-video-generation",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.4" y="3.8" width="8.6" height="8.4" rx="1.8" /><path d="M6 6.6l2.6 1.4L6 9.4z" /><path d="M12.6 2.2l.55 1.5 1.5.55-1.5.55-.55 1.5-.55-1.5-1.5-.55 1.5-.55z" /></g>"#,
+};
+
+pub static TAG_EMBEDDING: Icon = Icon {
+    name: "mtag-embedding",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13L13 3" /><path d="M9.4 3H13v3.6" /><circle cx="4.2" cy="6" r="1" /><circle cx="7" cy="11.4" r="1" /></g>"#,
+};
+
+pub static TAG_RERANK: Icon = Icon {
+    name: "mtag-rerank",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.8V3.6M5 3.6L3 5.8M5 3.6l2 2.2" /><path d="M11 3.2v9.2M11 12.4l2-2.2M11 12.4l-2-2.2" /></g>"#,
+};
+
+pub static TAG_COMPUTER_USE: Icon = Icon {
+    name: "mtag-computer-use",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.2" width="11.6" height="7.6" rx="1.6" /><path d="M6.4 13.2h3.2M8 10.8v2.4" /></g>"#,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,6 +724,20 @@ mod tests {
             ("popout", &POPOUT),
             ("package", &PACKAGE),
             ("bot", &BOT),
+            ("tag_text", &TAG_TEXT),
+            ("tag_reasoning", &TAG_REASONING),
+            ("tag_function_call", &TAG_FUNCTION_CALL),
+            ("tag_structured_output", &TAG_STRUCTURED_OUTPUT),
+            ("tag_image_recognition", &TAG_IMAGE_RECOGNITION),
+            ("tag_audio_recognition", &TAG_AUDIO_RECOGNITION),
+            ("tag_video_recognition", &TAG_VIDEO_RECOGNITION),
+            ("tag_file_input", &TAG_FILE_INPUT),
+            ("tag_image_generation", &TAG_IMAGE_GENERATION),
+            ("tag_audio_generation", &TAG_AUDIO_GENERATION),
+            ("tag_video_generation", &TAG_VIDEO_GENERATION),
+            ("tag_embedding", &TAG_EMBEDDING),
+            ("tag_rerank", &TAG_RERANK),
+            ("tag_computer_use", &TAG_COMPUTER_USE),
             ("eye", &EYE),
             ("eye_off", &EYE_OFF),
             ("filter", &FILTER),

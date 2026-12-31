@@ -60,7 +60,7 @@ use crate::protocol::{
     KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit, MachineRow, McpServer,
     MemoryItem, MemoryStats, PresetChoice, ProviderModels, Remedy, SearchHit, Session,
     SessionOrigin, SubagentInstanceModeReply, TaskBoardCard, TaskNode, TaskRow, TaskStepRow,
-    TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn,
 };
 
 use phone::*;
@@ -3219,7 +3219,7 @@ fn upgrade_shade(state: &State, width: f32) -> Option<El> {
 
 /// The progress bar: a measured fill while the helper reports bytes, the
 /// sweeping segment while it cannot, and the calm strip under reduced motion.
-fn upgrade_bar(progress: Option<f32>) -> El {
+fn upgrade_bar(progress: Option<f32>, bar_width: f32) -> El {
     let track = el()
         .key("upgrade-bar")
         .w_full()
@@ -3228,12 +3228,20 @@ fn upgrade_bar(progress: Option<f32>) -> El {
         .fill(color(PANEL))
         .clip_rounded(2.0);
     let fill = match progress {
-        Some(fraction) => el()
-            .key("upgrade-bar-fill")
-            .h_full()
-            .w_frac(fraction.clamp(0.0, 1.0))
-            .radius(2.0)
-            .fill(color(GOLD)),
+        Some(fraction) => {
+            let target = bar_width * fraction.clamp(0.0, 1.0);
+            let fill = el()
+                .key("upgrade-bar-fill")
+                .h_full()
+                .radius(2.0)
+                .fill(color(GOLD));
+            if motion_allowed() {
+                fill.w(target)
+                    .animated_width(target, Curve::tween(0.4, Easing::EASE_OUT))
+            } else {
+                fill.w(target)
+            }
+        }
         None if motion_allowed() => el()
             .key("upgrade-bar-fill")
             .h_full()
@@ -3349,7 +3357,8 @@ fn upgrade_card(state: &State, card: &UpgradeCard, width: f32) -> El {
             ),
         );
     }
-    body = body.child(upgrade_bar(card.progress));
+    let bar_width = (card_width - 42.0).max(0.0);
+    body = body.child(upgrade_bar(card.progress, bar_width));
     body.child(heading(card.text.clone()))
 }
 
@@ -6963,19 +6972,57 @@ fn runtime_chip(state: &State, turn: &crate::app::RuntimeTurn) -> El {
 }
 
 fn model_chip_label(state: &State) -> String {
-    if let Some((model, _)) = state.draft.as_ref().and_then(|draft| draft.model.as_ref()) {
-        return model.rsplit('/').next().unwrap_or(model).to_owned();
-    }
-    if let Some(options) = &state.models
-        && !options.model.is_empty()
-    {
-        let short = options.model.rsplit('/').next().unwrap_or(&options.model);
-        return short.to_owned();
+    let current = current_model_id(state);
+    if !current.is_empty() {
+        if let Some(options) = &state.models {
+            let slug = current_provider_slug(state);
+            let short = current.rsplit('/').next().unwrap_or(&current);
+            let found = options
+                .providers
+                .iter()
+                .find(|provider| {
+                    !slug.is_empty()
+                        && provider.slug == slug
+                        && (provider
+                            .models
+                            .iter()
+                            .any(|model| model == &current || model == short)
+                            || provider
+                                .configured_models
+                                .iter()
+                                .any(|model| model_same(provider, model, &current)))
+                })
+                .or_else(|| {
+                    options.providers.iter().find(|provider| {
+                        provider
+                            .models
+                            .iter()
+                            .any(|model| model_same(provider, model, &current))
+                            || provider
+                                .configured_models
+                                .iter()
+                                .any(|model| model_same(provider, model, &current))
+                    })
+                });
+            if let Some(provider) = found
+                && let Some(label) = provider
+                    .model_labels
+                    .iter()
+                    .find(|(id, _)| model_same(provider, id, &current))
+                    .map(|(_, facts)| facts.label.trim())
+                    .filter(|label| !label.is_empty())
+            {
+                return label.to_owned();
+            }
+        }
+        return current.rsplit('/').next().unwrap_or(&current).to_owned();
     }
     if state.model_busy {
-        "Loading model...".into()
+        shared_word("gui.model.loading", "Loading model...")
+    } else if state.model_failed {
+        shared_word("gui.model.load_failed", "Model unavailable")
     } else {
-        "Model".into()
+        shared_word("gui.model.choose", "Choose a model")
     }
 }
 
@@ -7598,7 +7645,10 @@ fn model_chip(state: &State, compact: bool) -> El {
     let title = model_chip_label(state);
     let current = current_model_id(state);
     let open = state.model_picker_open;
-    let tip = if current.is_empty() {
+    let loading = state.model_busy && current.is_empty();
+    let tip = if state.model_failed {
+        shared_word("gui.model.retry_load", "Click to retry loading the model")
+    } else if current.is_empty() {
         title.clone()
     } else {
         current
@@ -7610,7 +7660,8 @@ fn model_chip(state: &State, compact: bool) -> El {
         .help(tip)
         .has_popup(HasPopup::Listbox)
         .expanded(open)
-        .focusable(true)
+        .focusable(!loading)
+        .disabled(loading)
         .h(32.0)
         .pl(10.0)
         .pr(8.0)
@@ -10546,7 +10597,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     };
     if state.settings_open && state.upgrade_card.is_none() {
         layer.push(settings_modal(state, layout));
-        layer.extend(settings_overlays(state));
+        layer.extend(settings_overlays(state, layout.width));
     }
     if state.find_open && state.upgrade_card.is_none() {
         layer.push(search_dialog(state, layout));
@@ -11653,14 +11704,14 @@ fn settings_nav(state: &State, stacked: bool, height: f32) -> El {
     nav
 }
 
-fn settings_content(state: &State) -> El {
+fn settings_content(state: &State, width: f32) -> El {
     let panel = match state.settings_tab {
         SettingsTab::General => general_page(state),
         SettingsTab::Usage => usage_page(state),
         SettingsTab::Cron => cron_page(state),
         SettingsTab::Archive => archive_page(state),
         SettingsTab::Model => settings(state),
-        SettingsTab::Providers => providers_page(state),
+        SettingsTab::Providers => providers_page(state, width),
         SettingsTab::About => about_page(state),
     };
     panel_entrance(panel)
@@ -11723,7 +11774,7 @@ fn settings_modal(state: &State, layout: Layout) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(settings_content(state))
+        .child(settings_content(state, layout.width))
         .scroll_bar_styled(overlay_bar());
     let nav = settings_nav(state, stacked, layout.visible_height());
     let mut card = if stacked {
@@ -12163,76 +12214,429 @@ fn general_page(state: &State) -> El {
     panel
 }
 
-fn money(value: Option<f64>) -> String {
+fn usage_fmt(value: u64) -> String {
+    if value >= 1_000_000 {
+        format!("{:.1}M", value as f64 / 1_000_000.0)
+    } else if value >= 1_000 {
+        format!("{}k", (value as f64 / 1_000.0).round() as u64)
+    } else {
+        value.to_string()
+    }
+}
+
+fn usage_money(value: Option<f64>) -> String {
     format!("${:.2}", value.unwrap_or(0.0))
 }
 
-fn tokens(value: Option<u64>) -> String {
-    match value {
-        Some(number) if number >= 1_000_000 => format!("{:.1}M", number as f64 / 1_000_000.0),
-        Some(number) if number >= 1_000 => format!("{:.1}k", number as f64 / 1_000.0),
-        Some(number) => number.to_string(),
-        None => "-".into(),
-    }
-}
-
-fn cache_hit(total: &UsageTotals) -> String {
-    let cached = total.cache_read_tokens.unwrap_or(0);
-    let input = total.input_tokens.unwrap_or(0);
-    let all = input + cached;
+fn usage_hit(input: Option<u64>, cached: Option<u64>) -> f64 {
+    let cached = cached.unwrap_or(0);
+    let all = input.unwrap_or(0) + cached;
     if all == 0 {
-        "0.0%".into()
+        0.0
     } else {
-        format!("{:.1}%", cached as f64 / all as f64 * 100.0)
+        cached as f64 / all as f64
     }
 }
 
-fn usage_tile(name: &str, value: &str) -> El {
-    col()
-        .w(150.0)
-        .padding(10.0)
-        .gap(2.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label(value, 18.0, 650.0, TEXT))
-        .child(label(name, 11.5, 500.0, MUTED))
+fn usage_card(key: &str, title: Option<String>, body: El) -> El {
+    let mut card = col()
+        .key(key)
+        .w_full()
+        .radius(10.0)
+        .fill(color(SET_PAPER_2))
+        .border_sides([1.0; 4], color(SET_RULE))
+        .clip_rounded(10.0);
+    if let Some(title) = title {
+        card = card.child(
+            row()
+                .w_full()
+                .px(15.0)
+                .pt(12.0)
+                .pb(10.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], color(SET_RULE_SOFT))
+                .child(
+                    text(title)
+                        .font(TextStyle::new(14.0, 600.0).lh(20.0))
+                        .color(color(SET_INK)),
+                ),
+        );
+    }
+    card.child(body)
 }
 
-fn usage_header(priced: bool) -> El {
+fn usage_quiet_empty(key: &str, icon: &'static Icon, message: String) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .px(24.0)
+        .py(34.0)
+        .center()
+        .gap(8.0)
+        .child(glyph(icon, 18.0, SET_FAINT))
+        .child(
+            text(message)
+                .font(TextStyle::new(13.0, 400.0).lh(20.8))
+                .color(color(SET_FAINT))
+                .wrap_anywhere()
+                .center(),
+        )
+}
+
+fn usage_empty_state(
+    key: &str,
+    icon: &'static Icon,
+    title: String,
+    sub: String,
+    action: Option<(&str, String, fn(&mut State))>,
+) -> El {
+    let mut col = col()
+        .key(key)
+        .w_full()
+        .px(24.0)
+        .pt(34.0)
+        .pb(38.0)
+        .center()
+        .gap(0.0)
+        .child(
+            col()
+                .size(44.0, 44.0)
+                .center()
+                .radius(12.0)
+                .fill(color(SET_RAIL_2))
+                .box_shadow(rune::Shadow {
+                    inset: true,
+                    ..shadow(0.0, 0.0, 1.0, color(SET_RULE_SOFT))
+                })
+                .child(glyph(icon, 20.0, SET_FAINT))
+                .mb(14.0),
+        )
+        .child(
+            text(title)
+                .font(TextStyle::new(14.0, 600.0).lh(20.0))
+                .color(color(SET_INK))
+                .center(),
+        )
+        .child(
+            text(sub)
+                .font(TextStyle::new(13.0, 400.0).lh(20.8))
+                .color(color(SET_MUTED))
+                .mt(5.0)
+                .wrap_anywhere()
+                .center(),
+        );
+    if let Some((button_key, label, action)) = action {
+        col = col.child(
+            row()
+                .key(button_key)
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .h(32.0)
+                .px(13.0)
+                .min_w(if crate::i18n::is_chinese() {
+                    64.0
+                } else {
+                    88.0
+                })
+                .center()
+                .mt(16.0)
+                .radius(8.0)
+                .fill(color(GO))
+                .border_sides([1.0; 4], color(GO))
+                .hover_brightness(1.18)
+                .press_scale(0.97)
+                .child(
+                    text(label)
+                        .font(TextStyle::new(13.0, 500.0).lh(18.0))
+                        .color(color(GO_INK)),
+                )
+                .on_press(action),
+        );
+    }
+    col
+}
+
+fn usage_seg_button(
+    key: String,
+    title: String,
+    selected: bool,
+    right_border: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let mut button = row()
+        .key(key)
+        .role("button")
+        .label(title.clone())
+        .checked(selected)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(26.0)
+        .px(12.0)
+        .center()
+        .radius(5.0)
+        .fill(if selected {
+            color(SET_PAPER_2)
+        } else {
+            Color::TRANSPARENT
+        })
+        .border_sides(
+            [0.0, if right_border { 1.0 } else { 0.0 }, 0.0, 0.0],
+            color(SET_RULE),
+        )
+        .child(
+            text(title)
+                .font(TextStyle::new(14.0, if selected { 500.0 } else { 400.0 }).lh(20.0))
+                .color(color(if selected { SET_INK } else { SET_MUTED })),
+        );
+    if selected {
+        button = button.box_shadow(shadow(1.0, 2.0, 0.0, Color::srgb_u8(0, 0, 0).alpha(0.06)));
+    }
+    button.on_press(action)
+}
+
+fn usage_tile(label: &str, value: &str, good: bool) -> El {
+    col()
+        .grow(1.0)
+        .min_w(112.0)
+        .px(14.0)
+        .py(12.0)
+        .fill(color(SET_PAPER_2))
+        .child(
+            text(value)
+                .font(TextStyle::new(21.0, 600.0).lh(25.2))
+                .color(color(if good { SET_ACCENT } else { SET_INK })),
+        )
+        .child(
+            text(label.to_owned())
+                .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                .color(color(SET_FAINT))
+                .mt(2.0),
+        )
+}
+
+fn usage_head_cell(label: String, width: f32) -> El {
+    row().w(width).justify_end().center_y().px(7.0).child(
+        text(label)
+            .font(TextStyle::new(11.0, 600.0).lh(15.0))
+            .color(color(SET_FAINT))
+            .truncate(),
+    )
+}
+
+fn usage_num_cell(value: String, width: f32) -> El {
+    row().w(width).justify_end().center_y().px(7.0).child(
+        text(value)
+            .font(TextStyle::new(13.0, 400.0).lh(18.0))
+            .color(color(SET_INK)),
+    )
+}
+
+fn usage_models_table(usage: &crate::protocol::SettingsUsage, priced: bool) -> El {
+    let any_write = usage
+        .llm
+        .models
+        .iter()
+        .any(|model| model.cache_write_tokens.unwrap_or(0) > 0);
+    let most = usage
+        .llm
+        .models
+        .iter()
+        .map(|model| model.calls)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let header_key = |key: &str, fallback: &str| shared_word(key, fallback).to_uppercase();
+    let numeric = 62.0_f32;
+    let hit_width = 46.0_f32;
+    let cost_width = 68.0_f32;
     let mut header = row()
         .w_full()
-        .gap(8.0)
-        .px(8.0)
-        .child(label("Model", 11.0, 600.0, MUTED).w(260.0))
-        .child(label("Calls", 11.0, 600.0, MUTED).w(70.0))
-        .child(label("Input", 11.0, 600.0, MUTED).w(90.0))
-        .child(label("Cached", 11.0, 600.0, MUTED).w(90.0))
-        .child(label("Output", 11.0, 600.0, MUTED).w(90.0));
-    if priced {
-        header = header.child(label("Cost", 11.0, 600.0, MUTED).w(80.0));
+        .px(5.0)
+        .pt(8.0)
+        .pb(8.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(SET_RULE))
+        .child(
+            el().grow(1.0).min_w(0.0).px(7.0).child(
+                text(header_key("gui.settings.usage.model", "Model"))
+                    .font(TextStyle::new(11.0, 600.0).lh(15.0))
+                    .color(color(SET_FAINT)),
+            ),
+        )
+        .child(usage_head_cell(
+            header_key("gui.settings.usage.calls", "Calls"),
+            numeric,
+        ))
+        .child(usage_head_cell(
+            header_key("gui.settings.usage.input_fresh", "Uncached input"),
+            numeric,
+        ))
+        .child(usage_head_cell(
+            header_key("gui.settings.usage.input_cached", "Cached input"),
+            numeric,
+        ));
+    if any_write {
+        header = header.child(usage_head_cell(
+            header_key("gui.settings.usage.cache_write", "Cache write"),
+            numeric,
+        ));
     }
-    header
+    header = header
+        .child(usage_head_cell(
+            header_key("gui.settings.usage.output", "Output"),
+            numeric,
+        ))
+        .child(usage_head_cell(
+            header_key("gui.settings.usage.hit", "Cache hit"),
+            hit_width,
+        ));
+    if priced {
+        header = header.child(usage_head_cell(
+            header_key("gui.settings.usage.cost", "Estimated cost"),
+            cost_width,
+        ));
+    }
+    let mut body = col()
+        .key("usage-models-table")
+        .w_full()
+        .gap(0.0)
+        .child(header);
+    let total = usage.llm.models.len();
+    for (index, model) in usage.llm.models.iter().enumerate() {
+        let share = (model.calls as f32 / most as f32).clamp(0.0, 1.0);
+        let mut line = row()
+            .w_full()
+            .px(5.0)
+            .py(8.0)
+            .center_y()
+            .border_sides(
+                [0.0, 0.0, if index + 1 < total { 1.0 } else { 0.0 }, 0.0],
+                color(SET_RULE_SOFT),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .px(7.0)
+                    .child(
+                        text(model.model.clone())
+                            .font(TextStyle::new(12.0, 400.0).mono().lh(18.0))
+                            .color(color(SET_INK))
+                            .wrap_anywhere(),
+                    )
+                    .child(
+                        el().w_full().h(3.0).radius(2.0).child(
+                            el().w_frac(share)
+                                .h(3.0)
+                                .radius(2.0)
+                                .fill(color(SET_ACCENT_2)),
+                        ),
+                    ),
+            )
+            .child(usage_num_cell(model.calls.to_string(), numeric))
+            .child(usage_num_cell(
+                usage_fmt(model.input_tokens.unwrap_or(0)),
+                numeric,
+            ))
+            .child(usage_num_cell(
+                usage_fmt(model.cache_read_tokens.unwrap_or(0)),
+                numeric,
+            ));
+        if any_write {
+            line = line.child(usage_num_cell(
+                match model.cache_write_tokens {
+                    Some(value) if value > 0 => usage_fmt(value),
+                    _ => "\u{2014}".into(),
+                },
+                numeric,
+            ));
+        }
+        line = line
+            .child(usage_num_cell(
+                usage_fmt(model.output_tokens.unwrap_or(0)),
+                numeric,
+            ))
+            .child(usage_num_cell(
+                format!(
+                    "{}%",
+                    (usage_hit(model.input_tokens, model.cache_read_tokens) * 100.0).round() as i64
+                ),
+                hit_width,
+            ));
+        if priced {
+            line =
+                line.child(
+                    row().w(cost_width).justify_end().center_y().px(7.0).child(
+                        match model.cost_usd {
+                            Some(cost) => text(usage_money(Some(cost)))
+                                .font(TextStyle::new(13.0, 400.0).lh(18.0))
+                                .color(color(SET_INK)),
+                            None => shared_plain(
+                                "gui.settings.usage.no_price",
+                                "No price",
+                                13.0,
+                                400.0,
+                                SET_FAINT,
+                            ),
+                        },
+                    ),
+                );
+        }
+        body = body.child(line);
+    }
+    body
 }
 
-fn usage_row(model: &UsageModel, priced: bool) -> El {
-    let mut row = row()
-        .w_full()
-        .gap(8.0)
-        .px(8.0)
-        .child(
-            label(model.model.as_str(), 12.5, 500.0, TEXT)
-                .w(260.0)
-                .truncate(),
-        )
-        .child(label(model.calls.to_string(), 12.5, 450.0, MUTED).w(70.0))
-        .child(label(tokens(model.input_tokens), 12.5, 450.0, MUTED).w(90.0))
-        .child(label(tokens(model.cache_read_tokens), 12.5, 450.0, MUTED).w(90.0))
-        .child(label(tokens(model.output_tokens), 12.5, 450.0, MUTED).w(90.0));
-    if priced {
-        row = row.child(label(money(model.cost_usd), 12.5, 450.0, MUTED).w(80.0));
+fn usage_tools_table(usage: &crate::protocol::SettingsUsage) -> El {
+    let total = usage.tools.counts.len();
+    let mut body = col().key("usage-tools-table").w_full().gap(0.0);
+    body = body.child(
+        row()
+            .w_full()
+            .px(12.0)
+            .pt(8.0)
+            .pb(8.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], color(SET_RULE))
+            .child(
+                text(shared_word("gui.settings.usage.tool", "Tool").to_uppercase())
+                    .font(TextStyle::new(11.0, 600.0).lh(15.0))
+                    .color(color(SET_FAINT))
+                    .grow(1.0),
+            )
+            .child(
+                text(shared_word("gui.settings.usage.count", "Count").to_uppercase())
+                    .font(TextStyle::new(11.0, 600.0).lh(15.0))
+                    .color(color(SET_FAINT)),
+            ),
+    );
+    for (index, tool) in usage.tools.counts.iter().enumerate() {
+        body = body.child(
+            row()
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .center_y()
+                .border_sides(
+                    [0.0, 0.0, if index + 1 < total { 1.0 } else { 0.0 }, 0.0],
+                    color(SET_RULE_SOFT),
+                )
+                .child(
+                    text(tool.name.clone())
+                        .font(TextStyle::new(13.0, 400.0).lh(18.0))
+                        .color(color(SET_INK))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(tool.count.to_string())
+                        .font(TextStyle::new(13.0, 400.0).lh(18.0))
+                        .color(color(SET_INK)),
+                ),
+        );
     }
-    row
+    body
 }
 
 fn usage_page(state: &State) -> El {
@@ -12241,161 +12645,246 @@ fn usage_page(state: &State) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .padding(20.0)
-        .gap(14.0)
-        .fill(color(PANEL));
-    if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
-    }
-    let ranges = row()
-        .w_full()
-        .center_y()
-        .justify_between()
-        .child(label("Usage", 15.0, 600.0, MUTED))
-        .child(
-            row()
-                .gap(6.0)
-                .child(button(
-                    "usage-1",
-                    "Today",
-                    !state.usage_custom && state.usage_days == 1,
-                    !state.usage_busy,
-                    |s| s.set_usage_days(1),
-                ))
-                .child(button(
-                    "usage-7",
-                    "7 days",
-                    !state.usage_custom && state.usage_days == 7,
-                    !state.usage_busy,
-                    |s| s.set_usage_days(7),
-                ))
-                .child(button(
-                    "usage-30",
-                    "30 days",
-                    !state.usage_custom && state.usage_days == 30,
-                    !state.usage_busy,
-                    |s| s.set_usage_days(30),
-                ))
-                .child(button(
-                    "usage-90",
-                    "90 days",
-                    !state.usage_custom && state.usage_days == 90,
-                    !state.usage_busy,
-                    |s| s.set_usage_days(90),
-                ))
-                .child(button(
-                    "usage-custom",
-                    "Custom",
-                    state.usage_custom,
-                    !state.usage_busy,
-                    State::select_usage_custom,
-                )),
-        );
-    panel = panel.child(ranges);
-    if state.usage_custom {
-        let from_input = text_input(&state.usage_from, TextStyle::new(12.5, 450.0).lh(18.0))
-            .key("usage-from")
-            .label(crate::i18n::localize("From date".into()))
-            .w(140.0)
-            .h(32.0)
-            .px(8.0)
-            .color(color(TEXT))
-            .placeholder("YYYY-MM-DD", color(MUTED))
-            .on_edit(|s: &mut State| &mut s.usage_from)
-            .on_submit(|s: &mut State, _| s.apply_usage_range());
-        let to_input = text_input(&state.usage_to, TextStyle::new(12.5, 450.0).lh(18.0))
-            .key("usage-to")
-            .label(crate::i18n::localize("To date".into()))
-            .w(140.0)
-            .h(32.0)
-            .px(8.0)
-            .color(color(TEXT))
-            .placeholder("YYYY-MM-DD", color(MUTED))
-            .on_edit(|s: &mut State| &mut s.usage_to)
-            .on_submit(|s: &mut State, _| s.apply_usage_range());
-        panel = panel.child(
-            row()
-                .key("usage-custom-range")
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(label("From date", 12.0, 500.0, MUTED))
-                .child(from_input)
-                .child(label("To date", 12.0, 500.0, MUTED))
-                .child(to_input)
-                .child(button(
-                    "usage-apply",
-                    "Apply",
-                    true,
-                    !state.usage_busy,
-                    State::apply_usage_range,
-                )),
-        );
-    }
-    let Some(usage) = &state.usage else {
-        return panel.child(label(
-            if state.usage_busy {
-                "Loading usage..."
-            } else {
-                "No usage loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
+        .pt(18.0)
+        .pl(20.0)
+        .pr(20.0)
+        .pb(26.0)
+        .gap(16.0);
+    let ranges = ["1", "7", "30", "90", "custom"];
+    let selected_kind = if state.usage_custom {
+        "custom"
+    } else {
+        match state.usage_days {
+            1 => "1",
+            7 => "7",
+            30 => "30",
+            90 => "90",
+            _ => "",
+        }
+    };
+    let mut seg = row()
+        .h(32.0)
+        .padding(2.0)
+        .gap(2.0)
+        .radius(8.0)
+        .border_sides([1.0; 4], color(SET_RULE))
+        .fill(color(SET_RAIL_2))
+        .clip_rounded(8.0);
+    for (index, kind) in ranges.into_iter().enumerate() {
+        let title = match kind {
+            "1" => shared_word("gui.settings.usage.today", "Today"),
+            "custom" => shared_word("gui.settings.usage.custom", "Custom"),
+            days => {
+                let fallback = format!("{days} days");
+                shared_fill("gui.settings.usage.days", &fallback, &[("n", days)])
+            }
+        };
+        let key = if kind == "custom" {
+            "usage-custom".to_owned()
+        } else {
+            format!("usage-{kind}")
+        };
+        let selected = selected_kind == kind;
+        let action: Box<dyn Fn(&mut State)> = if kind == "custom" {
+            Box::new(State::select_usage_custom)
+        } else {
+            let days = kind.parse::<u64>().unwrap_or(30);
+            Box::new(move |s: &mut State| s.set_usage_days(days))
+        };
+        seg = seg.child(usage_seg_button(
+            key,
+            title,
+            selected,
+            index + 1 < ranges.len(),
+            !state.usage_busy,
+            move |s: &mut State| action(s),
         ));
+    }
+    let range_row = row()
+        .w_full()
+        .px(15.0)
+        .py(11.0)
+        .center_y()
+        .gap(14.0)
+        .child(
+            text(shared_word("gui.settings.usage.range", "Range"))
+                .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                .color(color(SET_INK))
+                .grow(1.0),
+        )
+        .child(seg);
+    let mut range_body = col().w_full().gap(0.0).child(range_row);
+    if state.usage_custom {
+        let from_label = shared_word("gui.settings.usage.from", "From");
+        let to_label = shared_word("gui.settings.usage.to", "To");
+        let from_input = text_input(
+            &state.usage_from,
+            TextStyle::new(14.0, 450.0).mono().lh(20.0),
+        )
+        .key("usage-from")
+        .label(from_label.clone())
+        .w(140.0)
+        .h(32.0)
+        .px(9.0)
+        .radius(CTL_R)
+        .fill(color(SET_PAPER))
+        .border_sides([1.0; 4], color(SET_CONTROL))
+        .color(color(SET_INK))
+        .placeholder("YYYY-MM-DD".to_owned(), color(SET_MUTED))
+        .on_edit(|s: &mut State| &mut s.usage_from)
+        .on_submit(|s: &mut State, _| s.apply_usage_range())
+        .on_focus_lost(|s: &mut State, _| s.apply_usage_range());
+        let to_input = text_input(&state.usage_to, TextStyle::new(14.0, 450.0).mono().lh(20.0))
+            .key("usage-to")
+            .label(to_label.clone())
+            .w(140.0)
+            .h(32.0)
+            .px(9.0)
+            .radius(CTL_R)
+            .fill(color(SET_PAPER))
+            .border_sides([1.0; 4], color(SET_CONTROL))
+            .color(color(SET_INK))
+            .placeholder("YYYY-MM-DD".to_owned(), color(SET_MUTED))
+            .on_edit(|s: &mut State| &mut s.usage_to)
+            .on_submit(|s: &mut State, _| s.apply_usage_range())
+            .on_focus_lost(|s: &mut State, _| s.apply_usage_range());
+        let mut custom = row()
+            .key("usage-custom-range")
+            .w_full()
+            .px(15.0)
+            .py(10.0)
+            .center_y()
+            .gap(8.0)
+            .fill(color(SET_RAIL_2))
+            .border_sides([0.0, 0.0, 1.0, 0.0], color(SET_RULE_SOFT))
+            .child(
+                text(from_label)
+                    .font(TextStyle::new(13.0, 400.0).lh(18.0))
+                    .color(color(SET_MUTED)),
+            )
+            .child(field_shell(from_input).grow(0.0).min_w(140.0))
+            .child(
+                text(to_label)
+                    .font(TextStyle::new(13.0, 400.0).lh(18.0))
+                    .color(color(SET_MUTED)),
+            )
+            .child(field_shell(to_input).grow(0.0).min_w(140.0));
+        if let Some(usage) = &state.usage {
+            custom = custom.child(
+                text(shared_fill(
+                    "gui.settings.usage.n_days",
+                    "{n} days",
+                    &[("n", &usage.days.to_string())],
+                ))
+                .font(TextStyle::new(13.0, 400.0).mono().lh(18.0))
+                .color(color(SET_MUTED)),
+            );
+        }
+        range_body = range_body.child(custom);
+    }
+    panel = panel.child(usage_card("usage-range-card", None, range_body));
+    let Some(usage) = &state.usage else {
+        let card = if state.usage_busy {
+            usage_card(
+                "usage-loading-card",
+                None,
+                row().w_full().px(15.0).py(24.0).center().child(
+                    text(crate::i18n::localize("Loading usage...".into()))
+                        .font(TextStyle::new(13.0, 400.0).lh(18.0))
+                        .color(color(SET_FAINT)),
+                ),
+            )
+        } else {
+            let retry = shared_word("gui.plug.retry", "Retry");
+            usage_card(
+                "usage-unavailable-card",
+                None,
+                usage_empty_state(
+                    "usage-unavailable",
+                    &icons::ALERT_CIRCLE,
+                    shared_word(
+                        "gui.settings.usage.unavailable",
+                        "Can't reach the Raven service",
+                    ),
+                    shared_word(
+                        "gui.settings.usage.unavailable_sub",
+                        "Retry once it is back up.",
+                    ),
+                    Some(("usage-retry", retry, State::retry_usage)),
+                ),
+            )
+        };
+        let mut out = panel.child(card);
+        if let Some(error) = &state.error {
+            out = out.child(
+                row()
+                    .key("usage-error")
+                    .role("alert")
+                    .px(15.0)
+                    .pb(9.0)
+                    .child(label(error, 13.0, 400.0, CLAY).wrap_anywhere()),
+            );
+        }
+        return out;
     };
     let total = &usage.llm.total;
     let priced = total.calls > total.cost_missing_calls;
     if total.calls == 0 && usage.tools.counts.is_empty() {
-        return panel.child(
-            col()
-                .key("usage-empty")
-                .w_full()
-                .gap(4.0)
-                .padding(16.0)
-                .radius(8.0)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(label("No usage in this range.", 13.0, 500.0, MUTED))
-                .child(label(
-                    crate::i18n::fill(
-                        "{from} to {to}",
-                        &[("from", usage.from.as_str()), ("to", usage.to.as_str())],
-                    ),
-                    11.5,
-                    450.0,
-                    MUTED,
-                )),
-        );
+        let mut out = panel.child(usage_card(
+            "usage-empty-card",
+            None,
+            usage_empty_state(
+                "usage-empty",
+                &icons::USAGE,
+                shared_word("gui.settings.usage.empty_t", "No usage yet"),
+                shared_word(
+                    "gui.settings.usage.empty_sub",
+                    "Nothing was used in this range. Try a longer one.",
+                ),
+                None,
+            ),
+        ));
+        if let Some(error) = &state.error {
+            out = out.child(
+                row()
+                    .key("usage-error")
+                    .role("alert")
+                    .px(15.0)
+                    .pb(9.0)
+                    .child(label(error, 13.0, 400.0, CLAY).wrap_anywhere()),
+            );
+        }
+        return out;
     }
-    let mut tiles = row()
-        .w_full()
-        .gap(10.0)
-        .child(usage_tile("Calls", &total.calls.to_string()));
+    let mut tiles = row().w_full().flex_wrap().gap(1.0).fill(color(SET_RULE));
+    tiles = tiles.child(usage_tile(
+        &shared_word("gui.settings.usage.calls", "Calls"),
+        &format_token_count(total.calls),
+        false,
+    ));
     if priced {
-        tiles = tiles.child(usage_tile("Cost", &money(total.cost_usd)));
+        tiles = tiles.child(usage_tile(
+            &shared_word("gui.settings.usage.cost", "Estimated cost"),
+            &usage_money(total.cost_usd),
+            false,
+        ));
     }
     tiles = tiles
-        .child(usage_tile("Output", &tokens(total.output_tokens)))
-        .child(usage_tile("Cache hit", &cache_hit(total)));
-    let mut content = col()
-        .key("usage-content")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(12.0)
-        .child(label(
-            crate::i18n::fill(
-                "{from} to {to}",
-                &[("from", usage.from.as_str()), ("to", usage.to.as_str())],
-            ),
-            12.0,
-            450.0,
-            MUTED,
+        .child(usage_tile(
+            &shared_word("gui.settings.usage.output", "Output"),
+            &usage_fmt(total.output_tokens.unwrap_or(0)),
+            false,
         ))
-        .child(tiles);
-    if priced && !usage.daily.is_empty() {
+        .child(usage_tile(
+            &shared_word("gui.settings.usage.hit", "Cache hit"),
+            &format!(
+                "{:.1}%",
+                usage_hit(total.input_tokens, total.cache_read_tokens) * 100.0
+            ),
+            true,
+        ));
+    panel = panel.child(usage_card("usage-tiles", None, tiles));
+    if priced {
         let max = usage
             .daily
             .iter()
@@ -12404,55 +12893,98 @@ fn usage_page(state: &State) -> El {
         let mut bars = row()
             .key("usage-bars")
             .w_full()
-            .h(100.0)
-            .gap(2.0)
+            .h(96.0)
+            .pt(14.0)
+            .pl(15.0)
+            .pr(15.0)
+            .gap(3.0)
             .items_end();
         for day in &usage.daily {
             let value = day.cost_usd.unwrap_or(0.0).max(0.0);
             let height = (value / max * 82.0).round().max(2.0) as f32;
             let ink = if value > 0.0 { GOLD } else { RULE };
             bars = bars.child(
-                col().grow(1.0).min_w(0.0).h_full().justify_end().child(
-                    el().key(format!("usage-bar-{}", day.date))
-                        .w_full()
-                        .h(height)
-                        .radius(2.0)
-                        .fill(color(ink))
-                        .help(dotted(&day.date, &money(Some(value)))),
-                ),
-            );
-        }
-        content = content
-            .child(label("Daily cost", 13.0, 600.0, MUTED))
-            .child(bars);
-    }
-    if usage.llm.models.is_empty() {
-        content = content.child(label("No usage in this range.", 13.0, 500.0, MUTED));
-    } else {
-        content = content.child(label("By model", 13.0, 600.0, MUTED));
-        content = content.child(usage_header(priced));
-        for model in &usage.llm.models {
-            content = content.child(usage_row(model, priced));
-        }
-    }
-    if !usage.tools.counts.is_empty() {
-        content = content.child(label("By tool", 13.0, 600.0, MUTED));
-        for tool in usage.tools.counts.iter().take(20) {
-            content = content.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .px(8.0)
+                el().key(format!("usage-bcol-{}", day.date))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h_full()
+                    .justify_end()
+                    .radius(8.0)
+                    .hover_fill(color(SET_ACCENT_WASH))
                     .child(
-                        label(tool.name.as_str(), 12.5, 500.0, TEXT)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .child(label(tool.count.to_string(), 12.5, 500.0, MUTED)),
+                        el().key(format!("usage-bar-{}", day.date))
+                            .w_full()
+                            .h(height)
+                            .radius(2.0)
+                            .fill(color(ink))
+                            .opacity(if value > 0.0 { 0.85 } else { 1.0 })
+                            .help(dotted(&day.date, &usage_money(Some(value)))),
+                    ),
             );
         }
+        let body = col().w_full().gap(0.0).child(bars).child(
+            row()
+                .w_full()
+                .justify_between()
+                .px(15.0)
+                .pt(6.0)
+                .pb(12.0)
+                .child(
+                    text(usage.from.clone())
+                        .font(TextStyle::new(11.0, 400.0).lh(15.0))
+                        .color(color(SET_FAINT)),
+                )
+                .child(
+                    text(usage.to.clone())
+                        .font(TextStyle::new(11.0, 400.0).lh(15.0))
+                        .color(color(SET_FAINT)),
+                ),
+        );
+        panel = panel.child(usage_card(
+            "usage-bars-card",
+            Some(shared_word("gui.settings.usage.cost", "Estimated cost")),
+            body,
+        ));
     }
-    panel.child(content)
+    let models_body = if usage.llm.models.is_empty() {
+        usage_quiet_empty(
+            "usage-models-empty",
+            &icons::USAGE,
+            shared_word("gui.settings.usage.none", "Nothing in this range"),
+        )
+    } else {
+        usage_models_table(usage, priced)
+    };
+    panel = panel.child(usage_card(
+        "usage-models-card",
+        Some(shared_word("gui.settings.usage.by_model", "By model")),
+        models_body,
+    ));
+    let tools_body = if usage.tools.counts.is_empty() {
+        usage_quiet_empty(
+            "usage-tools-empty",
+            &icons::USAGE,
+            shared_word("gui.settings.usage.none", "Nothing in this range"),
+        )
+    } else {
+        usage_tools_table(usage)
+    };
+    panel = panel.child(usage_card(
+        "usage-tools-card",
+        Some(shared_word("gui.settings.usage.by_tool", "By tool")),
+        tools_body,
+    ));
+    if let Some(error) = &state.error {
+        panel = panel.child(
+            row()
+                .key("usage-error")
+                .role("alert")
+                .px(15.0)
+                .pb(9.0)
+                .child(label(error, 13.0, 400.0, CLAY).wrap_anywhere()),
+        );
+    }
+    panel
 }
 
 fn schedule_label(job: &CronJob) -> String {
@@ -14581,11 +15113,11 @@ fn st_button(
     } else {
         (32.0, 13.0, 13.0, 8.0)
     };
-    let (bg, hover, border, ink, weight) = match style {
-        StButtonStyle::Normal => (PAPER, WASH, RULE, TEXT, 500.0),
-        StButtonStyle::Primary => (GO, GO_HOVER, GO, GO_INK, 600.0),
-        StButtonStyle::Ghost => (PAPER, RAISED, RULE, MUTED, 500.0),
-        StButtonStyle::Danger => (PAPER, ST_BAD_BG, ST_BAD_LINE, CLAY, 500.0),
+    let (bg, hover, border, hover_border, ink, weight) = match style {
+        StButtonStyle::Normal => (INK, SET_PAPER_2, SET_CONTROL, SET_ACCENT, SET_INK, 400.0),
+        StButtonStyle::Primary => (GO, GO, GO, GO, GO_INK, 500.0),
+        StButtonStyle::Ghost => (PAPER, SET_PAPER_2, SET_RULE, SET_ACCENT, SET_MUTED, 400.0),
+        StButtonStyle::Danger => (PAPER, SET_PAPER_2, CLAY, SET_ACCENT, CLAY, 400.0),
     };
     let mut control = row()
         .key(key)
@@ -14598,27 +15130,33 @@ fn st_button(
         .gap(6.0)
         .center()
         .radius(radius)
-        .fill(if style == StButtonStyle::Ghost {
-            Color::TRANSPARENT
-        } else {
-            color(bg)
-        })
-        .hover_fill(color(hover))
-        .press_scale(0.97)
-        .border_sides(
-            [1.0; 4],
-            if style == StButtonStyle::Ghost {
+        .fill(
+            if style == StButtonStyle::Ghost || style == StButtonStyle::Danger {
                 Color::TRANSPARENT
             } else {
-                color(border)
+                color(bg)
             },
-        );
+        )
+        .hover_fill(color(hover))
+        .hover_border(color(hover_border))
+        .press_scale(0.97)
+        .border_sides([1.0; 4], color(border));
+    if !small {
+        control = control.min_w(if crate::i18n::is_chinese() {
+            64.0
+        } else {
+            88.0
+        });
+    }
+    if style == StButtonStyle::Primary {
+        control = control.hover_brightness(1.18);
+    }
     if let Some(icon) = icon {
         control = control.child(glyph(icon, if small { 13.0 } else { 14.0 }, ink));
     }
     control = control.child(plain(title, size, weight, ink));
     if !enabled {
-        control = control.opacity(0.55);
+        control = control.opacity(0.4);
     }
     control
 }
@@ -14659,29 +15197,13 @@ fn act_st_button(
     }
 }
 
-fn act_st_button_tx(
-    key: &str,
-    title: &str,
-    style: StButtonStyle,
-    small: bool,
-    enabled: bool,
-    action: impl Fn(&mut State, &mut rune::Tx) + 'static,
-) -> El {
-    let control = st_button(key, title, style, small, enabled, None);
-    if enabled {
-        control.on_press(action)
-    } else {
-        control
-    }
-}
-
 fn field_shell(input: El) -> El {
     col()
         .grow(1.0)
         .min_w(0.0)
         .radius(CTL_R)
-        .fill(color(PAPER))
-        .border_sides([1.0; 4], color(RULE))
+        .fill(color(SET_PAPER))
+        .border_sides([1.0; 4], color(SET_CONTROL))
         .child(input)
 }
 

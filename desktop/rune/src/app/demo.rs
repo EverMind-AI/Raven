@@ -229,6 +229,18 @@ impl State {
         );
         self.fold_turns();
         self.composer = TextEdit::new("Show me the session test results.");
+        let mut acme_labels = BTreeMap::new();
+        acme_labels.insert(
+            "acme-chat-1".into(),
+            serde_json::from_value::<crate::protocol::ModelLabel>(serde_json::json!({
+                "label": "Acme Chat 1",
+                "capabilities": ["reasoning", "function-call"],
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+                "context_window": 128000
+            }))
+            .expect("demo model label"),
+        );
         self.models = Some(ModelOptions {
             model: String::new(),
             provider: String::new(),
@@ -252,7 +264,7 @@ impl State {
                 extra_headers: BTreeMap::new(),
                 protocols: BTreeMap::new(),
                 protocol_overrides: BTreeMap::new(),
-                model_labels: BTreeMap::new(),
+                model_labels: acme_labels,
                 warning: String::new(),
                 total_models: 1,
                 image_api: false,
@@ -270,6 +282,7 @@ impl State {
                 added: true,
                 source: "live".into(),
                 description: None,
+                ..Default::default()
             },
             ModelCandidate {
                 id: "acme-chat-2".into(),
@@ -278,6 +291,11 @@ impl State {
                 added: false,
                 source: "live".into(),
                 description: None,
+                capabilities: vec!["reasoning".into()],
+                input_modalities: vec!["text".into()],
+                output_modalities: vec!["text".into()],
+                context_window: Some(1_000_000),
+                ..Default::default()
             },
         ];
         self.subagent_instances = Some(vec![
@@ -906,6 +924,70 @@ impl State {
         self.version = Some(("1.5.0".into(), "1.5.0".into(), "1.0".into()));
         self.about_config_path = Some("~/.raven/config.json".into());
         self.about_workspace = Some("~/.raven/workspace".into());
+        self.settings_raw = serde_json::from_value(serde_json::json!({
+            "sessionTitle": {"model": "acme-chat-1", "provider": "acme"}
+        }))
+        .expect("demo settings");
+        self.usage = Some(crate::protocol::SettingsUsage {
+            days: 30,
+            from: "2026-12-02".into(),
+            to: "2026-12-31".into(),
+            daily: vec![
+                crate::protocol::DailyUsage {
+                    date: "2026-12-30".into(),
+                    calls: 12,
+                    cost_usd: Some(0.42),
+                },
+                crate::protocol::DailyUsage {
+                    date: "2026-12-31".into(),
+                    calls: 5,
+                    cost_usd: Some(0.18),
+                },
+            ],
+            llm: crate::protocol::LlmUsage {
+                total: crate::protocol::UsageTotals {
+                    calls: 17,
+                    input_tokens: Some(120_000),
+                    output_tokens: Some(34_000),
+                    cache_read_tokens: Some(30_000),
+                    cost_usd: Some(0.60),
+                    cost_missing_calls: 0,
+                },
+                models: vec![
+                    crate::protocol::UsageModel {
+                        model: "acme-chat-1".into(),
+                        calls: 15,
+                        input_tokens: Some(100_000),
+                        output_tokens: Some(30_000),
+                        cache_read_tokens: Some(25_000),
+                        cache_write_tokens: Some(4_000),
+                        cost_usd: Some(0.60),
+                    },
+                    crate::protocol::UsageModel {
+                        model: "acme-chat-2".into(),
+                        calls: 2,
+                        input_tokens: Some(20_000),
+                        output_tokens: Some(4_000),
+                        cache_read_tokens: Some(5_000),
+                        cache_write_tokens: None,
+                        cost_usd: None,
+                    },
+                ],
+            },
+            tools: crate::protocol::ToolUsage {
+                total: 3,
+                counts: vec![
+                    crate::protocol::ToolCount {
+                        name: "web_search".into(),
+                        count: 2,
+                    },
+                    crate::protocol::ToolCount {
+                        name: "read_file".into(),
+                        count: 1,
+                    },
+                ],
+            },
+        });
         self.memory_stats = Some(MemoryStats {
             ok: true,
             backend: Some("everos".into()),

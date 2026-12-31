@@ -3204,6 +3204,10 @@ pub fn role_everos_missing(state: &State, role: &str) -> bool {
         .is_some_and(|roles| !roles.available && role_value(state, role).is_none())
 }
 
+fn model_short_name(model: &str) -> String {
+    model.rsplit('/').next().unwrap_or(model).to_owned()
+}
+
 pub fn role_clearable(state: &State, role: &str) -> bool {
     if role == "chat" || role_value(state, role).is_none() || role_locked(state, role).is_some() {
         return false;
@@ -4477,6 +4481,8 @@ pub enum Update {
         detail: String,
         command: Option<String>,
     },
+    /// The provider catalogue could not be read.
+    ModelLoadFailed,
     /// The upgrade helper reported where the install has got to.
     UpgradeProgress {
         text: String,
@@ -8311,6 +8317,8 @@ pub struct State {
     pub trajectory_block_let_go: BTreeMap<String, u64>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
+    /// Whether the last provider catalogue read failed, until a retry lands.
+    pub model_failed: bool,
     pub model_picker_open: bool,
     pub model_search: TextEdit,
     pub tier_mode: Option<String>,
@@ -8351,6 +8359,9 @@ pub struct State {
     pub roles_status: Option<String>,
     pub role_picker: Option<String>,
     pub role_search: TextEdit,
+    /// The role pill the pointer is over, and the one holding focus within.
+    pub role_pill_hover: Option<String>,
+    pub role_pill_focus: Option<String>,
     pub model_picker_unfolded: BTreeSet<String>,
     pub chat_params_open: bool,
     pub chat_ctx_pending: bool,
@@ -9133,6 +9144,7 @@ impl Default for State {
             trajectory_block_let_go: BTreeMap::new(),
             models: None,
             model_busy: false,
+            model_failed: false,
             model_picker_open: false,
             model_search: TextEdit::new(""),
             tier_mode: None,
@@ -9173,6 +9185,8 @@ impl Default for State {
             roles_status: None,
             role_picker: None,
             role_search: TextEdit::new(""),
+            role_pill_hover: None,
+            role_pill_focus: None,
             model_picker_unfolded: BTreeSet::new(),
             chat_params_open: false,
             chat_ctx_pending: false,
@@ -9466,6 +9480,23 @@ impl State {
     }
 
     pub fn toggle_model_picker(&mut self) {
+        if !self.model_picker_open {
+            if self.model_failed {
+                self.model_failed = false;
+                if !self.model_busy {
+                    self.model_busy = self.dispatch(Action::LoadModels);
+                }
+                return;
+            }
+            if self.models.is_none() && self.model_busy {
+                let notice = crate::i18n::shared("gui.model.provider_catalogue_loading")
+                    .unwrap_or_else(|| {
+                        "The model list is still loading. Try again shortly.".into()
+                    });
+                self.notify(&notice);
+                return;
+            }
+        }
         if !self.model_picker_open
             && let Some(options) = self.models.as_ref()
             && !options
@@ -11104,6 +11135,8 @@ impl State {
         self.settings_open = false;
         self.model_busy = false;
         self.general_busy = false;
+        self.role_pill_hover = None;
+        self.role_pill_focus = None;
     }
 
     pub fn show_general(&mut self) {
@@ -11179,13 +11212,42 @@ impl State {
         }
         let from = self.usage_from.text.trim().to_owned();
         let to = self.usage_to.text.trim().to_owned();
-        if from.is_empty() || to.is_empty() {
-            self.error = Some("Enter both dates as YYYY-MM-DD.".into());
+        let now = crate::clock::now();
+        let day = |moment: crate::clock::Moment| {
+            format!("{:04}-{:02}-{:02}", moment.year, moment.month, moment.day)
+        };
+        let today = day(now);
+        let earliest = day(now.days_ago(89));
+        let iso_day = |value: &str| {
+            let bytes = value.as_bytes();
+            bytes.len() == 10
+                && bytes[4] == b'-'
+                && bytes[7] == b'-'
+                && bytes
+                    .iter()
+                    .enumerate()
+                    .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+        };
+        let valid = iso_day(&from)
+            && iso_day(&to)
+            && from.as_str() >= earliest.as_str()
+            && to.as_str() <= today.as_str()
+            && from.as_str() <= to.as_str();
+        if !valid {
+            let message = crate::i18n::shared_fill("gui.settings.usage.bad_range", &[("n", "90")]);
+            self.error = Some(message.clone());
+            self.notify(&message);
             return;
         }
         self.error = None;
         self.usage_custom = true;
         self.usage_busy = self.dispatch(Action::LoadUsageRange { from, to });
+    }
+
+    pub fn retry_usage(&mut self) {
+        self.usage = None;
+        self.error = None;
+        self.load_usage();
     }
 
     /// The rail's scheduled-run group opens the same page the settings tab shows.
@@ -16031,6 +16093,9 @@ impl State {
                 }
             }
             self.model_picker_open = false;
+            let short = model_short_name(model);
+            let notice = crate::i18n::shared_fill("gui.model.pick_staged", &[("name", &short)]);
+            self.notify(&notice);
             if !self.session_options_busy {
                 self.session_options_busy = self.dispatch(Action::LoadSessionOptions {
                     model: Some(model.to_owned()),
@@ -20463,6 +20528,7 @@ impl State {
                     self.provider_version = TextEdit::new(&version);
                 }
                 self.model_busy = false;
+                self.model_failed = false;
                 self.provider_busy = false;
                 self.provider_key = TextEdit::new("").secure();
                 self.provider_revealed.clear();
@@ -20595,6 +20661,7 @@ impl State {
                 self.provider_status = Some("Waiting for browser sign-in...".into());
             }
             Update::ModelChosen { model, provider } => {
+                let short = model_short_name(&model);
                 if let Some(options) = self.models.as_mut() {
                     options.model = model;
                     options.provider = provider.clone();
@@ -20603,7 +20670,11 @@ impl State {
                     }
                 }
                 self.model_busy = false;
+                self.model_failed = false;
                 self.model_picker_open = false;
+                let notice =
+                    crate::i18n::shared_fill("gui.model.pick_switched", &[("name", &short)]);
+                self.notify(&notice);
                 self.session_options_busy =
                     self.dispatch(Action::LoadSessionOptions { model: None });
             }
@@ -24670,24 +24741,36 @@ mod settings_polish_tests {
         }
     }
 
+    fn usage_day(days_ago: i64) -> String {
+        let moment = crate::clock::now().days_ago(days_ago);
+        format!("{:04}-{:02}-{:02}", moment.year, moment.month, moment.day)
+    }
+
     #[test]
     fn a_custom_usage_range_seeds_and_dispatches_dates() {
         let mut state = State::default();
         let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
         state.commands = Some(sender);
-        state.usage = Some(empty_usage());
+        let from = usage_day(10);
+        let to = usage_day(2);
+        state.usage = Some(SettingsUsage {
+            from: from.clone(),
+            to: to.clone(),
+            ..empty_usage()
+        });
         state.select_usage_custom();
         assert!(state.usage_custom);
-        assert_eq!(state.usage_from.text, "2026-11-23");
-        assert_eq!(state.usage_to.text, "2026-12-22");
-        state.usage_from = TextEdit::new("2026-12-01");
+        assert_eq!(state.usage_from.text, from);
+        assert_eq!(state.usage_to.text, to);
+        let earlier = usage_day(20);
+        state.usage_from = TextEdit::new(&earlier);
         state.apply_usage_range();
         let action = actions.try_recv().expect("the range is requested");
         let Action::LoadUsageRange { from, to } = action else {
             panic!("the action loads a usage range");
         };
-        assert_eq!(from, "2026-12-01");
-        assert_eq!(to, "2026-12-22");
+        assert_eq!(from, earlier);
+        assert_eq!(to, usage_day(2));
         assert!(state.usage_busy);
     }
 
@@ -24697,7 +24780,29 @@ mod settings_polish_tests {
         let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
         state.commands = Some(sender);
         state.usage_from = TextEdit::new("");
-        state.usage_to = TextEdit::new("2026-12-22");
+        state.usage_to = TextEdit::new(&usage_day(2));
+        state.apply_usage_range();
+        assert!(actions.try_recv().is_err());
+        assert!(state.error.is_some());
+    }
+
+    #[test]
+    fn a_usage_range_past_ninety_days_or_backwards_is_refused() {
+        crate::i18n::set_language("en");
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.usage_from = TextEdit::new(&usage_day(120));
+        state.usage_to = TextEdit::new(&usage_day(2));
+        state.apply_usage_range();
+        assert!(actions.try_recv().is_err());
+        assert_eq!(
+            state.error.as_deref(),
+            Some(crate::i18n::shared_fill("gui.settings.usage.bad_range", &[("n", "90")]).as_str())
+        );
+        state.error = None;
+        state.usage_from = TextEdit::new(&usage_day(2));
+        state.usage_to = TextEdit::new(&usage_day(10));
         state.apply_usage_range();
         assert!(actions.try_recv().is_err());
         assert!(state.error.is_some());
@@ -26671,6 +26776,7 @@ mod provider_models_tests {
             added,
             source: "live".into(),
             description: None,
+            ..Default::default()
         }
     }
 
