@@ -17,7 +17,7 @@ from raven.plugins.context import PluginContext, ServiceLocator
 from raven.providers.base import LLMProvider, LLMResponse
 from raven.providers.binding import ModelBinding, use_binding
 from raven.providers.prompt_cache import STABLE_PREFIX_KEY
-from raven.utils.tokens import estimate_prompt_tokens
+from raven.utils.tokens import CONTEXT_USED_KEY, estimate_prompt_tokens
 
 REPO = Path(__file__).resolve().parent.parent
 PLUGIN_DIR = REPO / "agents" / "raven-code" / "plugins" / "code-flow"
@@ -375,3 +375,64 @@ async def test_a_checklist_binding_failure_does_not_suppress_repository_instruct
     monkeypatch.setattr(store, "bind", fail)
     hook = CodeFlowHook(SessionLedger(), project_files=PROJECT_FILES, todos=store)
     assert "REPOSITORY_RULE" in await _system(hook, root)
+
+
+@pytest.mark.asyncio
+async def test_the_guard_sizes_known_context_by_the_last_billed_reading(tmp_path):
+    """A transcript the cl100k estimate puts over the window still fits when the
+    provider's own reading for the same context is lower; only what was added
+    since that reading is estimated with cl100k."""
+    root = _checkout(tmp_path, **{"AGENTS.md": "repository rule " * 200})
+    provider = SimpleNamespace()
+    window, minimum = 40_000, 4_096
+    allowance = window - minimum
+    system = {"role": "system", "content": "HOST_PREFIX"}
+    history = {"role": "user", "content": "history " * 29_000}
+    anchor = {"role": "assistant", "content": "seen", CONTEXT_USED_KEY: 0}
+    added = {"role": "tool", "tool_call_id": "call", "name": "exec", "content": "result " * 7_000}
+    tools = [{"type": "function", "function": {"name": "exec", "description": "tool schema " * 50}}]
+    prefix_estimate = estimate_prompt_tokens([system, history, anchor], tools)
+    reading = int(prefix_estimate * 0.8)
+    anchor[CONTEXT_USED_KEY] = reading
+    ctx = AgentHookContext(
+        session_key="s1",
+        messages=[system, history, anchor, added],
+        tools=tools,
+        context_window_tokens=window,
+        min_reply_headroom_tokens=minimum,
+        context_used=reading,
+    )
+
+    with workdir.bind(root), use_binding(ModelBinding(provider, "test-model", configured_window=window)):
+        decision = await _hook().before_iteration(ctx)
+
+    # The estimate this replaced would have refused the turn even with the
+    # repository instructions truncated away.
+    full = estimate_prompt_tokens([system, history, anchor, added], tools)
+    assert full > allowance
+    assert decision.short_circuit_result is None
+    assert "repository rule" in ctx.messages[0]["content"]
+    assert "Repository instructions truncated" not in ctx.messages[0]["content"]
+    assert WORKSPACE_SAFETY in ctx.messages[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_the_reading_is_only_trusted_when_its_anchor_is_in_the_transcript(tmp_path):
+    """The reading is a number about one prompt; without the row it was stamped
+    on the guard falls back to estimating the transcript whole."""
+    root = _checkout(tmp_path, **{"AGENTS.md": "repository rule"})
+    provider = SimpleNamespace()
+    ctx = AgentHookContext(
+        session_key="s1",
+        messages=[{"role": "system", "content": "HOST_PREFIX"}, {"role": "user", "content": "history " * 2_000}],
+        context_window_tokens=1024,
+        min_reply_headroom_tokens=0,
+        context_used=1,
+    )
+    original = deepcopy(ctx.messages)
+
+    with workdir.bind(root), use_binding(ModelBinding(provider, "test-model", configured_window=1024)):
+        decision = await _hook().before_iteration(ctx)
+
+    assert "could not fit repository instructions" in decision.short_circuit_result
+    assert ctx.messages == original

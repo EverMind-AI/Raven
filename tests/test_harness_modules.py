@@ -1109,3 +1109,22 @@ def test_a_proactive_summary_fallback_skips_when_only_the_newest_exchange_and_a_
     assert provider.calls == 0 and not result.changed
     assert result.messages is messages
     assert _images_in(result.messages) == 4
+
+
+def test_the_proactive_trigger_sizes_new_messages_on_top_of_the_reading():
+    """The reading covers the last call; messages that arrived after the row it
+    was stamped on are new content and can push the prompt over the line."""
+    from raven.utils.tokens import CONTEXT_USED_KEY
+
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider)
+    block = f"{RUNTIME_CONTEXT_TAG}\n{MCP_NOTICE_HEADER}\n{_AUTH}"
+    messages = _pressured_turn(_question(), block)
+    messages.append({"role": "assistant", "content": "working", CONTEXT_USED_KEY: 15_500})
+    messages.append({"role": "tool", "tool_call_id": "call", "name": "exec", "content": "output " * 1_000})
+    state = WindowState(image_window=1, session_key="s1", last_context_used=15_500)
+
+    assert not compaction.should_compact(15_500, 20_000, 4_096)
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert result.changed and state.compress_retries == 1 and provider.calls == 1

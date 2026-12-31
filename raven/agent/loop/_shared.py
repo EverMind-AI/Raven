@@ -74,7 +74,7 @@ from raven.session.manager import Session, SessionManager
 from raven.spine.turn import Origin, session_of
 from raven.tracing import trace
 from raven.utils.images import is_image_part, is_inline_image
-from raven.utils.tokens import estimate_prompt_tokens
+from raven.utils.tokens import CONTEXT_USED_KEY, estimate_prompt_tokens
 
 # Teardown's budget for letting outstanding writes finish. See
 # ``drain_backend_stores``: the pipeline cuts retries short first, so this only
@@ -187,7 +187,7 @@ def _stamp_reasoning_ms(messages: list[dict[str, Any]], response: Any) -> None:
 # writes it as ``context_used``. A resume has no other way to know what the
 # model was sent: the context engine compacts on its own and leaves the stored
 # log whole, so the log is not that.
-_CONTEXT_USED_KEY = "_context_used"
+_CONTEXT_USED_KEY = CONTEXT_USED_KEY
 
 # The window divided, kept beside the reading it belongs to and on the same
 # terms: measured on the request that reading came from, so a resume can draw

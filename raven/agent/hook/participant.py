@@ -38,6 +38,7 @@ from raven.agent.harness.participants import (
 )
 from raven.contracts.loop_hooks import AgentHook, AgentHookContext, HookDecision
 from raven.contracts.participant import AgentParticipant, ParticipantFactory, StepView
+from raven.utils.tokens import context_used_anchor, estimate_prompt_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +221,14 @@ class ParticipantHook(AgentHook):
         return roster.seats
 
     @staticmethod
-    def _step(ctx: Any, *, phase: str) -> StepView:
+    def _step(
+        ctx: Any,
+        *,
+        phase: str,
+        context_used: int = 0,
+        context_anchor: int = -1,
+        context_system_tokens: int = 0,
+    ) -> StepView:
         # ``getattr`` throughout: the loop hands a full ``AgentHookContext``,
         # a phase-level test hands the two fields it cares about.
         meta = getattr(ctx, "metadata", None) or {}
@@ -240,6 +248,9 @@ class ParticipantHook(AgentHook):
             window=getattr(ctx, "context_window_tokens", None) or None,
             max_iterations=getattr(ctx, "max_iterations", None) or None,
             min_reply_headroom_tokens=getattr(ctx, "min_reply_headroom_tokens", None),
+            context_used=context_used,
+            context_anchor=context_anchor,
+            context_system_tokens=context_system_tokens,
         )
 
     @staticmethod
@@ -366,9 +377,23 @@ class ParticipantHook(AgentHook):
         if seats is None:
             return HookDecision()
         participants = tuple(seat.participant for seat in seats)
+        reading = getattr(ctx, "context_used", 0) or 0
+        messages = getattr(ctx, "messages", None) or []
+        anchor = context_used_anchor(messages, reading)
+        system = next(
+            (m for m in messages if isinstance(m, Mapping) and m.get("role") == "system"),
+            None,
+        )
+        system_tokens = estimate_prompt_tokens([dict(system)]) if anchor >= 0 and system is not None else 0
         for seat in seats:
             self._strip_addendum(ctx, seat)
-        step = self._step(ctx, phase="iteration")
+        step = self._step(
+            ctx,
+            phase="iteration",
+            context_used=reading,
+            context_anchor=anchor,
+            context_system_tokens=system_tokens,
+        )
         offered = getattr(ctx, "tools", None)
         narrowed = await self._tools(list(offered or []), step, participants) if offered is not None else None
         note = await self._advise(step, participants)

@@ -50,7 +50,11 @@ from raven.contracts.assembled import TokenBudget
 from raven.contracts.harness import MemoryModule, ShrinkResult, WindowPressure, WindowState
 from raven.contracts.participant import AgentParticipant, StepView
 from raven.providers.rates import declared_max_output_tokens
-from raven.utils.tokens import estimate_prompt_tokens
+from raven.utils.tokens import (
+    context_used_anchor,
+    estimate_prompt_tokens,
+    estimate_prompt_tokens_with_reading,
+)
 
 if TYPE_CHECKING:
     from raven.contracts.assembled import AssembledContext
@@ -217,12 +221,14 @@ class DefaultMemory:
     async def _compact_ahead(
         self, messages: list[dict[str, Any]], state: WindowState, model: str | None
     ) -> ShrinkResult:
-        """The proactive layer: act on the last billed reading before the next
-        call, so recovery does not have to wait for the window to blow.
+        """The proactive layer: act before the next call once its prompt
+        crosses the line, so recovery does not have to wait for the window to
+        blow.
 
-        Deterministic pruning runs first; the LLM head summary runs only when
-        pruning is not enough, and shares the overflow-retry budget so summary
-        calls stay bounded per turn.
+        The prompt is sized from the last billed reading plus cl100k for what
+        has been added since. Deterministic pruning runs first; the LLM head
+        summary runs only when pruning is not enough, and shares the
+        overflow-retry budget so summary calls stay bounded per turn.
         """
         cfg = self._compaction()
         if not (cfg.enabled and state.last_context_used):
@@ -232,10 +238,20 @@ class DefaultMemory:
         # that window, and a fallback or a before_llm_call model must not spend
         # another model's learned room against it.
         reserved = compaction.reserved_tokens(cfg.reserved_tokens, self._reply_headroom(self._effective_model(), limit))
-        if not compaction.should_compact(state.last_context_used, limit, reserved, cfg.trigger_ratio):
+        anchor = context_used_anchor(messages, state.last_context_used)
+        if anchor >= 0:
+            used = estimate_prompt_tokens_with_reading(
+                messages,
+                self._tool_definitions(),
+                reading=state.last_context_used,
+                anchor=anchor,
+            )
+        else:
+            used = state.last_context_used
+        if not compaction.should_compact(used, limit, reserved, cfg.trigger_ratio):
             return ShrinkResult(messages, False)
         changed = False
-        projected = state.last_context_used
+        projected = used
         keep_exchanges = self._proactive_keep_exchanges()
         if cfg.prune:
             pruned, elided = shrink.emergency_shrink(messages, keep_exchanges=keep_exchanges)
@@ -247,7 +263,7 @@ class DefaultMemory:
                 # absolute).
                 saved = max(0, estimate_prompt_tokens(messages) - estimate_prompt_tokens(pruned))
                 messages = pruned
-                projected = max(0, state.last_context_used - saved)
+                projected = max(0, used - saved)
                 state.last_context_used = 0
                 changed = True
                 logger.warning(

@@ -574,3 +574,61 @@ def test_a_filed_scratch_costs_tokens() -> None:
     assert tokens.estimate_message_tokens(filed) > tokens.estimate_message_tokens(bare)
     assert abs(tokens.estimate_message_tokens(filed) - tokens.estimate_message_tokens(replayed)) <= 2
     assert tokens.estimate_message_tokens(with_records) == tokens.estimate_message_tokens(filed)
+
+
+def test_the_context_used_anchor_is_the_newest_row_carrying_the_reading() -> None:
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "assistant", "content": "one", tokens.CONTEXT_USED_KEY: 500},
+        {"role": "tool", "content": "a result"},
+        {"role": "assistant", "content": "two", tokens.CONTEXT_USED_KEY: 900},
+        {"role": "tool", "content": "another result"},
+    ]
+
+    assert tokens.context_used_anchor(messages, 900) == 3
+    assert tokens.context_used_anchor(messages, 500) == 1
+    assert tokens.context_used_anchor(messages, 0) == -1
+    assert tokens.context_used_anchor(messages, 901) == -1
+    assert tokens.context_used_anchor(None, 900) == -1
+
+
+def test_a_prompt_is_sized_from_the_reading_plus_cl100k_for_what_was_added() -> None:
+    system = {"role": "system", "content": "system"}
+    anchor = {"role": "assistant", "content": "first answer", tokens.CONTEXT_USED_KEY: 1_200}
+    added = {"role": "tool", "content": "run the tests " * 40}
+    tools = [{"type": "function", "function": {"name": "exec"}}]
+    messages = [system, {"role": "user", "content": "task"}, anchor, added]
+
+    estimate = tokens.estimate_prompt_tokens_with_reading(messages, tools, reading=1_200, anchor=2)
+
+    assert estimate == 1_200 + tokens.estimate_prompt_tokens([added])
+
+
+def test_a_rewritten_system_message_moves_the_reading_by_its_delta() -> None:
+    base = "host prefix"
+    billed_system = {"role": "system", "content": base + "\n\n" + "old repository rule " * 50}
+    billed_system_tokens = tokens.estimate_prompt_tokens([billed_system])
+    anchor = {"role": "assistant", "content": "answer", tokens.CONTEXT_USED_KEY: 900}
+    added = {"role": "tool", "content": "tool output " * 30}
+    candidate_system = {"role": "system", "content": base + "\n\nnew repository rule"}
+    candidate = [candidate_system, {"role": "user", "content": "task"}, anchor, added]
+
+    estimate = tokens.estimate_prompt_tokens_with_reading(
+        candidate, reading=900, anchor=2, system_tokens=billed_system_tokens
+    )
+
+    assert estimate == (
+        900
+        + tokens.estimate_prompt_tokens([added])
+        + tokens.estimate_prompt_tokens([candidate_system])
+        - billed_system_tokens
+    )
+
+
+def test_a_reading_without_its_anchor_falls_back_to_estimating_the_prompt() -> None:
+    messages = [{"role": "system", "content": "system"}, {"role": "user", "content": "task"}]
+
+    assert tokens.estimate_prompt_tokens_with_reading(messages, reading=700, anchor=-1) == (
+        tokens.estimate_prompt_tokens(messages)
+    )
+    assert tokens.estimate_prompt_tokens_with_reading(messages) == tokens.estimate_prompt_tokens(messages)
