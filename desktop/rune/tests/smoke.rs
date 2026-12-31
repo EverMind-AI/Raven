@@ -11098,6 +11098,37 @@ fn the_draft_scene_stages_picks_before_the_first_send() {
             "the staged model menu has no {key}: {staged_keys:?}"
         );
     }
+    let node = |key| a11y_node(&staged["accessibility"], key).unwrap();
+    for (group, heading, help, choice) in [
+        ("tier-options", "Mode", "tier-help", "tier-high"),
+        (
+            "effort-options",
+            "Reasoning effort",
+            "effort-help",
+            "effort-low",
+        ),
+    ] {
+        assert_eq!(node(group)["role"], "radio-group");
+        assert_eq!(node(group)["name"], heading);
+        assert_eq!(
+            a11y_node(node(group), choice).unwrap()["role"],
+            "radio-button"
+        );
+        assert!(control_checked(&staged, choice));
+        assert_eq!(node(help)["role"], "image");
+        assert!(node(help)["name"].as_str().unwrap().len() > 32);
+    }
+    assert!(!control_checked(&staged, "effort-default"));
+    let rect = |key| element_rect(&staged, key).unwrap();
+    let group = rect("effort-options");
+    let first = rect("effort-default");
+    let last = rect("effort-high");
+    assert!(group[1] >= rect("effort-help")[1] + 16.0);
+    assert!((first[0] - group[0] - 2.0).abs() < 0.5);
+    assert!((group[0] + group[2] - last[0] - last[2] - 2.0).abs() < 0.5);
+    for key in ["effort-low", "effort-high"] {
+        assert!((first[2] - rect(key)[2]).abs() < 0.5);
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

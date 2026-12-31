@@ -240,6 +240,8 @@ fn picker_seg_button(
     stretch: bool,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
+    let weight = if selected { 600.0 } else { 400.0 };
+    let min_width = rune::text::advance(&title, TextStyle::new(11.0, weight)) + 18.0;
     let mut control = row()
         .key(key)
         .role("radio")
@@ -248,6 +250,7 @@ fn picker_seg_button(
         .focusable(!busy)
         .disabled(busy)
         .center()
+        .min_w(min_width)
         .py(2.0)
         .px(9.0)
         .radius(5.0)
@@ -259,7 +262,7 @@ fn picker_seg_button(
         .child(plain(
             title,
             11.0,
-            if selected { 600.0 } else { 450.0 },
+            weight,
             if selected { TEXT } else { MUTED },
         ));
     if selected {
@@ -274,6 +277,7 @@ fn picker_seg_button(
 fn picker_help(key: &str, note: String) -> El {
     el().key(key)
         .role("img")
+        .cursor(rune::Cursor::Help)
         .label(note.clone())
         .help(note)
         .size(16.0, 16.0)
@@ -282,6 +286,18 @@ fn picker_help(key: &str, note: String) -> El {
         .radius(8.0)
         .hover_group()
         .child(glyph(&icons::HELP_RING, 13.0, FAINT).group_color(color(TEXT)))
+}
+
+fn picker_segment(key: &str, heading: &str) -> El {
+    row()
+        .key(key)
+        .role("radiogroup")
+        .label(heading)
+        .flex_wrap()
+        .padding(2.0)
+        .radius(7.0)
+        .fill(color(RAISED))
+        .max_w_full()
 }
 
 pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
@@ -824,14 +840,17 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
     if role.is_none() {
         if !state.tier_options.is_empty() {
             let busy = state.session_options_busy;
-            let mut options = row()
-                .flex_wrap()
-                .gap(0.0)
-                .padding(2.0)
-                .radius(7.0)
-                .fill(color(RAISED))
-                .max_w_full()
-                .shrink_by(0.0);
+            let ranked = state
+                .tier_options
+                .iter()
+                .all(|option| matches!(option.id.as_str(), "medium" | "high" | "max"));
+            let heading = if ranked {
+                "gui.tier.title"
+            } else {
+                "gui.tier.mode"
+            };
+            let heading = shared_word(heading, "Mode");
+            let mut options = picker_segment("tier-options", &heading).shrink_by(0.0);
             for option in &state.tier_options {
                 let id = option.id.clone();
                 let selected = state.tier_mode.as_deref() == Some(option.id.as_str());
@@ -845,15 +864,6 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                     move |s: &mut State| s.set_tier(&id),
                 ));
             }
-            let ranked = state
-                .tier_options
-                .iter()
-                .all(|option| matches!(option.id.as_str(), "medium" | "high" | "max"));
-            let heading = if ranked {
-                "gui.tier.title"
-            } else {
-                "gui.tier.mode"
-            };
             let in_force = state
                 .tier_mode
                 .as_deref()
@@ -875,7 +885,7 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                 .center_y()
                 .gap(5.0)
                 .child(glyph(&icons::TIER_BARS, 12.0, FAINT))
-                .child(shared_plain(heading, "Mode", 11.5, 450.0, FAINT).shrink());
+                .child(plain(heading, 11.5, 400.0, FAINT).shrink());
             if !note.is_empty() {
                 head = head.child(picker_help("tier-help", note));
             }
@@ -885,6 +895,7 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                     .center_y()
                     .flex_wrap()
                     .gaps(6.0, 8.0)
+                    .border_layout()
                     .px(12.0)
                     .pt(8.0)
                     .pb(6.0)
@@ -895,16 +906,11 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
         }
         if !state.effort_options.is_empty() {
             let busy = state.session_options_busy;
-            let mut options = row()
-                .flex_wrap()
-                .gap(0.0)
-                .padding(2.0)
-                .radius(7.0)
-                .fill(color(RAISED))
+            let heading = shared_word("gui.effort.title", "Reasoning effort");
+            let mut options = picker_segment("effort-options", &heading)
                 .grow(1.0)
                 .flex_basis_frac(1.0)
-                .shrink()
-                .max_w_full();
+                .shrink();
             let default_label = shared_word("gui.effort.default", "Default");
             options = options.child(picker_seg_button(
                 "effort-default".into(),
@@ -953,10 +959,7 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                 .center_y()
                 .gap(5.0)
                 .child(glyph(&icons::EFFORT_BULB, 12.0, FAINT))
-                .child(
-                    shared_plain("gui.effort.title", "Reasoning effort", 11.5, 450.0, FAINT)
-                        .shrink(),
-                );
+                .child(plain(heading, 11.5, 400.0, FAINT).shrink());
             if !note.is_empty() {
                 head = head.child(picker_help("effort-help", note));
             }
@@ -966,6 +969,7 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                     .center_y()
                     .flex_wrap()
                     .gaps(6.0, 8.0)
+                    .border_layout()
                     .px(12.0)
                     .pt(8.0)
                     .pb(6.0)
