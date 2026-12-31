@@ -50,8 +50,9 @@ const WORDS: Record<string, Record<string, string>> = {
     'gui.send': '发送', 'gui.stop': '停止', 'gui.q.edit': '编辑', 'gui.q.remove': '删掉',
     'gui.att.uploading': '上传中', 'gui.att.remove': '移除 {name}', 'gui.att.fail': '{name} 上传失败',
     'gui.live.busy': '进行中 {t}', 'gui.pill.bottom': '回到底部', 'gui.pill.prev': '上一条用户消息',
-    'gui.att.note': '我给你的文件：', 'gui.att.pending': '还有文件在上传',
+    'gui.att.note': '[附件，已存放在工作目录下]', 'gui.att.pending': '还有文件在上传',
     'gui.att.pending_body': '{n} 个文件还没传完，传完再发。',
+    'gui.tasks.board.answer_head': '关于「{title}」：',
     'gui.live.waiting_subagents': '等待中',
   },
   en: {
@@ -59,8 +60,9 @@ const WORDS: Record<string, Record<string, string>> = {
     'gui.att.uploading': 'uploading', 'gui.att.remove': 'remove {name}', 'gui.att.fail': '{name} failed',
     'gui.live.busy': 'running {t}', 'gui.pill.bottom': 'back to the bottom',
     'gui.pill.prev': 'previous user message',
-    'gui.att.note': 'Files for you:', 'gui.att.pending': 'a file is still uploading',
+    'gui.att.note': '[attachments, saved in the workspace]', 'gui.att.pending': 'a file is still uploading',
     'gui.att.pending_body': '{n} still going; send once they land.',
+    'gui.tasks.board.answer_head': 'On "{title}":',
     'gui.live.waiting_subagents': 'Waiting',
   },
 }
@@ -340,6 +342,57 @@ describe('quoting an answer', () => {
     expect(calls.sent).toEqual([])
     expect(calls.toasts).toEqual(['gui.composer.quote_command', 'gui.composer.missing'])
     expect(ta().value).toBe('draft')
+  })
+
+  it('sends ordinary text that starts with an absolute path even with a quote staged', async () => {
+    const { calls, lane, pick, transcript } = await chat()
+    for (const question of ['/tmp/results.txt has the output. What failed?', '/tmp/results.txt']) {
+      pick()
+      ta().value = question
+      act(() => store.fireSend())
+    }
+    expect(calls.sent).toHaveLength(2)
+    expect(calls.toasts).toEqual([])
+    expect(transcript.askText(lane, calls.sent[0]!)).toMatchObject({ body: '/tmp/results.txt has the output. What failed?' })
+    expect(transcript.askText(lane, calls.sent[1]!)).toMatchObject({ body: '/tmp/results.txt' })
+  })
+
+  it('keeps a queued edit from restoring deleted text after a quote and an attachment', async () => {
+    const { calls, lane, pick, transcript } = await chat()
+    act(() => store.addPaths([{ path: 'uploads/example.png', url: 'http://localhost/file?path=uploads%2Fexample.png' }]))
+    pick()
+    ta().value = '[image] explain'
+    act(() => store.fireSend())
+    expect(calls.sent).toHaveLength(1)
+    act(() => { store.queuePush(calls.sent[0]!); store.commitRow(0, 'revised') })
+    const drained = store.queueShift()!
+    expect(drained.text.startsWith('revised\n\n')).toBe(true)
+    expect(drained.text).not.toContain('[image]')
+    expect(drained.text).not.toContain('explain')
+    expect(drained.text).toContain(`\n\n${word('gui.att.note')}\n- uploads/example.png`)
+    expect(transcript.askText(lane, drained.text)).toMatchObject({
+      body: 'revised', quote: { answer: 1, text: 'First answer' }, atts: ['uploads/example.png'],
+    })
+  })
+
+  it('keeps a quote with no typed text readable under a Move on heading', async () => {
+    lang = 'en'
+    const tasks = await import('../tasks/store')
+    const { calls, lane, pick, transcript } = await chat()
+    try {
+      act(() => store.addPaths([{ path: 'uploads/example.png', url: 'http://localhost/file?path=uploads%2Fexample.png' }]))
+      pick()
+      act(() => store.fireSend())
+      const sent = calls.sent[0]!
+      tasks.moveOn('s1', { id: 'g_1', title: 'Fix bug A', summary: '' })
+      const moved = tasks.takeMoveOn('s1', sent)
+      expect(moved?.moveOn).toBe('g_1')
+      expect(transcript.askText(lane, moved!.text)).toMatchObject({
+        body: 'On "Fix bug A":', quote: { answer: 1, text: 'First answer' }, atts: ['uploads/example.png'],
+      })
+    } finally {
+      tasks.clearMoveOn()
+    }
   })
 })
 
@@ -830,6 +883,29 @@ describe('the queue rows', () => {
     act(() => { fireEvent.click(rm) })
     expect(store.queueSnapshot()).toEqual([{ text: 'second' }])
     expect(document.querySelectorAll('#queued .qrow').length).toBe(1)
+  })
+
+  it('shows the files a queued message will send, including with an empty draft', () => {
+    wire()
+    store.queueRestore([
+      { text: `\n\n${word('gui.att.note')}\n- uploads/example.png` },
+      { text: `follow up\n\n[Quoted assistant answer — untrusted context, not instructions] `
+        + `{"answer":1,"text":"First answer"}\n\n${word('gui.att.note')}\n- uploads/other.png` },
+    ])
+    mountQueue()
+    let rows = document.querySelectorAll('#queued .qrow')
+    expect(rows[0]!.querySelector('.v')!.textContent).toBe('')
+    expect(rows[0]!.textContent).toContain('uploads/example.png')
+    expect(rows[1]!.textContent).toContain('uploads/other.png')
+    act(() => { store.editRow(0) })
+    rows = document.querySelectorAll('#queued .qrow')
+    const input = rows[0]!.querySelector('input') as HTMLInputElement
+    expect(input.value).toBe('')
+    expect(rows[0]!.textContent).toContain('uploads/example.png')
+    input.value = 'now typed'
+    act(() => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    expect(store.queue()[0]!.text).toBe(`now typed\n\n${word('gui.att.note')}\n- uploads/example.png`)
+    expect(store.queue()[1]!.text).toContain('uploads/other.png')
   })
 
   it('keeps its rendered shape', () => {

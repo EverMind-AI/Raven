@@ -23,6 +23,10 @@ export function withQuote(body: string, quote: Quote): string {
   return `${body ? `${body}\n\n` : ''}${HEAD}${JSON.stringify(note)}`
 }
 
+export function startsWithQuote(raw: string): boolean {
+  return raw.startsWith(HEAD)
+}
+
 export function quotedMessage(raw: string): { body: string; quote: Quote } | null {
   if (!raw.includes(HEAD)) return null
   const { body } = readMessage(raw)

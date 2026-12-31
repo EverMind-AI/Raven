@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import verbSpec from '../../../../ui-shared/verbs.json'
 import { FileBadge, Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
+import { readMessage } from '../../lib/attachments'
 import { quotedMessage } from '../../lib/quote'
 import * as lightbox from '../../state/lightbox'
 import { sources } from '../../state/sources'
@@ -86,11 +87,17 @@ export function QueueList(): ReactElement {
     <>
       {store.queue().map(({ text }, i) => {
         const reply = quotedMessage(text)
-        const body = reply?.body ?? text
+        const queued = readMessage(text)
+        const body = reply ? reply.body : queued.body
         return (
           <div className="qrow" key={i}>
             {reply ? <span title={reply.quote.text}>{t('gui.composer.quoted')}</span> : null}
             {editing === i ? <QueueEdit text={body} i={i} /> : <span className="v">{body}</span>}
+            {queued.atts.length ? (
+              <span className="cp-qatts">
+                {queued.atts.map((p, n) => <span className="cp-qatt" key={`${n}:${p}`} title={p}>{p}</span>)}
+              </span>
+            ) : null}
             <IcBtn label={t('gui.q.edit')} path={PEN} onClick={() => store.editRow(i)} />
             <IcBtn label={t('gui.q.remove')} path={CROSS} onClick={() => store.removeRow(i)} />
           </div>

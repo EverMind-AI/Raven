@@ -3,6 +3,7 @@ import { Loading03Icon } from '@hugeicons/core-free-icons'
 import { SEND, SEND_PX, SEND_STROKE } from '../../components/Ico'
 import { t } from '../../i18n/t'
 import * as attachmentCache from '../../lib/attachmentCache'
+import { readMessage } from '../../lib/attachments'
 import { formatDuration } from '../../lib/duration'
 import { readingImported } from '../../lib/imported'
 import { IMG_EXT } from '../../lib/pictureExt'
@@ -607,13 +608,19 @@ export function editRow(i: number): void {
   set({ editing: i })
 }
 
+const attachmentNote = (paths: readonly string[]): string =>
+  `${t('gui.att.note')}\n${paths.map((p) => `- ${p}`).join('\n')}`
+
 export function commitRow(i: number, text: string): void {
   const next = [...get().queue]
   const row = next[i]
   if (row && text.trim()) {
+    const body = text.trim()
     const reply = quotedMessage(row.text)
-    const suffix = reply ? row.text.slice(reply.body.length) : ''
-    next[i] = { ...row, text: text.trim() + (reply && !reply.body ? '\n\n' : '') + suffix }
+    const { atts } = readMessage(row.text)
+    let rebuilt = reply ? withQuote(body, reply.quote) : body
+    if (atts.length) rebuilt = `${rebuilt}\n\n${attachmentNote(atts)}`
+    next[i] = { ...row, text: rebuilt }
   }
   set({ queue: next, editing: null })
 }
@@ -1044,7 +1051,9 @@ export function fireSend(): void {
   const v = ta ? ta.value.trim() : ''
   if (!v && !hasAtts()) return
   const quote = get().quote
-  if (quote && v.startsWith('/')) { toast(t('gui.composer.quote_command')); return }
+  /* Same grammar as ui-tui/src/domain/slash.ts: a command's name ends at
+     whitespace or the end, so a path like /tmp/results.txt is ordinary text. */
+  if (quote && /^\/[^\s/]*(?:\s|$)/.test(v)) { toast(t('gui.composer.quote_command')); return }
   if (quote) {
     /* A same-chat reload rebuilds the lane from disk, so the staged source
        instance can be replaced while the answer itself is unchanged. */
@@ -1073,7 +1082,6 @@ export function fireSend(): void {
   if (quote) trayPaint(get().atts, null)
   const staged = takeAtts()
   if (staged.length) {
-    const list = staged.map((p) => `- ${p}`).join('\n')
     /* Handing over a file with nothing typed is a message in itself, so the note
        leads on its own rather than trailing a blank line -- which is what this
        plain concatenation gives, because `v` is already trimmed above. The line
@@ -1081,8 +1089,7 @@ export function fireSend(): void {
        that are equal for every input that can reach here; it made sense while
        the page layer received the raw field value, and stopped when the island
        started trimming before the hand-off. */
-    const note = `${t('gui.att.note')}\n${list}`
-    text = `${text}\n\n${note}`
+    text = `${text}\n\n${attachmentNote(staged)}`
   }
   if (ta) ta.value = ''
   fitField()

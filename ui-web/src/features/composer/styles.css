@@ -12,6 +12,12 @@
  * down.
  */
 
+/* The files a queued message still carries, beside the words it will send. */
+.cp-qatts {
+  flex: 0 1 auto; min-width: 0; max-width: 45%; display: flex; gap: 4px; overflow: hidden;
+}
+.cp-qatt { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
 /* The deck template picker: a rack sheet (it wears page.css's `.csheet` too) whose body is a
    grid of covers, and behind any cover the template's pages in a strip that
    snaps one at a time.
