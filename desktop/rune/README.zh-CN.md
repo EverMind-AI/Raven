@@ -8,7 +8,7 @@ Raven Rune 原生界面支持 macOS、Linux 和 Windows，并与浏览器构建�
 
 消息和输入区共用最大宽度为 1112 个逻辑像素的内容列。悬浮顶栏可切换到轨迹页，也可打开右侧工作区查看变更、文件、浏览器与子智能体。工作区初始宽 420 个逻辑像素，受会话区 430 像素下限约束，可拖动分隔线调整至 320 至 1200 像素。聚焦分隔线后，按左右方向键可移动 10 像素，按住 Shift 时每次移动 40 像素。拖动和键盘调整后的宽度都保存在 `raven.gui.wsw`。窗口宽度不超过 1040 个逻辑像素时，工作区占用整个内容列。打开 Desk 窗格时会复用已保存的宽度，并随列数变化调整。切换会话时，Desk 会恢复该会话的窗格布局。
 
-任务看板汇总各会话的任务组。可在页头筛选会话、显示已完成的任务组，或切换看板和列表。要查看当前会话的任务，打开 Desk 的“任务”页签，展开任务组后点击步骤旁的任务，也可以从会话里的交付卡直接打开。只有一个步骤的任务会直接显示详情。点击图中节点可查看“上下文”和“任务单”。展开窗格后，任务图和节点详情并排显示。在运行中的节点上点击停止会中断整张图的执行。
+任务看板汇总各会话的任务组。可在页头筛选会话、显示已完成的任务组，或切换看板和列表。要查看当前会话的任务，打开 Desk 的“任务”页签，展开任务组后点击步骤旁的任务，也可以从会话里的交付卡直接打开。只有一个步骤的任务会直接显示详情。点击图中节点可查看“上下文”和“任务单”。展开窗格后，任务图和节点详情并排显示。在运行中的节点上点击停止会中断整张图的执行。Desk 的差异页签先列出会话自身的改动，接着列出“任务改动”。点击文件可查看对应节点的修改。
 
 子智能体页直接显示实例。在 Desk 中打开实例可切换模式和模型。选中窗格后，Desk 面板自动收起。点击顶栏按钮可以再次展开面板，保留已开的窗格。有两个窗格时，横向拖动窗格标题可左右并排，纵向拖动可上下排列。拖动分隔线可调整窗格大小。每个会话分别记住排列方向和分栏比例。松手时，若面板与停靠位置的横纵距离都不超过 34 个逻辑像素，面板会自动吸回原位。
 
@@ -108,7 +108,7 @@ rustup show active-toolchain
 cargo test --locked --lib
 ```
 
-`cargo test --locked --lib` 运行单元测试。用 `cargo test --locked -- --test-threads=1` 可同时串行运行单元测试、195 个交互冒烟测试和 6 个虚拟化回归测试。
+`cargo test --locked --lib` 运行单元测试。用 `cargo test --locked -- --test-threads=1` 可同时串行运行单元测试、207 个交互冒烟测试和 6 个虚拟化回归测试。
 
 把测试通过的版本打包并打开。首次构建会下载 Cargo 依赖并编译 Rune。
 
@@ -146,22 +146,22 @@ sh build.sh &&
 "$rune_app/Contents/MacOS/raven-rune"
 ```
 
-可以用内置数据生成原生界面的截图和元素树，无需启动 Gateway 或显示服务器。`--scene` 可选择以下 52 个场景。
+可以用内置数据生成原生界面的截图和元素树，无需启动 Gateway 或显示服务器。`--scene` 可选择以下 56 个场景。
 
 | 页面 | 场景 |
 | --- | --- |
 | 主界面和页面预览 | `demo`, `browser`, `dag`, `desk` |
-| 引导与导入导出 | `onboard`, `onboard-full`, `export`, `import-running`, `import-paused`, `import-finished`, `import-duplicate` |
+| 引导与导入导出 | `onboard`, `onboard-azure`, `onboard-full`, `export`, `export-report`, `export-working`, `import-running`, `import-paused`, `import-finished`, `import-duplicate` |
 | 知识库 | `knowledge`, `knowledge-document` |
 | 技能与工具 | `skills`, `skills-hub`, `skills-hub-project`, `skills-tools`, `skills-mcp`, `skills-plugins` |
-| 会话与连接 | `session-restore`, `session-restore-dag`, `draft`, `live-row`, `clarify-batch`, `agent-hub` |
+| 会话与连接 | `session-restore`, `session-restore-dag`, `draft`, `live-row`, `clarify-batch`, `agent-hub`, `agent-stale` |
 | 浏览器直达 | `web-connections`, `preview-window` |
 | 任务 | `tasks-sessions`, `tasks-no-questions` |
 | 记忆 | `memory-cloud`, `memory-everme`, `memory-note`, `memory-error`, `memory-store`, `memory-everme-ready`, `memory-everme-empty`, `memory-everme-session`, `memory-everme-session-page`, `memory-profile`, `memory-switching` |
 | 轨迹 | `trajectory`, `trajectory-paged`, `trajectory-fault`, `trajectory-long`, `trajectory-relations`, `trajectory-waterfall`, `trajectory-waterfall-long` |
 | 基准 | `bench-transcript-600`, `bench-transcript-2400`, `bench-trajectory-1200`, `bench-block-400`, `bench-waterfall-1200` |
 
-默认的 `onboard` 场景显示模型和搜索两步。`onboard-full` 还包括智能体与同步两步。
+默认的 `onboard` 场景显示模型和搜索两步。`onboard-full` 还包括智能体与同步两步。`onboard-azure` 显示部署名和 API 版本字段。`export-report` 打开问题表单，`export-working` 显示放弃导出的确认框，`agent-stale` 用于演练智能体迁移。
 
 在轨迹页展开智能体和回合，可在瀑布图上比较各次调用。可以缩放或平移时间轴，拖选时间范围来筛选行，或回放会话。选中条目后会打开浮动详情卡片，概览展示摘要，文件和消息按需加载。每个条目的各个标签页会分别记住滚动位置。关闭详情卡片后，焦点回到瀑布图。双击行可重置缩放。点按详情标签栏旁的图钉后，在同一会话中切换条目时会优先打开该标签。条目没有对应标签时仍会保留锁定设置，直到关闭应用或重新加载浏览器页面。两个瀑布图场景分别演示并行任务和 300 个回合的滚动。
 
@@ -170,13 +170,13 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 open /tmp/raven-rune.png
 ```
 
-在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 1,032 个单元测试。195 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。用例覆盖悬停或键盘聚焦时显示附件删除按钮、在轨迹详情内按 Escape 关闭详情、用 Enter 和空格键激活控件，以及拖动工作区分隔线。
+在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 1,075 个单元测试。207 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。用例覆盖悬停或键盘聚焦时显示附件删除按钮、在轨迹详情内按 Escape 关闭详情、用 Enter 和空格键激活控件，以及拖动工作区分隔线。
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
 ```
 
-主脚本 `scripts/smoke.json` 包含 77 个事件，在 52 个检查点核对元素树。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情弹窗和四个标签页）、Workspace、任务看板、Memory、Knowledge、Desk 内的任务图、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`desktop/rune/tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、多题澄清、文件预览和降级提示、任务看板和列表、记忆后端与分页、窄屏布局、记忆图形动画与减少动态效果、轨迹渲染与虚拟滚动、Desk 面板的显示与收起、实例模式和模型菜单，以及浏览器、任务图、节点记录和文件变更。
+主脚本 `scripts/smoke.json` 包含 77 个事件，在 52 个检查点核对元素树中的控件和布局警告。脚本操作会话菜单和删除确认框、折叠侧栏、遍历设置页各分区，依次访问 Browser、Skills（含详情弹窗和四个标签页）、Workspace、任务看板、Memory、Knowledge、Desk 内的任务图、Subagents、Agents、Trajectory 和 Desk，还会编辑定时任务并操作智能体与机器表单。`desktop/rune/tests/smoke.rs` 中的页面级用例覆盖引导向导、连接渠道表单、多题澄清、文件预览和降级提示、任务看板和列表、记忆后端与分页、窄屏布局、记忆图形动画与减少动态效果、轨迹渲染与虚拟滚动、Desk 面板的显示与收起、实例模式和模型菜单，以及浏览器、任务图、节点记录和文件变更。
 
 桌面 CI 在 Linux 上运行单元测试、构建 wasm 包、用真实 Gateway 验证页面，并运行虚拟化回归测试和性能基准。Linux 和 Windows 都会渲染示例截图并运行冒烟测试。macOS 任务检查原生目标、构建应用包并用包内程序渲染示例截图。CI 还会核对包内程序的最低系统版本。macOS 菜单和快捷键的实际交互仍需在 Mac 上验证。
 
@@ -219,25 +219,25 @@ cargo test --locked --test bench -- --test-threads=1
 
 ### 基线
 
-2026-12-31 在 Linux x86_64（Ubuntu 24.04.4，Intel Xeon Platinum 8457C，32 个逻辑 CPU，rustc 1.99.1，Python 3.13.13）上用 debug 构建（`cargo build --locked --bin raven-rune`）测得，命令为 `python3 scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3`（三次运行取中位数）。运行机同时有其他构建，墙钟与 CPU 时间会波动；元素数、挂载行数和 RSS 稳定。渲染用例使用无头 `wgpu-headless` 适配器，窗口 1060x730；layout-only 用例跳过 GPU 初始化。CI 工作流会在 ubuntu-latest 上运行回归测试和脚本，并把 Markdown 报告写入任务摘要。
+2026-12-31 在 Linux x86_64（Ubuntu 24.04.4，Intel Xeon Platinum 8457C，32 个逻辑 CPU，rustc 1.99.1，Python 3.13.13）上用 debug 构建（`cargo build --offline --bin raven-rune`）测得。使用全新的 `RUNE_PREFS_DIR` 运行 `python3 scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3`（三次运行取中位数）。墙钟时间、CPU 时间与峰值 RSS 受机器负载影响。渲染用例使用 `wgpu-headless`，窗口 1060x730。layout-only 用例跳过 GPU 初始化。CI 工作流会在 ubuntu-latest 上运行回归测试和脚本，并把 Markdown 报告写入任务摘要。
 
 | 用例 | 场景 | 渲染器 | 墙钟 ms | CPU ms | 峰值 RSS MiB | 首帧 ms | 帧 CPU p50/p95/max ms | 元素数 | 挂载 | 元素树 KiB |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `startup-demo` | `demo` | wgpu-headless | 6891.2 | 7386.2 | 313.9 | 640.6 | 640.6 / 640.6 / 640.6 | 294 | 2 行 | 298.5 |
-| `transcript-600-initial` | `bench-transcript-600` | layout-only | 1098.3 | 1087.5 | 113.2 | 650.7 | 37.7 / 650.7 / 650.7 | 873 | 6 行 | 851.9 |
-| `transcript-2400-initial` | `bench-transcript-2400` | layout-only | 2227.2 | 2222.8 | 139.4 | 1180.1 | 95.2 / 1180.1 / 1180.1 | 2673 | 6 行 | 2550.0 |
-| `transcript-2400-rendered` | `bench-transcript-2400` | wgpu-headless | 7114.8 | 7640.2 | 336.3 | 1337.8 | 1337.8 / 1337.8 / 1337.8 | 2673 | 6 行 | 2549.6 |
-| `transcript-2400-scroll` | `bench-transcript-2400` | layout-only | 20553.1 | 20547.0 | 143.2 | 1191.5 | 107.5 / 355.2 / 1191.5 | 2673 | 6-7 行 / 6 个检查点 | 2550.0 |
-| `trajectory-1200-initial` | `bench-trajectory-1200` | layout-only | 1259.6 | 1251.7 | 115.7 | 812.0 | 1.0 / 812.0 / 812.0 | 2108 | 24 条目 / 240 区块 / 11 标签页 | 2613.9 |
-| `trajectory-1200-scroll` | `bench-trajectory-1200` | layout-only | 4341.3 | 4334.7 | 122.0 | 793.5 | 1.1 / 103.7 / 793.5 | 2108 | 24-36 条目 / 240 区块 / 12 标签页 | 2613.9 |
-| `block-400` | `bench-block-400` | layout-only | 585.7 | 577.9 | 96.7 | 427.6 | 0.4 / 427.7 / 427.7 | 236 | 10 条消息 | 282.6 |
-| `waterfall-1200` | `bench-waterfall-1200` | layout-only | 1008.6 | 994.3 | 111.3 | 643.4 | 0.5 / 643.4 / 643.4 | 1876 | 25 行 | 1361.9 |
+| `startup-demo` | `demo` | wgpu-headless | 7021.0 | 7562.6 | 329.2 | 1144.2 | 1144.2 / 1144.2 / 1144.2 | 296 | 2 行 | 301.2 |
+| `transcript-600-initial` | `bench-transcript-600` | layout-only | 1622.6 | 1614.0 | 127.7 | 1167.2 | 37.7 / 1167.2 / 1167.2 | 875 | 6 行 | 853.8 |
+| `transcript-2400-initial` | `bench-transcript-2400` | layout-only | 2763.5 | 2762.2 | 153.7 | 1713.5 | 95.7 / 1713.5 / 1713.5 | 2675 | 6 行 | 2551.9 |
+| `transcript-2400-rendered` | `bench-transcript-2400` | wgpu-headless | 7724.3 | 8254.3 | 350.7 | 1865.6 | 1865.6 / 1865.6 / 1865.6 | 2675 | 6 行 | 2551.5 |
+| `transcript-2400-scroll` | `bench-transcript-2400` | layout-only | 20848.0 | 20840.4 | 157.7 | 1704.8 | 105.6 / 346.3 / 1704.9 | 2675 | 6-7 行 / 6 个检查点 | 2551.9 |
+| `trajectory-1200-initial` | `bench-trajectory-1200` | layout-only | 1188.7 | 1178.8 | 116.5 | 761.3 | 0.9 / 761.3 / 761.3 | 2108 | 24 条目 / 240 区块 / 11 标签页 | 2613.9 |
+| `trajectory-1200-scroll` | `bench-trajectory-1200` | layout-only | 4218.8 | 4214.0 | 122.6 | 763.5 | 1.0 / 100.8 / 763.5 | 2108 | 24-36 条目 / 240 区块 / 12 标签页 | 2613.9 |
+| `block-400` | `bench-block-400` | layout-only | 565.1 | 560.2 | 97.1 | 414.1 | 0.4 / 414.1 / 414.1 | 236 | 10 条消息 | 282.6 |
+| `waterfall-1200` | `bench-waterfall-1200` | layout-only | 978.3 | 976.6 | 111.9 | 627.5 | 0.5 / 627.5 / 627.5 | 1876 | 25 行 | 1361.9 |
 
 ### 基线观察
 
-- 转录行保持虚拟化：600 条与 2400 条都只挂载 6 行，六个滚动检查点为 6-7 行（静止时条目 id 2395-2400，五次滚轮后为 2250-2256）。layout-only 运行的峰值 RSS 从 113.2 MiB（600 条）升到 139.4 MiB（2400 条）；渲染首帧从 313.9 MiB（`demo`）升到 336.3 MiB（2400 条）。
-- 剩余的线性开销来自回合导航条（`src/view.rs` 的 `turn_nav`）：每个回合挂载一个标记和一条竖条（300 回合 600 个元素，1200 回合 2400 个元素）。元素总数从 873 增至 2673，元素树 JSON 从 852 KiB 增至 2550 KiB，稳态布局帧 CPU p50 从 37.7 ms 增至 95.2 ms。React 参考实现（`features/transcript/TurnNav.tsx`）通过 `turns.map` 为每个回合挂载一个按钮和一条竖条。两端都完整挂载导航条，开销随回合数线性增长。
-- 轨迹、区块和瀑布图保持有界：轨迹概览在同一滚动面板内挂载全部 240 个区块分区，初始挂载 24 条目（滚动时 24-36 条目）和 11-12 个虚拟化标签页；元素总数 2108，元素树 2614 KiB，稳态布局帧 CPU p50 为 1.0-1.1 ms。400 条消息的大纲默认折叠并挂载 10 条消息（236 个元素，p50 0.4 ms）；1201 行瀑布图挂载 25 行（1876 个元素，p50 0.5 ms）。
+- 转录列表启用虚拟化后，600 条与 2400 条都只挂载 6 行，六个滚动检查点为 6-7 行（静止时条目 id 2395-2400，五次滚轮后为 2250-2256）。layout-only 运行的峰值 RSS 从 127.7 MiB（600 条）升到 153.7 MiB（2400 条）。渲染首帧从 329.2 MiB（`demo`）升到 350.7 MiB（2400 条）。
+- 回合导航条（`src/view.rs` 的 `turn_nav`）为每个回合挂载一个标记和一条竖条（300 回合 600 个元素，1200 回合 2400 个元素）。元素总数从 875 增至 2675，元素树 JSON 从 854 KiB 增至 2552 KiB，稳态布局帧 CPU p50 从 37.7 ms 增至 95.7 ms。React 参考实现（`features/transcript/TurnNav.tsx`）通过 `turns.map` 为每个回合挂载一个按钮和一条竖条。两端都完整挂载导航条，开销随回合数线性增长。
+- 轨迹概览在同一滚动面板内挂载全部 240 个区块分区，初始挂载 24 条目（滚动时 24-36 条目）和 11-12 个虚拟化标签页。元素总数 2108，元素树 2614 KiB，稳态布局帧 CPU p50 为 0.9-1.0 ms。400 条消息的大纲默认折叠并挂载 10 条消息（236 个元素，p50 0.4 ms）。1201 行瀑布图挂载 25 行（1876 个元素，p50 0.5 ms）。
 
 ## 4. 浏览器构建（迁移验证）
 
