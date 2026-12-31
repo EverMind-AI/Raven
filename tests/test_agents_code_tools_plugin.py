@@ -458,6 +458,22 @@ def test_the_tool_guide_gives_the_syntax_note_s_advice():
     assert "fix it before moving on" not in guide
 
 
+def test_the_tool_guide_tells_the_two_grep_incomplete_warnings_apart():
+    """Both grep warnings open with "Warning: search incomplete" (review of
+    PR 1684): a guide naming only the timeout sent the model after the wrong
+    cause when rg skipped unreadable paths. The guide quotes each cause's own
+    wording, so it must keep matching the text the tool emits."""
+    from raven.agent.tools import file_search
+
+    guide = " ".join((PLUGIN_DIR / "prompts" / "TOOLS_CODE.md").read_text(encoding="utf-8").split())
+    skipped = file_search.GrepTool()._skipped_warning(["a/b"], Path("."))
+    assert skipped.startswith("Warning: search incomplete")
+    assert "these paths could not be read and were skipped" in skipped
+    assert "these paths could not be read and were skipped" in guide
+    assert "the Python fallback exceeded its" in guide
+    assert "the Python fallback exceeded its" in Path(file_search.__file__).read_text(encoding="utf-8")
+
+
 def test_the_name_checker_is_loaded_with_the_module_not_by_the_first_check():
     """A cold import of the checker inside a check's wait can outlast the wait
     on a cold runner, which reported diagnostics unavailable for a file with a
