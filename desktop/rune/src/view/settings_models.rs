@@ -646,7 +646,11 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                     .key(format!("model-recent-{}-{model}", provider.slug))
                     .role("radio")
                     .label(label_text.clone())
-                    .help(model.clone())
+                    .help(
+                        model_tags::model_facts(provider.model_labels.get(&model))
+                            .map(|facts| facts.help)
+                            .unwrap_or_else(|| model.clone()),
+                    )
                     .checked(mark)
                     .focusable(true)
                     .w_full()
@@ -739,7 +743,11 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                 .key(key)
                 .role("radio")
                 .label(label_text.clone())
-                .help(model.clone())
+                .help(
+                    model_tags::model_facts(provider.model_labels.get(&model))
+                        .map(|facts| facts.help)
+                        .unwrap_or_else(|| model.clone()),
+                )
                 .checked(mark)
                 .focusable(!state.roles_busy && !state.model_busy)
                 .disabled(state.roles_busy || state.model_busy)
@@ -925,6 +933,44 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                         .on_press(move |s: &mut State| s.set_tier(&id)),
                 );
             }
+            let ranked = state
+                .tier_options
+                .iter()
+                .all(|option| matches!(option.id.as_str(), "medium" | "high" | "max"));
+            let heading = if ranked {
+                "gui.tier.title"
+            } else {
+                "gui.tier.mode"
+            };
+            let in_force = state
+                .tier_mode
+                .as_deref()
+                .is_some_and(|mode| matches!(mode, "medium" | "high" | "max"));
+            let note = if in_force {
+                shared_word(
+                    "gui.tier.scope",
+                    "The tier the sub-agents this session dispatches run at. This session only.",
+                )
+            } else {
+                shared_word(
+                    "gui.tier.mode_scope",
+                    "This is a deployment's own mode, not a built-in tier, so it is not passed on to sub-agents.",
+                )
+            };
+            let mut head = row()
+                .grow(1.0)
+                .center_y()
+                .gap(4.0)
+                .child(shared_plain(heading, "Mode", 11.5, 450.0, FAINT).grow(1.0));
+            if !note.is_empty() {
+                head = head.child(
+                    glyph(&icons::INFO, 12.0, FAINT)
+                        .key("tier-help")
+                        .role("img")
+                        .label(note.clone())
+                        .help(note),
+                );
+            }
             panel = panel.child(
                 row()
                     .w_full()
@@ -933,7 +979,7 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                     .px(12.0)
                     .py(6.0)
                     .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
-                    .child(shared_plain("gui.tier.mode", "Mode", 11.5, 450.0, FAINT).grow(1.0))
+                    .child(head)
                     .child(options),
             );
         }
@@ -997,6 +1043,26 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                         .on_press(move |s: &mut State| s.set_effort(Some(id.clone()))),
                 );
             }
+            let now_name = match state.effort_default.as_deref().filter(|id| !id.is_empty()) {
+                Some(id) => effort_label(id),
+                None => shared_word("gui.effort.provider", "the provider's own default"),
+            };
+            let note = format!(
+                "{} {} {}",
+                shared_word(
+                    "gui.effort.scope",
+                    "How much the model thinks before each answer, for this session only. Sub-agents are not affected.",
+                ),
+                shared_fill(
+                    "gui.effort.now",
+                    "Default follows the global setting, which is {name} right now.",
+                    &[("name", &now_name)],
+                ),
+                shared_word(
+                    "gui.effort.kept",
+                    "A pick the current model does not offer is kept, and the provider's own default runs until a model offers it.",
+                )
+            );
             panel = panel.child(
                 col()
                     .w_full()
@@ -1004,13 +1070,29 @@ pub(super) fn picker_panel(state: &State, role: Option<&str>) -> El {
                     .px(12.0)
                     .py(6.0)
                     .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
-                    .child(shared_plain(
-                        "gui.effort.title",
-                        "Reasoning effort",
-                        11.5,
-                        450.0,
-                        FAINT,
-                    ))
+                    .child(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .gap(4.0)
+                            .child(
+                                shared_plain(
+                                    "gui.effort.title",
+                                    "Reasoning effort",
+                                    11.5,
+                                    450.0,
+                                    FAINT,
+                                )
+                                .grow(1.0),
+                            )
+                            .child(
+                                glyph(&icons::INFO, 12.0, FAINT)
+                                    .key("effort-help")
+                                    .role("img")
+                                    .label(note.clone())
+                                    .help(note),
+                            ),
+                    )
                     .child(options),
             );
         }
@@ -1494,6 +1576,15 @@ pub(super) fn role_label(state: &State, role: &str) -> El {
 }
 
 pub(super) fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
+    role_control_in(state, role, value, false)
+}
+
+pub(super) fn role_control_in(
+    state: &State,
+    role: &str,
+    value: Option<&RoleValue>,
+    tools_detail: bool,
+) -> El {
     let name = role_display_name(role);
     if let Some(lock) = role_locked(state, role) {
         let (key, fallback) = if lock == "env" {
@@ -1595,6 +1686,11 @@ pub(super) fn role_control(state: &State, role: &str, value: Option<&RoleValue>)
             (
                 "gui.settings.roles.connect_openrouter",
                 "Connect OpenRouter",
+            )
+        } else if tools_detail && role_everos_section(role).is_some() {
+            (
+                "gui.skillsTools.tools.role_no_vendor",
+                "No connected vendor serves this role",
             )
         } else if role_everos_section(role).is_some() {
             (

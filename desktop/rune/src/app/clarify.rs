@@ -158,6 +158,7 @@ impl State {
         {
             return;
         }
+        self.clarify_folded = false;
         self.clarifications.insert(owner, ClarifyForm::new(request));
     }
 
@@ -169,6 +170,10 @@ impl State {
     pub fn clarify_mut(&mut self) -> Option<&mut ClarifyForm> {
         self.clarifications
             .get_mut(self.selected.as_ref().map_or("", |s| s.id.as_str()))
+    }
+
+    pub fn toggle_clarify_fold(&mut self) {
+        self.clarify_folded = !self.clarify_folded;
     }
 
     pub fn jump_clarify(&mut self, to: usize) {

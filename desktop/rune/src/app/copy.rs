@@ -228,7 +228,7 @@ impl State {
                     }
                 }
             }
-            Update::ModelLoadFailed => {
+            Update::ModelLoadFailed | Update::ModelsFailed => {
                 self.model_busy = false;
                 self.model_failed = true;
                 let notice = crate::i18n::shared("gui.model.provider_catalogue_failed")
@@ -468,6 +468,48 @@ impl State {
                 let notice =
                     crate::i18n::shared_fill("gui.op.switch_failed", &[("detail", &detail)]);
                 self.notify(&notice);
+            }
+            Update::SendFailed { session, detail } => {
+                self.sending = false;
+                let current = self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|entry| entry.id == session);
+                let title =
+                    crate::i18n::shared("gui.err.send").unwrap_or_else(|| "Send failed".into());
+                let detail = if detail == "not connected" {
+                    crate::i18n::shared("gui.err.disconnected").unwrap_or_else(|| {
+                        "The connection dropped; it will retry once reconnected.".into()
+                    })
+                } else {
+                    detail
+                };
+                if current {
+                    self.note_transcript(&title, &detail);
+                }
+            }
+            Update::InjectFailed {
+                session,
+                text,
+                move_on,
+                detail,
+            } => {
+                self.sending = false;
+                self.queues
+                    .entry(session)
+                    .or_default()
+                    .push(QueuedMessage { text, move_on });
+                let offline = detail == "not connected";
+                let title = if offline {
+                    crate::i18n::shared("gui.err.queued_offline").unwrap_or_else(|| {
+                        "The connection dropped; the message is queued and will be sent".into()
+                    })
+                } else {
+                    crate::i18n::shared("gui.err.queued")
+                        .unwrap_or_else(|| "Kept in the queue; it will be sent".into())
+                };
+                let detail = if offline { String::new() } else { detail };
+                self.note_transcript(&title, &detail);
             }
             Update::PluginToast(message) => {
                 self.ext_busy = false;

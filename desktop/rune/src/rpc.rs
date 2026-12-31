@@ -402,42 +402,33 @@ fn decode_binary_browser_frame(bytes: &[u8]) -> Option<BrowserFramePacket> {
 /// an answer nobody gave is the next-launch case rather than a refusal;
 /// anything else that did not start is a reason the reader has to see where
 /// they are.
-fn channel_outcome(reply: &ChannelsConfigure, enabling: bool) -> Outcome {
-    let outcome = reply.outcome.as_deref();
-    let refused = enabling
-        && !matches!(
-            outcome,
-            None | Some("started") | Some("already") | Some("unreachable")
-        );
-    let base = match outcome {
-        Some("started") => "Channel started.".into(),
-        Some("already") => "Channel was already running.".into(),
-        Some("stopped") => "Channel stopped.".into(),
-        Some("absent") => "This build does not include the channel.".into(),
-        Some("disabled") => "The channel is disabled in the configuration.".into(),
-        Some("deny_all") => "The channel refused to start: its allow list denies everyone.".into(),
-        Some("missing_dep") => "The channel's dependency is not installed.".into(),
-        Some("bad_config") => "The channel configuration is invalid.".into(),
-        Some("unknown") => "The gateway does not know this channel.".into(),
-        Some("no_manager") => "No channel manager is running in the gateway.".into(),
-        Some("unreachable") => {
-            "The gateway did not answer; the change applies on its next launch.".into()
-        }
-        Some(other) => crate::i18n::fill("Channel outcome: {other}", &[("other", other)]),
-        None if reply.applied => "Saved.".into(),
-        None => "The gateway did not apply the change.".into(),
-    };
-    let text = match reply.detail.as_deref() {
-        Some(detail) if !detail.is_empty() => {
-            crate::i18n::fill("{a} {b}", &[("a", &base), ("b", detail)])
-        }
-        _ => base,
-    };
-    if refused {
-        Outcome::Refused(text)
-    } else {
-        Outcome::Done(text)
+/// A channel write the gateway refused to bring up, in the shared words the
+/// web client gives each refusal outcome.
+fn channel_refusal(reply: &ChannelsConfigure, enabling: bool) -> Option<String> {
+    let outcome = reply.outcome.as_deref().unwrap_or("");
+    if !enabling || outcome.is_empty() || matches!(outcome, "unreachable" | "started" | "already") {
+        return None;
     }
+    let said = match outcome {
+        "missing_dep" => crate::i18n::shared("gui.conn.out_missing_dep")
+            .unwrap_or_else(|| "Its package is not installed.".into()),
+        "bad_config" => crate::i18n::shared("gui.conn.out_bad_config")
+            .unwrap_or_else(|| "The gateway refused its settings; its log names the field.".into()),
+        "deny_all" => crate::i18n::shared("gui.conn.out_deny_all")
+            .unwrap_or_else(|| "Its allow-list is empty, so it would let nobody in.".into()),
+        other => crate::i18n::shared_fill("gui.conn.out_refused", &[("outcome", other)]),
+    };
+    Some(match reply.detail.as_deref() {
+        Some(detail) if !detail.is_empty() => {
+            crate::i18n::fill("{a} {b}", &[("a", &said), ("b", detail)])
+        }
+        _ => said,
+    })
+}
+
+/// The channel's display name, as the catalogue names it.
+fn channel_name_text(name: &str) -> String {
+    crate::i18n::shared(&format!("gui.chan.{name}")).unwrap_or_else(|| name.to_owned())
 }
 
 #[allow(async_fn_in_trait)]
@@ -770,7 +761,13 @@ fn route_push(
         }
         _ if session.is_none() => return None,
         Push::Approval(approval) => Update::Approval(approval),
-        Push::ApprovalClosed { approval_id } => Update::ApprovalClosed(approval_id),
+        Push::ApprovalClosed {
+            approval_id,
+            reason,
+        } => Update::ApprovalClosed {
+            id: approval_id,
+            reason,
+        },
         Push::Credential(request) => Update::Credential(Box::new(request)),
         Push::CredentialClosed { request_id, .. } => Update::CredentialClosed(request_id),
         Push::Confirm(request) => Update::Confirm(Box::new(request)),
@@ -3884,29 +3881,86 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::LoadChannels => self.load_channels().await?,
             Action::LoadChannelQr { name } => self.load_channel_qr(name).await?,
             Action::ToggleChannel { name, enabled } => {
-                let reply: ChannelsConfigure = self
+                let reply: ChannelsConfigure = match self
                     .rpc
                     .call(
                         "channels.configure",
                         json!({"name": name, "fields": {}, "enabled": enabled}),
                     )
-                    .await?;
-                (self.notify)(Update::ChannelStatus(channel_outcome(&reply, enabled)));
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ChannelStatus(Outcome::Refused(error.message())));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                let outcome = if let Some(refused) = channel_refusal(&reply, enabled) {
+                    Outcome::Refused(refused)
+                } else {
+                    let who = channel_name_text(&name);
+                    let state = crate::i18n::shared(if enabled {
+                        "gui.conn.enabled"
+                    } else {
+                        "gui.conn.disabled"
+                    })
+                    .unwrap_or_else(|| {
+                        if enabled {
+                            "enabled".into()
+                        } else {
+                            "disabled".into()
+                        }
+                    });
+                    let applied = reply
+                        .outcome
+                        .as_deref()
+                        .is_some_and(|outcome| !outcome.is_empty() && outcome != "unreachable");
+                    let key = if applied {
+                        "gui.conn.toggled_now"
+                    } else {
+                        "gui.conn.toggled"
+                    };
+                    Outcome::Done(crate::i18n::shared_fill(
+                        key,
+                        &[("name", &who), ("state", &state)],
+                    ))
+                };
+                (self.notify)(Update::ChannelStatus(outcome));
                 self.load_channels().await?;
             }
             Action::SaveChannel { name, fields } => {
+                let has_fields = !fields.is_empty();
                 let fields: serde_json::Map<String, Value> = fields
                     .into_iter()
                     .map(|(key, value)| (key, Value::String(value)))
                     .collect();
-                let reply: ChannelsConfigure = self
+                let reply: ChannelsConfigure = match self
                     .rpc
                     .call(
                         "channels.configure",
                         json!({"name": name, "fields": fields, "enabled": true}),
                     )
-                    .await?;
-                (self.notify)(Update::ChannelSaved(channel_outcome(&reply, true)));
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ChannelSaved(Outcome::Refused(error.message())));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                let outcome = if let Some(refused) = channel_refusal(&reply, true) {
+                    Outcome::Refused(refused)
+                } else if has_fields {
+                    Outcome::Done(crate::i18n::shared_fill(
+                        "gui.conn.saved_x",
+                        &[("name", &channel_name_text(&name))],
+                    ))
+                } else {
+                    Outcome::Done(String::new())
+                };
+                (self.notify)(Update::ChannelSaved(outcome));
                 self.load_channels().await?;
             }
             Action::LoadImportStatus => self.load_import_status().await?,
@@ -5531,16 +5585,30 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     (self.notify)(Update::SubagentInstances {
                         instances: Vec::new(),
                         pending_handoff: 0,
+                        absent: false,
                     });
                     return Ok(());
                 };
-                let reply: SubagentInstancesReply = self
+                let reply: SubagentInstancesReply = match self
                     .rpc
                     .call("subagents.instances", json!({"session_key": session}))
-                    .await?;
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(Failure::Rejected { code: -32601, .. }) => {
+                        (self.notify)(Update::SubagentInstances {
+                            instances: Vec::new(),
+                            pending_handoff: 0,
+                            absent: true,
+                        });
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
                 (self.notify)(Update::SubagentInstances {
                     instances: reply.instances,
                     pending_handoff: reply.pending_handoff_count,
+                    absent: false,
                 });
             }
             Action::LoadSubagentInstanceTurns { agent, handle } => {
@@ -6465,7 +6533,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
-            Action::LoadModels => self.load_models().await?,
+            Action::LoadModels => match self.load_models().await {
+                Ok(()) => {}
+                Err(Failure::Rejected { .. }) => (self.notify)(Update::ModelsFailed),
+                Err(error) => return Err(error),
+            },
             Action::LoadSessionOptions { model } => self.load_session_options(model).await?,
             Action::SetTier { mode } => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
@@ -7181,21 +7253,44 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 // The task group the message moves on, noted on the board
                 // before the turn it opens is submitted.
-                if let Some(group) = move_on {
+                if let Some(group) = move_on.as_deref() {
                     params["move_on"] = json!(group);
                 }
-                let sent: Sent = self.rpc.call("turn.send", params).await?;
-                if sent.accepted {
-                    (self.notify)(Update::Sent {
-                        text,
-                        turn: sent.turn_id,
-                        injected: inject,
-                        media,
-                    });
-                } else {
-                    (self.notify)(Update::Failed(
-                        "The gateway did not accept the message.".into(),
-                    ));
+                let failed = |detail: String| {
+                    if inject {
+                        Update::InjectFailed {
+                            session: session.clone(),
+                            text: text.clone(),
+                            move_on: move_on.clone(),
+                            detail,
+                        }
+                    } else {
+                        Update::SendFailed {
+                            session: session.clone(),
+                            detail,
+                        }
+                    }
+                };
+                let result = self.rpc.call::<Sent>("turn.send", params).await;
+                match result {
+                    Ok(sent) if sent.accepted => {
+                        (self.notify)(Update::Sent {
+                            text,
+                            turn: sent.turn_id,
+                            injected: inject,
+                            media,
+                        });
+                    }
+                    Ok(_) => {
+                        (self.notify)(failed("The gateway did not accept the message.".into()))
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(failed(error.message()));
+                    }
+                    Err(Failure::Connection(_)) => {
+                        (self.notify)(failed("not connected".into()));
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             Action::SlashClear { session } => {
@@ -7294,7 +7389,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     "session_id": session, "approval_id": approval, "choice": decision.wire(), "pattern": pattern
                 })).await?;
                 if result.ok {
-                    (self.notify)(Update::ApprovalClosed(approval));
+                    (self.notify)(Update::ApprovalClosed {
+                        id: approval,
+                        reason: String::new(),
+                    });
                 } else {
                     (self.notify)(Update::ApprovalFailed(approval));
                 }

@@ -477,7 +477,7 @@ fn a_hidden_desk_palette_keeps_new_changes_unread_until_it_returns() {
     state.desk_open_change("/tmp/a.rs");
     assert!(state.desk_open);
     assert!(!state.desk_palette_visible());
-    assert!(state.desk_button_name().starts_with("Desk"));
+    assert!(state.desk_button_name().starts_with("Workspace"));
     state.record_change("/tmp/b.rs", "edit", 1, 0, None);
     assert_eq!(state.desk_tab_unseen("changes"), 1);
     state.toggle_desk();

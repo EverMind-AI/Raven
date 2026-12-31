@@ -3712,7 +3712,11 @@ pub enum Push {
     #[serde(rename = "approval.request")]
     Approval(Approval),
     #[serde(rename = "approval.closed")]
-    ApprovalClosed { approval_id: String },
+    ApprovalClosed {
+        approval_id: String,
+        #[serde(default)]
+        reason: String,
+    },
     #[serde(rename = "clarify.request")]
     Clarify(ClarifyRequest),
     #[serde(rename = "clarify.closed")]

@@ -1,11 +1,13 @@
 //! Native conversation window, session rail and composer.
 
+mod arts;
 mod desk;
 mod diff_view;
 mod export;
 mod hub;
 mod hub_machines;
 mod hub_subagents;
+mod model_tags;
 mod onboard;
 mod phone;
 mod settings_models;
@@ -15,6 +17,7 @@ mod task_layout;
 pub mod theme;
 mod trajectory_view;
 mod waterfall;
+mod workspace_changes;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -73,6 +76,7 @@ use theme::{
     AMBER as GOLD, HOVER as WASH, INK as BASE, LINE as RULE, MARK_PLATE as PLATE, MOSS as GREEN,
     SIDE_BG as RAIL, SURFACE as PANEL,
 };
+use workspace_changes::*;
 
 /// The ring the web client draws: a 20-unit box, a circle of 7.6 units in
 /// it, and a stroke of 3.4. The fill runs from the top, clockwise, for the
@@ -2396,6 +2400,34 @@ fn rail(state: &State, width: f32, layout: Layout, drawer: bool) -> El {
 
 fn message(state: &State, position: usize) -> El {
     let entry = &state.entries[position];
+    if entry.role == Role::Deliverable {
+        let mut start = position;
+        while start > 0 && !state.entries[start - 1].opens_turn() {
+            start -= 1;
+        }
+        let mut end = position + 1;
+        while end < state.entries.len() && !state.entries[end].opens_turn() {
+            end += 1;
+        }
+        let group: Vec<usize> = (start..end)
+            .filter(|&at| state.entries[at].role == Role::Deliverable)
+            .collect();
+        let anchor = group.last().copied().unwrap_or(position);
+        if position != anchor {
+            return el().key(format!("arts-spacer-{}", entry.id)).h(0.0);
+        }
+        let files: Vec<&Deliverable> = group
+            .iter()
+            .filter_map(|&at| state.entries[at].artifact.as_ref())
+            .collect();
+        if !files.is_empty() {
+            return arts::deliverable_group(
+                entry.id,
+                &files,
+                state.artifacts_open.contains(&entry.id),
+            );
+        }
+    }
     let previous = state.entries[..position]
         .iter()
         .rev()
@@ -2645,7 +2677,8 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             } else if entry.role == Role::Tool {
                 tool_entry_card(state, entry, copied)
             } else if entry.role == Role::Deliverable {
-                deliverable_entry_card(entry)
+                let files: Vec<&Deliverable> = entry.artifact.iter().collect();
+                arts::deliverable_group(entry.id, &files, false)
             } else if entry.role == Role::Delivered {
                 delivered_entry_card(entry, open)
             } else if entry.role == Role::Notice {
@@ -2734,10 +2767,35 @@ fn fold_entry_card(state: &State, entry: &Entry) -> El {
         .radius(6.0)
         .hover_fill(color(WASH))
         .child(glyph(&icons::CHEVRON_DOWN, 12.0, MUTED))
-        .child(label("Done", 12.0, 550.0, MUTED))
-        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
-            s.toggle_fold(id);
-        });
+        .child(label("Done", 12.0, 550.0, MUTED));
+    let failed = fold
+        .steps
+        .iter()
+        .filter(|step| step.tool.as_ref().is_some_and(|call| !call.ok))
+        .count();
+    let head = if failed > 0 {
+        head.child(
+            row()
+                .key(format!("fold-failed-{id}"))
+                .h(18.0)
+                .px(6.0)
+                .center()
+                .radius(9.0)
+                .fill(color(ERROR).alpha(0.10))
+                .child(label(
+                    shared_fill("gui.n_failed", "{n} failed", &[("n", &failed.to_string())])
+                        .as_str(),
+                    10.5,
+                    600.0,
+                    ERROR,
+                )),
+        )
+    } else {
+        head
+    }
+    .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+        s.toggle_fold(id);
+    });
     let mut card = col().w_full().gap(8.0).child(head);
     if open {
         let mut body = col().w_full().gap(9.0).pl(16.0);
@@ -3091,7 +3149,7 @@ fn memory_banner(state: &State) -> El {
 /// pill is, hung over the transcript while the reader stands away from its
 /// end.
 fn jump_pill() -> El {
-    let name = crate::i18n::localize("Back to the bottom".into());
+    let name = shared_word("gui.pill.bottom", "Back to bottom");
     col()
         .key("jump-to-latest")
         .role("button")
@@ -3441,16 +3499,20 @@ fn turn_nav_said(entry: &Entry) -> String {
 fn turn_nav_ago(when: &Moment, now: &Moment) -> String {
     let minutes = now.minutes_since(when);
     if minutes < 1 {
-        return crate::i18n::tr("just now");
+        return shared_word("gui.time.ago_now", "just now");
     }
     if minutes < 60 {
-        return crate::i18n::fill("{n}m ago", &[("n", &minutes.to_string())]);
+        return shared_fill("gui.time.ago_m", "{n}m ago", &[("n", &minutes.to_string())]);
     }
     let hours = minutes / 60;
     if hours < 24 {
-        return crate::i18n::fill("{n}h ago", &[("n", &hours.to_string())]);
+        return shared_fill("gui.time.ago_h", "{n}h ago", &[("n", &hours.to_string())]);
     }
-    crate::i18n::fill("{n}d ago", &[("n", &(hours / 24).to_string())])
+    shared_fill(
+        "gui.time.ago_d",
+        "{n}d ago",
+        &[("n", &(hours / 24).to_string())],
+    )
 }
 
 /// Which turn is being read: the last whose question sits at or above the
@@ -3830,8 +3892,14 @@ fn gate_config_row(row: &serde_json::Value) -> El {
     }
     let sensitive = gate_word(row, "sensitive");
     if !sensitive.is_empty() {
+        let key = gate_word(row, "sensitive_key");
+        let note = if key.is_empty() {
+            sensitive
+        } else {
+            crate::i18n::shared(&format!("gui.confirm.cfg.why.{key}")).unwrap_or(sensitive)
+        };
         parts.push(label(
-            crate::i18n::fill("Security: {note}", &[("note", &sensitive)]),
+            crate::i18n::shared_fill("gui.confirm.cfg.sensitive", &[("note", &note)]),
             11.5,
             550.0,
             ERROR,
@@ -4234,11 +4302,12 @@ fn confirm_card(state: &State, request: &ConfirmRequest) -> El {
 }
 
 fn question_number(index: usize, total: usize) -> String {
-    crate::i18n::fill(
-        "Question {index} of {total}",
+    shared_fill(
+        "gui.clarify.step_aria",
+        "Question {n} of {m}",
         &[
-            ("index", &index.saturating_add(1).to_string()),
-            ("total", &total.to_string()),
+            ("n", &(index.saturating_add(1)).to_string()),
+            ("m", &total.to_string()),
         ],
     )
 }
@@ -4301,17 +4370,68 @@ fn clarify_progress(form: &ClarifyForm) -> El {
     progress
 }
 
-fn clarify_card(form: &ClarifyForm) -> El {
+fn clarify_card(state: &State, form: &ClarifyForm) -> El {
     let step = form.current();
     let question = &step.question;
     let enabled = form.enabled();
+    let folded = state.clarify_folded;
     let heading = if form.total > 1 {
         question_number(form.offset + form.at, form.total)
     } else {
-        crate::i18n::tr("Question")
+        shared_word("gui.qa.q", "Question")
     };
+    let aria = shared_word("gui.clarify.aria", "Raven needs more from you");
+    let fold_word = if folded {
+        shared_word("gui.clarify.unfold", "Unfold")
+    } else {
+        shared_word("gui.clarify.fold", "Fold")
+    };
+    let skip_aria = shared_word("gui.clarify.skip_aria", "Skip this question");
+    let top = row()
+        .key("clarify-head")
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(label(heading, 13.0, 650.0, GOLD).grow(1.0))
+        .child(
+            row()
+                .key("clarify-fold")
+                .role("button")
+                .label(fold_word.clone())
+                .help(fold_word)
+                .focusable(true)
+                .size(24.0, 24.0)
+                .center()
+                .radius(6.0)
+                .hover_fill(color(WASH))
+                .child(
+                    glyph(&icons::CHEVRON_DOWN, 13.0, MUTED).icon_rotation(if folded {
+                        -std::f32::consts::FRAC_PI_2
+                    } else {
+                        0.0
+                    }),
+                )
+                .on_press(|s: &mut State| s.toggle_clarify_fold()),
+        )
+        .child(
+            row()
+                .key("clarify-skip-top")
+                .role("button")
+                .label(skip_aria.clone())
+                .help(skip_aria)
+                .focusable(enabled)
+                .disabled(!enabled)
+                .size(24.0, 24.0)
+                .center()
+                .radius(6.0)
+                .hover_fill(color(WASH))
+                .child(glyph(&icons::CLOSE, 13.0, MUTED))
+                .on_press(|s: &mut State| s.skip_clarify()),
+        );
     let mut card = col()
         .key("clarify-card")
+        .role("dialog")
+        .label(aria)
         .w_full()
         .padding(12.0)
         .gap(8.0)
@@ -4319,7 +4439,7 @@ fn clarify_card(form: &ClarifyForm) -> El {
         .fill(color(WASH))
         .box_shadows_slice(&elevation(light_mode()))
         .border_sides([1.0; 4], color(AMBER_DP))
-        .child(label(heading, 13.0, 650.0, GOLD));
+        .child(top);
     if form.steps.len() > 1 {
         card = card.child(clarify_progress(form));
     }
@@ -4335,9 +4455,19 @@ fn clarify_card(form: &ClarifyForm) -> El {
             .key("clarify-question")
             .wrap_anywhere(),
     );
+    if folded {
+        return card;
+    }
     if question.multi_select {
-        card = card
-            .child(label("Select all that apply", 11.5, 500.0, MUTED).key("clarify-multi-hint"));
+        card = card.child(
+            label(
+                shared_word("gui.clarify.multi_hint", "Select all that apply").as_str(),
+                11.5,
+                500.0,
+                MUTED,
+            )
+            .key("clarify-multi-hint"),
+        );
     }
     if !question.choices().is_empty() {
         let mut choices = col().key("clarify-choices").w_full().gap(6.0);
@@ -4353,21 +4483,19 @@ fn clarify_card(form: &ClarifyForm) -> El {
     }
     let request_id = form.request_id.clone();
     let at = form.at;
+    let placeholder = if question.choices().is_empty() {
+        shared_word("gui.clarify.ph", "Write your answer...")
+    } else {
+        shared_word("gui.clarify.other_ph", "Other - write your own answer...")
+    };
     let answer = text_input(&step.text, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("clarify-answer")
-        .label(crate::i18n::tr("Answer"))
+        .label(shared_word("gui.qa.a", "Answer"))
         .w_full()
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder(
-            crate::i18n::tr(if question.choices().is_empty() {
-                "Type an answer"
-            } else {
-                "Add your own answer"
-            }),
-            color(MUTED),
-        )
+        .placeholder(placeholder, color(MUTED))
         .disabled(form.sending)
         .on_edit_opt(move |s: &mut State| {
             let form = s.clarify_mut()?;
@@ -4403,31 +4531,35 @@ fn clarify_card(form: &ClarifyForm) -> El {
         .justify_end()
         .gap(8.0);
     if at > 0 {
-        actions = actions.child(button("clarify-back", "Back", false, enabled, move |s| {
-            s.jump_clarify(at - 1)
-        }));
+        actions = actions.child(button(
+            "clarify-back",
+            shared_word("gui.clarify.back", "Back").as_str(),
+            false,
+            enabled,
+            move |s| s.jump_clarify(at - 1),
+        ));
     }
     let forward = if !form.last() {
-        "Next"
+        shared_word("gui.clarify.next", "Next")
     } else if form.steps.len() > 1 {
-        "Submit"
+        shared_word("gui.clarify.submit", "Submit")
     } else if question.multi_select {
-        "Submit answers"
+        shared_word("gui.clarify.submit", "Submit")
     } else {
-        "Answer"
+        shared_word("gui.qa.a", "Answer")
     };
     card.child(
         actions
             .child(button(
                 "clarify-skip",
-                "Skip",
+                shared_word("gui.clarify.skip", "Skip").as_str(),
                 false,
                 enabled,
                 State::skip_clarify,
             ))
             .child(button(
                 "clarify-submit",
-                forward,
+                forward.as_str(),
                 true,
                 form.can_forward(),
                 State::submit_clarify,
@@ -5736,7 +5868,7 @@ fn thinking_entry_card(state: &State, entry: &crate::app::Entry) -> El {
 /// under its output: green when the command succeeded, muted when it did
 /// not.
 fn exit_chip(id: u64, code: i64) -> El {
-    let text = crate::i18n::fill("Exit code: {code}", &[("code", &code.to_string())]);
+    let text = crate::i18n::shared_fill("gui.dtl.exit", &[("n", &code.to_string())]);
     let ink = if code == 0 { GREEN } else { MUTED };
     row()
         .key(format!("tool-call-exit-{id}"))
@@ -6286,105 +6418,6 @@ fn tool_text_card(body_text: &str) -> El {
     )
 }
 
-fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
-    let Some(file) = entry.artifact.clone() else {
-        let mut lines = entry.text.lines();
-        let headline = lines.next().unwrap_or("");
-        let rest: Vec<&str> = lines.collect();
-        let mut card = col()
-            .w_full()
-            .max_w(COLUMN)
-            .padding(10.0)
-            .gap(4.0)
-            .radius(8.0)
-            .fill(color(PANEL))
-            .border_sides([1.0; 4], color(AMBER_DP))
-            .child(label("Deliverables", 11.0, 600.0, GOLD))
-            .child(label(headline, 12.5, 600.0, TEXT).wrap_anywhere());
-        for line in rest {
-            card = card.child(label(line, 11.5, 450.0, MUTED).wrap_anywhere());
-        }
-        return col().w_full().gap(6.0).child(card);
-    };
-    let title = file
-        .title
-        .as_deref()
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or(file.name.as_str());
-    let extension = file_extension(&file.name);
-    let mut mark = col()
-        .size(32.0, 38.0)
-        .radius(6.0)
-        .fill(color(file_mark_tone(&extension)))
-        .center();
-    let letters: String = extension.chars().take(4).collect::<String>().to_uppercase();
-    if !letters.is_empty() {
-        mark = mark.child(label(letters.as_str(), 9.0, 700.0, Tone::fixed(0xf5efe4)));
-    }
-    let mut caption = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(3.0)
-        .child(label(title, 12.5, 600.0, CHAT_FILE_INK).wrap_anywhere());
-    if let Some(description) = file
-        .description
-        .as_deref()
-        .filter(|description| !description.trim().is_empty())
-    {
-        caption = caption.child(label(description, 11.5, 450.0, MUTED).wrap_anywhere());
-    }
-    let size = crate::app::file_size_label(file.size);
-    caption = caption.child(label(size.as_str(), 11.0, 450.0, MUTED));
-    let id = entry.id;
-    let download_path = file.download_path.clone();
-    let download_name = file.name.clone();
-    let tile = row()
-        .key(format!("artifact-{id}"))
-        .role("button")
-        .label(title)
-        .focusable(true)
-        .press_on_return()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(11.0)
-        .center_y()
-        .hover_fill(color(WASH))
-        .child(mark)
-        .child(caption)
-        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
-            s.open_deliverable_file(&file);
-        });
-    // The file the turn produced can be kept: the React transcript hands the
-    // reader a download beside the tile, and the native client saves a copy
-    // in the downloads folder.
-    let mut acts = row().gap(6.0);
-    if !download_path.is_empty() {
-        let path = download_path.clone();
-        let name = download_name.clone();
-        acts = acts.child(icon_button(
-            &format!("artifact-download-{id}"),
-            &icons::DOWNLOAD,
-            "Download",
-            false,
-            true,
-            move |s: &mut State| {
-                s.request_download(&path, &name);
-            },
-        ));
-    }
-    col().w_full().gap(6.0).child(
-        col()
-            .w_full()
-            .max_w(COLUMN)
-            .padding(10.0)
-            .radius(8.0)
-            .fill(color(PANEL))
-            .border_sides([1.0; 4], color(AMBER_DP))
-            .gap(8.0)
-            .child(row().w_full().gap(8.0).center_y().child(tile).child(acts)),
-    )
-}
-
 /// A file's extension, the letters its mark carries.
 fn file_extension(name: &str) -> String {
     let extension = name.rsplit('.').next().unwrap_or_default();
@@ -6756,8 +6789,14 @@ fn notice_entry_card(state: &State, entry: &crate::app::Entry) -> El {
         );
     if more {
         let id = entry.id;
+        let quiet = entry
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.kind == "local");
         let word = if open {
             shared_word("gui.transcript.error_collapse", "Hide")
+        } else if quiet {
+            shared_word("gui.transcript.notice_expand", "Show details")
         } else {
             shared_word("gui.transcript.error_expand", "Show full error")
         };
@@ -6897,33 +6936,15 @@ fn model_chip_label(state: &State) -> String {
 }
 
 fn tier_label(option: &crate::protocol::SessionModeOption) -> String {
-    if let Some(name) = option.name.as_deref().filter(|name| !name.is_empty()) {
+    let builtin = matches!(option.id.as_str(), "medium" | "high" | "max");
+    if !builtin && let Some(name) = option.name.as_deref().filter(|name| !name.is_empty()) {
         return name.to_owned();
     }
-    match option.id.as_str() {
-        "medium" => crate::i18n::tr("Tier Light"),
-        "high" => crate::i18n::tr("Standard"),
-        "max" => crate::i18n::tr("Max"),
-        other => {
-            let mut chars = other.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => other.to_owned(),
-            }
-        }
-    }
+    crate::app::mode_name(&option.id)
 }
 
 fn effort_label(id: &str) -> String {
-    match id {
-        "minimal" => crate::i18n::tr("Minimal"),
-        "low" => crate::i18n::tr("Low"),
-        "medium" => crate::i18n::tr("Medium"),
-        "high" => crate::i18n::tr("High"),
-        "xhigh" => crate::i18n::tr("Extra high"),
-        "max" => crate::i18n::tr("Max"),
-        other => other.to_owned(),
-    }
+    crate::app::effort_name(id)
 }
 
 fn queue_icon_button(
@@ -8996,7 +9017,7 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
         has_asks = true;
     }
     if let Some(form) = state.clarify() {
-        asks = asks.child(clarify_card(form));
+        asks = asks.child(clarify_card(state, form));
         has_asks = true;
     }
     if let Some(request) = &state.credential {
@@ -10139,6 +10160,8 @@ fn desk_pane_view(
         let copy = path.clone();
         let rendered = is_markdown(&pane.path) || is_json(&pane.path);
         let open_label = open_title(state, &pane.path);
+        let rendered_label = shared_word("gui.ws.file_rendered", "Rendered");
+        let source_label = shared_word("gui.ws.file_source", "Source");
         col()
             .w_full()
             .gap(6.0)
@@ -10155,15 +10178,24 @@ fn desk_pane_view(
                             .truncate(),
                     )
                     .child(if rendered {
-                        caption_button(
-                            &format!("desk-pane-{id}-source"),
-                            if state.file_source {
-                                "Show rendered"
-                            } else {
-                                "Show source"
-                            },
-                            true,
-                            State::toggle_file_source,
+                        segmented_control(
+                            &format!("desk-pane-{id}-view-mode"),
+                            vec![
+                                segmented_item(
+                                    &format!("desk-pane-{id}-rendered"),
+                                    rendered_label.as_str(),
+                                    !state.file_source,
+                                    None,
+                                    |s: &mut State| s.set_file_source(false),
+                                ),
+                                segmented_item(
+                                    &format!("desk-pane-{id}-source"),
+                                    source_label.as_str(),
+                                    state.file_source,
+                                    None,
+                                    |s: &mut State| s.set_file_source(true),
+                                ),
+                            ],
                         )
                     } else {
                         col()
@@ -10844,6 +10876,8 @@ fn workspace_pane(state: &State, layout: Layout) -> El {
         browser_page(state)
     } else if state.subagents_open {
         hub_subagents::subagents_panel(state)
+    } else if !state.workspace_picked {
+        workspace_launch()
     } else {
         workspace_page(state, layout)
     };
@@ -17194,7 +17228,7 @@ fn sheet_body_max(layout: Layout) -> f32 {
 
 fn skills_dialog_card(
     key: &str,
-    title: &str,
+    _title: &str,
     layout: Layout,
     max_width: f32,
     close: impl Fn(&mut State) + 'static,
@@ -17204,7 +17238,7 @@ fn skills_dialog_card(
     col()
         .key(key)
         .role("dialog")
-        .label(title.to_owned())
+        .label(shared_word("gui.cap_detail", "Capability detail"))
         .w(width)
         .max_w(width)
         .max_h(max_h)
@@ -18538,7 +18572,7 @@ fn tool_role_field(state: &State, role: &str) -> El {
             600.0,
             TEXT,
         ))
-        .child(role_control(state, role, value.as_ref()));
+        .child(role_control_in(state, role, value.as_ref(), true));
     if state.role_picker.as_deref() == Some(role) {
         field = field.child(role_picker(state, role));
     }
@@ -21058,11 +21092,8 @@ fn preview_header(state: &State, path: &str) -> El {
     let rendered = is_markdown(path) || is_json(path) || crate::app::is_html_path(path);
     let apps = state.open_with_apps();
     let open_label = open_title(state, path);
-    let toggle_label = if state.file_source {
-        shared_word("gui.ws.show_rendered", "Show rendered")
-    } else {
-        shared_word("gui.ws.show_source", "Show source")
-    };
+    let rendered_label = shared_word("gui.ws.file_rendered", "Rendered");
+    let source_label = shared_word("gui.ws.file_source", "Source");
     // The path takes a line of its own: the actions are wide, and a row that
     // held both left the path too short to read.
     col()
@@ -21077,11 +21108,24 @@ fn preview_header(state: &State, path: &str) -> El {
                 .flex_wrap()
                 .center_y()
                 .child(if rendered {
-                    caption_button(
-                        "workspace-source",
-                        toggle_label.as_str(),
-                        true,
-                        State::toggle_file_source,
+                    segmented_control(
+                        "workspace-view-mode",
+                        vec![
+                            segmented_item(
+                                "workspace-mode-rendered",
+                                rendered_label.as_str(),
+                                !state.file_source,
+                                None,
+                                |s: &mut State| s.set_file_source(false),
+                            ),
+                            segmented_item(
+                                "workspace-source",
+                                source_label.as_str(),
+                                state.file_source,
+                                None,
+                                |s: &mut State| s.set_file_source(true),
+                            ),
+                        ],
                     )
                 } else {
                     col()
@@ -21222,10 +21266,11 @@ fn workspace_page_preview(state: &State, path: &str) -> El {
             .min_w(0.0)
             .min_h(0.0)
             .gap(8.0);
+        let shown_page = state.workspace_page_number.max(1);
         if let Some(count) = state.workspace_page_count
             && count > 1
         {
-            let page = state.workspace_page_number.max(1);
+            let page = shown_page;
             let busy = state.workspace_page_busy;
             let left = page > 1 && !busy;
             let right = page < count && !busy;
@@ -21272,8 +21317,15 @@ fn workspace_page_preview(state: &State, path: &str) -> El {
             }
             pane = pane.child(pager);
         }
+        let page_label = shared_fill(
+            "gui.ws.page_n",
+            "Page {n}",
+            &[("n", &shown_page.to_string())],
+        );
         pane = pane.child(
             el().key("workspace-page-image")
+                .role("img")
+                .label(page_label)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -21657,221 +21709,6 @@ fn workspace_file_list(state: &State, list_h: f32) -> El {
 }
 
 /// The files the session changed: one row for each, the way the web client
-/// lists them.
-fn workspace_changes(state: &State, list_h: f32) -> El {
-    let mut list = col()
-        .key("workspace-changes")
-        .w_full()
-        .max_h(list_h)
-        .scroll(ScrollSpec::default())
-        .gap(2.0);
-    if state.desk_changes.is_empty() {
-        return list.child(label(
-            shared_word("gui.ws.no_changes", "No changes this turn").as_str(),
-            12.0,
-            450.0,
-            MUTED,
-        ));
-    }
-    // The changes of the turn being read come first, and the ones of the
-    // turns before it follow, the way the web client groups them.
-    let now: Vec<&DeskChange> = state
-        .desk_changes
-        .iter()
-        .filter(|change| change.turn == state.turn_index)
-        .collect();
-    let earlier: Vec<&DeskChange> = state
-        .desk_changes
-        .iter()
-        .filter(|change| change.turn != state.turn_index)
-        .collect();
-    if !now.is_empty() {
-        list = list.child(
-            label(
-                shared_word("gui.ws.turn_now", "This turn").as_str(),
-                11.5,
-                650.0,
-                GOLD,
-            )
-            .key("workspace-changes-now"),
-        );
-        for change in now {
-            list = list.child(workspace_change_row(change, state));
-        }
-    }
-    if !earlier.is_empty() {
-        list = list.child(
-            label(
-                shared_word("gui.ws.turn_earlier", "Earlier").as_str(),
-                11.5,
-                650.0,
-                MUTED,
-            )
-            .key("workspace-changes-earlier"),
-        );
-        for change in earlier {
-            list = list.child(workspace_change_row(change, state));
-        }
-    }
-    list
-}
-
-/// One changed file: the mark of its kind, its path, and the lines it added
-/// and removed.
-fn workspace_change_row(change: &DeskChange, state: &State) -> El {
-    let path = change.path.clone();
-    let selected = state.workspace_change.as_deref() == Some(path.as_str());
-    row()
-        .key(format!("workspace-change-{path}"))
-        .role("button")
-        .label(path.as_str())
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(6.0)
-        .fill(if selected {
-            color(SELECTED)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(color(WASH))
-        .child(
-            label(change_glyph(change.kind.as_str()), 11.0, 650.0, GOLD).help(
-                crate::i18n::localize(change_mark(change.kind.as_str()).1.into()),
-            ),
-        )
-        .child(
-            mono_label(path.as_str(), 12.0, 500.0, TEXT)
-                .grow(1.0)
-                .truncate(),
-        )
-        .child(label(
-            format!("+{} -{}", change.added, change.deleted),
-            11.0,
-            450.0,
-            MUTED,
-        ))
-        .on_press(move |s: &mut State| s.workspace_open_change(&path))
-}
-
-/// The mark a change wears, and what it says: the four kinds of change
-/// the web client tells apart.
-fn change_mark(kind: &str) -> (&'static str, &'static str) {
-    match kind {
-        "delete" => ("D", "Deleted"),
-        "add" => ("A", "New file"),
-        "write" => ("W", "Whole file written"),
-        _ => ("M", "Edited in place"),
-    }
-}
-
-/// The mark a change wears.
-fn change_glyph(kind: &str) -> &'static str {
-    change_mark(kind).0
-}
-
-/// The diff of the change the reader picked.
-fn workspace_change_view(state: &State) -> El {
-    let Some(path) = state.workspace_change.clone() else {
-        return col().w_full().grow(1.0).center().child(
-            label("Select a change to read its diff.", 13.0, 500.0, MUTED)
-                .key("workspace-change-prompt"),
-        );
-    };
-    let Some(change) = state.desk_changes.iter().find(|change| change.path == path) else {
-        return col().w_full().grow(1.0).center().child(
-            label("This change is not in the record.", 13.0, 500.0, MUTED)
-                .key("workspace-change-missing"),
-        );
-    };
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(6.0)
-        .child(change_header(state, path.as_str()))
-        .child(
-            col()
-                .key("workspace-diff")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(structured_diff(
-                    state,
-                    &change.hunks,
-                    &change.diff,
-                    400,
-                    &format!("change:{}", change.path),
-                    true,
-                )),
-        )
-}
-
-/// The header of a change: the path it sits at, and the actions that act
-/// on it.
-fn change_header(state: &State, path: &str) -> El {
-    let copy = path.to_owned();
-    let reveal = path.to_owned();
-    let open = path.to_owned();
-    let show = path.to_owned();
-    let apps = state.open_with_apps();
-    let open_label = open_title(state, path);
-    // The path takes a line of its own: the actions are wide, and a row that
-    // held both pushed the last of them off the pane, out of reach.
-    col()
-        .key("workspace-change-header")
-        .w_full()
-        .gap(6.0)
-        .child(mono_label(path, 12.5, 600.0, TEXT).w_full().truncate())
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .flex_wrap()
-                .center_y()
-                .child(button_tx(
-                    "workspace-change-copy",
-                    shared_word("gui.ws.copy_path_do", "Copy path").as_str(),
-                    false,
-                    state.can_switch(),
-                    move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
-                ))
-                .child(button(
-                    "workspace-change-reveal",
-                    reveal_label(&state.host_platform).as_str(),
-                    false,
-                    state.can_switch(),
-                    move |s: &mut State| s.reveal_file(reveal.clone()),
-                ))
-                .child(button(
-                    "workspace-change-open",
-                    open_label.as_str(),
-                    false,
-                    state.can_switch(),
-                    move |s: &mut State| s.open_file(open.clone()),
-                ))
-                .child(caption_button(
-                    "workspace-change-file",
-                    "Show file",
-                    true,
-                    move |s: &mut State| s.workspace_show_file(&show),
-                ))
-                .child(if apps.is_empty() {
-                    col()
-                } else {
-                    caption_button(
-                        "workspace-change-open-with",
-                        shared_word("gui.ws.open_with_pick", "Choose another app").as_str(),
-                        true,
-                        State::toggle_open_with_menu,
-                    )
-                }),
-        )
-}
-
 fn workspace_page(state: &State, layout: Layout) -> El {
     let list_h = if layout.height < 620.0 { 96.0 } else { 280.0 };
     let mut panel = col()
@@ -26899,35 +26736,58 @@ fn channel_qr_code(state: &State, phase: ChannelQrPhase, image: Option<&Pixels>)
     match phase {
         ChannelQrPhase::Scan => {
             if let Some(pixels) = image {
-                panel = panel.child(el().w(180.0).h(180.0).pixels_fit(pixels, SurfaceFit::Fit));
+                let alt = shared_word("gui.conn.qr_alt", "Sign-in code");
+                panel = panel.child(
+                    el().role("img")
+                        .label(alt)
+                        .w(180.0)
+                        .h(180.0)
+                        .pixels_fit(pixels, SurfaceFit::Fit),
+                );
             }
-            panel = panel.child(label("Scan with the app on your phone", 12.0, 500.0, MUTED));
+            panel = panel.child(label(
+                shared_word("gui.conn.qr_scan", "Scan with the app on your phone").as_str(),
+                12.0,
+                500.0,
+                MUTED,
+            ));
         }
         ChannelQrPhase::Done => {
-            panel = panel.child(label("Signed in", 13.0, 600.0, GREEN));
+            panel = panel.child(label(
+                shared_word("gui.conn.qr_done", "Signed in").as_str(),
+                13.0,
+                600.0,
+                GREEN,
+            ));
         }
         ChannelQrPhase::NoCode => {
             panel = panel.child(label(
-                "Couldn't draw the code. Reinstalling Raven fixes this.",
+                shared_word(
+                    "gui.conn.qr_noenc",
+                    "Couldn't draw the code. Reinstalling Raven fixes this.",
+                )
+                .as_str(),
                 12.0,
                 500.0,
                 MUTED,
             ));
         }
         ChannelQrPhase::Down => {
+            let _ = state;
             panel = panel.child(label(
-                if state.channels_gateway {
-                    "The code expired. Try again for a new one."
-                } else {
-                    "Raven isn't running in the background. The code appears once it is."
-                },
+                shared_word("gui.conn.qr_idle", "The code appears here").as_str(),
                 12.0,
                 500.0,
                 MUTED,
             ));
         }
         ChannelQrPhase::Waiting => {
-            panel = panel.child(label("Getting a code...", 12.0, 500.0, MUTED));
+            panel = panel.child(label(
+                shared_word("gui.conn.qr_wait", "Getting a code...").as_str(),
+                12.0,
+                500.0,
+                MUTED,
+            ));
         }
     }
     panel

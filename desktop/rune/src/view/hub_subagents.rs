@@ -245,7 +245,15 @@ fn instances_body(state: &State) -> El {
         content = content.child(
             col().w_full().grow(1.0).center().child(
                 label(
-                    hub_say("gui.ws.agents_none", "No background work yet").as_str(),
+                    if state.subagent_instances_absent {
+                        hub_say(
+                            "gui.ws.agents_absent",
+                            "This server does not report delegated work.",
+                        )
+                    } else {
+                        hub_say("gui.ws.agents_none", "No background work yet")
+                    }
+                    .as_str(),
                     12.0,
                     450.0,
                     FAINT,

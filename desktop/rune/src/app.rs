@@ -2481,6 +2481,11 @@ fn agent_context_body(context: &SubagentContext) -> String {
     if !context.tool_calls.is_empty() {
         lines.push(format!("Tools: {}", context.tool_calls.join(", ")));
     }
+    if context.messages.is_empty() {
+        let empty = crate::i18n::shared("gui.ws.spawn_empty")
+            .unwrap_or_else(|| "This call has not written anything yet.".into());
+        lines.push(format!("\n{empty}"));
+    }
     for message in &context.messages {
         let role = if message.role.is_empty() {
             "message"
@@ -4525,6 +4530,21 @@ pub enum Update {
     OpenFailed(String),
     /// A model switch that did not land, with the detail the toast carries.
     ModelSwitchFailed(String),
+    /// The model list could not be read; the chip says so and retries.
+    ModelsFailed,
+    /// A message that could not be sent: the reason is kept as a transcript note.
+    SendFailed {
+        session: String,
+        detail: String,
+    },
+    /// A mid-turn message the gateway refused: it waits in the queue instead,
+    /// and the note says so.
+    InjectFailed {
+        session: String,
+        text: String,
+        move_on: Option<String>,
+        detail: String,
+    },
     /// A finished plugin, skill or tool write, and the toast it raises.
     PluginToast(String),
     /// A plain toast the worker raised from a formatted catalogue sentence.
@@ -4870,6 +4890,7 @@ pub enum Update {
     SubagentInstances {
         instances: Vec<InstanceRow>,
         pending_handoff: usize,
+        absent: bool,
     },
     /// One instance's own conversation.
     SubagentInstanceTurns {
@@ -5346,7 +5367,10 @@ pub enum Update {
     },
     Event(TurnEvent),
     Approval(Approval),
-    ApprovalClosed(String),
+    ApprovalClosed {
+        id: String,
+        reason: String,
+    },
     /// The host would not take the answer: the request had gone, or the
     /// connection dropped. The card comes down and the rule it would have
     /// written is not on disk.
@@ -7559,6 +7583,8 @@ pub struct State {
     pub rule_notice: Option<String>,
     pub answering: Option<String>,
     pub clarifications: BTreeMap<String, ClarifyForm>,
+    /// Whether the clarify card's body is folded behind its question row.
+    pub clarify_folded: bool,
     pub credential: Option<CredentialRequest>,
     /// The credential requests behind the one on screen: a tool can ask for
     /// two keys in a row, and the second waits for the first to be answered.
@@ -7619,6 +7645,8 @@ pub struct State {
     pub tool_open: BTreeSet<u64>,
     /// The diff gap rows the reader has opened, keyed by their view and row.
     pub diff_gaps: BTreeSet<String>,
+    /// The delivery sections the reader has unfolded past their cap.
+    pub artifacts_open: BTreeSet<u64>,
     /// The questions that show every file they carry.
     pub ask_files_open: BTreeSet<u64>,
     /// The row whose menu is open, and where the reader pressed to open it.
@@ -7893,6 +7921,11 @@ pub struct State {
     /// Which of the two things the workspace shows: the files the session
     /// changed, or the folders the host holds.
     pub workspace_tab: String,
+    /// Whether the reader has picked a workspace view, or the launcher still
+    /// stands in for the first choice.
+    pub workspace_picked: bool,
+    /// The change row whose actions menu is open.
+    pub workspace_change_menu: Option<String>,
     /// The change the workspace is reading.
     pub workspace_change: Option<String>,
     /// The files the preview scene reads for itself.
@@ -8059,6 +8092,8 @@ pub struct State {
     /// The sub-agent instances this session has used.
     pub subagent_instances: Option<Vec<InstanceRow>>,
     pub subagent_instances_busy: bool,
+    /// The gateway does not serve the subagent instances surface.
+    pub subagent_instances_absent: bool,
     /// The instance whose conversation is open, by (agent, handle).
     pub subagent_instance_selected: Option<(String, String)>,
     pub subagent_instance_turns: Option<Vec<DirectTurn>>,
@@ -8579,6 +8614,7 @@ impl Default for State {
             rule_notice: None,
             answering: None,
             clarifications: BTreeMap::new(),
+            clarify_folded: false,
             credential: None,
             credential_queue: Vec::new(),
             credential_value: TextEdit::new(""),
@@ -8625,6 +8661,7 @@ impl Default for State {
             ask_clip_open: BTreeSet::new(),
             tool_open: BTreeSet::new(),
             diff_gaps: BTreeSet::new(),
+            artifacts_open: BTreeSet::new(),
             ask_files_open: BTreeSet::new(),
             ctx_menu: None,
             ctx_menu_point: None,
@@ -8850,7 +8887,9 @@ impl Default for State {
             pictures_asked: BTreeSet::new(),
             lightbox: None,
             lightbox_zoom: ImageZoom::new(),
-            workspace_tab: "files".into(),
+            workspace_tab: "changes".into(),
+            workspace_picked: false,
+            workspace_change_menu: None,
             workspace_change: None,
             demo_files: BTreeMap::new(),
             open_with_menu: false,
@@ -8973,6 +9012,7 @@ impl Default for State {
             subagents_open: false,
             subagent_instances: None,
             subagent_instances_busy: false,
+            subagent_instances_absent: false,
             subagent_instance_selected: None,
             subagent_instance_turns: None,
             subagent_instance_turns_busy: false,
@@ -9948,6 +9988,10 @@ impl State {
     /// markdown file reads as a document, and as the source it came from.
     pub fn toggle_file_source(&mut self) {
         self.file_source = !self.file_source;
+    }
+
+    pub fn set_file_source(&mut self, on: bool) {
+        self.file_source = on;
     }
 
     /// The folders the rail's conversations were pinned to, latest first,
@@ -10944,6 +10988,14 @@ impl State {
         }
     }
 
+    /// Fold or unfold the deliveries of one turn past their cap.
+    pub fn toggle_artifacts(&mut self, id: u64) {
+        if !self.artifacts_open.remove(&id) {
+            self.artifacts_open.insert(id);
+        }
+        self.revision += 1;
+    }
+
     /// Fold or unfold the hidden lines of one diff gap.
     pub fn toggle_diff_gap(&mut self, key: String) {
         if !self.diff_gaps.remove(&key) {
@@ -11001,6 +11053,23 @@ impl State {
     /// Fold the work of the turn under way behind one row: the trail a turn
     /// left behind folds away once its answer lands, and one click brings it
     /// back.
+    /// Whether the turn left anything above the stop note: prose, work or a
+    /// delivery the reader can still read.
+    fn turn_kept(&self) -> bool {
+        let start = self.turn_start.unwrap_or(0).min(self.entries.len());
+        self.entries[start..].iter().any(|entry| {
+            matches!(
+                entry.role,
+                Role::Raven
+                    | Role::Thinking
+                    | Role::Tool
+                    | Role::Fold
+                    | Role::Deliverable
+                    | Role::Delivered
+            )
+        })
+    }
+
     fn fold_turn(&mut self) {
         let start = self.turn_start.unwrap_or_else(|| {
             self.entries
@@ -11986,7 +12055,9 @@ impl State {
                     self.channel_qr = None;
                 }
                 self.channels_status = None;
-                self.notify(&message);
+                if !message.is_empty() {
+                    self.notify(&message);
+                }
             }
             Outcome::Refused(message) => {
                 self.channels_status = Some(message);
@@ -12510,6 +12581,7 @@ impl State {
     /// Which of the two things the workspace shows: the files the session
     /// changed, or the folders the host holds.
     pub fn workspace_show_tab(&mut self, tab: &str) {
+        self.workspace_picked = true;
         self.workspace_tab = tab.to_owned();
         if tab != "changes" {
             self.workspace_change = None;
@@ -12518,13 +12590,27 @@ impl State {
 
     /// The change the reader picked: its diff is what the workspace shows.
     pub fn workspace_open_change(&mut self, path: &str) {
+        self.workspace_picked = true;
         self.workspace_tab = "changes".into();
         self.workspace_change = Some(path.to_owned());
+        self.workspace_change_menu = None;
+    }
+
+    pub fn toggle_workspace_change_menu(&mut self, path: &str) {
+        if self.workspace_change_menu.as_deref() == Some(path) {
+            self.workspace_change_menu = None;
+        } else {
+            self.workspace_change_menu = Some(path.to_owned());
+        }
+    }
+
+    pub fn close_workspace_change_menu(&mut self) {
+        self.workspace_change_menu = None;
     }
 
     /// Show the file a change names, in the workspace's own file list.
     pub fn workspace_show_file(&mut self, path: &str) {
-        self.workspace_tab = "files".into();
+        self.workspace_show_tab("files");
         self.workspace_change = None;
         self.read_file(path.to_owned());
     }
@@ -14443,6 +14529,7 @@ impl State {
     pub fn open_subagents(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
+        self.workspace_picked = true;
         self.subagents_open = true;
         self.browser_open = false;
         self.settings_open = false;
@@ -16284,27 +16371,39 @@ impl State {
     /// The web client's chip carries the same three facts in its name.
     pub fn desk_button_name(&self) -> String {
         let mut parts = vec![if self.desk_palette_visible() {
-            crate::i18n::localize("Hide desk".into())
+            crate::i18n::shared("gui.collapse_ws").unwrap_or_else(|| "Collapse workspace".into())
         } else {
-            crate::i18n::localize("Desk".into())
+            crate::i18n::shared("gui.workspace").unwrap_or_else(|| "Workspace".into())
         }];
         let running = self.desk_running_tasks();
         if running > 0 {
             let count = running.to_string();
-            parts.push(crate::i18n::fill("{n} running", &[("n", &count)]));
+            parts.push(crate::i18n::shared_fill(
+                "gui.ws.tasks_running_tab",
+                &[("n", &count)],
+            ));
         }
         let needing = self.desk_needing_you();
         if needing > 0 {
             let count = needing.to_string();
-            parts.push(crate::i18n::fill("Needs you \u{b7} {n}", &[("n", &count)]));
+            parts.push(crate::i18n::shared_fill(
+                "gui.ws.needs_you_n",
+                &[("n", &count)],
+            ));
         }
         let unseen = self.desk_unread_count();
         if unseen > 0 {
             let count = unseen.to_string();
-            parts.push(crate::i18n::fill("{n} new", &[("n", &count)]));
+            parts.push(crate::i18n::shared_fill(
+                "gui.ws.unseen_tab",
+                &[("n", &count)],
+            ));
         }
         if self.waiting_for_subagents() {
-            parts.push(crate::i18n::localize("Subagents working".into()));
+            parts.push(
+                crate::i18n::shared("gui.ws.agents_working")
+                    .unwrap_or_else(|| "Subagents working".into()),
+            );
         }
         parts.join(", ")
     }
@@ -16721,6 +16820,13 @@ impl State {
     /// Open a delivered file in the desk, the way the React transcript opens a
     /// file from the tiles under a reply.
     pub fn open_deliverable_file(&mut self, file: &Deliverable) {
+        if self.reads_imported() {
+            let notice = crate::i18n::shared("gui.sess.imported_no_files").unwrap_or_else(|| {
+                "The files of an imported session are not on this machine".into()
+            });
+            self.notify(&notice);
+            return;
+        }
         if file.missing {
             self.desk_status = Some("This deliverable is missing on disk.".into());
             return;
@@ -16776,6 +16882,13 @@ impl State {
     pub fn desk_open_path(&mut self, path: &str) {
         let path = path.trim();
         if path.is_empty() {
+            return;
+        }
+        if self.reads_imported() {
+            let notice = crate::i18n::shared("gui.sess.imported_no_files").unwrap_or_else(|| {
+                "The files of an imported session are not on this machine".into()
+            });
+            self.notify(&notice);
             return;
         }
         self.refresh_desk();
@@ -17043,6 +17156,7 @@ impl State {
     pub fn open_browser(&mut self) {
         self.nav_drawer_open = false;
         self.rail_more_open = false;
+        self.workspace_picked = true;
         self.browser_open = true;
         self.browser_watch_supported = true;
         self.settings_open = false;
@@ -19674,10 +19788,12 @@ impl State {
             Update::SubagentInstances {
                 instances,
                 pending_handoff,
+                absent,
             } => {
                 self.subagent_pending_handoff = pending_handoff;
                 self.subagent_instances = Some(instances);
                 self.subagent_instances_busy = false;
+                self.subagent_instances_absent = absent;
             }
             Update::SubagentInstanceTurns {
                 session,
@@ -21041,10 +21157,16 @@ impl State {
                 self.approvals
                     .insert(approval.approval_id.clone(), approval);
             }
-            Update::ApprovalClosed(id) => {
+            Update::ApprovalClosed { id, reason } => {
                 self.approvals.remove(&id);
                 if self.answering.as_ref() == Some(&id) {
                     self.answering = None;
+                }
+                if reason == "timeout" || reason == "error" {
+                    let notice = crate::i18n::shared("gui.confirm.lapsed").unwrap_or_else(|| {
+                        "An approval request expired unanswered - the action did not run".into()
+                    });
+                    self.notify(&notice);
                 }
             }
             Update::ApprovalFailed(id) => {
@@ -22034,34 +22156,43 @@ impl State {
                     .as_ref()
                     .is_none_or(|active| Some(active) == turn_id.as_ref()) =>
             {
+                let cancelled =
+                    message == "turn_cancelled" || reason.as_deref() == Some("cancelled_by_client");
                 self.finish_turn();
                 self.fold_turn();
-                self.error = Some(
-                    if message == "turn_cancelled"
-                        || reason.as_deref() == Some("cancelled_by_client")
-                    {
-                        "Turn stopped.".into()
+                if cancelled {
+                    let key = if self.turn_kept() {
+                        "gui.halted"
                     } else {
-                        {
-                            let said = crate::i18n::shared_fill(
-                                "gui.turn_died",
-                                &[("e", &code.map(|code| code.to_string()).unwrap_or_default())],
-                            );
-                            let trimmed = said
-                                .trim_end()
-                                .trim_end_matches(['-', '\u{b7}'])
-                                .trim_end()
-                                .trim_end_matches('.')
-                                .trim_end()
-                                .to_owned();
-                            if trimmed.is_empty() {
-                                "The turn failed.".into()
-                            } else {
-                                trimmed
-                            }
+                        "gui.halted_bare"
+                    };
+                    let fallback = if key == "gui.halted" {
+                        "Stopped by user - the output above is kept"
+                    } else {
+                        "Stopped by user"
+                    };
+                    let title = crate::i18n::shared(key).unwrap_or_else(|| fallback.into());
+                    self.note_transcript(&title, "");
+                } else {
+                    self.error = Some({
+                        let said = crate::i18n::shared_fill(
+                            "gui.turn_died",
+                            &[("e", &code.map(|code| code.to_string()).unwrap_or_default())],
+                        );
+                        let trimmed = said
+                            .trim_end()
+                            .trim_end_matches(['-', '\u{b7}'])
+                            .trim_end()
+                            .trim_end_matches('.')
+                            .trim_end()
+                            .to_owned();
+                        if trimmed.is_empty() {
+                            "The turn failed.".into()
+                        } else {
+                            trimmed
                         }
-                    },
-                );
+                    });
+                }
                 self.drain_queue();
             }
             TurnEvent::Delivered(run) => self.legacy_delivery(run),
@@ -28082,7 +28213,7 @@ mod desk_chip_tests {
     #[test]
     fn the_desk_button_says_what_the_desk_is_doing() {
         let mut state = State::default();
-        assert_eq!(state.desk_button_name(), "Desk");
+        assert_eq!(state.desk_button_name(), "Workspace");
         state.boards = Some(TaskBoards {
             cards: vec![card("running")],
             completed_count: 0,
@@ -28123,7 +28254,7 @@ mod desk_chip_tests {
             completed_count: 1,
             needs_you_count: 0,
         });
-        assert_eq!(state.desk_button_name(), "Desk");
+        assert_eq!(state.desk_button_name(), "Workspace");
         assert_eq!(state.desk_unseen_total(), 0);
     }
 }

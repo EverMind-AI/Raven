@@ -3486,6 +3486,14 @@ fn channel_sheet(state: &State, channel: &ChannelRow, layout: Layout) -> El {
     let signing = crate::app::channel_scan_login(channel)
         && channel_conn_state(channel) != ChannelConnState::Live;
     let (state_cls, state_text) = channel_state_line(channel, host_up);
+    let state_text = if signing && shown != ChannelShown::Broken {
+        shared_word(
+            "gui.conn.cost_scan_line",
+            "Signs in by scanning a code on your phone.",
+        )
+    } else {
+        state_text
+    };
     let state_ink = match state_cls {
         "ok" => GREEN,
         "bad" => CLAY,

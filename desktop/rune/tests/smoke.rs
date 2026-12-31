@@ -4776,7 +4776,7 @@ fn a_workspace_file_can_be_shown_on_the_host() {
     let script = dir.join("reveal.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}]}"#,
     )
     .expect("write the reveal script");
     App::new(raven_rune::headless_spec())
@@ -4818,7 +4818,7 @@ fn a_workspace_path_can_be_copied() {
     let script = dir.join("copy.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}]}"#,
     )
     .expect("write the copy script");
     App::new(raven_rune::headless_spec())
@@ -4854,7 +4854,7 @@ fn a_markdown_file_is_read_as_prose_in_the_workspace() {
     let script = dir.join("prose.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}]}"#,
     )
     .expect("write the prose script");
     App::new(raven_rune::headless_spec())
@@ -5157,7 +5157,7 @@ fn a_code_file_in_the_workspace_is_read_as_its_lines() {
     let script = dir.join("code.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/main.rs"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/main.rs"}]}"#,
     )
     .expect("write the code script");
     App::new(raven_rune::headless_spec())
@@ -5193,7 +5193,7 @@ fn a_picture_in_the_workspace_is_drawn() {
     let script = dir.join("picture.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/diagram.png"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/diagram.png"}]}"#,
     )
     .expect("write the picture script");
     App::new(raven_rune::headless_spec())
@@ -5230,7 +5230,7 @@ fn a_workspace_file_can_be_handed_to_an_application() {
     let script = dir.join("apps.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}]}"#,
     )
     .expect("write the apps script");
     App::new(raven_rune::headless_spec())
@@ -5266,7 +5266,7 @@ fn the_application_a_reader_picks_is_remembered_for_that_kind_of_file() {
     let script = dir.join("remembered.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}, {"t": 0.50, "type": "tap", "key": "open-with-keynote"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}, {"t": 0.50, "type": "tap", "key": "open-with-keynote"}]}"#,
     )
     .expect("write the remembered script");
     App::new(raven_rune::headless_spec())
@@ -5342,7 +5342,7 @@ fn a_file_the_client_cannot_draw_wears_its_own_card() {
     let script = dir.join("undrawn.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/bundle.bin"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/bundle.bin"}]}"#,
     )
     .expect("write the undrawn script");
     App::new(raven_rune::headless_spec())
@@ -5379,7 +5379,7 @@ fn a_pdf_is_drawn_one_page_at_a_time() {
     let script = dir.join("pdf-pages.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/guide.pdf"}, {"t": 0.60, "type": "tap", "key": "workspace-page-next"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/guide.pdf"}, {"t": 0.60, "type": "tap", "key": "workspace-page-next"}]}"#,
     )
     .expect("write the pdf pages script");
     App::new(raven_rune::headless_spec())
@@ -5436,7 +5436,7 @@ fn an_html_file_switches_between_static_preview_and_source() {
     let script = dir.join("html-page.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/report.html"}, {"t": 0.70, "type": "tap", "key": "workspace-source"}, {"t": 1.20, "type": "tap", "key": "workspace-source"}, {"t": 1.60, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/report.html"}, {"t": 0.70, "type": "tap", "key": "workspace-source"}, {"t": 1.20, "type": "tap", "key": "workspace-mode-rendered"}, {"t": 1.60, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
     )
     .expect("write the html page script");
     App::new(raven_rune::headless_spec())
@@ -5562,7 +5562,7 @@ fn a_json_file_folds_its_tree_from_the_keyboard() {
     let script = dir.join("json-folds.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.45, "type": "wheel", "key": "workspace-files", "dy": -600}, {"t": 0.75, "type": "tap", "key": "fs-/work/raven/config.json"}, {"t": 1.15, "type": "focus_key", "focus_key": "json-node-root.0"}, {"t": 1.35, "type": "key", "name": "Enter"}, {"t": 1.65, "type": "key", "name": " "}, {"t": 1.85, "type": "key-up", "name": " "}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.45, "type": "wheel", "key": "workspace-files", "dy": -600}, {"t": 0.75, "type": "tap", "key": "fs-/work/raven/config.json"}, {"t": 1.15, "type": "focus_key", "focus_key": "json-node-root.0"}, {"t": 1.35, "type": "key", "name": "Enter"}, {"t": 1.65, "type": "key", "name": " "}, {"t": 1.85, "type": "key-up", "name": " "}]}"#,
     )
     .expect("write the json folds script");
     App::new(raven_rune::headless_spec())
@@ -5616,7 +5616,7 @@ fn a_long_code_file_asks_before_showing_the_rest() {
     let script = dir.join("code-more.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.45, "type": "wheel", "key": "workspace-files", "dy": -600}, {"t": 0.75, "type": "tap", "key": "fs-/work/raven/long.rs"}, {"t": 1.15, "type": "focus_key", "focus_key": "code-lines-more"}, {"t": 1.35, "type": "key", "name": "Enter"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.45, "type": "wheel", "key": "workspace-files", "dy": -600}, {"t": 0.75, "type": "tap", "key": "fs-/work/raven/long.rs"}, {"t": 1.15, "type": "focus_key", "focus_key": "code-lines-more"}, {"t": 1.35, "type": "key", "name": "Enter"}]}"#,
     )
     .expect("write the code more script");
     App::new(raven_rune::headless_spec())

@@ -157,15 +157,18 @@ pub fn when_text(when: &Moment, now: &Moment) -> String {
     }
     let days = now.days_since(when);
     if days == 1 {
-        return crate::i18n::tr("Yesterday");
+        return crate::i18n::shared("gui.time.yest").unwrap_or_else(|| "yesterday".into());
     }
     if days == 2 {
-        return crate::i18n::tr("2 days ago");
+        return crate::i18n::shared("gui.time.dbyest").unwrap_or_else(|| "2 days ago".into());
     }
+    let month = when.month.to_string();
+    let day = when.day.to_string();
     if when.year == now.year {
-        format!("{:02}-{:02}", when.month, when.day)
+        crate::i18n::shared_fill("gui.time.md", &[("m", &month), ("d", &day)])
     } else {
-        format!("{}-{:02}-{:02}", when.year, when.month, when.day)
+        let year = when.year.to_string();
+        crate::i18n::shared_fill("gui.time.ymd", &[("y", &year), ("m", &month), ("d", &day)])
     }
 }
 
@@ -599,10 +602,10 @@ mod tests {
         crate::i18n::set_language("en");
         let now = moment(2026, 12, 22, 12, 0);
         assert_eq!(when_text(&moment(2026, 12, 22, 9, 5), &now), "09:05");
-        assert_eq!(when_text(&moment(2026, 12, 21, 9, 5), &now), "Yesterday");
+        assert_eq!(when_text(&moment(2026, 12, 21, 9, 5), &now), "yesterday");
         assert_eq!(when_text(&moment(2026, 12, 20, 9, 5), &now), "2 days ago");
-        assert_eq!(when_text(&moment(2026, 12, 10, 9, 5), &now), "12-10");
-        assert_eq!(when_text(&moment(2025, 12, 10, 9, 5), &now), "2025-12-10");
+        assert_eq!(when_text(&moment(2026, 12, 10, 9, 5), &now), "12/10");
+        assert_eq!(when_text(&moment(2025, 12, 10, 9, 5), &now), "2025/12/10");
     }
 
     #[test]
