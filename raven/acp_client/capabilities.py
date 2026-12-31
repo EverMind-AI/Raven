@@ -1493,7 +1493,7 @@ async def verify_agent(
         needs_auth: bool = False,
         unfetched: bool = False,
     ) -> CapabilitySnapshot:
-        hs = hs or _Handshake()
+        hs = redactor.payload(hs or _Handshake())
         full = "; ".join([detail, *hs.warnings]) if hs.warnings else detail
         return CapabilitySnapshot(
             agent=name,

@@ -527,3 +527,53 @@ async def test_recreating_a_forgotten_instance_does_not_resend_private_history(i
     sent = json.dumps([body["messages"] for _, body in provider.calls])
     assert "new-conversation" in sent and "first-private-message" not in sent
     assert len([event for event in gateway.keys.audit() if event.action == "issue"]) == 1
+
+
+async def test_same_instance_recovers_each_opencode_profile_after_native_override(
+    installed, lab, tmp_path, monkeypatch
+):
+    from raven.agent.subagent.backends import build_third_party_backend, env, model_reuse
+    from raven.agent.subagent.instances import InstanceRegistry
+    from tests.test_subagent_model_reuse import configured
+
+    _, _, provider = installed
+    folder = tmp_path / "launch"
+    folder.mkdir()
+    (folder / "opencode").symlink_to(os.environ["RAVEN_TEST_OPENCODE_BIN"])
+    shell = {**env.login_shell_env(), "PATH": str(folder) + os.pathsep + os.defpath}
+    monkeypatch.setattr(env, "login_shell_env", lambda: dict(shell))
+    monkeypatch.setattr(model_reuse, "model_agent_version", lambda cfg: "1.18.25")
+    row, host, ref = configured()
+    host.providers.custom.api_base = lab[4]
+    host.providers.custom.api_key = provider.keys["first"]
+    row.raven_model = ref
+    row.raven_model_transport = "direct"
+    host.subagents.agents = [row]
+    monkeypatch.setattr("raven.config.loader.load_config", lambda *args, **kwargs: host)
+    pool = AcpConnectionPool()
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    await registry.upsert_spawn("demo", row.name, "same", "running")
+    agent = build_third_party_backend(row, registry=registry, pool=pool)
+    agent._snapshot = CapabilitySnapshot(
+        agent=row.name, fingerprint="fp", status="ready", detail="ok", measured_at_ms=1, can_load=True
+    )
+    try:
+        for index, model in enumerate((None, "native/demo", None, "native/demo")):
+            provider.calls.clear()
+            async with asyncio.timeout(35):
+                await agent.run(
+                    f"message-{index}",
+                    task_id=str(index),
+                    workspace=provider.workspace,
+                    session_key="demo",
+                    instance="same",
+                    executor=None,
+                    session_model=model,
+                )
+            sent = json.dumps([body["messages"] for _, body in provider.calls if body.get("tools")])
+            assert f"message-{index}" in sent
+            assert f"message-{1 - index % 2}" not in sent
+            if index >= 2:
+                assert f"message-{index - 2}" in sent
+    finally:
+        await pool.close_all()

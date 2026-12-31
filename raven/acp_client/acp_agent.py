@@ -96,7 +96,7 @@ from raven.agent.subagent.backends.observability import (
     record_outcome,
     record_session,
 )
-from raven.agent.subagent.instances import InstanceRegistry, get_registry
+from raven.agent.subagent.instances import InstanceRegistry, get_registry, instance_generation
 from raven.agent.subagent.live_control import stop_requested
 from raven.agent.subagent.mcp_grant import McpDispatchError, McpGrant, McpSource, acp_target, resolve_grant
 from raven.agent.tools.removals import RemovalWatch
@@ -1086,7 +1086,7 @@ class _SessionState:
     row's value finds an empty ``pushed`` and never sends the session back, leaving
     a live direct chat on the old value while every surface reports the agent's own."""
 
-    gateway_generation: str | None = None
+    instance_generation: str | None = None
     option: str = ""
     baseline: str = ""
     baseline_known: bool = False
@@ -2675,23 +2675,31 @@ class AcpAgentBackend:
             return False
         return self._gateway_sessions(client) is not None or self.is_stateful
 
-    async def _gateway_generation(self, skey: str, handle: str) -> str:
-        # A handle is reusable, even within one millisecond. Only the registry generation
-        # may cross processes; the private OpenCode session id stays in its pool slot.
-        row = await asyncio.to_thread(self._registry.spawn_entry, skey, self.name, handle)
-        return str(row.get("instanceGeneration") or row.get("createdAtMs")) if row else ""
+    def _direct_profile(self, client: Any) -> str | None:
+        if self.raven_model is None or self._gateway_config is not None:
+            return None
+        launch = getattr(client, "raven_model_launch", None)
+        return launch.identity if launch is not None else None
 
-    async def _bind_session(self, client: Any, skey: str, handle: str, session_id: str | None) -> None:
+    async def _bind_session(
+        self, client: Any, skey: str, handle: str, session_id: str | None, *, retiring: str | None = None
+    ) -> None:
         sessions = self._gateway_sessions(client)
         if sessions is not None:
             if session_id is None:
-                sessions.pop((skey, handle), None)
+                if retiring is None or sessions.get((skey, handle)) == retiring:
+                    sessions.pop((skey, handle), None)
             else:
                 state = _session_state(client, session_id)
-                generation = await self._gateway_generation(skey, handle)
-                if state.gateway_generation is None or state.gateway_generation == generation:
-                    state.gateway_generation = generation
+                row = await asyncio.to_thread(self._registry.spawn_entry, skey, self.name, handle)
+                generation = instance_generation(row)
+                if state.instance_generation is None or state.instance_generation == generation:
+                    state.instance_generation = generation
                     sessions[skey, handle] = session_id
+        elif profile := self._direct_profile(client):
+            identity = session_id or retiring
+            generation = _session_state(client, identity).instance_generation if identity else None
+            await self._registry.bind_direct(skey, self.name, handle, profile, session_id, generation, retiring)
         elif session_id is None:
             await self._registry.unbind(skey, self.name, handle)
         else:
@@ -2805,8 +2813,10 @@ class AcpAgentBackend:
         started = time.monotonic()
         grant = mcp_grant if mcp_grant is not None else await self.resolve_mcp_grant_async(mcps)
         lent: tuple[str, ...] | None = None
+        run_activity = activity.current()
         async with self._mcp_endpoints(task_id, grant, launched) as endpoints:
             with (
+                remote_runs.report_on_return(run_activity.managed_result if run_activity else None) as hold_result,
                 external_agent_span(agent=self.name, transport="acp", task_id=task_id, instance=handle) as span,
                 self._annotate_mcp_failure(grant),
             ):
@@ -3113,7 +3123,7 @@ class AcpAgentBackend:
                         elif unsettled and not closed:
                             # A turn that outlived the cancel budget can still be
                             # running unless close confirmed it was released.
-                            await self._bind_session(client, skey, handle, None)
+                            await self._bind_session(client, skey, handle, None, retiring=session_id)
                             self._forget_session_and_spend(client, session_id)
                         elif not resumed:
                             # The regular commit is unreachable here. Keep the
@@ -3162,11 +3172,13 @@ class AcpAgentBackend:
                             # that stops between either and its announce has no
                             # other way back to the run, and the machine's record
                             # of the task says how it ended.
+                            defer = answered and not reported_by_caller and hold_result(tracker.run)
                             self._untrack(
                                 client,
                                 tracker,
-                                reported_by_caller=reported_by_caller,
-                                keep=remote.leaving()
+                                reported_by_caller=reported_by_caller or defer,
+                                keep=defer
+                                or remote.leaving()
                                 or (
                                     tracker.run.grant is not None
                                     and not answered
@@ -3336,7 +3348,7 @@ class AcpAgentBackend:
         elif unsettled:
             # A timed-out turn that outlived the cancel budget can still be running.
             try:
-                await self._bind_session(client, skey, handle, None)
+                await self._bind_session(client, skey, handle, None, retiring=session_id)
             except Exception:  # noqa: BLE001 - the prompt's own error is the one to raise
                 logger.warning(
                     "acp agent {!r}: unbinding failed session {!r} for {} failed",
@@ -3783,13 +3795,20 @@ class AcpAgentBackend:
         generation = None
         if self._stateful_on(client):
             sessions = self._gateway_sessions(client)
+            profile = self._direct_profile(client)
+            if sessions is not None or profile:
+                row = await asyncio.to_thread(self._registry.spawn_entry, skey, self.name, handle)
+                generation = instance_generation(row)
             if sessions is not None:
-                generation = await self._gateway_generation(skey, handle)
                 known = sessions.get((skey, handle))
-                if known and _session_state(client, known).gateway_generation != generation:
+                if known and _session_state(client, known).instance_generation != generation:
                     sessions.pop((skey, handle))
                     self._forget_session_and_spend(client, known)
                     known = None
+            elif profile:
+                known = (row or {}).get("directSessions", {}).get(profile)
+                if known:
+                    _session_state(client, known).instance_generation = generation
             else:
                 known = await self._registry.lookup(skey, self.name, handle, kind="acp")
             if known is not None:
@@ -3849,7 +3868,7 @@ class AcpAgentBackend:
                         known,
                         exc.message,
                     )
-                    await self._bind_session(client, skey, handle, None)
+                    await self._bind_session(client, skey, handle, None, retiring=known)
                     self._forget_session_and_spend(client, known)
                     lost = exc.message
                 else:
@@ -3877,7 +3896,7 @@ class AcpAgentBackend:
         if not isinstance(session_id, str) or not session_id:
             raise AcpEmptyTurnError(f"acp agent {self.name!r}: session/new returned no sessionId")
         _fresh_session_state(client, session_id)
-        _session_state(client, session_id).gateway_generation = generation
+        _session_state(client, session_id).instance_generation = generation
         self._note_session_model(client, session_id, result)
         self._note_session_effort(client, session_id, result)
         self._note_session_mode(client, session_id, result)

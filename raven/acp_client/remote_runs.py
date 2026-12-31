@@ -35,7 +35,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -43,6 +43,9 @@ from raven.home import raven_home
 from raven.providers.gateway_keys import GatewayKeys
 from raven.utils.model_gateway import ContractError, Device, Grant
 from raven.utils.pid import pid_alive
+
+if TYPE_CHECKING:
+    from raven.agent.subagent.activity import DeferredResult
 
 #: Where the records live under the raven home.
 RUNS_DIR = ("machines", "runs")
@@ -212,6 +215,33 @@ def conclude(run: RemoteRun) -> None:
         except RuntimeError:
             logger.warning("Managed result synchronization deferred for {}", run.task)
     forget(run.task)
+
+
+@contextlib.contextmanager
+def report_on_return(owner: DeferredResult | None) -> Iterator[Callable[[RemoteRun], bool]]:
+    """Transfer a managed reply to its output writer or conclude it when the backend returns."""
+    pending_result: RemoteRun | None = None
+
+    def hold(run: RemoteRun) -> bool:
+        nonlocal pending_result
+        if run.grant is None:
+            return False
+        pending_result = run
+        return True
+
+    try:
+        yield hold
+        if pending_result is not None:
+            run = pending_result
+            if owner and (owner.session_key, owner.task_id) == (run.session_key, run.task_id):
+                owner.on_save = lambda: conclude(run)
+                owner.on_release = lambda: release(run.task)
+            else:
+                conclude(run)
+            pending_result = None
+    finally:
+        if pending_result is not None:
+            release(pending_result.task)
 
 
 def retry_deliveries(device: Device, keys: GatewayKeys) -> None:
@@ -515,6 +545,7 @@ __all__ = [
     "path_of",
     "pending",
     "record",
+    "report_on_return",
     "refresh",
     "retry_deliveries",
     "release",

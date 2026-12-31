@@ -76,7 +76,10 @@ prompting. Updating an Agent does not automatically expand compatibility.
 Only a single representable endpoint and API-key connection is exported.
 OAuth subscriptions, cloud signing, endpoint/key rotation policies, unsupported
 TLS or header settings, request overrides and credentials embedded in URLs are
-excluded. Native Gemini and other dedicated drivers are not treated as Chat
+excluded. Direct connectors and gateway routes match request overrides
+using the same identifiers as Raven's request builders. Chat checks the
+LiteLLM routing prefix before stripping it for the Agent. Responses and
+Messages check the stored model ID. Native Gemini and other dedicated drivers are not treated as Chat
 Completions merely because a model has a default `chat` protocol value.
 
 Runtime model capacities are reused from Raven's request catalogue. Private
@@ -91,10 +94,11 @@ spawn environment. Sensitive headers use environment references where supported.
 Copilot's private registry reads the key through a small credential command;
 the command line and generated script contain no key value.
 
-The connector masks exact API key and private header values echoed in ACP
-errors, stderr and frame journal entries. This protects diagnostics and
-capability snapshots. It cannot identify transformed or partial values
-returned by an Agent.
+The connector masks exact API key and private header values in ACP
+errors, stderr, display updates, handshake snapshots and frame journals.
+Consecutive response chunks of the same kind are checked together for a
+credential split across chunks. This does not remove historical copies or
+identify encoded, transformed or incomplete credentials.
 
 Profiles use private directories and atomic files, reject symbolic links, and
 do not overwrite the Agent's existing authentication or model settings. A
@@ -213,6 +217,14 @@ supported model-control API before an inference prompt is sent. A missing model,
 stops the Raven-bound run before its prompt. Native-mode fallback behavior is
 unchanged. Codex receives a host-provided session title so its adapter does not
 choose an unrelated fixed model for title generation.
+
+For a stateful Agent, native sessions and direct model profiles have
+separate bindings under one instance handle. Returning to an unchanged
+direct profile resumes its own session when the Agent supports it.
+Forgetting the instance clears all of its profile bindings. The registry
+retains legacy session IDs as native bindings because their original
+profile cannot be inferred. The first direct turn after upgrade can
+therefore start a new conversation.
 
 Private model menus are used for runtime validation and never replace the
 cached native model menu. While a Raven selection is active, refresh recomputes

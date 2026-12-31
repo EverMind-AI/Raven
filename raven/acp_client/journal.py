@@ -39,6 +39,7 @@ import os
 import shutil
 import time
 from copy import deepcopy
+from dataclasses import fields, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TextIO
@@ -91,6 +92,7 @@ class ConnectorRedactor:
             if value and (key == "RAVEN_CONNECTOR_API_KEY" or key.startswith("RAVEN_CONNECTOR_HEADER_"))
         }
         self._values = sorted(values, key=len, reverse=True)
+        self._tails: dict[int, dict[str, str]] = {}
 
     def __bool__(self) -> bool:
         return bool(self._values)
@@ -109,7 +111,49 @@ class ConnectorRedactor:
             return {key: self.payload(item) for key, item in value.items()}
         if isinstance(value, list):
             return [self.payload(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(self.payload(item) for item in value)
+        if is_dataclass(value) and not isinstance(value, type):
+            return replace(value, **{f.name: self.payload(getattr(value, f.name)) for f in fields(value)})
         return value
+
+    def update(self, update: dict[str, Any], prompt: int | None) -> None:
+        """Sanitize the display fields only. The router still needs the original protocol IDs."""
+        kind = update.get("sessionUpdate")
+        if prompt is not None and kind in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk"):
+            tails = self._tails.setdefault(prompt, {})
+            update["content"] = self._content(update.get("content"), kind, tails)
+        for field in ("content", "title", "entries", "rawInput", "rawOutput", "locations"):
+            if field in update:
+                update[field] = self.payload(update[field])
+
+    def _content(self, content: Any, kind: str, tails: dict[str, str]) -> Any:
+        if isinstance(content, list):
+            return [self._content(item, kind, tails) for item in content]
+        if isinstance(content, dict):
+            key = "text" if isinstance(content.get("text"), str) else "content"
+            if key in content:
+                content[key] = self._content(content[key], kind, tails)
+            return content
+        if not isinstance(content, str):
+            return content
+        text = self.text(tails.pop(kind, "") + content)
+        # A credential may straddle notifications. Hold only a possible prefix until the next delta.
+        end = len(text)
+        for secret in self._values:
+            start = text.find(secret[0], max(0, len(text) - len(secret) + 1), end)
+            while start >= 0:
+                if secret.startswith(text[start:]):
+                    end = start
+                    break
+                start = text.find(secret[0], start + 1, end)
+        if end < len(text):
+            tails[kind] = text[end:]
+        return text[:end]
+
+    def finish(self, request_id: int) -> dict[str, str]:
+        """Return any safe trailing fragments before the prompt's response closes its collector."""
+        return self._tails.pop(request_id, {})
 
 
 def redact_acp_frame(frame: dict[str, Any]) -> dict[str, Any]:

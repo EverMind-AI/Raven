@@ -1899,3 +1899,32 @@ def test_invalid_extra_provider_reports_safe_launch_error(tmp_path, monkeypatch)
         prepare_launch(agent, ref, config)
     assert "sensitive-key" not in str(caught.value)
     assert model_unavailable_reason(agent, config) == str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "protocol,pattern,blocked",
+    [
+        ("chat", "OPENAI/gpt-4.1", True),
+        ("chat", "gpt-4.1", True),
+        ("chat", "unrelated/gpt-4.1", False),
+        ("responses", "custom/gpt-4.1", True),
+        ("responses", "openai/gpt-4.1", False),
+    ],
+)
+def test_model_overrides_follow_the_runtime_route_in_both_transports(protocol, pattern, blocked, tmp_path, monkeypatch):
+    from raven.providers.gateway_routes import RouteBinding, resolve_binding
+    from raven.utils.model_gateway import Refusal
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, config, ref = configured(protocol=protocol)
+    config.agents.defaults.model_overrides = {pattern: {"temperature": 0.3}}
+    route = resolve_binding(config, ref)
+    if blocked:
+        assert route is Refusal.UNSUPPORTED_CAPABILITY
+        assert not model_choices(agent, config)
+        with pytest.raises(ModelReuseError, match="overrides"):
+            prepare_launch(agent, ref, config)
+    else:
+        assert isinstance(route, RouteBinding)
+        assert model_choices(agent, config)
+        assert prepare_launch(agent, ref, config).wire_model == route.wire_model == "gpt-4.1"

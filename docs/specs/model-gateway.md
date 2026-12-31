@@ -330,6 +330,11 @@ retries a stalled transfer after 30 seconds without progress. A changed
 Host prompt timeout does not cancel work the Node already accepted.
 An explicit user cancellation still applies.
 
+A managed DAG turn keeps its recovery record until the runner has saved
+both the node output and the attempt archive. If either write fails, or
+the turn is interrupted before the writes finish, the Host releases its
+claim and leaves the result available for recovery.
+
 Once the reply is reported, the Host marks its run record before queuing
 the ACK in SQLite. Sync or restart can retry the database write without
 reporting the reply again.

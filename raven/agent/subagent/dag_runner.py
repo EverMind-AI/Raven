@@ -4154,6 +4154,7 @@ async def _attempt_node(
     dispatched = False
     keep_turn_out = False
     interrupt = asyncio.timeout(None)
+    delivery = activity.DeferredResult(session_key or "default", node.id)
     try:
         rendered_prompt = await render_prompt(
             node,
@@ -4298,6 +4299,7 @@ async def _attempt_node(
                 instance=(session_key or "", node.subagent, node.instance or node.id),
                 prompt=prompt,
             ) as did:
+                did.managed_result = delivery
                 loop = asyncio.get_running_loop()
                 control = LiveDelegation(
                     did.uid, node.subagent, node.instance or node.id, lambda: interrupt.reschedule(loop.time())
@@ -4388,6 +4390,7 @@ async def _attempt_node(
         persisted = activity.persisted_output(did, result) or ""
         await store.write_text(output_path, persisted)
         await store.write_text(store.attempt_output_path(node.id, attempt), persisted)
+        delivery.saved()
         await _write_node_closing(store, node.id, did)
         node_output = result
         status[node.id] = "completed"
@@ -4422,6 +4425,8 @@ async def _attempt_node(
             node.id,
             classify_ending(exc, did, host_interrupted=interrupt.expired(), dispatched=dispatched),
         )
+    finally:
+        delivery.release()
     # Written before the verdict, not after: the production judge reads this
     # file back through `store.transcript_path` to build its evidence, so
     # writing it later meant a first attempt was always judged with no

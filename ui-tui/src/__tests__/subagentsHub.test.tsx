@@ -1277,6 +1277,62 @@ describe('SubagentsHub form and delete confirm', () => {
     expect(draft).not.toContain('Revocation pending delivery')
   })
 
+  it.each(['same', 'reordered', 'changed', 'moved', 'removed'])(
+    'keeps a pending edit on its target after a %s probe',
+    async change => {
+      const row: SubagentRow = {
+        ...CODER_ROW,
+        kind: 'acp',
+        preset: 'opencode',
+        gateway_choices: [],
+        raven_model_choices: [{ name: 'Local', provider: 'custom', model: 'demo' }]
+      }
+      let resolve!: (value: SubagentsListResult) => void
+      const probe = new Promise<SubagentsListResult>(done => {
+        resolve = done
+      })
+      const h = mount({
+        rows: [row],
+        requestImpl: method => (method === 'subagents.probe' ? probe : undefined)
+      })
+      try {
+        await waitForFrame(h, 'Coder')
+        await h.type('r')
+        await waitForRpcCall(h.gw.request, 'subagents.probe')
+        expect(h.gw.request).toHaveBeenCalledWith('subagents.probe', {})
+        await h.type(ENTER)
+        await waitForFrame(h, 'Edit subagent')
+        await h.type(LEFT)
+        const other = { ...CODER_ROW, name: 'Other' }
+        const fresh = { ...row, probe_detail: 'checked' }
+        if (change === 'changed') {
+          fresh.raven_model = { provider: 'custom', model: 'different' }
+        } else if (change === 'moved') {
+          fresh.machine = 'lab'
+        }
+        resolve({ rows: change === 'removed' ? [other] : change === 'reordered' ? [other, fresh] : [fresh] })
+        await probe
+        await h.type(TAB)
+        await h.type(ENTER)
+        if (change === 'changed' || change === 'moved' || change === 'removed') {
+          await waitForFrame(h, 'Change not saved')
+          expect(h.gw.request.mock.calls.some(([method]) => method === 'subagents.update')).toBe(false)
+        } else {
+          await waitForRpcCall(h.gw.request, 'subagents.update')
+          expect(h.gw.request).toHaveBeenCalledWith('subagents.update', {
+            name: 'Coder',
+            new_name: 'Coder',
+            description: 'coding',
+            raven_model_transport: 'direct',
+            raven_model: { provider: 'custom', model: 'demo' }
+          })
+        }
+      } finally {
+        h.unmount()
+      }
+    }
+  )
+
   it('selects an authorized remote route and keeps native credentials out of the write', async () => {
     const h = mount({
       rows: [

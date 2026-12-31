@@ -452,6 +452,21 @@ type Stage = 'confirm-delete' | 'form' | 'list'
 type FormMode = 'add' | 'edit'
 type FormField = 'description' | 'key' | 'name'
 
+function sameFormTarget(row: SubagentRow, opened: SubagentRow): boolean {
+  return (
+    row.name === opened.name &&
+    row.kind === opened.kind &&
+    row.preset === opened.preset &&
+    row.configured === opened.configured &&
+    row.vendored === opened.vendored &&
+    row.machine === opened.machine &&
+    row.model === opened.model &&
+    row.raven_model_transport === opened.raven_model_transport &&
+    row.raven_model?.provider === opened.raven_model?.provider &&
+    row.raven_model?.model === opened.raven_model?.model
+  )
+}
+
 export function gatewayOptions(row: SubagentRow, current: boolean, refreshed?: SubagentsRefreshModelsResult) {
   const menu = refreshed ?? row
   const status = menu.gateway_status
@@ -666,7 +681,10 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
   const drilldown = useMemo(() => buildSubagentView(rows, 'uninstalled'), [rows])
   const { items, lines } = view === 'main' ? main : drilldown
   const selectedItem = items[idx]
-  const selected = selectedItem?.kind === 'row' ? selectedItem.row : undefined
+  const cursorRow = selectedItem?.kind === 'row' ? selectedItem.row : undefined
+  // A probe can replace or reorder the roster while the user edits a draft.
+  const editing = stage === 'form' && formRow ? rows.find(row => sameFormTarget(row, formRow)) : undefined
+  const selected = stage === 'form' ? (editing ?? formRow) : cursorRow
   const gateway =
     selected?.preset === 'opencode' && selected.kind === 'acp' && !selected.vendored && selected.gateway_choices
       ? gatewayOptions(selected, gatewayId === 'current', gatewayMenu)
@@ -808,8 +826,8 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
       return
     }
 
-    if ((gateway && selected !== formRow) || (gatewayId !== 'current' && !model)) {
-      setFormError(uiText('gui.agent.model_failed'))
+    if (!editing || (gatewayId !== 'current' && !model)) {
+      setFormError(uiText(editing ? 'gui.agent.model_failed' : 'gui.agent.bad_save'))
       return
     }
 
@@ -954,6 +972,10 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
         return
       }
       if (gateway && key.ctrl && ch === 'r') {
+        if (!editing) {
+          setFormError(uiText('gui.agent.bad_save'))
+          return
+        }
         const id = ++gatewayRequest.current
         setSyncing(true)
         setFormError('')

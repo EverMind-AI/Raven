@@ -1009,6 +1009,7 @@ class AcpClient:
             self._pending.pop(request_id, None)
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
+            self._redactor.finish(request_id)
             self._request_answered.pop(request_id, None)
 
     @property
@@ -1072,6 +1073,7 @@ class AcpClient:
             self._pending.pop(request_id, None)
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
+            self._redactor.finish(request_id)
 
     @property
     def prompting(self) -> bool:
@@ -1240,7 +1242,7 @@ class AcpClient:
             self._journal.note(
                 "out",
                 frame=self._redactor.payload(redact_acp_frame(frame)),
-                session=session or self._frame_session(frame),
+                session=self._redactor.payload(session or self._frame_session(frame)),
             )
         try:
             await self._endpoint.write(protocol.encode(frame))
@@ -1276,22 +1278,11 @@ class AcpClient:
                         "private launch" if self._redactor else exc,
                     )
                     continue
-                if self._redactor and "error" in frame:
-                    frame["error"] = self._redactor.payload(frame["error"])
                 self._last_frame_at = time.monotonic()
-                session_of_frame = self._frame_session(frame)
-                # Before dispatch, so a notification the router has no sink for
-                # is recorded rather than dropped with only a debug line.
-                if self._journal is not None:
-                    self._journal.note("in", frame=self._redactor.payload(frame), session=session_of_frame)
-                try:
-                    await self._dispatch(frame)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - one bad frame must not end the read loop
-                    logger.opt(exception=True).warning(
-                        "acp agent {!r}: dropped frame that failed dispatch: {}", self.name, exc
-                    )
+                session = self._frame_session(frame)
+                if self._redactor:
+                    await self._redact_incoming(frame, session)
+                await self._receive(frame, session)
                 # Told after the frame is dealt with, so what an endpoint
                 # records as read is what was read: a channel to a machine
                 # keeps the count a later attach goes on from.
@@ -1316,6 +1307,51 @@ class AcpClient:
                     task.cancel()
                 await self._settle_exit()
             self._fail_pending(self._ended_error())
+
+    async def _redact_incoming(self, frame: dict[str, Any], session: str | None) -> None:
+        if "error" in frame:
+            frame["error"] = self._redactor.payload(frame["error"])
+        if frame.get("method") == "session/update" and "id" not in frame:
+            params = frame.get("params")
+            update = params.get("update") if isinstance(params, dict) else None
+            if not isinstance(update, dict):
+                return
+            request_id = next(
+                (
+                    i
+                    for i, method in self._request_methods.items()
+                    if method == "session/prompt" and self._request_sessions.get(i) == session
+                ),
+                None,
+            )
+            self._redactor.update(update, request_id)
+            if update.get("sessionUpdate") not in ("tool_call", "plan") and not (
+                update.get("sessionUpdate") == "tool_call_update"
+                and update.get("status") not in ("pending", "in_progress")
+            ):
+                return
+        elif "method" not in frame:
+            request_id = frame.get("id")
+        else:
+            return
+        if isinstance(request_id, int):
+            for kind, tail in self._redactor.finish(request_id).items():
+                update = {"sessionUpdate": kind, "content": {"type": "text", "text": tail}}
+                await self._receive(
+                    protocol.notification("session/update", {"sessionId": session, "update": update}), session
+                )
+
+    async def _receive(self, frame: dict[str, Any], session: str | None) -> None:
+        if self._journal is not None:
+            self._journal.note("in", frame=self._redactor.payload(frame), session=self._redactor.payload(session))
+        try:
+            await self._dispatch(frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one bad frame must not end the read loop
+            logger.opt(exception=not self._redactor).warning(
+                "acp agent {!r}: dropped frame that failed dispatch: {}", self.name, self._redactor.text(str(exc))
+            )
 
     async def _settle_exit(self) -> None:
         """Give a child that is ending on its own a beat to be reaped and to finish writing stderr.
@@ -1407,8 +1443,11 @@ class AcpClient:
             try:
                 await self._on_notification(str(method), params)
             except Exception as exc:  # noqa: BLE001 - a bad handler must not kill the connection
-                logger.opt(exception=True).warning(
-                    "acp agent {!r}: notification handler for {} failed: {}", self.name, method, exc
+                logger.opt(exception=not self._redactor).warning(
+                    "acp agent {!r}: notification handler for {} failed: {}",
+                    self.name,
+                    method,
+                    self._redactor.text(str(exc)),
                 )
 
     def _retract(self, request_id: Any) -> None:

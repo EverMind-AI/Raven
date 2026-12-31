@@ -321,14 +321,15 @@ def _connection(
     if protocol == "chat" and spec and (spec.is_local or provider in {"gemini", "vertex_ai", "bedrock"}):
         raise ModelReuseError("The native provider driver is not a verified OpenAI-compatible endpoint.")
     from raven.providers.base import winning_model_override
-    from raven.providers.factory import section_route
+    from raven.providers.factory import route_override_id, section_route
     from raven.providers.rates import tool_route_limits
 
-    if winning_model_override(defaults.model_overrides, stored):
-        raise ModelReuseError("The model has request overrides that this agent adapter cannot reproduce.")
     settled, gateway = section_route(section, provider, stored)
     if not settled:
         raise ModelReuseError("The selected provider has no unambiguous request route.")
+    match_id = route_override_id(stored, gateway=gateway, protocol=protocol)
+    if winning_model_override(defaults.model_overrides, match_id):
+        raise ModelReuseError("The model has request overrides that this agent adapter cannot reproduce.")
     wire = wire_model(stored, gateway=gateway, client_provider=provider)
     if gateway is not None:
         prefix = gateway_wire_prefix(gateway)

@@ -359,3 +359,61 @@ async def test_forget_invalidates_all_private_slots_and_late_bindings(tmp_path, 
         assert await backend._open_session(client, **params) == ("fresh", False)
         assert client.request.await_args.args[0] == "session/new"
     assert "private-old" not in (tmp_path / "instances.json").read_text()
+
+
+async def test_direct_profiles_survive_native_switch_and_forget_together(tmp_path, monkeypatch):
+    from raven.acp_client.acp_agent import AcpAgentBackend
+    from raven.acp_client.capabilities import CapabilitySnapshot
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.config.schema import RavenModelRef
+    from raven.rpc.methods import instances
+
+    path = tmp_path / "instances.json"
+    registry = InstanceRegistry(path)
+    monkeypatch.setattr(instances, "get_registry", lambda: registry)
+    remove = AsyncMock()
+    monkeypatch.setattr(instances, "_delete_acp_session", remove)
+    backend = AcpAgentBackend(
+        name="OpenCode",
+        command="opencode acp",
+        preset="opencode",
+        snapshot=CapabilitySnapshot(
+            agent="OpenCode", fingerprint="fp", status="ready", detail="ok", measured_at_ms=1, can_load=True
+        ),
+        registry=registry,
+        raven_model=RavenModelRef(provider="custom", model="custom/demo"),
+    )
+    identity = ("chat", backend.name, "selected")
+    await registry.upsert_spawn(*identity, "running")
+
+    class Client:
+        def __init__(self, key):
+            self.raven_model_launch = ModelLaunch("launch", {"KEY": key}, ("model",), "model", "1")
+            self.request = AsyncMock(return_value={})
+
+    first, second = Client("test-key-first"), Client("test-key-second")
+    await backend._bind_session(first, "chat", "selected", "private-a")
+    assert not await registry.lookup(*identity, kind="acp")
+    await registry.commit(*identity, "native", kind="acp")
+    await backend._bind_session(second, "chat", "selected", "private-b")
+    await registry.upsert_spawn(*identity, "completed")
+    assert await registry.lookup(*identity, kind="acp") == "native"
+    assert "test-key" not in path.read_text()
+    rows = await instances.instances_list({"session_key": "chat"})
+    assert "directSessions" not in str(rows) and "private-a" not in str(rows)
+    backend._registry = InstanceRegistry(path)
+    params = dict(cwd=str(tmp_path), skey="chat", handle="selected", budget=5, mcp_servers=[])
+    for client, expected in [(first, "private-a"), (second, "private-b")]:
+        assert await backend._open_session(client, **params) == (expected, True)
+        assert client.request.await_args.args[0] == "session/load"
+    await backend._bind_session(second, "chat", "selected", None, retiring="obsolete")
+    assert await backend._open_session(second, **params) == ("private-b", True)
+    await backend._bind_session(second, "chat", "selected", None, retiring="private-b")
+    assert await backend._open_session(first, **params) == ("private-a", True)
+    assert await registry.lookup(*identity, kind="acp") == "native"
+    await instances.instances_forget({"session_key": "chat", "agent": backend.name, "handle": "selected"})
+    assert {call.args[1] for call in remove.await_args_list} == {"native", "private-a"}
+    await registry.upsert_spawn(*identity, "idle")
+    await backend._bind_session(first, "chat", "selected", "private-a")
+    assert "private-a" not in path.read_text()

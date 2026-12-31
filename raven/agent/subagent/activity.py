@@ -60,6 +60,26 @@ panel that polls every few seconds."""
 
 
 @dataclass
+class DeferredResult:
+    """An attempt's completion callbacks, owned by its output writer."""
+
+    session_key: str
+    task_id: str
+    on_save: Callable[[], None] | None = None
+    on_release: Callable[[], None] | None = None
+
+    def saved(self) -> None:
+        if self.on_save is not None:
+            self.on_save()
+            self.on_save = self.on_release = None
+
+    def release(self) -> None:
+        if self.on_release is not None:
+            self.on_release()
+            self.on_save = self.on_release = None
+
+
+@dataclass
 class RunActivity:
     """One delegated run's account of itself, filled in by whoever ran it.
 
@@ -168,6 +188,7 @@ class RunActivity:
     steer: Callable[[str], Awaitable[str]] | None = None
     control: LiveDelegation | None = None
     reported_early: bool = False
+    managed_result: DeferredResult | None = None
     # The run's answer *before* the reply cap cut it, when the cap did cut it.
     # `None` means nothing was discarded and what the backend returned is the
     # whole answer -- so a reader must never treat this as "the output", only as

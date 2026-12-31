@@ -1372,3 +1372,100 @@ async def test_duplicate_frames_do_not_keep_a_stalled_managed_attach_alive(manag
         await pool.attach("lab", grant.task, name=managed.name, grant=grant, keys=grants.keys, after=1, stderr_after=1)
     pool._lost.assert_awaited_once()
     assert not node.channels
+
+
+@pytest.mark.parametrize("failure", ["none", "output", "archive", "cancel"])
+async def test_managed_dag_ack_follows_durable_output(managed, grants, monkeypatch, tmp_path, failure):
+    from raven.acp_client import remote_runs
+    from raven.acp_client.acp_agent import AcpAgentBackend, _OnMachine
+    from raven.ops import remote_path
+    from tests.test_subagent_dag_runner import _InMemBackend, parse_dag_spec, run_dag
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr(remote_runs, "gateway_keys", lambda _: grants.keys)
+    monkeypatch.setattr(remote_path, "gateway_nodes", lambda: grants.pool)
+    monkeypatch.setattr(grants.pool, "schedule_gateway_sync", Mock())
+    link = grants.pool._nodes["lab"]
+    remote_call = _OnMachine(link.target, managed.workspace, managed.workspace, 0, grants.pool, managed.launch, managed)
+    agent = AcpAgentBackend(
+        name="OpenCode", command="opencode acp", machine="lab", preset="opencode", gateway_config=True
+    )
+    monkeypatch.setattr(agent, "_dispatch_machine", AsyncMock(return_value=remote_call))
+    monkeypatch.setattr(agent, "_open_session", AsyncMock(return_value=("session", False)))
+
+    async def initialize(method, params):
+        frame = json.loads(params["line"])
+        assert frame["method"] == "initialize"
+        info = {"name": "OpenCode", "version": PLAN.build}
+        result = {"protocolVersion": 1, "agentInfo": info, "agentCapabilities": {}}
+        managed.endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "result": result}), 1)
+
+    request = link.client.request.side_effect
+
+    async def answer(method, params, **kwargs):
+        status = await request(method, params, **kwargs)
+        if method == protocol.AGENT_FRAME:
+            frame = json.loads(params["line"])
+            assert frame["method"] == "session/prompt" and status["status"] == "accepted"
+            update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Persist me."}}
+            data = {"sessionId": "session", "update": update}
+            managed.endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": data}), 2)
+            final = {"jsonrpc": "2.0", "id": frame["id"], "result": {"stopReason": "end_turn"}}
+            managed.endpoint.feed_frame(json.dumps(final), 3)
+            managed.endpoint.exited(0)
+            grants.keys.note_result(managed.grant, counts=(3, 0))
+        return status
+
+    monkeypatch.setattr(link.client, "notify", initialize)
+    link.client.request.side_effect = answer
+    observed = []
+
+    def check_pending(phase):
+        (run,) = remote_runs.pending()
+        assert run.grant == managed.grant and run.task_id == "review"
+        assert not grants.keys.result_delivered(run.grant)
+        assert not remote_runs.claim(run.task)
+        observed.append(phase)
+
+    async def postprocess(*args, **kwargs):
+        check_pending("postprocess")
+        if failure == "cancel":
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(agent, "_book_usage", postprocess)
+
+    class Storage(_InMemBackend):
+        async def write_file(self, path, data):
+            if path.endswith(".out.md") and b"Persist me." in data:
+                phase = "archive" if ".attempt-" in path else "output"
+                check_pending(phase)
+                if failure == phase:
+                    raise OSError("disk full")
+            await super().write_file(path, data)
+
+    graph = parse_dag_spec(
+        {
+            "task_summary": "test",
+            "nodes": [{"id": "review", "subagent": "OpenCode", "node_summary": "test", "prompt_template": "hello"}],
+        }
+    )
+    result = await run_dag(
+        graph,
+        resolve=lambda _: agent,
+        backend=Storage(),
+        workdir=str(tmp_path),
+        run_root="/hist/mas_dag",
+        nodes_root="/hist/nodes",
+        history_root="/hist",
+        session_key="tui:session",
+    )
+    assert observed == ["postprocess", "output", "archive"][: {"cancel": 1, "output": 2}.get(failure, 3)]
+    assert not remote_runs.claim_path(managed.task).exists()
+    if failure == "none":
+        assert result.summary["completed"] == 1
+        assert not remote_runs.pending()
+        assert grants.keys.pending_results(DEVICE) == ((managed.grant, 3, 0),)
+    else:
+        (pending,) = remote_runs.pending()
+        assert pending.grant == managed.grant and not pending.result_reported
+        assert not grants.keys.pending_results(DEVICE)

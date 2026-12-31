@@ -167,7 +167,12 @@ async def test_private_probe_does_not_persist_credentials(monkeypatch, tmp_path)
         env = kwargs["env"]
         client = AsyncMock()
         client.request.side_effect = [
-            {"protocolVersion": 1, "agentInfo": {"name": "codex", "version": "2.14.1"}},
+            {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "codex", "version": "2.14.1"},
+                "authMethods": [{"id": "profile-" + env["RAVEN_CONNECTOR_API_KEY"]}],
+                "agentCapabilities": {"promptCapabilities": {env["RAVEN_CONNECTOR_HEADER_0"]: True}},
+            },
             AcpRemoteError(
                 "session/new",
                 -1,
@@ -182,3 +187,70 @@ async def test_private_probe_does_not_persist_credentials(monkeypatch, tmp_path)
     assert "Invalid API key: <redacted>: Header: <redacted>" in snapshot.detail
     persisted = default_snapshot_path().read_text()
     assert "private-header" not in persisted and "synthetic-private-credential" not in persisted
+    assert snapshot.to_wire()["authMethods"] == ["profile-<redacted>"]
+    assert snapshot.prompt_modalities == ("text", "<redacted>")
+
+
+@pytest.mark.parametrize("split", [True, False])
+async def test_private_refusal_is_masked_before_live_delivery(monkeypatch, split):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client.acp_agent import AcpAgentBackend, AcpProviderRefusalError, _TurnCollector
+    from raven.agent.subagent.probe import _ping_refusal
+    from tests.test_subagent_model_reuse import configured
+
+    row, _, ref = configured("github_copilot")
+    row.raven_model = ref
+    agent = AcpAgentBackend(name=row.name, preset=row.preset, command=row.command)
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: dict(os.environ))
+    journal = Mock()
+    live = AsyncMock()
+    collector = _TurnCollector(on_delta=live)
+    key = "synthetic-credential"
+    header = "private-header"
+    env = {"RAVEN_CONNECTOR_API_KEY": key, "RAVEN_CONNECTOR_HEADER_0": header, "SPLIT": str(int(split))}
+    script = """
+import json,os,sys
+key = os.environ["RAVEN_CONNECTOR_API_KEY"]
+header = os.environ["RAVEN_CONNECTOR_HEADER_0"]
+def emit(content,kind="agent_message_chunk"):
+    params={"sessionId":sid,"update":{"sessionUpdate":kind,"content":content}}
+    print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":params}),flush=True)
+for line in sys.stdin:
+    req=json.loads(line)
+    sid=req["params"]["sessionId"]
+    prefix="Error: Authentication failed with provider at https://models.example.test (HTTP 401). Invalid key: "
+    if int(os.environ["SPLIT"]):
+        emit({"text":prefix+key[:4]})
+        emit([header[:3],{"content":{"text":header[3:]}}],"agent_thought_chunk")
+        emit({"type":"text","text":key[4:]})
+    else:
+        emit({"text":prefix+key})
+    emit(" "+header+" synth")
+    print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{"sessionId":sid}}),flush=True)
+"""
+    sessions = []
+
+    async def update(method, params):
+        sessions.append(params["sessionId"])
+        await collector(method, params)
+
+    client = await acp_client.AcpClient.launch(
+        name=row.name, command=[sys.executable, "-c", script], env=env, journal=journal, on_notification=update
+    )
+    try:
+        sid = "opaque-" + key
+        response = await client.request("session/prompt", {"sessionId": sid}, timeout=5)
+        assert response == {"sessionId": sid} and set(sessions) == {sid}
+        assert collector.reply.endswith("Invalid key: <redacted> <redacted> synth")
+        assert "".join(call.args[0] for call in live.await_args_list) == collector.reply
+        if split:
+            assert "".join(collector.thoughts) == "<redacted>"
+        refused = agent._provider_refusal(collector.reply)
+        assert refused
+        diagnostic, _ = _ping_refusal(row, AcpProviderRefusalError(refused, said=collector.reply))
+        for value in (key, header):
+            assert value not in diagnostic and value not in str(collector.messages())
+            assert value not in repr(journal.note.call_args_list)
+    finally:
+        await client.close()

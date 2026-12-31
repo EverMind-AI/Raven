@@ -358,7 +358,7 @@ def _drop_nodes_that_never_ran(rows: list[dict[str, Any]]) -> list[dict[str, Any
 
 def _without_internal_tokens(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep ownership and generation tokens internal to the registry."""
-    private = {"spawnOwner", "instanceGeneration"}
+    private = {"spawnOwner", "instanceGeneration", "directSessions"}
     return [{key: value for key, value in row.items() if key not in private} for row in rows]
 
 
@@ -779,8 +779,12 @@ async def instances_forget(
             if paired is not None:
                 manager.set_instance_mode(session_key, agent, paired, None)
                 manager.set_instance_model(session_key, agent, paired, None)
-    if removed and row is not None and row.get("kind") == "acp" and row.get("agentId"):
-        await _delete_acp_session(agent, str(row["agentId"]), session_key)
+    if removed and row is not None and row.get("kind") == "acp":
+        sessions = row.get("directSessions") or {}
+        ids = [row.get("agentId"), *sessions.values()]
+        for session_id in dict.fromkeys(ids):
+            if session_id:
+                await _delete_acp_session(agent, str(session_id), session_key)
     return {"removed": bool(removed)}
 
 

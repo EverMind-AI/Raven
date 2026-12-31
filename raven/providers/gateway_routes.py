@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from raven.config.schema import Config, ProviderConfig, RavenModelRef
 from raven.config.update_providers import _PROVIDER_BASE_URL_FALLBACK
 from raven.providers.base import winning_model_override
-from raven.providers.factory import section_route
+from raven.providers.factory import route_override_id, section_route
 from raven.providers.protocol import effective_protocol, native_api_base
 from raven.providers.registry import canonical_provider_name, find_by_name
 from raven.providers.wire import gateway_wire_prefix, stored_model_id, wire_model
@@ -103,7 +103,7 @@ def _resolve_listed(config: Config, provider: str, stored: str, section: Provide
         wire = wire.removeprefix(prefix + "/")
     if any(part in {"", ".", ".."} for part in wire.split("/")):
         return Refusal.MODEL_UNAVAILABLE
-    overrides = config.agents.defaults.model_overrides
-    if winning_model_override(overrides, stored) or winning_model_override(overrides, wire):
+    match_id = route_override_id(stored, gateway=gateway, protocol=protocol)
+    if winning_model_override(config.agents.defaults.model_overrides, match_id):
         return Refusal.UNSUPPORTED_CAPABILITY
     return RouteBinding(provider, stored, wire, protocol, address)

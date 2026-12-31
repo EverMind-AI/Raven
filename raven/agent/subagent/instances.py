@@ -105,15 +105,19 @@ def default_registry_path() -> Path:
 
 
 def _instance_metadata(existing: dict[str, Any]) -> dict[str, Any]:
-    """The instance generation and DAG origin carried forward across a rewrite.
+    """The private sessions, instance generation and DAG origin carried forward across a rewrite.
 
     Every writer below rebuilds its record wholesale, so a status write or a
     re-``commit`` would drop the link ``link_dag_node`` stamped -- and the link
     is the only thing that can pair a minted handle back to its node:
     ``mint_handle`` says outright that nothing keys on the slug it derives.
     """
-    origin = {k: existing[k] for k in ("runId", "nodeId", "instanceGeneration") if existing.get(k)}
-    return origin
+    return {k: existing[k] for k in ("runId", "nodeId", "instanceGeneration", "directSessions") if existing.get(k)}
+
+
+def instance_generation(row: dict[str, Any] | None) -> str:
+    """An instance keeps the same identity across status changes, including legacy registry rows."""
+    return str(row.get("instanceGeneration") or row.get("createdAtMs")) if row else ""
 
 
 def _attempt_history(attempt_agents: list[str] | None, instance: str | None, instance_auto: bool) -> dict[str, Any]:
@@ -201,6 +205,7 @@ def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
             "nodeId",
             "spawnOwner",
             "instanceGeneration",
+            "directSessions",
         }
         return set(current) <= allowed
     if current.get("status") == "running" and current.get("agentId") is None and owned.get("agentId") is not None:
@@ -382,6 +387,10 @@ class InstanceRegistry:
                 continue
             if "kind" not in rec:
                 rec["kind"] = "cli"
+            if "directSessions" in rec:
+                bindings = rec["directSessions"]
+                if not isinstance(bindings, dict) or not all(isinstance(v, str) and v for v in bindings.values()):
+                    rec.pop("directSessions")
             held = records.get(key)
             if held is not None and (held.get("updatedAtMs") or 0) > (rec.get("updatedAtMs") or 0):
                 continue
@@ -528,6 +537,39 @@ class InstanceRegistry:
         owner = _SPAWN_OWNER.get()
         await self._run_write(lambda: self._bind(self._load(), key, agent_id, kind, owner=owner))
 
+    async def bind_direct(
+        self,
+        session_key: str,
+        agent: str,
+        handle: str,
+        profile: str,
+        session_id: str | None,
+        generation: str | None,
+        retiring: str | None = None,
+    ) -> None:
+        """Update just one private ACP profile without replacing the native binding."""
+        key = (session_key, canonical_agent_name(agent), handle)
+        owner = _SPAWN_OWNER.get()
+
+        def _apply() -> None:
+            records = self._load(reread=True)
+            row = records.get(key) or {}
+            if generation is not None and generation != instance_generation(row):
+                return
+            sessions = dict(row.get("directSessions") or {})
+            if session_id is None:
+                if profile not in sessions or (retiring is not None and sessions[profile] != retiring):
+                    return
+                sessions.pop(profile)
+                records[key] = {**row, "directSessions": sessions, "updatedAtMs": int(time.time() * 1000)}
+                self._commit()
+                return
+            sessions[profile] = session_id
+            native = row.get("agentId") if row.get("kind") == "acp" else None
+            self._bind(records, key, native, "acp", owner=owner, direct=sessions)
+
+        await self._run_write(_apply)
+
     async def bind_if_absent(
         self, session_key: str, agent: str, handle: str, agent_id: str, *, kind: str = "cli"
     ) -> str:
@@ -567,11 +609,12 @@ class InstanceRegistry:
         self,
         records: dict[_Key, dict[str, Any]],
         key: _Key,
-        agent_id: str,
+        agent_id: str | None,
         kind: str,
         *,
         strict: bool = False,
         owner: str | None = None,
+        direct: dict[str, str] | None = None,
     ) -> None:
         """Write ``key``'s binding into ``records`` and to disk; the caller holds the transaction and the state lock.
 
@@ -601,6 +644,8 @@ class InstanceRegistry:
             "updatedAtMs": now,
             **({"spawnOwner": owner} if owner is not None else {}),
             **_instance_metadata(existing),
+            **({"directSessions": direct} if direct is not None else {}),
+            **({"instanceGeneration": uuid.uuid4().hex} if direct is not None and not existing else {}),
         }
         try:
             self._commit()
