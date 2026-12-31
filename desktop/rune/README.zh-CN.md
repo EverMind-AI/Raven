@@ -217,29 +217,27 @@ cargo test --locked --test bench -- --test-threads=1
 - macOS 与 Windows 原生窗口路径、WebAssembly 包以及 Gateway / LLM / 网络延迟。
 - 长时间运行的内存增长：RSS 只记录单次运行的进程峰值内存。
 
-### 历史基线
+### 基线
 
-以下数据采集于瀑布图和消息大纲改版前。旧视图的区块与标签页计数无法与当前场景直接比较。
-
-2026-12-29 在 Linux x86_64（Ubuntu 24.04.4，Intel Xeon Platinum 8457C，32 个逻辑 CPU，rustc 1.99.1，Python 3.13.13）上用 debug 构建（`cargo build --locked --bin raven-rune`）测得，命令为 `python3 scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3`（三次运行取中位数）。运行机同时有其他构建，墙钟与 CPU 时间会波动；元素数、挂载行数和 RSS 稳定。渲染用例使用无头 `wgpu-headless` 适配器，窗口 1060x730；layout-only 用例跳过 GPU 初始化。CI 工作流会在 ubuntu-latest 上运行回归测试和脚本，并把 Markdown 报告写入任务摘要。
+2026-12-31 在 Linux x86_64（Ubuntu 24.04.4，Intel Xeon Platinum 8457C，32 个逻辑 CPU，rustc 1.99.1，Python 3.13.13）上用 debug 构建（`cargo build --locked --bin raven-rune`）测得，命令为 `python3 scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3`（三次运行取中位数）。运行机同时有其他构建，墙钟与 CPU 时间会波动；元素数、挂载行数和 RSS 稳定。渲染用例使用无头 `wgpu-headless` 适配器，窗口 1060x730；layout-only 用例跳过 GPU 初始化。CI 工作流会在 ubuntu-latest 上运行回归测试和脚本，并把 Markdown 报告写入任务摘要。
 
 | 用例 | 场景 | 渲染器 | 墙钟 ms | CPU ms | 峰值 RSS MiB | 首帧 ms | 帧 CPU p50/p95/max ms | 元素数 | 挂载 | 元素树 KiB |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `startup-demo` | `demo` | wgpu-headless | 2203.7 | 2362.0 | 248.6 | 552.3 | 552.3 / 552.3 / 552.3 | 337 | 2 行 | 326.5 |
-| `transcript-600-initial` | `bench-transcript-600` | layout-only | 1062.0 | 1059.7 | 93.5 | 713.4 | 33.4 / 713.4 / 713.4 | 890 | 6 行 | 851.7 |
-| `transcript-2400-initial` | `bench-transcript-2400` | layout-only | 1851.5 | 1842.2 | 111.9 | 1072.3 | 80.2 / 1072.3 / 1072.3 | 2690 | 6 行 | 2536.5 |
-| `transcript-2400-rendered` | `bench-transcript-2400` | wgpu-headless | 2937.1 | 3078.2 | 265.7 | 1123.5 | 1123.5 / 1123.5 / 1123.5 | 2690 | 6 行 | 2536.5 |
-| `transcript-2400-scroll` | `bench-transcript-2400` | layout-only | 16530.6 | 16411.9 | 116.1 | 1139.8 | 83.7 / 187.4 / 1139.8 | 2690 | 6-7 行 / 6 个检查点 | 2536.5 |
-| `trajectory-1200-initial` | `bench-trajectory-1200` | layout-only | 505.6 | 501.9 | 71.2 | 320.4 | 0.3 / 320.4 / 320.4 | 280 | 21 条目 / 12 区块 / 15 标签页 | 305.6 |
-| `trajectory-1200-scroll` | `bench-trajectory-1200` | layout-only | 1533.7 | 1513.2 | 75.9 | 320.2 | 0.5 / 44.9 / 320.2 | 280 | 21-30 条目 / 14 区块 / 15 标签页 | 305.6 |
-| `block-400` | `bench-block-400` | layout-only | 557.5 | 552.2 | 71.4 | 389.2 | 0.4 / 389.2 / 389.2 | 694 | 7 条目 / 1 区块 / 5 标签页 | 920.8 |
-| `waterfall-1200` | `bench-waterfall-1200` | layout-only | 616.3 | 606.7 | 94.1 | 477.5 | 0.2 / 477.5 / 477.5 | 350 | 24 行 | 329.8 |
+| `startup-demo` | `demo` | wgpu-headless | 6891.2 | 7386.2 | 313.9 | 640.6 | 640.6 / 640.6 / 640.6 | 294 | 2 行 | 298.5 |
+| `transcript-600-initial` | `bench-transcript-600` | layout-only | 1098.3 | 1087.5 | 113.2 | 650.7 | 37.7 / 650.7 / 650.7 | 873 | 6 行 | 851.9 |
+| `transcript-2400-initial` | `bench-transcript-2400` | layout-only | 2227.2 | 2222.8 | 139.4 | 1180.1 | 95.2 / 1180.1 / 1180.1 | 2673 | 6 行 | 2550.0 |
+| `transcript-2400-rendered` | `bench-transcript-2400` | wgpu-headless | 7114.8 | 7640.2 | 336.3 | 1337.8 | 1337.8 / 1337.8 / 1337.8 | 2673 | 6 行 | 2549.6 |
+| `transcript-2400-scroll` | `bench-transcript-2400` | layout-only | 20553.1 | 20547.0 | 143.2 | 1191.5 | 107.5 / 355.2 / 1191.5 | 2673 | 6-7 行 / 6 个检查点 | 2550.0 |
+| `trajectory-1200-initial` | `bench-trajectory-1200` | layout-only | 1259.6 | 1251.7 | 115.7 | 812.0 | 1.0 / 812.0 / 812.0 | 2108 | 24 条目 / 240 区块 / 11 标签页 | 2613.9 |
+| `trajectory-1200-scroll` | `bench-trajectory-1200` | layout-only | 4341.3 | 4334.7 | 122.0 | 793.5 | 1.1 / 103.7 / 793.5 | 2108 | 24-36 条目 / 240 区块 / 12 标签页 | 2613.9 |
+| `block-400` | `bench-block-400` | layout-only | 585.7 | 577.9 | 96.7 | 427.6 | 0.4 / 427.7 / 427.7 | 236 | 10 条消息 | 282.6 |
+| `waterfall-1200` | `bench-waterfall-1200` | layout-only | 1008.6 | 994.3 | 111.3 | 643.4 | 0.5 / 643.4 / 643.4 | 1876 | 25 行 | 1361.9 |
 
-### 历史基线观察
+### 基线观察
 
-- 转录行保持虚拟化：600 条与 2400 条都只挂载 6 行，六个滚动检查点为 6-7 行（静止时条目 id 2395-2400，五次滚轮后为 2262-2268）。layout-only 运行的峰值 RSS 从 93.5 MiB（600 条）升到 111.9 MiB（2400 条）；渲染首帧从 248.6 MiB（`demo`）升到 265.7 MiB（2400 条）。
-- 剩余的线性开销来自回合导航条（`src/view.rs` 的 `turn_nav`）：每个回合挂载一个标记和一条竖条（300 回合 600 个元素，1200 回合 2400 个元素）。元素总数从 890 增至 2690，元素树 JSON 从 852 KiB 增至 2537 KiB，稳态布局帧 CPU p50 从 33.4 ms 增至 80.2 ms。React 参考实现（`features/transcript/TurnNav.tsx`）通过 `turns.map` 为每个回合挂载一个按钮和一条竖条。两端都完整挂载导航条，开销随回合数线性增长。
-- 轨迹、区块和瀑布图保持有界：1200 条目 / 240 区块 / 241 标签页只挂载 21 条目 / 12 区块 / 15 标签页（滚动时 29-30 条目）；400 条消息区块绘制 200 条并提供加载更多按钮；1201 行瀑布图只挂载 24 行。它们调试构建 layout-only 运行的稳态布局帧 CPU p50 保持 0.2-0.5 ms。
+- 转录行保持虚拟化：600 条与 2400 条都只挂载 6 行，六个滚动检查点为 6-7 行（静止时条目 id 2395-2400，五次滚轮后为 2250-2256）。layout-only 运行的峰值 RSS 从 113.2 MiB（600 条）升到 139.4 MiB（2400 条）；渲染首帧从 313.9 MiB（`demo`）升到 336.3 MiB（2400 条）。
+- 剩余的线性开销来自回合导航条（`src/view.rs` 的 `turn_nav`）：每个回合挂载一个标记和一条竖条（300 回合 600 个元素，1200 回合 2400 个元素）。元素总数从 873 增至 2673，元素树 JSON 从 852 KiB 增至 2550 KiB，稳态布局帧 CPU p50 从 37.7 ms 增至 95.2 ms。React 参考实现（`features/transcript/TurnNav.tsx`）通过 `turns.map` 为每个回合挂载一个按钮和一条竖条。两端都完整挂载导航条，开销随回合数线性增长。
+- 轨迹、区块和瀑布图保持有界：轨迹概览在同一滚动面板内挂载全部 240 个区块分区，初始挂载 24 条目（滚动时 24-36 条目）和 11-12 个虚拟化标签页；元素总数 2108，元素树 2614 KiB，稳态布局帧 CPU p50 为 1.0-1.1 ms。400 条消息的大纲默认折叠并挂载 10 条消息（236 个元素，p50 0.4 ms）；1201 行瀑布图挂载 25 行（1876 个元素，p50 0.5 ms）。
 
 ## 4. 浏览器构建（迁移验证）
 

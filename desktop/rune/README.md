@@ -420,13 +420,9 @@ transcript row counts at 600 and 2400 entries.
 - Long-running memory growth over time: RSS is peak process memory for one
   run.
 
-### Historical baseline
+### Baseline
 
-These measurements predate the waterfall and message outline changes. The
-older block and tab counts use the previous view and cannot be compared
-directly with the current scenes.
-
-Measured on 2026-12-29 on Linux x86_64 (Ubuntu 24.04.4, Intel Xeon Platinum
+Measured on 2026-12-31 on Linux x86_64 (Ubuntu 24.04.4, Intel Xeon Platinum
 8457C, 32 logical CPUs, rustc 1.99.1, Python 3.13.13) with a debug build
 (`cargo build --locked --bin raven-rune`), command `python3
 scripts/bench_rune.py --binary target/debug/raven-rune --repeat 3` (median of
@@ -438,32 +434,33 @@ ubuntu-latest and writes the Markdown report to the job summary.
 
 | Case | Scene | Renderer | Wall ms | CPU ms | Peak RSS MiB | First frame ms | Frame CPU p50/p95/max ms | Elements | Mounted | Tree KiB |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `startup-demo` | `demo` | wgpu-headless | 2203.7 | 2362.0 | 248.6 | 552.3 | 552.3 / 552.3 / 552.3 | 337 | 2 rows | 326.5 |
-| `transcript-600-initial` | `bench-transcript-600` | layout-only | 1062.0 | 1059.7 | 93.5 | 713.4 | 33.4 / 713.4 / 713.4 | 890 | 6 rows | 851.7 |
-| `transcript-2400-initial` | `bench-transcript-2400` | layout-only | 1851.5 | 1842.2 | 111.9 | 1072.3 | 80.2 / 1072.3 / 1072.3 | 2690 | 6 rows | 2536.5 |
-| `transcript-2400-rendered` | `bench-transcript-2400` | wgpu-headless | 2937.1 | 3078.2 | 265.7 | 1123.5 | 1123.5 / 1123.5 / 1123.5 | 2690 | 6 rows | 2536.5 |
-| `transcript-2400-scroll` | `bench-transcript-2400` | layout-only | 16530.6 | 16411.9 | 116.1 | 1139.8 | 83.7 / 187.4 / 1139.8 | 2690 | 6-7 rows / 6 checkpoints | 2536.5 |
-| `trajectory-1200-initial` | `bench-trajectory-1200` | layout-only | 505.6 | 501.9 | 71.2 | 320.4 | 0.3 / 320.4 / 320.4 | 280 | 21 entries / 12 blocks / 15 tabs | 305.6 |
-| `trajectory-1200-scroll` | `bench-trajectory-1200` | layout-only | 1533.7 | 1513.2 | 75.9 | 320.2 | 0.5 / 44.9 / 320.2 | 280 | 21-30 entries / 14 blocks / 15 tabs | 305.6 |
-| `block-400` | `bench-block-400` | layout-only | 557.5 | 552.2 | 71.4 | 389.2 | 0.4 / 389.2 / 389.2 | 694 | 7 entries / 1 block / 5 tabs | 920.8 |
-| `waterfall-1200` | `bench-waterfall-1200` | layout-only | 616.3 | 606.7 | 94.1 | 477.5 | 0.2 / 477.5 / 477.5 | 350 | 24 rows | 329.8 |
+| `startup-demo` | `demo` | wgpu-headless | 6891.2 | 7386.2 | 313.9 | 640.6 | 640.6 / 640.6 / 640.6 | 294 | 2 rows | 298.5 |
+| `transcript-600-initial` | `bench-transcript-600` | layout-only | 1098.3 | 1087.5 | 113.2 | 650.7 | 37.7 / 650.7 / 650.7 | 873 | 6 rows | 851.9 |
+| `transcript-2400-initial` | `bench-transcript-2400` | layout-only | 2227.2 | 2222.8 | 139.4 | 1180.1 | 95.2 / 1180.1 / 1180.1 | 2673 | 6 rows | 2550.0 |
+| `transcript-2400-rendered` | `bench-transcript-2400` | wgpu-headless | 7114.8 | 7640.2 | 336.3 | 1337.8 | 1337.8 / 1337.8 / 1337.8 | 2673 | 6 rows | 2549.6 |
+| `transcript-2400-scroll` | `bench-transcript-2400` | layout-only | 20553.1 | 20547.0 | 143.2 | 1191.5 | 107.5 / 355.2 / 1191.5 | 2673 | 6-7 rows / 6 checkpoints | 2550.0 |
+| `trajectory-1200-initial` | `bench-trajectory-1200` | layout-only | 1259.6 | 1251.7 | 115.7 | 812.0 | 1.0 / 812.0 / 812.0 | 2108 | 24 entries / 240 blocks / 11 tabs | 2613.9 |
+| `trajectory-1200-scroll` | `bench-trajectory-1200` | layout-only | 4341.3 | 4334.7 | 122.0 | 793.5 | 1.1 / 103.7 / 793.5 | 2108 | 24-36 entries / 240 blocks / 12 tabs | 2613.9 |
+| `block-400` | `bench-block-400` | layout-only | 585.7 | 577.9 | 96.7 | 427.6 | 0.4 / 427.7 / 427.7 | 236 | 10 messages | 282.6 |
+| `waterfall-1200` | `bench-waterfall-1200` | layout-only | 1008.6 | 994.3 | 111.3 | 643.4 | 0.5 / 643.4 / 643.4 | 1876 | 25 rows | 1361.9 |
 
 ### Findings from the baseline
 
 - Transcript rows stay virtualized: 6 rows are mounted at both 600 and 2400
   entries and 6-7 rows across the scroll checkpoints (entry ids 2395-2400 at
-  rest, 2262-2268 after five wheel events). Peak RSS rises from 93.5 MiB
-  (600 entries) to 111.9 MiB (2400 entries) in layout-only runs, and from
-  248.6 MiB (demo) to 265.7 MiB (2400 entries) for rendered first frames.
+  rest, 2250-2256 after five wheel events). Peak RSS rises from 113.2 MiB
+  (600 entries) to 139.4 MiB (2400 entries) in layout-only runs, and from
+  313.9 MiB (demo) to 336.3 MiB (2400 entries) for rendered first frames.
 - The remaining linear cost is the turn navigator (`turn_nav` in
   `src/view.rs`): it mounts one mark and one bar per turn (600 elements at 300
-  turns, 2400 at 1200 turns). Total elements grow 890 -> 2690, tree JSON
-  852 -> 2537 KiB, and steady layout frame CPU p50 grows 33.4 -> 80.2 ms.
+  turns, 2400 at 1200 turns). Total elements grow 873 -> 2673, tree JSON
+  852 -> 2550 KiB, and steady layout frame CPU p50 grows 37.7 -> 95.2 ms.
   The React reference (`features/transcript/TurnNav.tsx`) uses `turns.map`
   to mount one button and one bar for every turn. Both clients mount the
   entire navigator, so its cost grows linearly with the turn count.
-- Trajectory, block and waterfall surfaces stay bounded: 21 entries / 12
-  blocks / 15 tabs mounted for 1200 entries / 240 blocks / 241 tabs (29-30
-  entries while scrolling), 200 of 400 messages in the large block with a
-  Load more button, and 24 of 1201 waterfall rows. Their steady layout frame
-  CPU p50 stays at 0.2-0.5 ms in the debug layout-only runs.
+- Trajectory, block and waterfall surfaces stay bounded: the trajectory
+  overview mounts all 240 block sections in one scrolling pane beside 24 entry
+  rows initially (24-36 while scrolling) and 11-12 virtualized tabs; total
+  elements 2108, tree 2614 KiB, steady layout frame CPU p50 1.0-1.1 ms.
+  The 400-message outline starts folded and mounts 10 messages (236 elements,
+  p50 0.4 ms); the 1201-row waterfall mounts 25 rows (1876 elements, p50 0.5 ms).
