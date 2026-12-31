@@ -127,8 +127,10 @@ class GatewayConfig:
             return _Policy(
                 device, data["opencode_sha256"], frozenset(data["endpoints"]), tuple(data.get("local_tools", []))
             )
-        except (OSError, ValueError, RecursionError):
+        except (FileNotFoundError, PermissionError, ValueError, RecursionError):
             raise ContractError(Refusal.DEVICE_UNAUTHORIZED) from None
+        except OSError:
+            raise ContractError(Refusal.GATEWAY_UNAVAILABLE) from None
 
     def device(self) -> Device:
         return self._policy().device

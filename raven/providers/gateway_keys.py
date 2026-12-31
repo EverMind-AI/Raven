@@ -23,7 +23,7 @@ from raven.config.schema import Config, RavenModelRef
 from raven.providers.auth import KIND_API_KEY, credential_status, key_refusal
 from raven.providers.endpoints import provider_endpoints_for_request
 from raven.providers.gateway_routes import RouteBinding, resolve_binding
-from raven.providers.registry import canonical_provider_name
+from raven.providers.registry import canonical_provider_name, find_gateway
 from raven.providers.wire import stored_model_id
 from raven.utils.model_gateway import (
     ContractError,
@@ -127,7 +127,12 @@ def _prepare(config: Config, grant: Grant, policy: ProviderKeyPolicy) -> GrantIn
             and endpoints[0].label == (policy.endpoint_label or "default")
             and not endpoints[0].extra_headers
         ):
-            return GrantInstall(grant, endpoints[0].api_key)
+            # Only issuance knows whether the resolved key would select another gateway.
+            key = endpoints[0].api_key
+            gateway = find_gateway(plan.provider, key, plan.endpoint)
+            if gateway is not None and gateway.name != plan.provider:
+                return Refusal.ENDPOINT_DENIED
+            return GrantInstall(grant, key)
     except Exception:
         # Provider and configuration exceptions can include secret inputs, even in __context__.
         return Refusal.KEY_UNAVAILABLE

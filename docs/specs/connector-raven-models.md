@@ -39,6 +39,11 @@ An explicit native model selection for a local Pi instance can still use
 the row's configured `lendKeys`. These borrowed credentials stay out of
 package prefetch and private model launches.
 
+When an entry routes work to another Agent, the target's model and reasoning
+settings apply. A saved direct session keeps a follow-up on the same Agent.
+On a shared connection, loading a session and sending its next prompt wait
+for the previous turn on that session to finish.
+
 The first supported builds are:
 
 | Agent | Accepted build | Raven API protocols |
@@ -96,6 +101,11 @@ the command line and generated script contain no key value.
 
 The connector masks exact API key and private header values in ACP
 errors, stderr, display updates, handshake snapshots and frame journals.
+Permission checks inspect the original command. The transcript receives a
+redacted copy. The connector treats recognized language tags in
+`Accept-Language`, boolean flags in `X-Feature`, and JSON or event-stream
+media types in `Accept` and `Content-Type` as public metadata. Other
+header values are private by default.
 Consecutive response chunks of the same kind are checked together for a
 credential split across chunks. This does not remove historical copies or
 identify encoded, transformed or incomplete credentials.

@@ -417,3 +417,46 @@ async def test_direct_profiles_survive_native_switch_and_forget_together(tmp_pat
     await registry.upsert_spawn(*identity, "idle")
     await backend._bind_session(first, "chat", "selected", "private-a")
     assert "private-a" not in path.read_text()
+
+
+async def test_local_gateway_without_load_never_touches_native_sessions(launch, tmp_path):
+    from raven.acp_client.acp_agent import AcpAgentBackend
+    from raven.acp_client.capabilities import CapabilitySnapshot
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    binding, _, plan, *_ = launch
+    registry = InstanceRegistry(tmp_path / "instances.json")
+    backend = AcpAgentBackend(
+        name="OpenCode",
+        command="opencode acp",
+        preset="opencode",
+        gateway_binding=binding,
+        registry=registry,
+        snapshot=CapabilitySnapshot("OpenCode", "fp", "ready", "previous process", 1, can_load=True),
+    )
+    identity = "chat", "OpenCode", "work"
+    await registry.commit(*identity, "native", kind="acp")
+    prepared = await binding.prepare({}, str(tmp_path))
+    endpoint = await prepared.spawn()
+    try:
+        endpoint.verify_gateway_build(
+            {"agentCapabilities": {"loadSession": False}, "agentInfo": {"version": plan.build}}
+        )
+
+        class Client:
+            def __init__(self, transport):
+                self.endpoint = transport
+                self.request = AsyncMock(return_value={"sessionId": "private"})
+
+        client = Client(endpoint)
+        params = dict(cwd=str(tmp_path), skey="chat", handle="work", budget=5, mcp_servers=[])
+        assert not backend._stateful_on(client)
+        assert await backend._open_session(client, **params) == ("private", False)
+        assert client.request.await_args.args[0] == "session/new"
+        await backend._bind_session(client, "chat", "work", "private")
+        assert await registry.lookup(*identity, kind="acp") == "native"
+        native = Client(SimpleNamespace())
+        assert await backend._open_session(native, **params) == ("native", True)
+    finally:
+        await endpoint.end()
+        endpoint.release()

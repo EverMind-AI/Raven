@@ -346,6 +346,34 @@ async def test_installed_opencode_returns_tool_results_and_loads_the_session(ins
             assert endpoint._token not in data
 
 
+async def test_installed_opencode_queues_a_followup_and_reuses_completed_tool_ids(installed, monkeypatch):
+    gateway, agent, provider = installed
+    assert "RAVEN_GATEWAY_OK" in await _turn(agent, provider, "READ both files.")
+    (connection,) = gateway.pool.connections("OpenCode")
+    contended = asyncio.Event()
+    original = connection.session_lock
+
+    def session_lock(session_id):
+        lock = original(session_id)
+        if lock.locked():
+            contended.set()
+        return lock
+
+    monkeypatch.setattr(connection, "session_lock", session_lock)
+    async with asyncio.timeout(45), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(_turn(agent, provider, "HOLD this reply."))
+        await provider.started.wait()
+        second = tasks.create_task(_turn(agent, provider, "READ both files again."))
+        await contended.wait()
+        provider.release.set()
+    assert all("RAVEN_GATEWAY_OK" in task.result() for task in (first, second))
+    assert "RAVEN_GATEWAY_OK" in await _turn(agent, provider, "Continue.")
+    history = provider.calls[-1][1]["messages"]
+    results = [m["tool_call_id"] for m in history if m["role"] == "tool"]
+    assert sorted(results) == sorted(list(provider.proofs) * 2)
+    _check_usage(gateway, provider)
+
+
 @pytest.mark.production_timing
 async def test_installed_opencode_cancels_a_stream(installed):
     gateway, agent, provider = installed

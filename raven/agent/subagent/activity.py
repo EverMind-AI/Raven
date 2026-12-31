@@ -65,6 +65,8 @@ class DeferredResult:
 
     session_key: str
     task_id: str
+    nodes_root: str
+    attempt: int
     on_save: Callable[[], None] | None = None
     on_release: Callable[[], None] | None = None
 

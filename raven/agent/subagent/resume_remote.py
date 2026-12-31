@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +25,13 @@ from loguru import logger
 
 from raven.acp_client import remote, remote_resume, remote_runs
 from raven.acp_client.acp_agent import AcpAgentBackend
+from raven.agent.subagent import activity
 from raven.agent.subagent.backends.cli_agent import CliAgentBackend
 from raven.agent.subagent.direct_chat import DirectChatRecord, direct_root
-from raven.agent.subagent.history import SpawnRecord, nodes_root
+from raven.agent.subagent.history import NODE_ID_PATTERN, SpawnRecord, node_file_in, nodes_root
 from raven.agent.subagent.instances import get_registry
 from raven.agent.subagent.run_ending import picked_up_ending
+from raven.utils.atomic_io import atomic_replace
 from raven.utils.paths import safe_path_segment
 
 #: How long after start the pick-up begins: the channels and the page are up by then, so an announce has a reader.
@@ -129,6 +133,7 @@ async def _resume_one(manager: Any, run: remote_runs.RemoteRun) -> bool | None:
             except (OSError, ValueError, sqlite3.Error):
                 logger.warning("Managed dispatch {} awaits verification", run.task)
                 return None
+        did = None
         backend = _backend_of(manager, run)
         if backend is None:
             if run.grant is not None:
@@ -142,7 +147,8 @@ async def _resume_one(manager: Any, run: remote_runs.RemoteRun) -> bool | None:
             )
         else:
             try:
-                picked = await _pick_up(run, backend)
+                with activity.collecting() if run.dag_attempt else nullcontext() as did:
+                    picked = await _pick_up(run, backend)
             except remote_resume.UnreachableError as exc:
                 if run.grant is not None:
                     logger.warning("Managed dispatch {} awaits reconnection: {}", run.task, exc)
@@ -159,8 +165,11 @@ async def _resume_one(manager: Any, run: remote_runs.RemoteRun) -> bool | None:
                     return None
                 picked = remote_resume.PickedUp("error", f"the run of {run.agent!r} could not be picked up: {exc}")
         try:
-            taken = await _conclude(manager, run, picked.status, picked.reply)
-        except Exception:  # noqa: BLE001 - the outcome is recovered and not yet reported: the next start reports it
+            taken = await _conclude(manager, run, picked.status, picked.reply, did)
+        except Exception as exc:  # noqa: BLE001 - a failed delivery must not cancel other pickups
+            if run.grant is not None and isinstance(exc, (OSError, sqlite3.Error)):
+                logger.warning("Managed dispatch {} awaits delivery", run.task)
+                return None
             logger.opt(exception=True).warning(
                 "concluding the run of {!r} on machine {} failed; its record stays for the next start",
                 run.agent,
@@ -169,8 +178,7 @@ async def _resume_one(manager: Any, run: remote_runs.RemoteRun) -> bool | None:
             return False
         if not taken:
             logger.warning(
-                "the run of {!r} on machine {} was not announced, the scheduler is draining; "
-                "its record stays for the next start",
+                "the run of {!r} on machine {} was not delivered; its record stays for the next start",
                 run.agent,
                 run.machine,
             )
@@ -199,7 +207,32 @@ def _backend_of(manager: Any, run: remote_runs.RemoteRun) -> Any:
     return backend
 
 
-async def _conclude(manager: Any, run: remote_runs.RemoteRun, status: str, reply: str) -> bool:
+def _restore_dag_output(session_dir: Path, run: remote_runs.RemoteRun, result: str, ok: bool) -> str:
+    """Restore only the original session's files, even if a run record names a different root."""
+    root = nodes_root(session_dir)
+    if (
+        root.resolve() != nodes_root(session_dir.resolve())
+        or root.resolve() != Path(run.dag_nodes_root).resolve()
+        or not re.fullmatch(NODE_ID_PATTERN, run.task_id)
+    ):
+        raise OSError("Cannot verify the original DAG output location.")
+    attempt = run.dag_attempt
+    if not node_file_in(root, run.task_id, f"attempt-{attempt}.prompt.md").is_file():
+        raise OSError("The original DAG attempt is unavailable.")
+    suffix = "out.md" if ok else "error.md"
+    archive = node_file_in(root, run.task_id, f"attempt-{attempt}.{suffix}")
+    atomic_replace(archive, result, newline="")
+    # A later attempt may have finished while the original Host was offline.
+    try:
+        node_file_in(root, run.task_id, f"attempt-{attempt + 1}.prompt.md").stat()
+    except FileNotFoundError:
+        atomic_replace(node_file_in(root, run.task_id, suffix), result, newline="")
+    return str(archive)
+
+
+async def _conclude(
+    manager: Any, run: remote_runs.RemoteRun, status: str, reply: str, did: activity.RunActivity | None = None
+) -> bool:
     """Close what the dispatch left open here and announce the outcome into its conversation; whether it was taken.
 
     The record is the caller's to remove, after this: a conclusion cut short
@@ -207,10 +240,13 @@ async def _conclude(manager: Any, run: remote_runs.RemoteRun, status: str, reply
     """
     ok = status == "ok"
     session_dir = Path(manager.session_dir_for(run.session_key))
-    direct, direct_found = _direct_record(session_dir, run)
-    record, meta = (None, {}) if direct_found else _spawn_record(session_dir, run)
+    direct, direct_found = (None, False) if run.dag_attempt else _direct_record(session_dir, run)
+    record, meta = (None, {}) if direct_found or run.dag_attempt else _spawn_record(session_dir, run)
     record_path = None
-    if direct is not None:
+    if run.dag_attempt:
+        result = activity.persisted_output(did, reply) if ok else f"Error: {reply}"
+        record_path = await asyncio.to_thread(_restore_dag_output, session_dir, run, result or "", ok)
+    elif direct is not None:
         if ok:
             direct.finish(status="completed", output=reply, ending=picked_up_ending(ok, reply))
         else:
@@ -230,14 +266,14 @@ async def _conclude(manager: Any, run: remote_runs.RemoteRun, status: str, reply
             # session, and that newer binding stays (``bind_if_absent``;
             # the derived case is ``CliAgentBackend._bind_picked_up``).
             await get_registry().bind_if_absent(run.session_key, run.agent, run.handle, run.session_id, kind=run.kind)
-        else:
+        elif not run.dag_attempt:
             await get_registry().upsert_spawn(run.session_key, run.agent, run.handle, "completed" if ok else "failed")
     except Exception:  # noqa: BLE001 - the registry row must not keep the result from its reader
         logger.opt(exception=True).warning("the registry row of {}/{} could not be closed", run.agent, run.handle)
     channel, sep, chat_id = run.session_key.partition(":")
     if not (sep and channel and chat_id):
         logger.warning("the run of {!r} has no conversation to report to (session {!r})", run.agent, run.session_key)
-        return True
+        return run.grant is None or record_path is not None
     manager.remember_session(run.session_key)
     origin = _origin_of(run, record, meta, channel=channel, chat_id=chat_id)
     summary = str(run.task_summary or meta.get("task_summary") or f"{run.agent} on machine {run.machine}")

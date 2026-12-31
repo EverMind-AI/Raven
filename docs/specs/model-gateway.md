@@ -35,8 +35,10 @@ They are separate from the current direct connector menus.
 and audit events in a private Host SQLite file. Add a policy for the authenticated
 subject, device and stored model. Bind a named endpoint by its exact label or
 omit the label for a flat provider source. The initial implementation supports
-one endpoint per provider. After preflight, `issue` rechecks the binding and
-prepares a sensitive install message. Only the Host selects the key.
+one endpoint per provider. After preflight, `issue` rechecks the binding
+with the resolved key. If the key selects a different upstream gateway,
+the Host refuses issuance before sending any credentials to the Node.
+Only the Host selects the key.
 A private fingerprint binds the version to the first resolved credential.
 To rotate, replace the Host credential and call `rotate(key_id)` before new
 dispatches. A change without rotation after first use fails closed.
@@ -314,8 +316,9 @@ original version available and drain tasks before a downgrade.
 
 Before publishing a recovery record the running Host claims the task.
 Recovery takes the same claim and rechecks the record after acquisition.
-A temporary failure reading the key registry or reaching the gateway defers
-verification while the Node continues the accepted task. If the original
+A temporary failure reading the key registry, reading the Node policy or
+probing the gateway defers verification while the Node continues the
+accepted task. Reattachment still requires a verified device and policy. If the original
 Agent or machine is missing, restore that configuration before recovery.
 The unread result remains on the Node. At Host startup each managed task
 recovers independently. A failed connection is retried after 2, 4, 8, 16
@@ -333,7 +336,12 @@ An explicit user cancellation still applies.
 A managed DAG turn keeps its recovery record until the runner has saved
 both the node output and the attempt archive. If either write fails, or
 the turn is interrupted before the writes finish, the Host releases its
-claim and leaves the result available for recovery.
+claim and leaves the result available for recovery. The recovery record
+identifies the session's node directory and the original attempt. Recovery
+checks that directory and the archived prompt before restoring the output.
+A newer attempt keeps its own latest output. If the destination cannot be
+verified, the result remains pending. Temporary I/O failures while saving
+or announcing a managed result use the same retry schedule as reconnection.
 
 Once the reply is reported, the Host marks its run record before queuing
 the ACK in SQLite. Sync or restart can retry the database write without

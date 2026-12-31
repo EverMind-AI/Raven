@@ -841,6 +841,9 @@ class SubagentManager:
         binder = getattr(backend, "bind_session_dir", None)
         if callable(binder):
             binder(self.session_dir_for)
+        settings = getattr(backend, "bind_session_settings", None)
+        if callable(settings):
+            settings(self.session_model_for, self.session_effort_for)
         # And where its wire events go, for the same turn: the recorder renders
         # an unprompted turn through the same message.start/token.delta/
         # message.complete a typed direct-chat turn uses, and _emit_event is the

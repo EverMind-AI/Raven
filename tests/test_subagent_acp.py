@@ -5396,6 +5396,58 @@ async def test_two_tasks_on_one_handle_take_turns(tmp_path: Path) -> None:
     assert await registry.lookup("s", "shared", "work", kind="acp") == "stub-session-1"
 
 
+async def test_session_load_waits_for_the_previous_prompt(tmp_path: Path, monkeypatch) -> None:
+    from raven.acp_client.client import AcpClient
+    from raven.acp_client.pool import _Connection
+
+    cfg = stub_config("shared")
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s", "shared", "work", "stub-session-1", kind="acp")
+    backend = AcpAgentBackend(
+        name="shared",
+        command=cfg.command,
+        env=dict(cfg.env),
+        snapshot=_snapshot("shared", cfg, can_resume=True, can_load=True),
+        registry=registry,
+    )
+    prompting = asyncio.Event()
+    contended = asyncio.Event()
+    events = []
+    original_lock = _Connection.session_lock
+    request = AcpClient.request
+
+    def session_lock(connection, session_id):
+        lock = original_lock(connection, session_id)
+        if lock.locked():
+            contended.set()
+        return lock
+
+    async def observe(client, method, *args, **kwargs):
+        if method == "session/load":
+            events.append("load")
+        if method == "session/prompt" and not prompting.is_set():
+            prompting.set()
+            await contended.wait()
+        result = await request(client, method, *args, **kwargs)
+        if method == "session/prompt":
+            events.append("reply")
+        return result
+
+    monkeypatch.setattr(_Connection, "session_lock", session_lock)
+    monkeypatch.setattr(AcpClient, "request", observe)
+
+    async def turn(task_id):
+        if task_id == "second":
+            await prompting.wait()
+        return await backend.run(
+            "go", task_id=task_id, workspace=tmp_path, session_key="s", instance="work", executor=None
+        )
+
+    async with asyncio.timeout(15):
+        assert await asyncio.gather(turn("first"), turn("second")) == ["pong", "pong"]
+    assert events == ["load", "reply", "load", "reply"]
+
+
 def _only_connection(name: str):
     held = get_pool().connections(name)
     assert len(held) == 1, f"{name!r} holds {len(held)} connections"

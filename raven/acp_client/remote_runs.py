@@ -100,6 +100,8 @@ class RemoteRun:
     left (:func:`annotate`); ``None`` for a host that stopped before it could say so."""
 
     grant: Grant | None = None
+    dag_nodes_root: str = ""
+    dag_attempt: int = 0
     result_reported: bool = False
     """The outcome reached the caller. Only its managed ACK may remain to be queued."""
 
@@ -115,6 +117,10 @@ class RemoteRun:
         try:
             run = cls(**{key: value for key, value in data.items() if key in fields})
             if type(run.result_reported) is not bool:
+                return None
+            if type(run.dag_attempt) is not int or run.dag_attempt < 0 or not isinstance(run.dag_nodes_root, str):
+                return None
+            if bool(run.dag_attempt) != bool(run.dag_nodes_root) or (run.dag_attempt and run.grant is None):
                 return None
             if run.grant is not None:
                 run.grant = Grant.from_wire(data["grant"])
@@ -164,7 +170,7 @@ def annotate(task_id: str, **fields: Any) -> bool:
     is read without them then (:mod:`raven.agent.subagent.resume_remote`).
     """
     for run in pending():
-        if run.task_id != task_id:
+        if run.dag_attempt or run.task_id != task_id:
             continue
         for name, value in fields.items():
             setattr(run, name, value)
@@ -270,7 +276,7 @@ def forget_dispatch(task_id: str) -> bool:
     host that stops between the two has the way back to the run still.
     """
     for run in pending():
-        if run.task_id == task_id:
+        if not run.dag_attempt and run.task_id == task_id:
             conclude(run)
             return True
     return False

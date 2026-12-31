@@ -991,3 +991,61 @@ class TestOnlyARouteThatDeclaresTheRequirementIsGated:
             entry, _, _ = _entry(_Router("Deck"), needs=(), min_tier="high")
             with turn_tier(tier):
                 assert await _run(entry, "a deck") == expected, tier
+
+
+async def test_direct_profile_keeps_the_target_until_its_last_session_is_removed(tmp_path) -> None:
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    registry = InstanceRegistry(tmp_path / "instances.json")
+    design, deck = _Backend("Design"), _Backend("Deck")
+    entry = RoutingBackend("Design", design, [("Deck", "slides", deck)], instances=registry)
+    router = _Router("Design")
+    entry.set_router(router)
+    await registry.upsert_spawn("s", "Design", "work", "running")
+    await registry.bind_direct("s", "Deck", "work", "profile", "private-session", None)
+    assert await _run(entry, "continue", session_key="s", instance="work") == "Deck did it"
+    assert not router.asked
+    await registry.bind_direct("s", "Deck", "work", "profile", None, None)
+    assert await _run(entry, "new task", session_key="s", instance="work") == "Design did it"
+    assert len(router.asked) == 1
+
+
+async def test_routing_resolves_model_and_effort_on_the_selected_agent(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from raven.agent.subagent.manager import SubagentManager
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    target = ThirdPartyAcpSubagentConfig.model_validate(
+        {
+            **third_party_subagent_preset("opencode"),
+            "ravenModelTransport": "gateway",
+            "ravenModel": {"provider": "custom", "model": "custom/demo"},
+        }
+    )
+    source = ThirdPartyAcpSubagentConfig(
+        name="Dispatch", command="dispatch-agent", model="source-native", effort="high", routes=[{"to": target.name}]
+    )
+    manager = SubagentManager(provider=SimpleNamespace(), workspace=tmp_path, model="parent", agents=[source, target])
+    manager.registry.set_router(_Router(target.name))
+    entry = manager.registry.backend(source.name)
+    run = AsyncMock(return_value="done")
+    monkeypatch.setattr(manager.registry.backend(target.name), "run", run)
+
+    async def dispatch():
+        await _run(
+            entry,
+            "task",
+            session_key="s",
+            instance="work",
+            session_model=manager.session_model_for("s", source.name, "work"),
+            session_effort=manager.session_effort_for("s", source.name, "work"),
+        )
+        return run.await_args.kwargs
+
+    first = await dispatch()
+    assert "session_model" not in first and "session_effort" not in first
+    manager.set_instance_model("s", target.name, "work", "target-native", offered=["target-native"])
+    assert (await dispatch())["session_model"] == "target-native"

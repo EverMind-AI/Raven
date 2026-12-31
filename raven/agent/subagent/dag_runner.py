@@ -4154,7 +4154,7 @@ async def _attempt_node(
     dispatched = False
     keep_turn_out = False
     interrupt = asyncio.timeout(None)
-    delivery = activity.DeferredResult(session_key or "default", node.id)
+    delivery = activity.DeferredResult(session_key or "default", node.id, store.nodes_root, attempt)
     try:
         rendered_prompt = await render_prompt(
             node,

@@ -1928,3 +1928,36 @@ def test_model_overrides_follow_the_runtime_route_in_both_transports(protocol, p
         assert isinstance(route, RouteBinding)
         assert model_choices(agent, config)
         assert prepare_launch(agent, ref, config).wire_model == route.wire_model == "gpt-4.1"
+
+
+@pytest.mark.parametrize("levels", [(), ("low",)])
+async def test_native_session_relearns_models_without_replacing_private_effort_modes(tmp_path, monkeypatch, levels):
+    from raven.acp_client.acp_agent import AcpAgentBackend
+    from raven.acp_client.capabilities import AcpMode, CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods.subagents import _apply_the_effort
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, _, ref = configured("pi")
+    agent.raven_model = ref
+    snapshot = CapabilitySnapshot(
+        agent.name,
+        snapshot_fingerprint(agent),
+        "ready",
+        "private",
+        1,
+        available_modes=tuple(AcpMode(level) for level in levels),
+    )
+    store = SnapshotStore()
+    store.record(snapshot)
+    backend = AcpAgentBackend(
+        name=agent.name, command=agent.command, preset=agent.preset, snapshot=snapshot, raven_model=ref
+    )
+    native = menu("native", "native")
+    native["modes"] = {"availableModes": [{"id": "low"}, {"id": "high"}]}
+    backend._relearn_menus(native, client=SimpleNamespace())
+    updated = store.load([agent])[agent.name]
+    assert [m.value for m in updated.model_choices] == ["native"]
+    assert updated.available_modes == snapshot.available_modes
+    with pytest.raises(ConfigValidationError, match="no reasoning effort"):
+        await _apply_the_effort({"effort": "high"}, agent.model_dump(by_alias=True), agent.name, None)

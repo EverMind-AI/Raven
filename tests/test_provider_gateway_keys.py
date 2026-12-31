@@ -72,6 +72,34 @@ def reader(monkeypatch):
     return spy
 
 
+@pytest.mark.parametrize("source", ["flat", "env", "endpoint"])
+def test_issuance_rejects_a_key_that_selects_another_gateway(keys, dispatch, source, monkeypatch):
+    key = "sk-or-synthetic"
+    plan = replace(
+        PLAN,
+        provider="openai",
+        stored_model="openai/gpt-4.1",
+        wire_model="gpt-4.1",
+        client_model="gpt-4.1",
+        endpoint="https://api.openai.com/v1",
+    )
+    section = {"protocol": "chat", "models": [plan.wire_model]}
+    if source == "env":
+        monkeypatch.setenv("RAVEN_TEST_GATEWAY_KEY", key)
+        section["apiKeyEnv"] = "RAVEN_TEST_GATEWAY_KEY"
+    elif source == "endpoint":
+        section["endpoints"] = [{"label": "one", "apiKey": key}]
+    else:
+        section["apiKey"] = key
+    host = Config.model_validate({"providers": {"openai": section}})
+    host.agents.defaults.model_overrides = {"openrouter": {"temperature": 0.7}}
+    label = "one" if source == "endpoint" else None
+    keys.add(replace(POLICY, provider=plan.provider, stored_models=(plan.stored_model,), endpoint_label=label))
+    with pytest.raises(ContractError, match=Refusal.ENDPOINT_DENIED):
+        keys.issue(**dict(dispatch, plan=plan, config=host))
+    assert [event.action for event in keys.audit()] == ["add"]
+
+
 def test_issuance_rotation_disable_and_public_data(keys, dispatch, reader, tmp_path, monkeypatch, caplog):
     old = secrets.token_hex(32)
     new = secrets.token_hex(32)

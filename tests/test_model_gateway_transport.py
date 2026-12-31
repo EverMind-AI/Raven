@@ -124,6 +124,39 @@ async def test_serial_tool_route_disables_the_providers_parallel_default(lab, op
     assert received[0][1]["parallel_tool_calls"] is False
 
 
+async def test_tool_call_ids_can_be_reused_after_their_results(lab):
+    client, url, provider, received, *_ = lab
+    messages = list(CHAT["messages"])
+    for index in range(2):
+        fn = {"name": "read_proof", "arguments": json.dumps({"index": index})}
+        call = {"id": "call_1", "type": "function", "function": fn}
+        message = {"role": "assistant", "content": None, "tool_calls": [call]}
+        choice = {"index": 0, "message": message, "finish_reason": "tool_calls"}
+        provider.return_value = web.json_response(result(choices=[choice]))
+        async with client.post(url, json={**CHAT, "messages": messages, "tools": TOOLS}) as response:
+            assert response.status == 200
+            messages.append((await response.json())["choices"][0]["message"])
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": str(index)})
+    provider.return_value = web.json_response(result())
+    async with client.post(url, json={**CHAT, "messages": messages, "tools": TOOLS}) as response:
+        assert response.status == 200
+    assert received[-1][1]["messages"] == messages
+
+
+def test_parallel_tool_calls_still_require_distinct_ids():
+    from raven.providers.model_gateway.codecs.chat import chat_body
+
+    grant = replace(GRANT, plan=replace(PLAN, capabilities=("tools", "parallel_tools")))
+    call = {"id": "same", "type": "function", "function": {"name": "read_proof", "arguments": "{}"}}
+    messages = [
+        *CHAT["messages"],
+        {"role": "assistant", "tool_calls": [call, call]},
+        {"role": "tool", "tool_call_id": "same", "content": "proof"},
+    ]
+    with pytest.raises(ContractError, match="invalid_message"):
+        chat_body(json.dumps({**CHAT, "messages": messages, "tools": TOOLS}).encode(), grant, local_token="private")
+
+
 async def test_stream_multiline_utf8_and_two_round_function_call(lab):
     client, url, provider, received, observe, _, _, _, grant = lab
     name = "read_proof"

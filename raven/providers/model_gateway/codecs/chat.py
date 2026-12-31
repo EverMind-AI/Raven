@@ -73,7 +73,6 @@ def _text(content: Any) -> bool:
 def _messages(messages: Any, tools: bool, parallel: bool) -> None:
     _require(isinstance(messages, list) and bool(messages))
     pending = set()
-    used = set()
     for message in messages:
         _require(isinstance(message, dict))
         role = message.get("role")
@@ -95,14 +94,13 @@ def _messages(messages: Any, tools: bool, parallel: bool) -> None:
         for call in calls:
             _require(isinstance(call, dict) and call.keys() == {"id", "type", "function"})
             _require(call["type"] == "function" and isinstance(call["id"], str) and bool(call["id"]))
-            _require(call["id"] not in used)
+            _require(call["id"] not in pending)
             function = call["function"]
             _require(isinstance(function, dict) and function.keys() == {"name", "arguments"})
             _require(isinstance(function["name"], str) and bool(function["name"]))
             _require(isinstance(function["arguments"], str))
             _object(function["arguments"])
             pending.add(call["id"])
-            used.add(call["id"])
     _require(not pending)
 
 

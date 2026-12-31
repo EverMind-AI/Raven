@@ -902,7 +902,7 @@ def managed(grants, daemon, monkeypatch):
     return dispatch
 
 
-@pytest.mark.parametrize("fault", ["database", "component", "busy", "attach_busy", "disconnect"])
+@pytest.mark.parametrize("fault", ["database", "component", "probe", "policy", "busy", "attach_busy", "disconnect"])
 async def test_temporary_verification_failure_keeps_accepted_turn_parked(managed, grants, daemon, monkeypatch, fault):
     import sqlite3
 
@@ -928,6 +928,20 @@ async def test_temporary_verification_failure_keeps_accepted_turn_parked(managed
             )
         elif fault == "component":
             daemon.gateway.probe.return_value = None
+        elif fault == "probe":
+            from raven.node.gateway_process import GatewayUnavailableError
+
+            daemon.gateway.probe.side_effect = GatewayUnavailableError("unavailable")
+        elif fault == "policy":
+            from raven.node import gateway_config
+
+            read = gateway_config._read
+
+            def interrupted(path):
+                monkeypatch.setattr(gateway_config, "_read", read)
+                raise OSError("transient policy read error")
+
+            monkeypatch.setattr(gateway_config, "_read", interrupted)
         elif fault == "busy":
             daemon.gateway.status.side_effect = [RuntimeError("busy"), status]
         elif fault == "attach_busy":
@@ -959,6 +973,8 @@ async def test_temporary_verification_failure_keeps_accepted_turn_parked(managed
         assert pool._parked["lab"] == ([endpoint, sibling] if fault == "disconnect" else [endpoint])
         if fault == "component":
             daemon.gateway.probe.return_value = bundle.gateway_identity()
+        if fault == "probe":
+            daemon.gateway.probe.side_effect = None
         if fault == "disconnect":
             assert "lab" not in pool._nodes
             sibling.exited(0)
@@ -1468,4 +1484,5 @@ async def test_managed_dag_ack_follows_durable_output(managed, grants, monkeypat
     else:
         (pending,) = remote_runs.pending()
         assert pending.grant == managed.grant and not pending.result_reported
+        assert pending.dag_nodes_root == "/hist/nodes" and pending.dag_attempt == 1
         assert not grants.keys.pending_results(DEVICE)

@@ -30,6 +30,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from functools import partial
 from typing import Any, Protocol
 
@@ -417,6 +418,9 @@ def end_drain() -> None:
 def is_draining() -> bool:
     """Whether cancelled turns are currently abandoned rather than awaited."""
     return _DRAINING
+
+
+request_redactor: ContextVar[ConnectorRedactor] = ContextVar("request_redactor", default=ConnectorRedactor())
 
 
 UNHANDLED: Any = object()
@@ -1324,22 +1328,17 @@ class AcpClient:
                 ),
                 None,
             )
+            tails = self._redactor.before_update(request_id, update) if request_id is not None else {}
             self._redactor.update(update, request_id)
-            if update.get("sessionUpdate") not in ("tool_call", "plan") and not (
-                update.get("sessionUpdate") == "tool_call_update"
-                and update.get("status") not in ("pending", "in_progress")
-            ):
-                return
-        elif "method" not in frame:
-            request_id = frame.get("id")
+        elif "method" not in frame and isinstance(frame.get("id"), int):
+            tails = self._redactor.finish(frame["id"])
         else:
             return
-        if isinstance(request_id, int):
-            for kind, tail in self._redactor.finish(request_id).items():
-                update = {"sessionUpdate": kind, "content": {"type": "text", "text": tail}}
-                await self._receive(
-                    protocol.notification("session/update", {"sessionId": session, "update": update}), session
-                )
+        for kind, tail in tails.items():
+            update = {"sessionUpdate": kind, "content": {"type": "text", "text": tail}}
+            await self._receive(
+                protocol.notification("session/update", {"sessionId": session, "update": update}), session
+            )
 
     async def _receive(self, frame: dict[str, Any], session: str | None) -> None:
         if self._journal is not None:
@@ -1491,15 +1490,20 @@ class AcpClient:
                 protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, method), session=asked_by
             )
             return
+        token = request_redactor.set(self._redactor)
         try:
             result = await self._on_request(method, params)
         except Exception as exc:  # noqa: BLE001 - the agent gets an error, raven keeps the connection
-            logger.opt(exception=True).warning("acp agent {!r}: handler for {} failed: {}", self.name, method, exc)
+            logger.opt(exception=not self._redactor).warning(
+                "acp agent {!r}: handler for {} failed: {}", self.name, method, self._redactor.text(str(exc))
+            )
             self._note_refusal(method, asked_by)
             await self._send_quietly(
                 protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, str(exc)), session=asked_by
             )
             return
+        finally:
+            request_redactor.reset(token)
         if result is UNHANDLED:
             self._note_refusal(method, asked_by)
             await self._send_quietly(

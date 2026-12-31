@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -279,6 +280,18 @@ def _provider_section(config: Config, provider: str) -> ProviderConfig | None:
         raise ModelReuseError("The selected Raven provider configuration is invalid.") from None
 
 
+def _header_variable(index: int, name: str, value: str) -> str:
+    # Only public, format-checked metadata can bypass exact credential matching.
+    name = name.lower()
+    if (
+        (name == "accept-language" and re.fullmatch(r"[a-zA-Z]{2,3}(?:-[a-zA-Z]{2})?", value))
+        or (name == "x-feature" and value in {"0", "1", "true", "false"})
+        or (name in {"accept", "content-type"} and value in {"application/json", "text/event-stream"})
+    ):
+        return f"RAVEN_CONNECTOR_OPTION_{index}"
+    return f"RAVEN_CONNECTOR_HEADER_{index}"
+
+
 def _connection(
     cfg: Any, ref: RavenModelRef, config: Config, *, listed: set[str] | None = None, check_agent: bool = True
 ) -> tuple[str, str, str, str, dict[str, str], tuple[int, int]]:
@@ -510,7 +523,7 @@ def _connection(
             "COPILOT_MODEL",
         },
     }[cfg.preset]
-    reserved.update(f"RAVEN_CONNECTOR_HEADER_{index}" for index in range(len(headers)))
+    reserved.update(_header_variable(i, name, value) for i, (name, value) in enumerate(sorted(headers.items())))
     if {env_name(name) for name in reserved}.intersection(env_name(name) for name in (getattr(cfg, "env", {}) or {})):
         raise ModelReuseError("The agent's explicit environment conflicts with Raven model configuration.")
     return protocol, wire, base, key, headers, limits
@@ -656,6 +669,9 @@ def prepare_launch(
         if protocol == "anthropic" and (_table_entry(wire) or {}).get("supports_adaptive_thinking") is True
         else {}
     )
+    references = {name: _header_variable(i, name, value) for i, (name, value) in enumerate(sorted(headers.items()))}
+    # Preserve the existing private profile when none of its header references changed.
+    has_options = any(variable.startswith("RAVEN_CONNECTOR_OPTION_") for variable in references.values())
     # Hermes reuses a home-scoped daemon; a rotated credential must get a new home.
     tag = hashlib.sha256(
         json.dumps(
@@ -666,7 +682,7 @@ def prepare_launch(
                 ref.provider,
                 base,
                 protocol,
-                sorted(headers),
+                sorted(references.items()) if has_options else sorted(headers),
                 context,
                 output,
                 efforts,
@@ -689,11 +705,7 @@ def prepare_launch(
     except OSError as exc:
         raise ModelReuseError("Could not create the private agent model profile directory.") from exc
     env = {_KEY: key}
-    references: dict[str, str] = {}
-    for index, (name, value) in enumerate(sorted(headers.items())):
-        variable = f"RAVEN_CONNECTOR_HEADER_{index}"
-        env[variable] = value
-        references[name] = variable
+    env.update({variable: headers[name] for name, variable in references.items()})
     command = cfg.command
     expected = (wire, f"{alias}/{wire}", alias)
     api = _APIS[protocol]

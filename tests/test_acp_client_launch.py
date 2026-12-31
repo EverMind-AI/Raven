@@ -254,3 +254,144 @@ for line in sys.stdin:
             assert value not in repr(journal.note.call_args_list)
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize("deny", [True, False])
+async def test_private_permission_checks_original_command_and_records_safe_copy(monkeypatch, tmp_path, deny):
+    from unittest.mock import Mock
+
+    from loguru import logger
+
+    from raven.acp_client import permissions
+    from raven.acp_client.acp_agent import _TurnCollector
+    from raven.acp_client.acp_dialects import CodexDialect
+    from raven.acp_client.journal import FrameJournal
+
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: dict(os.environ))
+    key = "sk-synthetic-example"
+    header = "private-header"
+    env = {"RAVEN_CONNECTOR_API_KEY": key, "RAVEN_CONNECTOR_HEADER_0": header}
+    check = Mock(return_value=f"denied echo {key}" if deny else None)
+    monkeypatch.setattr(permissions, "host_refusal", check)
+    collector = _TurnCollector(track_files=False, dialect=CodexDialect())
+    journal = FrameJournal(tmp_path / "frames.jsonl")
+    script = """
+import json, os, sys
+key = os.environ["RAVEN_CONNECTOR_API_KEY"]
+header = os.environ["RAVEN_CONNECTOR_HEADER_0"]
+def emit(**data):
+    print(json.dumps({"jsonrpc":"2.0", **data}), flush=True)
+req = json.loads(sys.stdin.readline())
+tool = {"kind":"read","toolCallId":"call","title":"Read"}
+emit(method="session/update",params={"sessionId":"s","update":{"sessionUpdate":"tool_call", **tool}})
+options = [{"kind":k+"_once","optionId":k+key} for k in ("allow", "reject")]
+tool.update(title="Read "+header, rawInput={"command":"echo "+key})
+emit(id=42,method="session/request_permission",params={"sessionId":"s","toolCall":tool,"options":options})
+choice = json.loads(sys.stdin.readline())["result"]["outcome"]["optionId"]
+emit(id=req["id"],result={"choice":choice,"agentCapabilities":{"promptCapabilities":{header:True}}})
+sys.stdin.read()
+"""
+    messages = []
+    handle = logger.add(lambda message: messages.append(str(message)))
+    try:
+        client = await acp_client.AcpClient.launch(
+            name="private",
+            command=[sys.executable, "-c", script],
+            env=env,
+            journal=journal,
+            on_notification=collector,
+            on_request=permissions.request_dispatcher("private", collector),
+        )
+        try:
+            result = await client.request("session/prompt", {"sessionId": "s"}, timeout=5)
+        finally:
+            await client.close()
+    finally:
+        logger.remove(handle)
+    assert result["choice"] == ("reject" if deny else "allow") + key
+    assert permissions.requested_commands(check.call_args.args[0]) == ["echo " + key]
+    transcript = str(collector.messages(in_flight=True))
+    assert "echo <redacted>" in transcript
+    frames = journal.path.read_text()
+    assert '"<redacted>": true' in frames
+    for value in (key, header):
+        assert value not in transcript and value not in frames and value not in "".join(messages)
+
+
+@pytest.mark.parametrize("steer", [None, "show sizes", "extra sk-synthetic-example"])
+async def test_private_stream_preserves_prompt_echo_and_steer_boundaries(monkeypatch, steer):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client.acp_agent import _TurnCollector
+
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: dict(os.environ))
+    live = AsyncMock()
+    collector = _TurnCollector(prompt="list files", on_delta=live)
+    key = "sk-synthetic-example"
+    env = {"RAVEN_CONNECTOR_API_KEY": key}
+    journal = Mock()
+    script = """
+import json, sys
+req = json.loads(sys.stdin.readline())
+def emit(role, text):
+    update = {"sessionUpdate":role+"_message_chunk", "content":{"type":"text","text":text}}
+    print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":update}}))
+emit("user","list files")
+emit("agent","All files")
+steer = req["params"]["steer"]
+if steer:
+    if steer.startswith("extra"):
+        emit("user",steer[:9])
+        emit("user",steer[9:])
+    else:
+        emit("user",steer)
+    emit("agent","Sizes")
+print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{}}),flush=True)
+sys.stdin.read()
+"""
+    client = await acp_client.AcpClient.launch(
+        name="private", command=[sys.executable, "-c", script], env=env, journal=journal, on_notification=collector
+    )
+    try:
+        await client.request("session/prompt", {"sessionId": "s", "steer": steer}, timeout=5)
+    finally:
+        await client.close()
+    expected = "All files" + ("\n\nSizes" if steer else "")
+    assert collector.reply == expected
+    assert collector.closing_text == ("Sizes" if steer else "All files")
+    assert "".join(call.args[0] for call in live.await_args_list) == expected
+    assert [e["text"] for e in collector.events if e["t"] == "user"] == (
+        [steer.replace(key, "<redacted>")] if steer else []
+    )
+    assert key not in repr(journal.note.call_args_list)
+
+
+def test_public_header_metadata_does_not_rewrite_messages_or_capabilities(monkeypatch, tmp_path):
+    from raven.acp_client.journal import ConnectorRedactor
+    from raven.agent.subagent.backends.model_reuse import prepare_launch
+    from tests.test_subagent_model_reuse import configured
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    row, host, ref = configured("codex", "responses")
+    row.raven_model = ref
+    host.providers.custom.extra_headers = {
+        "X-Feature": "1",
+        "Accept-Language": "en",
+        "Content-Type": "application/json",
+        "X-Token": "xyz",
+    }
+    launch = prepare_launch(row, ref, host)
+    redactor = ConnectorRedactor(launch.env)
+    message = {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "Send 10 tokens as application/json."},
+    }
+    redactor.update(message, 1)
+    assert message["content"]["text"] == "Send 10 tokens as application/json."
+    snapshot = {"version": "2.14.1", "models": ["gpt-4.1"]}
+    assert redactor.payload(snapshot) == snapshot
+    assert redactor.text("xyz") == "<redacted>"
+    assert {"en", "1", "application/json", "xyz"} <= set(launch.env.values())
+    host.providers.custom.extra_headers["X-Feature"] = "private-header"
+    private = prepare_launch(row, ref, host)
+    assert ConnectorRedactor(private.env).text("private-header") == "<redacted>"

@@ -1948,12 +1948,16 @@ class Node:
             except GatewayUnavailableError:
                 self._gateway_config = None
                 self._preflight = None
-                raise _RefusedError(_INVALID_REQUEST, "check or upgrade the model gateway component") from None
+                raise _RefusedError(protocol.BUSY, "check or upgrade the model gateway component") from None
             # An overlapping usage handshake must not clear a verified dispatch during the probe.
             self._gateway_config = None
             if self._base_hello and identity and params.get("component") == identity:
-                with contextlib.suppress(ContractError):
+                try:
                     self._gateway_config = self.daemon.gateway_config.device(), identity
+                except ContractError as exc:
+                    if exc.code == Refusal.GATEWAY_UNAVAILABLE:
+                        self._preflight = None
+                        raise _RefusedError(protocol.BUSY, exc.code.value) from None
             if self._gateway_config != previous:
                 self._preflight = None
             return {

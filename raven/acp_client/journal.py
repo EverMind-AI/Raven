@@ -46,6 +46,7 @@ from typing import Any, TextIO
 
 from loguru import logger
 
+from raven.acp_client.acp_dialects.base import content_texts
 from raven.mcp.transport import endpoint_label
 
 _OFF = {"0", "false", "off", "no"}
@@ -108,7 +109,7 @@ class ConnectorRedactor:
         if isinstance(value, str):
             return self.text(value)
         if isinstance(value, dict):
-            return {key: self.payload(item) for key, item in value.items()}
+            return {self.payload(key): self.payload(item) for key, item in value.items()}
         if isinstance(value, list):
             return [self.payload(item) for item in value]
         if isinstance(value, tuple):
@@ -117,12 +118,47 @@ class ConnectorRedactor:
             return replace(value, **{f.name: self.payload(getattr(value, f.name)) for f in fields(value)})
         return value
 
+    def before_update(self, prompt: int, update: dict[str, Any]) -> dict[str, str]:
+        """Finish a speaker's pending text before a steer or reply can start a new message."""
+        tails = self._tails.get(prompt)
+        if not tails:
+            return {}
+        kind = update.get("sessionUpdate")
+        if kind in ("agent_message_chunk", "agent_thought_chunk"):
+            if "user_message_chunk" in tails:
+                return self.finish(prompt)
+        elif kind == "user_message_chunk":
+            previous = tails.get(kind)
+            if previous is None or not self._continues(previous, update.get("content")):
+                return self.finish(prompt)
+        elif kind in ("tool_call", "plan") or (
+            kind == "tool_call_update" and update.get("status") not in ("pending", "in_progress")
+        ):
+            return self.finish(prompt)
+        return {}
+
+    def _continues(self, previous: str, content: Any) -> bool:
+        current = "".join(content_texts(content))
+        for secret in self._values:
+            start = previous.find(secret[0], max(0, len(previous) - len(secret) + 1))
+            while start >= 0:
+                candidate = previous[start:] + current[: len(secret)]
+                if candidate.startswith(secret) or secret.startswith(candidate):
+                    return True
+                start = previous.find(secret[0], start + 1)
+        return False
+
     def update(self, update: dict[str, Any], prompt: int | None) -> None:
         """Sanitize the display fields only. The router still needs the original protocol IDs."""
         kind = update.get("sessionUpdate")
         if prompt is not None and kind in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk"):
             tails = self._tails.setdefault(prompt, {})
-            update["content"] = self._content(update.get("content"), kind, tails)
+            content = self._content(update.get("content"), kind, tails)
+            if kind == "user_message_chunk" and kind in tails:
+                # Echo detection compares the entire user frame with the original prompt.
+                tails[kind] = "".join(content_texts(content)) + tails[kind]
+                content = {"type": "text", "text": ""}
+            update["content"] = content
         for field in ("content", "title", "entries", "rawInput", "rawOutput", "locations"):
             if field in update:
                 update[field] = self.payload(update[field])

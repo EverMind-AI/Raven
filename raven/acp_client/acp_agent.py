@@ -34,7 +34,7 @@ import threading
 import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
@@ -2333,6 +2333,9 @@ class AcpAgentBackend:
         """
         if getattr(client, "raven_model_ids", None):
             return
+        if self.raven_model is not None and isinstance(result, dict) and "modes" in result:
+            # On agents such as Pi, native modes are effort levels the bound model may not support.
+            result = {key: value for key, value in result.items() if key != "modes"}
         try:
             updated = relearn_session_menus(
                 self._snapshot,
@@ -2663,17 +2666,21 @@ class AcpAgentBackend:
         """
         return self._snapshot is not None and reopens_sessions(self._snapshot)
 
-    def _gateway_sessions(self, client: Any) -> dict[tuple[str, str], str] | None:
-        # Each managed process has a disposable private home. Its session IDs must never
-        # replace native bindings or follow a handle across key and workspace changes.
+    def _gateway_endpoint(self, client: Any) -> Any:
+        # A private endpoint without load support still owns a disposable home.
         if self._gateway_binding is not None or self._gateway_config is not None:
-            return getattr(client.endpoint, "gateway_sessions", None)
+            if hasattr(client.endpoint, "gateway_sessions"):
+                return client.endpoint
         return None
+
+    def _gateway_sessions(self, client: Any) -> dict[tuple[str, str], str] | None:
+        return getattr(self._gateway_endpoint(client), "gateway_sessions", None)
 
     def _stateful_on(self, client: Any) -> bool:
         if self.machine and self._gateway_config is not None:
             return False
-        return self._gateway_sessions(client) is not None or self.is_stateful
+        endpoint = self._gateway_endpoint(client)
+        return endpoint.gateway_sessions is not None if endpoint is not None else self.is_stateful
 
     def _direct_profile(self, client: Any) -> str | None:
         if self.raven_model is None or self._gateway_config is not None:
@@ -2684,8 +2691,11 @@ class AcpAgentBackend:
     async def _bind_session(
         self, client: Any, skey: str, handle: str, session_id: str | None, *, retiring: str | None = None
     ) -> None:
-        sessions = self._gateway_sessions(client)
-        if sessions is not None:
+        endpoint = self._gateway_endpoint(client)
+        if endpoint is not None:
+            sessions = endpoint.gateway_sessions
+            if sessions is None:
+                return
             if session_id is None:
                 if retiring is None or sessions.get((skey, handle)) == retiring:
                     sessions.pop((skey, handle), None)
@@ -2912,8 +2922,8 @@ class AcpAgentBackend:
                     getattr(client, "raven_model_preset", None),
                     dialect_for(connection.initialize).session_open_meta(),
                 )
-                session_id, resumed = await self._open_session(
-                    client,
+                async with self._locked_session(
+                    connection,
                     cwd=session_cwd,
                     skey=skey,
                     handle=handle,
@@ -2924,72 +2934,67 @@ class AcpAgentBackend:
                     session_model=session_model,
                     session_effort=session_effort,
                     session_meta=session_meta or None,
-                    in_flight=connection.holds_a_session,
-                )
-                if journal is not None:
-                    # Inside the marked range on purpose, so the per-call copy of the
-                    # frames carries the line that says whose call they are.
-                    journal.bind(
-                        {
-                            "session": session_id,
-                            "agent": self.name,
-                            "instance": handle,
-                            "task_id": task_id,
-                            "session_key": skey,
-                            "resumed": resumed,
-                        }
+                ) as (session_id, resumed):
+                    if journal is not None:
+                        # Inside the marked range on purpose, so the per-call copy of the
+                        # frames carries the line that says whose call they are.
+                        journal.bind(
+                            {
+                                "session": session_id,
+                                "agent": self.name,
+                                "instance": handle,
+                                "task_id": task_id,
+                                "session_key": skey,
+                                "resumed": resumed,
+                            }
+                        )
+                    record_session(span, session_id=session_id, resumed=resumed)
+                    # A run on a machine is remembered here while it is in flight,
+                    # so a process after this one can pick it up where this one
+                    # left it (remote_runs): removed when the turn ends here, kept
+                    # when this process stops and leaves the agent to the machine.
+                    tracker = (
+                        self._track_on_machine(
+                            client,
+                            connection,
+                            session_id=session_id,
+                            skey=skey,
+                            handle=handle,
+                            task_id=task_id,
+                            session_cwd=session_cwd,
+                            launch_cwd=launch_cwd,
+                        )
+                        if launched is not None
+                        else None
                     )
-                record_session(span, session_id=session_id, resumed=resumed)
-                # A run on a machine is remembered here while it is in flight,
-                # so a process after this one can pick it up where this one
-                # left it (remote_runs): removed when the turn ends here, kept
-                # when this process stops and leaves the agent to the machine.
-                tracker = (
-                    self._track_on_machine(
-                        client,
-                        connection,
-                        session_id=session_id,
-                        skey=skey,
-                        handle=handle,
-                        task_id=task_id,
-                        session_cwd=session_cwd,
-                        launch_cwd=launch_cwd,
-                    )
-                    if launched is not None
-                    else None
-                )
 
-                # Snapshotted before the prompt so the error below names what this
-                # turn ran into rather than what the connection has ever refused.
-                refused_before = client.refusal_count
-                # From the live handshake, not the stored snapshot: this is the
-                # process actually answering, and a snapshot can be stale.
-                # `session_cwd` rather than `workspace`: it is the directory the
-                # agent's own tools resolve against, so it is where a file this
-                # turn writes actually lands.
-                collector = _TurnCollector(
-                    on_delta,
-                    dialect_for(connection.initialize),
-                    prompt=task,
-                    workspace=Path(session_cwd) if launched is None else None,
-                    limit=self.max_output_chars,
-                    track_files=launched is None,
-                    agent_version=agent_version(connection.initialize),
-                    steps=LiveSteps(span, prompt=task),
-                    agent=self.name,
-                )
-                # Built here, in the turn's context, for the reason `_TurnCollector`
-                # documents: the read loop's ContextVars predate this run, and the
-                # asker is bound per turn.
-                elicitor = Elicitor(self.name, handle, dialect_for(connection.initialize))
-                # Built here for the same reason and bound to this connection's
-                # client, because the answer goes back as a request rather than as
-                # this frame's return value.
-                responder = AskUserResponder(self.name, handle, clarify_responder(client))
-                # Held across the whole turn, not just the send: see
-                # `_Connection.session_lock` for why two prompts cannot share one
-                # session id.
-                async with connection.session_lock(session_id):
+                    # Snapshotted before the prompt so the error below names what this
+                    # turn ran into rather than what the connection has ever refused.
+                    refused_before = client.refusal_count
+                    # From the live handshake, not the stored snapshot: this is the
+                    # process actually answering, and a snapshot can be stale.
+                    # `session_cwd` rather than `workspace`: it is the directory the
+                    # agent's own tools resolve against, so it is where a file this
+                    # turn writes actually lands.
+                    collector = _TurnCollector(
+                        on_delta,
+                        dialect_for(connection.initialize),
+                        prompt=task,
+                        workspace=Path(session_cwd) if launched is None else None,
+                        limit=self.max_output_chars,
+                        track_files=launched is None,
+                        agent_version=agent_version(connection.initialize),
+                        steps=LiveSteps(span, prompt=task),
+                        agent=self.name,
+                    )
+                    # Built here, in the turn's context, for the reason `_TurnCollector`
+                    # documents: the read loop's ContextVars predate this run, and the
+                    # asker is bound per turn.
+                    elicitor = Elicitor(self.name, handle, dialect_for(connection.initialize))
+                    # Built here for the same reason and bound to this connection's
+                    # client, because the answer goes back as a request rather than as
+                    # this frame's return value.
+                    responder = AskUserResponder(self.name, handle, clarify_responder(client))
                     connection.router.reserve(session_id, skey)
                     await connection.router.take_over(session_id, collector)
                     # Once per connection, and here because this is where the pieces
@@ -3588,6 +3593,11 @@ class AcpAgentBackend:
             received=int(getattr(endpoint, "received", 0) or 0),
             stderr_received=int(getattr(endpoint, "stderr_received", 0) or 0),
         )
+        current = activity.current()
+        owner = current.managed_result if current else None
+        if run.grant is not None and owner and (owner.session_key, owner.task_id) == (skey, task_id):
+            run.dag_nodes_root = owner.nodes_root
+            run.dag_attempt = owner.attempt
         try:
             tracker = remote_runs.Tracker(run, stderr_count=lambda: getattr(endpoint, "stderr_received", 0))
         except OSError as exc:
@@ -3747,6 +3757,29 @@ class AcpAgentBackend:
         # one first for the same reason it was budgeted first here.
         return await clamp_output(text, self.max_output_chars, agent=self.name, reserved=notice, sink=sink)
 
+    @asynccontextmanager
+    async def _locked_session(self, connection: Any, **options: Any) -> AsyncIterator[tuple[str, bool]]:
+        """Keep replay, session settings and the prompt under the same session lock."""
+        held: str | None = None
+        async with AsyncExitStack() as locks:
+
+            async def acquire(session_id: str) -> None:
+                nonlocal held
+                await locks.enter_async_context(connection.session_lock(session_id))
+                held = session_id
+
+            session_id, resumed = await self._open_session(
+                connection.client,
+                before_reopen=acquire,
+                in_flight=lambda: connection.holds_a_session(excluding=held),
+                **options,
+            )
+            if not resumed:
+                # A rejected reopen can fall back to a different session.
+                await locks.aclose()
+                await acquire(session_id)
+            yield session_id, resumed
+
     async def _open_session(
         self,
         client: Any,
@@ -3762,6 +3795,7 @@ class AcpAgentBackend:
         session_effort: str | None = None,
         session_meta: dict[str, Any] | None = None,
         in_flight: Callable[[], bool] | None = None,
+        before_reopen: Callable[[str], Awaitable[None]] | None = None,
     ) -> tuple[str, bool]:
         """The session to prompt, and whether it continues an earlier one."""
 
@@ -3812,6 +3846,8 @@ class AcpAgentBackend:
             else:
                 known = await self._registry.lookup(skey, self.name, handle, kind="acp")
             if known is not None:
+                if before_reopen is not None:
+                    await before_reopen(known)
                 reopen = {"sessionId": known, "cwd": cwd, "mcpServers": mcp_servers}
                 if session_meta is not None:
                     reopen["_meta"] = session_meta

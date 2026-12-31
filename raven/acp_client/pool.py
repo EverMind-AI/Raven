@@ -707,9 +707,9 @@ class _Connection:
         """How long nothing has happened here: no frame from the agent and no lease, as of ``now``."""
         return min(self.client.idle_seconds, now - self.leased_at)
 
-    def holds_a_session(self) -> bool:
+    def holds_a_session(self, *, excluding: str | None = None) -> bool:
         """Whether a run holds one of this connection's sessions right now."""
-        return any(lock.locked() for lock in self._session_locks.values())
+        return any(lock.locked() for sid, lock in self._session_locks.items() if sid != excluding)
 
     def session_lock(self, session_id: str) -> asyncio.Lock:
         """Serialises turns on one session id.

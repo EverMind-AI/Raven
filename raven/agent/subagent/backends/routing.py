@@ -75,6 +75,7 @@ Router = Callable[[list[tuple[str, str]], str, str], Awaitable[str | None]]
 #: host loop -- and ``needs`` is the route's own declaration of what to ask for.
 #: A route declaring nothing is never probed.
 TargetReady = Callable[[str, Sequence[str]], bool]
+SessionSetting = Callable[[str | None, str, str | None], str | None]
 
 #: Marks a route's note as the host speaking rather than the dispatching model.
 #:
@@ -199,6 +200,12 @@ class RoutingBackend(SubagentBackend):
         self._instances = instances
         self._target_ready = target_ready
         self._router: Router | None = None
+        self._model_for: SessionSetting | None = None
+        self._effort_for: SessionSetting | None = None
+
+    def bind_session_settings(self, model_for: SessionSetting, effort_for: SessionSetting) -> None:
+        self._model_for = model_for
+        self._effort_for = effort_for
 
     @property
     def streams(self) -> bool:  # type: ignore[override]
@@ -348,7 +355,7 @@ class RoutingBackend(SubagentBackend):
         """The implementation whose transport already holds this handle, if any.
 
         Read off the instance registry rows the transports write when a session
-        is bound (``agentId`` set). The manager's own status row for the handle
+        is bound, natively or on a direct profile. The manager's status row
         is written under this row's name before the first run and carries no
         session, so it is not evidence; a bound session under this row's name is.
         """
@@ -357,7 +364,11 @@ class RoutingBackend(SubagentBackend):
         except Exception as exc:  # noqa: BLE001 - the registry is best-effort storage
             logger.warning("{!r}: could not read the instance registry: {}", self.name, exc)
             return None
-        bound = {r.get("agent") for r in records if r.get("handle") == instance and r.get("agentId")}
+        bound = {
+            r.get("agent")
+            for r in records
+            if r.get("handle") == instance and (r.get("agentId") or r.get("directSessions"))
+        }
         for target in self._targets:
             if target.name in bound:
                 return Picked(target.name, target.backend)
@@ -398,6 +409,12 @@ class RoutingBackend(SubagentBackend):
             task = f"{task}{picked.note}"
             if authored_task is not None:
                 authored_task = f"{authored_task}{picked.note}"
+        if picked.name != self.name:
+            # A native selection belongs to one Agent. Carrying it to the target would bypass its gateway.
+            for key, resolve in (("session_model", self._model_for), ("session_effort", self._effort_for)):
+                kwargs.pop(key, None)
+                if resolve is not None:
+                    kwargs.update(optional_keyword(picked.backend, key, resolve(session_key, picked.name, instance)))
         return await picked.backend.run(
             task,
             task_id=task_id,
