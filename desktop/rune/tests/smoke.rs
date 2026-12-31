@@ -5429,6 +5429,193 @@ fn a_pdf_is_drawn_one_page_at_a_time() {
 }
 
 #[test]
+fn a_turn_folds_its_deliveries_past_three_and_unfolds_them() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-arts-fold-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the arts fold directory");
+    let tree = dir.join("tree.json");
+    let spec = raven_rune::headless_spec();
+    let mut state = (spec.init)();
+    state.demo();
+    let files: Vec<raven_rune::protocol::Deliverable> = (0..4)
+        .map(|index| raven_rune::protocol::Deliverable {
+            path: format!("/tmp/out-{index}.md"),
+            name: format!("out-{index}.md"),
+            title: Some(format!("Output {index}")),
+            description: None,
+            size: 12,
+            media_type: "text/markdown".into(),
+            download_path: format!("/file?path=/tmp/out-{index}.md"),
+            created_at: "2026-12-31T00:00:00Z".into(),
+            missing: false,
+        })
+        .collect();
+    let anchor = state.entries.last().map(|entry| entry.id).unwrap_or(0) + files.len() as u64;
+    state.apply(
+        raven_rune::app::Update::Artifacts { files, emit: true },
+        &mut rune::Tx::default(),
+    );
+    let script = dir.join("arts.json");
+    std::fs::write(
+        &script,
+        format!(r#"{{"events": [{{"t": 0.30, "type": "tap", "key": "arts-more-{anchor}"}}]}}"#),
+    )
+    .expect("write the arts fold script");
+    spec.with_state(state)
+        .args([
+            "--size".to_owned(),
+            "1060x730".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.10,0.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the arts fold run must finish");
+    let folded: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the folded arts tree"),
+    )
+    .expect("the folded arts tree is valid JSON");
+    let keys = tree_keys(&folded);
+    assert!(keys.iter().any(|key| key == &format!("arts-{anchor}")));
+    assert!(keys.iter().any(|key| key == &format!("artifact-{anchor}")));
+    assert!(
+        keys.iter()
+            .any(|key| key == &format!("artifact-{anchor}-2"))
+    );
+    assert!(
+        !keys
+            .iter()
+            .any(|key| key == &format!("artifact-{anchor}-3"))
+    );
+    assert!(tree_has_name(&folded, "Show 1 remaining"));
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the opened arts tree"),
+    )
+    .expect("the opened arts tree is valid JSON");
+    let keys = tree_keys(&opened);
+    assert!(
+        keys.iter()
+            .any(|key| key == &format!("artifact-{anchor}-3"))
+    );
+    assert!(tree_has_name(&opened, "Show less"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_folded_diff_gap_opens_its_hidden_lines() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-diff-gap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the diff gap directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("gap.json");
+    let gap_key = "diff-gap-change:/tmp/long.txt:0:0";
+    let events = format!(r#"{{"events": [{{"t": 0.30, "type": "tap", "key": "{gap_key}"}}]}}"#);
+    std::fs::write(&script, events).expect("write the diff gap script");
+    let spec = raven_rune::headless_spec();
+    let mut state = (spec.init)();
+    state.demo();
+    let old = "1\n2\n3\n4\n5\nold\n";
+    let new = "1\n2\n3\n4\n5\nnew\n";
+    state.desk_changes.push(raven_rune::app::DeskChange {
+        path: "/tmp/long.txt".into(),
+        kind: "edit".into(),
+        added: 1,
+        deleted: 1,
+        diff: String::new(),
+        hunks: vec![raven_rune::diff::from_edit(old, new)],
+        body: None,
+        listed: false,
+        turn: 0,
+    });
+    state.open_workspace();
+    state.workspace_open_change("/tmp/long.txt");
+    spec.with_state(state)
+        .args([
+            "--size".to_owned(),
+            "1060x730".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.10,0.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the diff gap run must finish");
+    let folded: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the folded tree"),
+    )
+    .expect("the folded tree is valid JSON");
+    let keys = tree_keys(&folded);
+    assert!(keys.iter().any(|key| key == gap_key), "{keys:?}");
+    assert!(tree_has_name(&folded, "Show 2 more"), "{keys:?}");
+    assert!(!keys.iter().any(|key| key.starts_with("diff-gap-line-")));
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the opened tree"),
+    )
+    .expect("the opened tree is valid JSON");
+    let keys = tree_keys(&opened);
+    assert!(keys.iter().any(|key| key == gap_key), "{keys:?}");
+    assert!(tree_has_name(&opened, "Hide 2 lines"), "{keys:?}");
+    assert!(
+        keys.iter()
+            .any(|key| key == "diff-gap-line-change:/tmp/long.txt:0:0-0")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_workspace_starts_with_the_launcher_before_a_view_is_picked() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-ws-launch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the workspace launch directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("launch.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.60, "type": "tap", "key": "workspace-launch-changes"}]}"#,
+    )
+    .expect("write the workspace launch script");
+    App::new(raven_rune::headless_spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.40,1.00".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted workspace launch run must finish");
+    let launched: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the launch tree"),
+    )
+    .expect("the launch tree is valid JSON");
+    let keys = tree_keys(&launched);
+    for key in [
+        "workspace-launch",
+        "workspace-launch-changes",
+        "workspace-launch-browser",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the launch tree has no {key}: {keys:?}"
+        );
+    }
+    assert!(!keys.iter().any(|found| found == "workspace-files"));
+    let picked: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the picked tree"),
+    )
+    .expect("the picked tree is valid JSON");
+    let keys = tree_keys(&picked);
+    assert!(keys.iter().any(|found| found == "workspace-changes"));
+    assert!(!keys.iter().any(|found| found == "workspace-launch"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn an_html_file_switches_between_static_preview_and_source() {
     let dir = std::env::temp_dir().join(format!("raven-rune-html-page-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the html page directory");
@@ -5436,7 +5623,7 @@ fn an_html_file_switches_between_static_preview_and_source() {
     let script = dir.join("html-page.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/report.html"}, {"t": 0.70, "type": "tap", "key": "workspace-source"}, {"t": 1.20, "type": "tap", "key": "workspace-mode-rendered"}, {"t": 1.60, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "ws-toggle"}, {"t": 0.20, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/report.html"}, {"t": 0.70, "type": "tap", "key": "workspace-source"}, {"t": 1.20, "type": "tap", "key": "workspace-source"}, {"t": 1.60, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
     )
     .expect("write the html page script");
     App::new(raven_rune::headless_spec())
@@ -9696,7 +9883,7 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
     assert!(
         tree_name(&change, "desk-toggle")
             .unwrap()
-            .starts_with("Desk")
+            .starts_with("Workspace")
     );
     for key in ["desk-pane-3", "desk-pane-3-change-file", "diff-rows"] {
         assert!(

@@ -118,3 +118,28 @@ pub(super) fn model_facts(facts: Option<&ModelLabel>) -> Option<ModelFacts> {
         window,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_reads_compact_and_facts_join_a_sentence() {
+        assert_eq!(context_label(128_000), "128K");
+        assert_eq!(context_label(1_000_000), "1M");
+        assert_eq!(context_label(512), "512");
+        let facts = ModelLabel {
+            capabilities: vec!["reasoning".into(), "image-recognition".into()],
+            input_modalities: vec!["text".into(), "image".into()],
+            output_modalities: vec!["text".into()],
+            context_window: Some(128_000),
+            ..Default::default()
+        };
+        let tagged = model_facts(Some(&facts)).expect("the facts render");
+        assert!(tagged.window == "128K");
+        assert!(tagged.help.contains("Reasoning"));
+        assert!(tagged.help.contains("text"));
+        assert!(tagged.help.contains("128000 tokens of context"));
+        assert!(model_facts(None).is_none());
+    }
+}

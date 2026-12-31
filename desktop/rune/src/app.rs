@@ -8887,7 +8887,7 @@ impl Default for State {
             pictures_asked: BTreeSet::new(),
             lightbox: None,
             lightbox_zoom: ImageZoom::new(),
-            workspace_tab: "changes".into(),
+            workspace_tab: "files".into(),
             workspace_picked: false,
             workspace_change_menu: None,
             workspace_change: None,
@@ -12665,6 +12665,8 @@ impl State {
         if self.workspace_busy && self.workspace_read_path.is_none() {
             return;
         }
+        self.workspace_picked = true;
+        self.workspace_tab = "files".into();
         self.clear_workspace_file();
         if self.connection == Connection::Demo {
             self.demo_read_file(&path);
@@ -19113,13 +19115,15 @@ impl State {
                 conflict,
             } => {
                 self.hub_install_busy = false;
+                let notice = crate::i18n::shared_fill("gui.plug.op_failed", &[("err", &message)]);
                 if !self.hub_install_id.is_empty() && self.hub_install_id == item_id {
-                    self.hub_install_err = Some(message);
+                    self.hub_install_err = Some(notice);
                     if conflict {
                         self.hub_install_conflict = true;
                     }
                 } else {
-                    self.ext_status = Some(message);
+                    self.ext_status = Some(notice.clone());
+                    self.notify(&notice);
                 }
             }
             Update::HubRemoved {
@@ -19131,7 +19135,9 @@ impl State {
             } => {
                 self.hub_remove_busy = false;
                 if let Some(error) = error.as_ref() {
-                    self.ext_status = Some(error.clone());
+                    let notice = crate::i18n::shared_fill("gui.plug.op_failed", &[("err", error)]);
+                    self.ext_status = Some(notice.clone());
+                    self.notify(&notice);
                 }
                 if removed_global {
                     self.invalidate_shelf();

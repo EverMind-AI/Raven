@@ -6606,17 +6606,22 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
         },
     };
     let verdict = delivery_word(verdict_key);
-    let from = if delivery.kind == "dag" {
-        label("Task graph", 12.0, 600.0, GOLD)
-    } else if let Some(agent) = delivery.agent.as_deref().filter(|agent| !agent.is_empty()) {
-        row()
-            .gap(6.0)
-            .center_y()
-            .child(label("From", 12.0, 600.0, GOLD))
-            .child(label(agent, 12.0, 600.0, GOLD))
+    let who = if delivery.kind == "dag" {
+        shared_word("gui.deleg.dag_title", "Task graph")
     } else {
-        label("From a subagent", 12.0, 600.0, GOLD)
+        delivery
+            .agent
+            .as_deref()
+            .filter(|agent| !agent.trim().is_empty())
+            .unwrap_or("")
+            .to_owned()
     };
+    let from_word = if who.is_empty() {
+        shared_word("gui.deleg.from_subagent", "From a subagent")
+    } else {
+        shared_fill("gui.deleg.from", "From {who}", &[("who", &who)])
+    };
+    let from = label(from_word.as_str(), 12.0, 600.0, GOLD);
     let mut card = col()
         .w_full()
         .max_w_frac(BUBBLE_MAX)
@@ -6651,12 +6656,20 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
     card = card.child(verdict_row);
     if !delivery.body.trim().is_empty() {
         let id = entry.id;
-        let toggle = if open { "Collapse" } else { "What came back" };
+        let toggle = if open {
+            shared_word("gui.deleg.body_hide", "Collapse")
+        } else {
+            shared_word("gui.deleg.body", "What came back")
+        };
+        let toggle_aria = shared_word(
+            "gui.deleg.body_aria",
+            "Show what the delegated run delivered",
+        );
         card = card.child(
             row()
                 .key(format!("delivery-toggle-{id}"))
                 .role("button")
-                .label(crate::i18n::localize(toggle.into()))
+                .label(toggle_aria)
                 .focusable(true)
                 .h(22.0)
                 .px(7.0)
@@ -6670,6 +6683,13 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
                 }),
         );
         if open {
+            let cap = shared_word("gui.deleg.body_cap", "What entered this turn");
+            let mut body_col = col()
+                .key(format!("delivery-body-{id}"))
+                .role("region")
+                .label(cap)
+                .w_full()
+                .gap(4.0);
             // A graph's receipt is a table of the nodes it ran, not a wall of
             // machine lines: the web client reads it that way.
             let receipt = if delivery.kind == "dag" {
@@ -6679,29 +6699,35 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
             };
             match receipt {
                 Some(receipt) => {
-                    card = card.child(receipt_rows(&receipt.nodes));
+                    body_col = body_col.child(receipt_rows(&receipt.nodes));
                     if let Some(dir) = &receipt.run_dir {
-                        card = card.child(label(dir.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+                        body_col =
+                            body_col.child(label(dir.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
                     }
                     if !receipt.said.is_empty() {
-                        card = card.child(
+                        body_col = body_col.child(
                             label(receipt.said.as_str(), 12.0, 500.0, MUTED).wrap_anywhere(),
                         );
                     }
                 }
                 None => {
-                    card = card
+                    body_col = body_col
                         .child(label(delivery.body.as_str(), 12.0, 500.0, MUTED).wrap_anywhere())
                 }
             }
             if delivery.truncated {
-                card = card.child(label(
-                    "Showing the first 20,000 characters. Open the run to read the full output.",
+                body_col = body_col.child(label(
+                    shared_word(
+                        "gui.deleg.body_truncated",
+                        "Showing the first 20,000 characters. Open the run to read the full output.",
+                    )
+                    .as_str(),
                     11.5,
                     450.0,
                     MUTED,
                 ));
             }
+            card = card.child(body_col);
         }
     }
     col().w_full().items_end().gap(7.0).child(card)
@@ -9228,13 +9254,22 @@ fn composer(state: &State, limit: f32, layout: Layout, hover_none: bool) -> El {
     }
     let slash_rows = composer_slash_rows(&state.composer.text);
     if !slash_rows.is_empty() {
+        let slash_label = shared_word("gui.commands", "Commands");
+        let slash_title = shared_word("gui.session_commands", "Session commands");
         let mut list = col()
             .key("composer-slash-list")
+            .role("listbox")
+            .label(slash_label)
             .w_full()
             .gap(4.0)
             .px(10.0)
             .pt(8.0)
-            .transition(appear());
+            .transition(appear())
+            .child(
+                label(slash_title.as_str(), 11.5, 600.0, MUTED)
+                    .key("composer-slash-title")
+                    .px(6.0),
+            );
         for (command, help) in slash_rows {
             list = list.child(
                 button(
@@ -10448,7 +10483,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         layer.extend(phone_nav_drawer(state, layout));
     }
     let mut page = if state.preview_page.is_some() {
-        preview_window_page(state)
+        preview_window_page(state, layout.width)
     } else if let Some(lightbox) = &state.lightbox {
         // The picture is over everything else, the way the web client's is.
         lightbox_preview(state, lightbox, cx)
@@ -10616,9 +10651,9 @@ fn session_title(state: &State, title: &str) -> El {
 /// doing is in the button's name, the way the web client's chip says it.
 fn desk_button(state: &State, compact: bool) -> El {
     let caption = if state.desk_palette_visible() {
-        crate::i18n::localize("Hide desk".into())
+        shared_word("gui.collapse_ws", "Collapse workspace")
     } else {
-        crate::i18n::localize("Desk".into())
+        shared_word("gui.workspace", "Workspace")
     };
     let name = state.desk_button_name();
     let unseen = state.desk_unread_count();
@@ -21085,7 +21120,7 @@ mod diff_tests;
 
 /// The header of a preview: the path of the file, and the actions that
 /// act on it.
-fn preview_header(state: &State, path: &str) -> El {
+fn preview_header(state: &State, path: &str, compact: bool) -> El {
     let reveal = path.to_owned();
     let open = path.to_owned();
     let copy = path.to_owned();
@@ -21094,6 +21129,11 @@ fn preview_header(state: &State, path: &str) -> El {
     let open_label = open_title(state, path);
     let rendered_label = shared_word("gui.ws.file_rendered", "Rendered");
     let source_label = shared_word("gui.ws.file_source", "Source");
+    let toggle_label = if state.file_source {
+        shared_word("gui.ws.show_rendered", "Show rendered")
+    } else {
+        shared_word("gui.ws.show_source", "Show source")
+    };
     // The path takes a line of its own: the actions are wide, and a row that
     // held both left the path too short to read.
     col()
@@ -21107,7 +21147,16 @@ fn preview_header(state: &State, path: &str) -> El {
                 .gap(8.0)
                 .flex_wrap()
                 .center_y()
-                .child(if rendered {
+                .child(if !rendered {
+                    col()
+                } else if compact {
+                    caption_button(
+                        "workspace-source",
+                        toggle_label.as_str(),
+                        true,
+                        State::toggle_file_source,
+                    )
+                } else {
                     segmented_control(
                         "workspace-view-mode",
                         vec![
@@ -21127,8 +21176,6 @@ fn preview_header(state: &State, path: &str) -> El {
                             ),
                         ],
                     )
-                } else {
-                    col()
                 })
                 .child(
                     if state.preview_page.is_none() && cfg!(target_arch = "wasm32") {
@@ -21246,8 +21293,8 @@ fn render_failed_note(state: &State, path: &str, detail: &str) -> El {
 }
 
 /// A PDF or Office document, drawn one page at a time by the gateway.
-fn workspace_page_preview(state: &State, path: &str) -> El {
-    let head = preview_header(state, path);
+fn workspace_page_preview(state: &State, path: &str, compact: bool) -> El {
+    let head = preview_header(state, path, compact);
     let body = if state.workspace_page_gone {
         label(
             shared_word("gui.ws.file_gone", "That file is no longer there.").as_str(),
@@ -21350,7 +21397,7 @@ fn workspace_page_preview(state: &State, path: &str) -> El {
 }
 
 /// The standalone preview window: one file and nothing else on the page.
-fn preview_window_page(state: &State) -> El {
+fn preview_window_page(state: &State, width: f32) -> El {
     let mut panel = col()
         .key("preview-window")
         .w_full()
@@ -21365,7 +21412,7 @@ fn preview_window_page(state: &State) -> El {
                 .wrap_anywhere(),
         );
     }
-    panel = panel.child(workspace_preview(state));
+    panel = panel.child(workspace_preview(state, width < 570.0));
     if let Some(status) = &state.workspace_status {
         panel =
             panel.child(label(status.as_str(), 12.0, 500.0, MUTED).key("preview-window-status"));
@@ -21375,12 +21422,12 @@ fn preview_window_page(state: &State) -> El {
 
 /// The preview of the file the reader picked: a picture drawn, a file read
 /// in the way its kind is read, and nothing yet when no file is picked.
-fn workspace_preview(state: &State) -> El {
+fn workspace_preview(state: &State, compact: bool) -> El {
     if let Some(path) = state.workspace_page_path.as_deref() {
-        return workspace_page_preview(state, path);
+        return workspace_page_preview(state, path, compact);
     }
     if let Some(path) = state.workspace_image.as_deref() {
-        let head = preview_header(state, path);
+        let head = preview_header(state, path, compact);
         return match state.workspace_picture.as_ref() {
             Some(pixels) => col()
                 .w_full()
@@ -21456,7 +21503,7 @@ fn workspace_preview(state: &State) -> El {
                 .min_w(0.0)
                 .min_h(0.0)
                 .gap(6.0)
-                .child(preview_header(state, path));
+                .child(preview_header(state, path, compact));
             if !state.file_source && crate::app::is_html_path(path) {
                 return pane.child(html_preview(state, path));
             }
@@ -21766,7 +21813,11 @@ fn workspace_page(state: &State, layout: Layout) -> El {
             workspace_change_view(state),
         )
     } else {
-        (workspace_file_list(state, list_h), workspace_preview(state))
+        let compact = layout.workspace_width(state) < 570.0;
+        (
+            workspace_file_list(state, list_h),
+            workspace_preview(state, compact),
+        )
     };
     let apps = state.open_with_apps();
     let shown = if changes {

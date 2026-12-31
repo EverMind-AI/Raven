@@ -4612,8 +4612,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 if let Some(dir) = project_dir {
                     params["project_dir"] = json!(dir);
                 }
-                let reply: SkillDetail = self.rpc.call("skills.manage", params).await?;
-                (self.notify)(Update::SkillDetail(reply));
+                if let Some(reply) = self
+                    .plugin_call::<SkillDetail>("skills.manage", params)
+                    .await?
+                {
+                    (self.notify)(Update::SkillDetail(reply));
+                }
             }
             Action::OpenSkillFile {
                 name,

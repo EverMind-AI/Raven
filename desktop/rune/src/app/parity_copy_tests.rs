@@ -123,3 +123,97 @@ fn open_model_and_plugin_failures_clear_their_busy_flags_and_use_shared_copy() {
         Some("Saved. It applies from the next turn.")
     );
 }
+
+#[test]
+fn approval_lapse_send_failure_and_inject_fallback_say_the_shared_copy() {
+    let mut state = State::default();
+    state.apply(
+        Update::ApprovalClosed {
+            id: "a1".into(),
+            reason: "timeout".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        crate::i18n::shared("gui.confirm.lapsed").as_deref()
+    );
+
+    let mut state = State::default();
+    state.selected = Some(Session::new("s1".into(), "One"));
+    state.connection = Connection::Online;
+    state.sending = true;
+    state.apply(
+        Update::SendFailed {
+            session: "s1".into(),
+            detail: "not connected".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert!(!state.sending);
+    let note = state.entries.last().expect("the send failure note");
+    assert_eq!(
+        note.text,
+        crate::i18n::shared("gui.err.send").expect("shared send title")
+    );
+    assert_eq!(
+        note.notice.as_ref().expect("note detail").detail,
+        crate::i18n::shared("gui.err.disconnected").expect("shared disconnected detail")
+    );
+
+    state.sending = true;
+    state.apply(
+        Update::InjectFailed {
+            session: "s1".into(),
+            text: "still here".into(),
+            move_on: Some("g1".into()),
+            detail: "busy".into(),
+        },
+        &mut Tx::default(),
+    );
+    assert!(!state.sending);
+    assert_eq!(state.queued_for(Some("s1"))[0].text, "still here");
+    assert_eq!(
+        state.queued_for(Some("s1"))[0].move_on.as_deref(),
+        Some("g1")
+    );
+    let note = state.entries.last().expect("the queue note");
+    assert_eq!(
+        note.text,
+        crate::i18n::shared("gui.err.queued").expect("shared queued title")
+    );
+}
+
+#[test]
+fn a_missing_subagent_surface_and_model_catalogue_say_their_shared_words() {
+    let mut state = State::default();
+    state.apply(
+        Update::SubagentInstances {
+            instances: Vec::new(),
+            pending_handoff: 0,
+            absent: true,
+        },
+        &mut Tx::default(),
+    );
+    assert!(state.subagent_instances_absent);
+
+    state.model_busy = true;
+    state.apply(Update::ModelsFailed, &mut Tx::default());
+    assert!(state.models_failed);
+    assert!(!state.model_busy);
+    assert_eq!(
+        state.notices.last().map(|notice| notice.text.as_str()),
+        crate::i18n::shared("gui.model.provider_catalogue_failed").as_deref()
+    );
+}
+
+#[test]
+fn a_delivery_group_toggles_past_its_cap() {
+    let mut state = State::default();
+    let before = state.revision;
+    state.toggle_artifacts(7);
+    assert!(state.artifacts_open.contains(&7));
+    assert!(state.revision > before);
+    state.toggle_artifacts(7);
+    assert!(!state.artifacts_open.contains(&7));
+}

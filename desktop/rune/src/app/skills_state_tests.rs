@@ -717,7 +717,10 @@ fn install_dispatches_the_chosen_scope_and_tracks_the_worker() {
     );
     assert!(!state.hub_install_busy);
     assert_eq!(state.hub_install_id, "sh-a");
-    assert_eq!(state.hub_install_err.as_deref(), Some("disk full"));
+    assert_eq!(
+        state.hub_install_err.as_deref(),
+        Some(crate::i18n::shared_fill("gui.plug.op_failed", &[("err", "disk full")]).as_str())
+    );
     state.close_hub_install();
     assert!(state.hub_install_err.is_none());
 }
