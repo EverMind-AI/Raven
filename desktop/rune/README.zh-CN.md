@@ -24,7 +24,7 @@ Raven Rune 原生界面支持 macOS、Linux 和 Windows，并与浏览器构建�
 
 界面文案统一放在仓库根目录的 `i18n/messages.json`。`ui` 段属于 React 客户端，与终端客户端共用，Rune 不改写其中的措辞。Rune 独有的短语放在 `rune` 段。`i18n.rs` 先按英文原文查 `rune`，找不到时再按同一英文反查 `ui` 条目并取对应中文，因此 React 新增的文案会自动在 Rune 中显示中文。按 `gui.*` 键名取用的占位符和工具/状态文案仍用 `shared()` / `shared_fill()`。
 
-文案表含 3,728 个共享 UI 键和 1,977 条 Rune 文案。组合标签使用完整模板，语序和标点由各语言的译文决定。更新文案后，在仓库根目录运行 `node ui-tui/scripts/gen-i18n.mjs` 同步终端客户端的生成文件。运行 `python3 desktop/rune/scripts/check_i18n_parity.py`，会对照 `origin/main` 检查文案表与 Rune 源码。出现改写 `ui` 键、同英文异译、文案缺失或未本地化的字面量时报错退出。`cargo test --locked --lib` 也会校验 `rune` 译文与共享 `ui` 表一致。
+文案表含 3,728 个共享 UI 键和 1,980 条 Rune 文案。组合标签使用完整模板，语序和标点由各语言的译文决定。更新文案后，在仓库根目录运行 `node ui-tui/scripts/gen-i18n.mjs` 同步终端客户端的生成文件。运行 `python3 desktop/rune/scripts/check_i18n_parity.py`，会对照 `origin/main` 检查文案表与 Rune 源码。出现改写 `ui` 键、同英文异译、文案缺失或未本地化的字面量时报错退出。`cargo test --locked --lib` 也会校验 `rune` 译文与共享 `ui` 表一致。
 
 ## 扁平风格头像
 
@@ -106,7 +106,7 @@ rustup show active-toolchain
 cargo test --locked --lib
 ```
 
-`cargo test --locked --lib` 运行单元测试。用 `cargo test --locked -- --test-threads=1` 可同时串行运行单元测试、192 个交互冒烟测试和 6 个虚拟化回归测试。
+`cargo test --locked --lib` 运行单元测试。用 `cargo test --locked -- --test-threads=1` 可同时串行运行单元测试、194 个交互冒烟测试和 6 个虚拟化回归测试。
 
 把测试通过的版本打包并打开。首次构建会下载 Cargo 依赖并编译 Rune。
 
@@ -168,7 +168,7 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 open /tmp/raven-rune.png
 ```
 
-在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 921 个单元测试。192 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。用例覆盖悬停或键盘聚焦时显示附件删除按钮、在轨迹详情内按 Escape 关闭详情、用 Enter 和空格键激活控件，以及拖动工作区分隔线。
+在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 1,023 个单元测试。194 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。用例覆盖悬停或键盘聚焦时显示附件删除按钮、在轨迹详情内按 Escape 关闭详情、用 Enter 和空格键激活控件，以及拖动工作区分隔线。
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1
