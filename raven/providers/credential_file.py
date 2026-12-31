@@ -25,6 +25,13 @@ _WINERROR_SHARING_VIOLATION = 32
 _WRITE_PAUSES_S = (0.05, 0.1, 0.2, 0.4)
 
 
+def _is_windows_refusal(exc: OSError) -> bool:
+    winerror = getattr(exc, "winerror", None)
+    if winerror in (_WINERROR_ACCESS_DENIED, _WINERROR_SHARING_VIOLATION):
+        return True
+    return os.name == "nt" and isinstance(exc, PermissionError)
+
+
 def change_credential_file(
     path: Path,
     change: Callable[[], None],
@@ -38,7 +45,8 @@ def change_credential_file(
     another process has it open (WinError 32 to delete, 5 to replace). The
     first ends when the attribute is cleared, the second when that process lets
     go. The mode is only touched on WinError 5: on POSIX a refusal is about the
-    directory, and ``S_IWRITE`` alone would leave the file unreadable.
+    directory, and ``S_IWRITE`` alone would leave the file unreadable. A POSIX
+    refusal is reported at once with a permissions hint, never retried.
 
     ``unchanged`` is asked before each attempt, and again before the pause ends:
     a retry must not act on a record another login wrote over the file while it
@@ -57,20 +65,20 @@ def change_credential_file(
             change()
             return True
         except OSError as exc:
-            pause = next(pauses, None) if isinstance(exc, PermissionError) else None
+            winerror = getattr(exc, "winerror", None)
+            windows_refusal = _is_windows_refusal(exc)
+            pause = next(pauses, None) if windows_refusal else None
             if pause is None:
-                winerror = getattr(exc, "winerror", None)
                 moving = winerror == _WINERROR_SHARING_VIOLATION and exc.filename
                 message = f"could not change {moving or path} ({exc.strerror})"
-                if isinstance(exc, PermissionError) or winerror in (
-                    _WINERROR_ACCESS_DENIED,
-                    _WINERROR_SHARING_VIOLATION,
-                ):
+                if windows_refusal:
                     message += " -- close any program that has it open or delete it by hand, then retry"
+                elif isinstance(exc, PermissionError):
+                    message += " -- fix its permissions, then retry"
                 raise RuntimeError(message) from exc
             if unchanged is not None and not unchanged():
                 return False
-            if getattr(exc, "winerror", None) == _WINERROR_ACCESS_DENIED:
+            if winerror == _WINERROR_ACCESS_DENIED:
                 with suppress(OSError):
                     os.chmod(path, stat.S_IWRITE)
             time.sleep(pause)

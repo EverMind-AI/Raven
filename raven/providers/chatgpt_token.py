@@ -254,7 +254,10 @@ def clear_abandoned_device_code() -> bool:
                 return
             tmp_identity = _file_identity(tmp)
 
-        if not change_credential_file(
+        # Only a regular file can be the stale copy; another path at the copy
+        # site must reach the write and be reported instead of being removed.
+        non_regular = (tmp.exists() or tmp.is_symlink()) and not tmp.is_file()
+        if not non_regular and not change_credential_file(
             tmp,
             lambda: tmp.unlink(missing_ok=True),
             unchanged=lambda: _file_identity(tmp) == stale_identity,

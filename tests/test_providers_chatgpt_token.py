@@ -410,6 +410,38 @@ def test_a_failure_closing_a_program_cannot_fix_names_no_such_advice(
     assert "delete it by hand" not in str(caught.value)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="simulates a POSIX EACCES")
+def test_a_posix_permission_refusal_is_reported_at_once_with_a_permissions_hint(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = token_dir / "auth.json"
+    auth.write_bytes(b"\x80\x81\xff")
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "unlink", denied)
+    monkeypatch.setattr(time, "sleep", lambda _s: pytest.fail("waited for nothing"))
+
+    with pytest.raises(RuntimeError) as caught:
+        chatgpt_token.clear_abandoned_device_code()
+
+    assert f"{auth} " in str(caught.value)
+    assert "fix its permissions" in str(caught.value)
+    assert "close any program" not in str(caught.value)
+    assert "delete it by hand" not in str(caught.value)
+
+
+def test_a_bare_permission_error_counts_as_windows_only_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.providers import credential_file
+
+    error = PermissionError(13, "Permission denied")
+    assert credential_file._is_windows_refusal(error) is (os.name == "nt")
+    with monkeypatch.context() as patch:
+        patch.setattr(credential_file.os, "name", "nt")
+        assert credential_file._is_windows_refusal(error)
+
+
 def test_a_mode_that_cannot_be_cleared_still_ends_in_the_named_error(
     token_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -547,7 +579,7 @@ def test_a_read_only_copy_is_made_writable_before_windows_deletes_it(
 #: Every step that touches the copy, with what Windows answers when it refuses.
 _COPY_STEPS = [
     pytest.param("unlink", 32, id="delete-the-old-one"),
-    pytest.param("write_copy", None, id="write"),
+    pytest.param("write_copy", 32, id="write"),
     pytest.param("replace", 32, id="move"),
 ]
 
@@ -761,3 +793,41 @@ def test_a_newer_copy_created_before_the_exclusive_write_aborts_the_rewrite(
     assert chatgpt_token.clear_abandoned_device_code() is False
     assert auth.read_bytes() == _STAMPED
     assert tmp.read_bytes() == newer
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "directory",
+        pytest.param(
+            "dangling-symlink",
+            marks=pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs a privilege on Windows"),
+        ),
+        pytest.param(
+            "fifo",
+            marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO is a POSIX file type"),
+        ),
+    ],
+)
+def test_a_non_regular_path_at_the_copy_is_named_and_leaves_the_credential(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Only a regular file can be another login's copy or a stale one; any other
+    path at auth.json.tmp must fail loudly instead of being replaced."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(_STAMPED)
+    tmp = token_dir / "auth.json.tmp"
+    if kind == "directory":
+        tmp.mkdir()
+    elif kind == "dangling-symlink":
+        tmp.symlink_to(token_dir / "missing-target")
+    else:
+        os.mkfifo(tmp)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    with pytest.raises(RuntimeError) as caught:
+        chatgpt_token.clear_abandoned_device_code()
+
+    assert f"{tmp} " in str(caught.value)
+    assert auth.read_bytes() == _STAMPED
+    assert not stat.S_ISREG(tmp.lstat().st_mode)
