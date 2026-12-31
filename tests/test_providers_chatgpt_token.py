@@ -804,6 +804,10 @@ def test_a_newer_copy_created_before_the_exclusive_write_aborts_the_rewrite(
             marks=pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs a privilege on Windows"),
         ),
         pytest.param(
+            "file-symlink",
+            marks=pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs a privilege on Windows"),
+        ),
+        pytest.param(
             "fifo",
             marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO is a POSIX file type"),
         ),
@@ -821,6 +825,10 @@ def test_a_non_regular_path_at_the_copy_is_named_and_leaves_the_credential(
         tmp.mkdir()
     elif kind == "dangling-symlink":
         tmp.symlink_to(token_dir / "missing-target")
+    elif kind == "file-symlink":
+        target = token_dir / "linked-file"
+        target.write_bytes(b'{"refresh_token": "linked"}')
+        tmp.symlink_to(target)
     else:
         os.mkfifo(tmp)
     monkeypatch.setattr(time, "sleep", lambda _s: None)
@@ -831,3 +839,6 @@ def test_a_non_regular_path_at_the_copy_is_named_and_leaves_the_credential(
     assert f"{tmp} " in str(caught.value)
     assert auth.read_bytes() == _STAMPED
     assert not stat.S_ISREG(tmp.lstat().st_mode)
+    if kind == "file-symlink":
+        assert tmp.is_symlink()
+        assert target.read_bytes() == b'{"refresh_token": "linked"}'

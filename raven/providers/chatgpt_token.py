@@ -104,6 +104,14 @@ _EXPIRED = (
 _MISSING = "no ChatGPT credentials found -- run `raven provider login openai-codex`"
 
 
+def _is_regular_file(path: Path) -> bool:
+    """Whether ``path`` itself is a regular file, without following a symlink."""
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
 def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
     try:
         info = path.stat()
@@ -248,7 +256,7 @@ def clear_abandoned_device_code() -> bool:
             except FileExistsError:
                 # O_EXCL refused the create, so this call created nothing; a
                 # regular file at the copy path belongs to another login.
-                if not tmp.is_file():
+                if not _is_regular_file(tmp):
                     raise
                 newer_copy = True
                 return
@@ -256,7 +264,7 @@ def clear_abandoned_device_code() -> bool:
 
         # Only a regular file can be the stale copy; another path at the copy
         # site must reach the write and be reported instead of being removed.
-        non_regular = (tmp.exists() or tmp.is_symlink()) and not tmp.is_file()
+        non_regular = (tmp.exists() or tmp.is_symlink()) and not _is_regular_file(tmp)
         if not non_regular and not change_credential_file(
             tmp,
             lambda: tmp.unlink(missing_ok=True),
@@ -264,7 +272,7 @@ def clear_abandoned_device_code() -> bool:
         ):
             return False
         try:
-            if not change_credential_file(tmp, write_copy, unchanged=lambda: not tmp.is_file()) or newer_copy:
+            if not change_credential_file(tmp, write_copy, unchanged=lambda: not _is_regular_file(tmp)) or newer_copy:
                 return False
             if not change_credential_file(path, lambda: os.replace(tmp, path), unchanged=unchanged):
                 return False
