@@ -488,7 +488,7 @@ def test_a_newer_copy_put_in_place_of_the_stale_one_aborts_the_rewrite(
     auth.write_bytes(_STAMPED)
     stale = token_dir / "auth.json.tmp"
     stale.write_text('{"refresh_token": "old"}', encoding="utf-8")
-    newer = b'{"access_token": "next"}'
+    newer = b'{"access_token": "next-login"}'
     real_unlink = Path.unlink
     refused = [False]
 
