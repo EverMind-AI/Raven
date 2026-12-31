@@ -218,3 +218,51 @@ fn a_delivery_group_toggles_past_its_cap() {
     state.toggle_artifacts(7);
     assert!(!state.artifacts_open.contains(&7));
 }
+
+#[test]
+fn a_failed_node_install_says_so_in_the_shared_sentence() {
+    let mut state = State::default();
+    state.machine_busy = Some("lab-box".into());
+    state.apply(
+        Update::MachineInstallStarted(Box::new(MachineInstallStarted {
+            started: false,
+            detail: "packages step failed".into(),
+        })),
+        &mut Tx::default(),
+    );
+    let said = crate::i18n::shared_fill(
+        "gui.machine.install_bad_said",
+        &[("said", "packages step failed")],
+    );
+    assert_eq!(state.machine_failed.get("lab-box"), Some(&said));
+
+    state.machine_failed.clear();
+    state.apply(
+        Update::Machines(vec![MachineRow {
+            id: "lab-box".into(),
+            name: "Lab box".into(),
+            transport: "ssh".into(),
+            state: "idle".into(),
+            detail: String::new(),
+            agents: 0,
+            node_version: None,
+            node_current: false,
+            auth: None,
+            install: Some(crate::protocol::MachineInstall {
+                running: false,
+                ok: Some(false),
+                detail: "node install failed".into(),
+            }),
+            paths: Vec::new(),
+            problems: Vec::new(),
+            agents_here: Vec::new(),
+            agents_off_here: Vec::new(),
+        }]),
+        &mut Tx::default(),
+    );
+    let said = crate::i18n::shared_fill(
+        "gui.machine.install_bad_said",
+        &[("said", "node install failed")],
+    );
+    assert_eq!(state.machine_failed.get("lab-box"), Some(&said));
+}

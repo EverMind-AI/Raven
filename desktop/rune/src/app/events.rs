@@ -177,6 +177,7 @@ impl State {
     }
 
     pub(super) fn set_event_title(&mut self, session_id: &str, title: String) {
+        self.session_naming.remove(session_id);
         if let Some(session) = &mut self.selected
             && session.id == session_id
             && !title.trim().is_empty()
@@ -187,6 +188,10 @@ impl State {
     }
 
     pub(super) fn naming_ended(&mut self, session_id: String, reason: &str) {
+        let fallback = self
+            .session_naming
+            .remove(&session_id)
+            .map(|wait| wait.fallback);
         let Some(session) = self.selected.as_ref().filter(|s| s.id == session_id) else {
             return;
         };
@@ -194,11 +199,9 @@ impl State {
             self.dispatch(Action::ReadSessionTitle {
                 session: session_id,
             });
-        } else if session.title.trim().is_empty()
-            || session.title == "New session"
-            || session.title == crate::i18n::constant("New session")
-        {
-            self.set_event_title(&session_id, session.preview.clone());
+        } else if State::session_title_unnamed(&session.title) {
+            let title = fallback.unwrap_or_else(|| session.preview.clone());
+            self.set_event_title(&session_id, title);
         }
     }
 
@@ -575,6 +578,45 @@ mod tests {
             json!({"session_id":"s1","reason":"renamed"}),
         );
         assert!(matches!(rx.try_recv(),Ok(Action::ReadSessionTitle{session}) if session=="s1"));
+    }
+
+    #[test]
+    fn a_new_session_shows_naming_until_the_title_lands_or_times_out() {
+        let (mut state, _rx) = connected();
+        state.selected = Some(crate::protocol::Session::new("s1".into(), ""));
+        state.sessions = vec![crate::protocol::Session::new("s1".into(), "")];
+        state.apply(
+            Update::Sent {
+                text: "First line\nSecond".into(),
+                turn: "one".into(),
+                injected: false,
+                media: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.session_is_naming("s1"));
+        emit(
+            &mut state,
+            "session.titled",
+            json!({"session_id":"s1","title":"Personal"}),
+        );
+        assert!(!state.session_is_naming("s1"));
+        assert_eq!(state.selected.as_ref().unwrap().title, "Personal");
+
+        state.selected = Some(crate::protocol::Session::new("s2".into(), ""));
+        state.apply(
+            Update::Sent {
+                text: "Second start\nMore".into(),
+                turn: "two".into(),
+                injected: false,
+                media: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.session_is_naming("s2"));
+        state.poll_clock(13.0);
+        assert!(!state.session_is_naming("s2"));
+        assert_eq!(state.selected.as_ref().unwrap().title, "Second start");
     }
 
     #[test]

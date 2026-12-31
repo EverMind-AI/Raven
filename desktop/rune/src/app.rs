@@ -449,6 +449,14 @@ pub struct SavedDeskPane {
     pub h: f32,
 }
 
+/// A conversation whose title is still being named after its opening
+/// message: the rail and the heading show a placeholder until it settles.
+#[derive(Clone, Debug)]
+pub struct SessionNaming {
+    pub fallback: String,
+    pub deadline_s: f64,
+}
+
 /// What one conversation had on its desk and graph page before the reader
 /// went elsewhere.
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
@@ -4461,6 +4469,10 @@ pub enum Update {
     UpdateAvailable {
         latest_version: String,
     },
+    PageProbe {
+        tag: Option<String>,
+        behind: bool,
+    },
     Sessions(Vec<Session>),
     Resumed(Session),
     Evicted(String),
@@ -7630,6 +7642,7 @@ pub struct State {
     pub searching: bool,
     pub search_truncated: bool,
     pub renaming: Option<String>,
+    pub session_naming: BTreeMap<String, SessionNaming>,
     pub rail_folded: BTreeSet<String>,
     pub rail_expanded: BTreeSet<String>,
     pub last_ask: Option<String>,
@@ -7689,6 +7702,8 @@ pub struct State {
     pub settings_tab: SettingsTab,
     /// What the reader is looking for in the settings list.
     pub settings_query: TextEdit,
+    /// Whether the narrow settings navigation is unfolded.
+    pub settings_nav_open: bool,
     pub theme: Theme,
     pub avatar_style: AvatarStyle,
     pub reduce_motion: bool,
@@ -7777,6 +7792,12 @@ pub struct State {
     /// Whether the gateway says a newer release exists, named or not.
     pub update_available: bool,
     pub checking_update: bool,
+    /// The served page says its build is older than its sources.
+    pub page_behind: bool,
+    /// The served page's build validator moved after this tab loaded it.
+    pub page_ui_updated: bool,
+    /// The first build validator this tab saw.
+    pub page_dist_tag: Option<String>,
     pub update_check_note: Option<&'static str>,
     pub update_check_note_until: f64,
     pub upgrade_busy: bool,
@@ -8158,8 +8179,12 @@ pub struct State {
     pub agent_copied_at: Option<f64>,
     /// Which of the reader's three questions the list answers.
     pub agent_filter: AgentFilter,
-    /// Whether the model's own menu is open in the sheet.
+    /// Whether the model picker is open in the sheet.
     pub agent_model_open: bool,
+    /// What the reader typed into the agent model picker's search box.
+    pub agent_model_query: TextEdit,
+    /// The provider column the reader picked in the agent model picker.
+    pub agent_model_provider: Option<String>,
     /// What the reader typed for a preset before connecting it.
     pub agent_drafts: BTreeMap<String, String>,
     /// The model picked for a preset before connecting it.
@@ -8224,6 +8249,8 @@ pub struct State {
     pub machine_busy: Option<String>,
     /// Whether that write is a node install (the other kinds are not).
     pub machine_install_busy: bool,
+    /// When the page next reads the machine list while a node install runs.
+    pub machine_poll_at: f64,
     /// The last refusal per machine, one sentence each.
     pub machine_failed: BTreeMap<String, String>,
     /// The register form's own refusal: the kind the page explains, and the
@@ -8650,6 +8677,7 @@ impl Default for State {
             searching: false,
             search_truncated: false,
             renaming: None,
+            session_naming: BTreeMap::new(),
             rail_folded: BTreeSet::new(),
             rail_expanded: BTreeSet::new(),
             last_ask: None,
@@ -8689,6 +8717,7 @@ impl Default for State {
             settings_open: false,
             settings_tab: SettingsTab::General,
             settings_query: TextEdit::new(""),
+            settings_nav_open: false,
             theme: Theme::System,
             avatar_style: AvatarStyle::Material,
             reduce_motion: false,
@@ -8768,6 +8797,9 @@ impl Default for State {
             latest_version: None,
             update_available: false,
             checking_update: false,
+            page_behind: false,
+            page_ui_updated: false,
+            page_dist_tag: None,
             update_check_note: None,
             update_check_note_until: 0.0,
             upgrade_busy: false,
@@ -9054,6 +9086,8 @@ impl Default for State {
             agent_copied_at: None,
             agent_filter: AgentFilter::All,
             agent_model_open: false,
+            agent_model_query: TextEdit::new(""),
+            agent_model_provider: None,
             agent_drafts: BTreeMap::new(),
             agent_picked: BTreeMap::new(),
             agent_where: BTreeMap::new(),
@@ -9092,6 +9126,7 @@ impl Default for State {
             machine_form: None,
             machine_busy: None,
             machine_install_busy: false,
+            machine_poll_at: 0.0,
             machine_failed: BTreeMap::new(),
             machine_add_reason: None,
             machine_add_detail: None,
@@ -10507,9 +10542,58 @@ impl State {
         }
     }
 
+    /// Poll the machine list every 1.5 seconds while a node install runs,
+    /// matching the web page, until the row says the install ended.
+    pub fn poll_machine_install(&mut self, seconds: f64, tx: &mut rune::Tx) -> bool {
+        let installing = self.machines.as_ref().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.install.as_ref().is_some_and(|install| install.running))
+        });
+        if !installing {
+            self.machine_poll_at = 0.0;
+            return false;
+        }
+        if self.machine_poll_at <= 0.0 {
+            self.machine_poll_at = seconds + 1.5;
+        }
+        if seconds >= self.machine_poll_at && !self.machines_busy && self.commands.is_some() {
+            self.machine_poll_at = seconds + 1.5;
+            self.load_machines(false, None);
+        }
+        let wait = (self.machine_poll_at - seconds).max(0.05);
+        tx.wake_after_key(
+            rune::WakeKey::new(41),
+            std::time::Duration::from_secs_f64(wait),
+        );
+        true
+    }
+
     pub fn poll_clock(&mut self, seconds: f64) -> bool {
         self.clock_s = seconds;
         let mut active = self.phone_bar.poll(seconds);
+        if !self.session_naming.is_empty() {
+            active = true;
+            let expired: Vec<String> = self
+                .session_naming
+                .iter()
+                .filter(|(_, wait)| seconds >= wait.deadline_s)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in expired {
+                if let Some(wait) = self.session_naming.remove(&id) {
+                    if let Some(session) = self.selected.as_mut().filter(|session| session.id == id)
+                        && Self::session_title_unnamed(&session.title)
+                    {
+                        session.title = wait.fallback.clone();
+                    }
+                    if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id)
+                        && Self::session_title_unnamed(&session.title)
+                    {
+                        session.title = wait.fallback;
+                    }
+                }
+            }
+        }
         if self.onboard_closing {
             active = true;
             if seconds >= self.onboard_close_at {
@@ -10919,7 +11003,20 @@ impl State {
 
     /// The conversation's name, as it now stands: the rail's row and the
     /// window's header both read it from here.
+    pub fn session_is_naming(&self, id: &str) -> bool {
+        self.session_naming.contains_key(id)
+    }
+
+    fn session_title_unnamed(title: &str) -> bool {
+        let trimmed = title.trim();
+        trimmed.is_empty()
+            || trimmed == "New session"
+            || trimmed == "New task"
+            || trimmed == crate::i18n::constant("New session")
+    }
+
     fn apply_rename(&mut self, session: &str, title: &str) {
+        self.session_naming.remove(session);
         if let Some(entry) = self.sessions.iter_mut().find(|entry| entry.id == session) {
             entry.title.clone_from(&title.to_owned());
         }
@@ -11313,6 +11410,7 @@ impl State {
         }
         self.settings_open = true;
         self.settings_query = TextEdit::new("");
+        self.settings_nav_open = false;
         self.browser_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -11332,8 +11430,13 @@ impl State {
         }
     }
 
+    pub fn toggle_settings_nav(&mut self) {
+        self.settings_nav_open = !self.settings_nav_open;
+    }
+
     pub fn close_settings(&mut self) {
         self.settings_open = false;
+        self.settings_nav_open = false;
         self.model_busy = false;
         self.general_busy = false;
         self.role_pill_hover = None;
@@ -11349,6 +11452,7 @@ impl State {
         // is the one the reader wanted, and the words that led to it have
         // done their work.
         self.settings_query = TextEdit::new("");
+        self.settings_nav_open = false;
         match tab {
             SettingsTab::General => self.show_general(),
             SettingsTab::Usage => self.show_usage(),
@@ -15032,6 +15136,8 @@ impl State {
     /// Close every drawer the hub can show.
     pub fn close_hub_drawers(&mut self) {
         self.agent_model_open = false;
+        self.agent_model_query = TextEdit::new("");
+        self.agent_model_provider = None;
         self.agent_family_model = None;
         self.agent_selected = None;
         self.agent_form = None;
@@ -15117,6 +15223,8 @@ impl State {
     /// it needs.
     pub fn open_agent(&mut self, name: &str) {
         self.agent_model_open = false;
+        self.agent_model_query = TextEdit::new("");
+        self.agent_model_provider = None;
         self.agent_family_selected = None;
         self.agent_family_model = None;
         self.channel_selected = None;
@@ -15163,6 +15271,8 @@ impl State {
         self.agent_selected = None;
         self.agent_form = None;
         self.agent_model_open = false;
+        self.agent_model_query = TextEdit::new("");
+        self.agent_model_provider = None;
         self.agent_family_selected = None;
         self.agent_family_model = None;
     }
@@ -15170,6 +15280,8 @@ impl State {
     pub fn close_family_sheet(&mut self) {
         self.agent_family_selected = None;
         self.agent_family_model = None;
+        self.agent_model_query = TextEdit::new("");
+        self.agent_model_provider = None;
     }
 
     /// Update the draft the description box holds; an unconfigured preset
@@ -15497,12 +15609,26 @@ impl State {
         self.hand_agent_to_raven(&ask);
     }
 
-    /// Show or hide the model's own menu in the sheet.
+    /// Show or hide the model picker in the sheet.
     pub fn toggle_agent_model_list(&mut self) {
         self.agent_model_open = !self.agent_model_open;
+        self.agent_model_query = TextEdit::new("");
+        self.agent_model_provider = None;
         if self.agent_model_open {
             self.refresh_agent_models(false);
         }
+    }
+
+    pub fn close_agent_model_picker(&mut self) {
+        self.agent_model_open = false;
+        self.agent_model_query = TextEdit::new("");
+        self.agent_model_provider = None;
+    }
+
+    pub fn close_family_model_picker(&mut self) {
+        self.agent_family_model = None;
+        self.agent_model_query = TextEdit::new("");
+        self.agent_model_provider = None;
     }
 
     pub fn refresh_agent_models(&mut self, force: bool) {
@@ -17493,7 +17619,11 @@ impl State {
             return true;
         }
         if self.extagents_open {
-            if self.agent_selected.is_some() {
+            if self.agent_model_open {
+                self.close_agent_model_picker();
+            } else if self.agent_family_model.is_some() {
+                self.close_family_model_picker();
+            } else if self.agent_selected.is_some() {
                 self.close_agent_sheet();
             } else if self.agent_family_selected.is_some() {
                 self.close_family_sheet();
@@ -17623,6 +17753,12 @@ impl State {
             return true;
         }
         false
+    }
+
+    /// Reload the page under a newer build, as the updated-on-disk notice offers.
+    pub fn reload_page(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::gateway_web::reload_page();
     }
 
     /// The window shortcuts the web client's global listeners answer: find,
@@ -17955,6 +18091,24 @@ impl State {
                 self.update_available = true;
                 self.latest_version = (!latest_version.trim().is_empty()).then_some(latest_version);
                 self.checking_update = false;
+            }
+            Update::PageProbe { tag, behind } => {
+                if behind {
+                    self.page_behind = true;
+                    self.page_ui_updated = false;
+                } else {
+                    self.page_behind = false;
+                    if let Some(tag) = tag {
+                        match &self.page_dist_tag {
+                            None => self.page_dist_tag = Some(tag),
+                            Some(seen) if seen != &tag => {
+                                self.page_dist_tag = Some(tag);
+                                self.page_ui_updated = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
             Update::Failed(message) => {
                 let was_checking_update = self.checking_update;
@@ -20332,6 +20486,20 @@ impl State {
                 }
             }
             Update::Machines(rows) => {
+                for row in &rows {
+                    if let Some(install) = &row.install
+                        && install.ok == Some(false)
+                    {
+                        self.machine_failed
+                            .entry(row.id.clone())
+                            .or_insert_with(|| {
+                                crate::i18n::shared_fill(
+                                    "gui.machine.install_bad_said",
+                                    &[("said", &install.detail)],
+                                )
+                            });
+                    }
+                }
                 self.machines = Some(rows);
                 self.machines_busy = false;
                 self.machines_error = None;
@@ -20378,7 +20546,11 @@ impl State {
                 } else {
                     let id = self.machine_busy.clone().unwrap_or_default();
                     if !id.is_empty() {
-                        self.machine_failed.insert(id, started.detail.clone());
+                        let said = crate::i18n::shared_fill(
+                            "gui.machine.install_bad_said",
+                            &[("said", &started.detail)],
+                        );
+                        self.machine_failed.insert(id, said);
                     }
                 }
             }
@@ -21003,6 +21175,25 @@ impl State {
                 }
                 self.sending = false;
                 if !injected {
+                    if let Some(session) = self
+                        .selected
+                        .as_ref()
+                        .filter(|session| Self::session_title_unnamed(&session.title))
+                    {
+                        let fallback = text.lines().next().unwrap_or("").trim().to_owned();
+                        if !fallback.is_empty() {
+                            let id = session.id.clone();
+                            let deadline_s = self.clock_s + 12.0;
+                            self.session_naming.insert(
+                                id,
+                                SessionNaming {
+                                    fallback,
+                                    deadline_s,
+                                },
+                            );
+                            tx.wake_after(std::time::Duration::from_millis(16));
+                        }
+                    }
                     self.begin_turn(turn);
                 }
                 tx.scroll_to_bottom_instant("conversation");

@@ -164,6 +164,46 @@ impl Wire for WebWire {
     }
 }
 
+/// Reload this tab: the page has a newer build on disk than the one it runs.
+pub fn reload_page() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().reload();
+    }
+}
+
+/// What one HEAD look at the served page says: the build's validator, and
+/// whether the server judged it older than its sources.
+async fn page_probe() -> Option<(Option<String>, bool)> {
+    let response = gloo_net::http::Request::get("/")
+        .method(gloo_net::http::Method::HEAD)
+        .cache(web_sys::RequestCache::NoStore)
+        .credentials(web_sys::RequestCredentials::Include)
+        .send()
+        .await
+        .ok()?;
+    if !response.ok() {
+        return None;
+    }
+    let headers = response.headers();
+    let tag = headers
+        .get("etag")
+        .or_else(|| headers.get("last-modified"))
+        .filter(|tag| !tag.is_empty());
+    let behind = headers.get("x-raven-page-behind").is_some();
+    Some((tag, behind))
+}
+
+/// Watch the built page on disk: one probe now, then every 30 seconds, the
+/// way the web client's update row does.
+pub async fn watch_page(notify: impl Fn(Update)) {
+    loop {
+        if let Some((tag, behind)) = page_probe().await {
+            notify(Update::PageProbe { tag, behind });
+        }
+        gloo_timers::future::TimeoutFuture::new(30_000).await;
+    }
+}
+
 /// The page a browser address asks for, read before the first frame.
 pub fn requested_route() -> Option<crate::app::WebRoute> {
     let window = web_sys::window()?;

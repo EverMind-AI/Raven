@@ -133,6 +133,24 @@ impl State {
         );
     }
 
+    pub fn explain_page_behind(&mut self) {
+        let title = shared_word("gui.update.behind_title", "Rebuild the page");
+        let body = shared_word(
+            "gui.update.behind_body",
+            "ui-web/src, i18n/messages.json or ui-shared changed after dist/index.html was built, so this page is older than the code it runs on. In the repository root run make build-ui, then reload this page.",
+        );
+        let label = shared_word("gui.close", "Close");
+        self.ask_app_confirm_full(
+            title,
+            body,
+            label,
+            AppConfirmAction::Notice,
+            ConfirmTone::Notice,
+            None,
+            None,
+        );
+    }
+
     pub fn ask_upgrade_notice(&mut self, body: String) {
         let title = shared_word("gui.upg.title", "Upgrade Raven?");
         let label = shared_word("gui.upg.close", "Close");

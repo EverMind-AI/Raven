@@ -91,6 +91,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active |= state.poll_task_desk(seconds);
     active |= state.poll_chunk_search(seconds, tx);
     active |= state.poll_realtime();
+    active |= state.poll_machine_install(seconds, tx);
     if active {
         tx.wake_after_key(
             rune::WakeKey::new(1),
@@ -1543,6 +1544,12 @@ pub fn start() {
                 return;
             }
             let (send, actions) = tokio::sync::mpsc::unbounded_channel();
+            let page_worker = worker.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let update =
+                    move |event| page_worker.update(move |state, tx| state.apply(event, tx));
+                gateway_web::watch_page(update).await;
+            });
             wasm_bindgen_futures::spawn_local(async move {
                 let update = move |event| worker.update(move |state, tx| state.apply(event, tx));
                 gateway_web::run(actions, update).await;

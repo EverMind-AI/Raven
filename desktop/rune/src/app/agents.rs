@@ -360,6 +360,8 @@ impl State {
 
     pub fn open_agent_family(&mut self, family: &str) {
         self.agent_model_open = false;
+        self.agent_model_query = TextEdit::new("");
+        self.agent_model_provider = None;
         self.agent_family_model = None;
         self.agent_form = None;
         self.agent_selected = None;
@@ -484,6 +486,8 @@ impl State {
     }
 
     pub fn toggle_family_model(&mut self, name: &str) {
+        self.agent_model_query = TextEdit::new("");
+        self.agent_model_provider = None;
         if self.agent_family_model.as_deref() == Some(name) {
             self.agent_family_model = None;
         } else {

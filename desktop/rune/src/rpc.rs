@@ -4697,9 +4697,22 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 } else {
                     crate::i18n::fill("Unblocked {name}.", &[("name", name.as_str())])
                 }));
-                self.load_ext().await?;
-                if let Some(dir) = project_dir {
-                    self.load_project_skills(&dir).await?;
+                let mut refresh_failure: Option<String> = None;
+                if let Err(error) = self.load_ext().await {
+                    refresh_failure = Some(error.message());
+                }
+                if let Some(dir) = project_dir
+                    && let Err(error) = self.load_project_skills(&dir).await
+                    && refresh_failure.is_none()
+                {
+                    refresh_failure = Some(error.message());
+                }
+                if let Some(detail) = refresh_failure {
+                    let notice = crate::i18n::shared_fill(
+                        "gui.settings.skills.saved_no_refresh",
+                        &[("detail", &detail)],
+                    );
+                    (self.notify)(Update::Toast(notice));
                 }
             }
             Action::SetSkillHub { enabled } => {
