@@ -65,7 +65,7 @@ budget: int = 24              # 模型生成预算(码点),见 D6
 min_input_width: int = 6
 ```
 
-超时/空返回/超长/解析失败 → 不改标题、不发 `session.titled`、改发 `session.naming_ended`(reason `timeout`/`no_title`/`error`)、不向用户报错,日志 debug 级。调用走 `chat_with_retry`(承 `evolver/judge/llm_client.py:115` 的先例),输出用 tool-schema 约束(承 `raven/proactive_engine/sentinel/predictor/prompts.py:41` 的先例)。标题语言跟随请求语言:prompt 要求与请求语言一致、不翻译、保留名称与缩写、写出具体动作/问题/指标,不再给中英双示例,也不强制英文。生成结果若引入请求中没有的汉字,或只是重复长请求里的单个非汉字词,则拒绝并保留机械标题,同时按上一条发 `session.naming_ended`(reason `no_title`)(仅 debug 记录拒绝原因,不记录标题正文)。
+超时/空返回/超长/解析失败 → 不改标题、不发 `session.titled`、改发 `session.naming_ended`(reason `timeout`/`no_title`/`error`)、不向用户报错,日志 debug 级。调用走 `chat_with_retry`(承 `evolver/judge/llm_client.py:115` 的先例),输出用 tool-schema 约束(承 `raven/proactive_engine/sentinel/predictor/prompts.py:41` 的先例)。标题语言跟随请求语言:prompt 要求与请求语言一致、不翻译、保留名称与缩写、写出具体动作/问题/指标,不再给中英双示例,也不强制英文。生成结果若在请求不含汉字时用汉字作答(只检查请求中是否出现任意汉字,不做字级比对;请求本身含汉字时,无关中文标题仍接受),或只是重复长请求里的单个非汉字词,则拒绝并保留机械标题,同时按上一条发 `session.naming_ended`(reason `no_title`)(仅 debug 记录拒绝原因,不记录标题正文)。
 
 ### D5 事件:新增会话作用域事件 `session.titled`(配套 `session.naming_ended`)
 
@@ -84,7 +84,7 @@ payload `{session_id, title}`,走 `emitter.emit(session_key, ...)` 而非广播�
 
 三条理由:
 
-- **机械截取的 40 不收窄。** 早先草稿想统一到 24,理由是排版;既然排版归前端,40 与 24 对用户可见结果没有差别,而改它会变更所有渠道(CLI / 飞书 / Telegram)已有会话的截断位置。不动即零风险。
+- **机械截取的 40 上限不变,但新派生标题的截断位置会变。** 早先草稿想统一到 24,理由是排版;既然排版归前端,40 与 24 对用户可见结果没有差别,上限维持 40。变化只在截断位置:`derive_title` 现在经 `clip_auto_title` 优先按词边界截断,首行超过 40 码点且词边界保留不少于一半预算时,新派生的 CLI / 飞书 / Telegram 标题会比原来的硬切 40 更短,并去掉词尾的 `/`/`-` 分隔符。已存标题不受影响、不会被重写;只有新派生的机械标题位置会变。
 - **存储硬顶与排版无关。** 200 防的是人工改名把一整段粘进 metadata,是数据完整性闸。人打的标题**不静默截断**:悄悄砍掉后半截,用户下次看到一个残句且不知原因。
 - **GUI 的 30 是删除,不是同步。** 新设计下 GUI 不再写标题(它现在写只为了别让侧栏挂着"新任务",而占位动画正是干这件事的),客户端常量整个消失。超时兜底也不写:后端 `save()` 早已落好机械标题,重读一次 `session.title` 即可。
 

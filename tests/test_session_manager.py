@@ -3189,6 +3189,11 @@ def test_derived_title_falls_back_to_the_hard_cut_before_a_long_token():
     )
 
 
+def test_derived_title_keeps_a_separator_only_opening():
+    """A separator-only opening still yields a title instead of None."""
+    assert derive_title("-" * 41) == "-" * 40
+
+
 def test_generated_title_replaces_an_auto_named_one(tmp_path: Path):
     mgr = SessionManager(tmp_path)
     session = _seed(mgr, "cli:title3", ("user", "please cut a release for the desktop build"))

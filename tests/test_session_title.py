@@ -12,6 +12,7 @@ from raven.session.title import (
     _matches_request,
     build_title_prompt,
     clean_model_title,
+    clip_auto_title,
     collapse_to_line,
     extract_title,
     generate_title,
@@ -123,6 +124,21 @@ def test_clamp_hard_cuts_when_the_word_boundary_keeps_less_than_half_the_budget(
 ) -> None:
     """A short first word before a long path or token must not collapse the title."""
     assert clean_model_title(raw, budget=budget) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "budget", "expected"),
+    [
+        ("-" * 41, 40, "-" * 40),
+        ("/" * 41, 40, "/" * 40),
+        (" " * 41, 40, " " * 40),
+        ("-" * 8 + " " + "x" * 40, 10, "-" * 8 + " x"),
+        ("-" * 7 + " " + "-" * 40, 8, "-" * 7 + " "),
+    ],
+)
+def test_clip_keeps_the_unstripped_cut_when_stripping_empties_it(raw: str, budget: int, expected: str) -> None:
+    """A cut made only of separator characters must not collapse to empty."""
+    assert clip_auto_title(raw, budget) == expected
 
 
 def test_answer_past_the_discard_line_is_refused_rather_than_clamped() -> None:

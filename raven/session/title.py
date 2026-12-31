@@ -120,16 +120,17 @@ def clip_auto_title(text: str, budget: int) -> str:
     A space boundary that keeps less than half the budget is skipped in favor
     of the hard cut: a short leading word before a long path or URL would
     otherwise collapse the title to that word alone. A trailing slash or
-    hyphen separator is dropped from either cut.
+    hyphen separator is dropped from either cut unless that would empty it.
     """
     if len(text) <= budget:
         return text
     boundary = text.rfind(" ", 0, budget + 1)
     if boundary > 0:
         clipped = text[:boundary].rstrip(" /-")
-        if len(clipped) >= budget // 2:
+        if clipped and len(clipped) >= budget // 2:
             return clipped
-    return text[:budget].rstrip(" /-")
+    hard = text[:budget]
+    return hard.rstrip(" /-") or hard
 
 
 def title_tool_schema(budget: int = TITLE_BUDGET) -> list[dict[str, Any]]:
