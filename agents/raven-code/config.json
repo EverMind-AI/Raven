@@ -14,7 +14,6 @@
       "reasoningEffort": "high",
       "temperature": 1.0,
       "maxTokens": 32768,
-      "contextWindowTokens": 400000,
       "maxToolIterations": null,
       "llmCallTimeout": 1800,
       "compaction": {
