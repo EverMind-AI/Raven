@@ -65,7 +65,7 @@ budget: int = 24              # 模型生成预算(码点),见 D6
 min_input_width: int = 6
 ```
 
-超时/空返回/超长/解析失败 → 不改标题、不发 `session.titled`、改发 `session.naming_ended`(reason `timeout`/`no_title`/`error`)、不向用户报错,日志 debug 级。调用走 `chat_with_retry`(承 `evolver/judge/llm_client.py:115` 的先例),输出用 tool-schema 约束(承 `raven/proactive_engine/sentinel/predictor/prompts.py:41` 的先例)。标题语言跟随请求语言:prompt 要求与请求语言一致、不翻译、保留名称与缩写、写出具体动作/问题/指标,不再给中英双示例,也不强制英文。生成结果若在请求不含汉字时用汉字作答(只检查请求中是否出现任意汉字,不做字级比对;请求本身含汉字时,无关中文标题仍接受),或只是重复长请求里的单个非汉字词,则拒绝并保留机械标题,同时按上一条发 `session.naming_ended`(reason `no_title`)(仅 debug 记录拒绝原因,不记录标题正文)。
+超时/空返回/超长/解析失败 → 不改标题、不发 `session.titled`、改发 `session.naming_ended`(reason `timeout`/`no_title`/`error`)、不向用户报错,日志 debug 级。调用走 `chat_with_retry`(承 `evolver/judge/llm_client.py:115` 的先例),输出用 tool-schema 约束(承 `raven/proactive_engine/sentinel/predictor/prompts.py:41` 的先例)。标题语言跟随请求语言:prompt 要求与请求语言一致、不翻译、保留名称与缩写、写出具体动作/问题/指标,不再给中英双示例,也不强制英文。生成结果若在请求不含汉字时用汉字作答(只检查请求中是否出现任意汉字,不做字级比对;请求本身含汉字时,无关中文标题仍接受),或只是重复长请求里的单个非汉字词,则拒绝并保留机械标题,同时按上一条发 `session.naming_ended`(reason `no_title`)(这两项校验拒绝时仅 debug 记录原因,不记录标题正文;工具输出解析失败与模型调用异常仍走各自的日志路径)。
 
 ### D5 事件:新增会话作用域事件 `session.titled`(配套 `session.naming_ended`)
 
@@ -88,7 +88,7 @@ payload `{session_id, title}`,走 `emitter.emit(session_key, ...)` 而非广播�
 - **存储硬顶与排版无关。** 200 防的是人工改名把一整段粘进 metadata,是数据完整性闸。人打的标题**不静默截断**:悄悄砍掉后半截,用户下次看到一个残句且不知原因。
 - **GUI 的 30 是删除,不是同步。** 新设计下 GUI 不再写标题(它现在写只为了别让侧栏挂着"新任务",而占位动画正是干这件事的),客户端常量整个消失。超时兜底也不写:后端 `save()` 早已落好机械标题,重读一次 `session.title` 即可。
 
-**连带必修:** GUI 改名路径 `DS.sessions.renamed`([080-overrides.js:334](../../ui/src/live/080-overrides.js))是 `.catch(() => {})`,吞掉一切失败。现在无上限所以无所谓,一旦 set 会拒绝就变成"改名看起来生效、刷新后回滚"。同文件 `DS.sessions.pin` 上方那段注释("A refused persist must not stay quiet")讲的正是这个,改名照抄该处理。
+**手动改名失败:** WebUI 的 [`renamed`](../../ui-web/src/features/rail/source.ts) 在 `session.title` 调用失败时恢复侧栏与顶栏的原名,并显示失败提示,避免刷新前误以为改名已保存。
 
 ## 4. 三端 UI
 
@@ -100,7 +100,7 @@ payload `{session_id, title}`,走 `emitter.emit(session_key, ...)` 而非广播�
 
 - **动画必须有终点。** 超时(比后端 `timeout_seconds` 略长,建议 12s)或事件丢失 → 落回首行截取。永久停在动画上是比没有动画更糟的失败态。
 - **两处都要改。** 侧栏 `.sess` 行和顶栏 `#title` 现在由同一函数写,占位与填入都得覆盖。
-- **占位条宽度用固定值(建议 40%),不用随机。** `RailPage.tsx:266` 的骨架行用的是确定式 `52 + (i*17)%30`;标题只有一条,宽度抖动会在填入时让整行跳动。
+- **占位条宽度用固定值(建议 40%),不用随机。** [`RailPage.tsx:341`](../../ui-web/src/features/rail/RailPage.tsx#L341) 的骨架行用的是确定式 `52 + (i*17)%30`;标题只有一条,宽度抖动会在填入时让整行跳动。
 
 ### TUI
 
@@ -114,7 +114,7 @@ TUI 不做生成动画:新会话标题生成时用户正在看 agent 输出,标�
 
 按 §5.1 落进现有文件,不新建:
 
-- `tests/test_session_manager.py` — 打了 `title_auto` 的模型标题照样被 fork 继承、而标记不被继承(`:3212`);父标题顶到存储上限时,让出尾部以容下后缀,而不是让 fork 失去名字(`:3040`)
+- `tests/test_session_manager.py` — 打了 `title_auto` 的模型标题照样被 fork 继承、而标记不被继承([`test_generated_title_is_carried_by_a_fork_and_the_marker_is_not`](../../tests/test_session_manager.py#L3217));父标题顶到存储上限时,让出尾部以容下后缀,而不是让 fork 失去名字(`:3040`)
 - `tests/test_rpc_session.py` — 竞态丢弃、懒会话 pending、事件是会话作用域
 - GUI:`ui-web/src/features/rail/RailPage.test.tsx` 一侧加 pending 行渲染;超时落回需要独立用例
 

@@ -119,8 +119,10 @@ def clip_auto_title(text: str, budget: int) -> str:
 
     A space boundary that keeps less than half the budget is skipped in favor
     of the hard cut: a short leading word before a long path or URL would
-    otherwise collapse the title to that word alone. A trailing slash or
-    hyphen separator is dropped from either cut unless that would empty it.
+    otherwise collapse the title to that word alone. Strip trailing spaces,
+    slashes, and hyphens before testing whether the boundary is usable. If
+    stripping empties the hard cut, keep the original prefix, including any
+    trailing space.
     """
     if len(text) <= budget:
         return text
