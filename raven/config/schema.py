@@ -150,7 +150,7 @@ class ChannelsConfig(Base):
 class CompactionConfig(Base):
     """In-turn transcript compaction for long agentic turns.
 
-    Off by default: without it the loop's in-turn shrinks are the standing image
+    On by default. Turned off, the loop's in-turn shrinks are the standing image
     window (``shrink.window_images``, bounded by ``image_window_budget_bytes``) and the
     reactive, deterministic elision it has always run on a provider's overflow
     error. Enabled, two layers join them, on the same usage readings:
@@ -169,7 +169,7 @@ class CompactionConfig(Base):
     and ignored.
     """
 
-    enabled: bool = False
+    enabled: bool = True
     prune: bool = True
     # None derives min(20000, resolved max output tokens) -- room for the reply.
     reserved_tokens: int | None = None
@@ -209,7 +209,7 @@ class AgentDefaults(Base):
     # window at construction time. A positive value pins the window, taking
     # priority over whatever the model's own catalogue reports.
     context_window_tokens: int | None = None
-    # In-turn transcript compaction knobs; factory-off (see CompactionConfig).
+    # In-turn transcript compaction knobs, enabled by default (see CompactionConfig).
     compaction: CompactionConfig = Field(default_factory=CompactionConfig)
     task_board: TaskBoardConfig = Field(default_factory=TaskBoardConfig)
     temperature: float = 0.1

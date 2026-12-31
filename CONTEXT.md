@@ -2039,7 +2039,7 @@ across turns into memory notes, Compaction (below) squeezes the live prompt
 inside one turn.
 
 **Compaction** (`agents.defaults.compaction`, `config/schema.py:CompactionConfig`):
-In-turn transcript compaction for long agentic turns, off by default: without it the
+In-turn transcript compaction for long agentic turns, on by default: with it off the
 loop's in-turn shrinks are the standing image window (`Memory.shrink` under
 `WindowPressure.STANDING`, which retires
 pictures the model has already looked at before every call, bounded by
@@ -2054,7 +2054,7 @@ fatal error. Summaries always run on the turn's own model and provider. Compacti
 squeezes the live prompt inside one turn and writes no memory notes.
 _Avoid_: compact for Consolidation -- that is cross-turn; this is not. Nor
 conflate this switch with the always-on compacting History Strategy (above):
-this is an opt-in layer inside one turn.
+this is a switchable layer inside one turn.
 
 **Pinned**:
 A flag on the messages that fetched a skill body the agent cannot re-derive

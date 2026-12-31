@@ -151,9 +151,9 @@ def test_ask_user_timeout_must_be_positive() -> None:
         AskUserToolConfig(timeout=0)
 
 
-def test_compaction_defaults_to_factory_off() -> None:
+def test_compaction_defaults_to_on() -> None:
     cfg = AgentDefaults().compaction
-    assert cfg.enabled is False
+    assert cfg.enabled is True
     assert cfg.prune is True
     assert cfg.reserved_tokens is None
     assert cfg.trigger_ratio is None
@@ -174,9 +174,9 @@ def test_compaction_knobs_round_trip_with_camel_aliases() -> None:
 def test_compaction_tolerates_foreign_and_legacy_keys() -> None:
     """A saved config from the capability's origin carries ``auto`` as its
     main knob and may carry a retired ``model`` key; both are extras here --
-    accepted and ignored, and neither flips the factory-off default."""
+    accepted and ignored, and neither flips the default."""
     cfg = CompactionConfig.model_validate({"auto": True, "model": "some/model"})
-    assert cfg.enabled is False
+    assert cfg.enabled is True
     assert not hasattr(cfg, "auto")
 
 
