@@ -257,8 +257,10 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 52] = [
             "task-thread-demo:checks-g1",
             "task-question-g1-0",
             "task-question-ignore-g1-0",
+            "tasks-toolbar",
+            "task-session-select",
         ],
-        &[],
+        &["tasks-view-groups", "tasks-view-tasks"],
     ),
     ("7.00", &["memory-page", "memory-close"], &["tasks-page"]),
     (
@@ -278,7 +280,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 52] = [
         ],
         &[],
     ),
-    ("8.08", &["dag-page", "dag-close"], &[]),
+    ("8.08", &["task-fork-3", "desk-pane-3-close"], &["dag-page"]),
     (
         "8.68",
         &["subagents-page", "ws-close"],
@@ -1732,18 +1734,12 @@ fn a_returning_conversation_restores_its_desk_and_selected_graph_run() {
     )
     .expect("the restored graph tree is valid JSON");
     let keys = tree_keys(&dag);
-    for key in [
-        "dag-page",
-        "dag-runs",
-        "dag-run-run-old",
-        "dag-run-run-new",
-        "dag-node-open-read_old",
-    ] {
-        assert!(
-            keys.iter().any(|found| found == key),
-            "the restored graph tree has no {key}: {keys:?}"
-        );
-    }
+    assert!(
+        keys.iter()
+            .any(|k| k.starts_with("task-step-") && k.ends_with("-read_old")),
+        "{keys:?}"
+    );
+    assert!(!keys.iter().any(|k| k == "dag-page"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -3161,59 +3157,36 @@ fn the_pages_of_a_document_can_be_read() {
 
 #[test]
 fn the_work_of_a_conversation_can_be_seen_and_stopped() {
-    let dir = std::env::temp_dir().join(format!("raven-rune-task-rows-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create the task rows directory");
-    let tree = dir.join("tree.json");
-    let script = dir.join("task-rows.json");
-    std::fs::write(
-        &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "tasks-view-tasks"}, {"t": 1.20, "type": "tap", "key": "task-open-call-1"}]}"#,
-    )
-    .expect("write the task rows script");
-    App::new(raven_rune::headless_spec())
-        .args([
-            "--scene".to_owned(),
-            "demo".to_owned(),
-            "--script".to_owned(),
-            script.to_string_lossy().into_owned(),
-            "--tree-at".to_owned(),
-            "1.00,1.60".to_owned(),
-            "--tree".to_owned(),
-            tree.to_string_lossy().into_owned(),
-        ])
-        .try_run()
-        .expect("the scripted task rows run must finish");
-    let list: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the task rows tree"),
-    )
-    .expect("the task rows tree is valid JSON");
-    let keys = tree_keys(&list);
-    for key in [
-        "tasks-view-groups",
-        "tasks-view-tasks",
-        "task-rows",
-        "task-group-running",
-        "task-group-settled",
-        "task-open-call-1",
-        "task-open-run-1",
-    ] {
-        assert!(
-            keys.iter().any(|found| found == key),
-            "the task rows tree has no {key}: {keys:?}"
-        );
-    }
-    let opened: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the task fork tree"),
-    )
-    .expect("the task fork tree is valid JSON");
-    let keys = tree_keys(&opened);
-    for key in ["task-fork", "task-stop-call-1", "task-fork-meta"] {
-        assert!(
-            keys.iter().any(|found| found == key),
-            "the task fork tree has no {key}: {keys:?}"
-        );
-    }
-    std::fs::remove_dir_all(&dir).ok();
+    run_scene_script(
+        "demo",
+        r#"[
+        {"t":0.1,"type":"tap","key":"desk-toggle"},
+        {"t":0.5,"type":"tap","key":"desk-tab-tasks"},
+        {"t":0.9,"type":"tap","key":"desk-tasks-loose"},
+        {"t":1.4,"type":"tap","key":"task-open-call-1"}
+    ]"#,
+        "0.8,1.2,1.9",
+        &[
+            &["desk-tasks-loose", "desk-task-demo:checks-g1"],
+            &[
+                "task-rows",
+                "task-group-running",
+                "task-group-settled",
+                "task-open-call-1",
+            ],
+            &[
+                "task-fork-3",
+                "task-stop-3",
+                "task-meta-3",
+                "task-step-3-call-1",
+            ],
+        ],
+        &[
+            &["task-rows"],
+            &["tasks-view-groups", "tasks-view-tasks"],
+            &["tasks-page", "dag-page"],
+        ],
+    );
 }
 
 #[test]
@@ -3628,60 +3601,30 @@ fn attachment_remove_buttons_reveal_on_hover_and_focus() {
 
 #[test]
 fn a_task_opens_into_the_board_of_its_steps() {
-    let dir = std::env::temp_dir().join(format!("raven-rune-task-fork-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create the task fork directory");
-    let tree = dir.join("tree.json");
-    let script = dir.join("task-fork.json");
-    std::fs::write(
-        &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "tasks-view-tasks"}, {"t": 1.30, "type": "tap", "key": "task-open-run-1"}, {"t": 2.00, "type": "tap", "key": "task-fork-back"}]}"#,
-    )
-    .expect("write the task fork script");
-    App::new(raven_rune::headless_spec())
-        .args([
-            "--scene".to_owned(),
-            "demo".to_owned(),
-            "--script".to_owned(),
-            script.to_string_lossy().into_owned(),
-            "--tree-at".to_owned(),
-            "1.80,2.60".to_owned(),
-            "--tree".to_owned(),
-            tree.to_string_lossy().into_owned(),
-        ])
-        .try_run()
-        .expect("the scripted task fork run must finish");
-    let opened: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the opened tree"),
-    )
-    .expect("the opened tree is valid JSON");
-    let opened_keys = tree_keys(&opened);
-    for key in [
-        "task-fork",
-        "task-fork-canvas",
-        "task-step-read-notes",
-        "task-step-plan",
-        "task-step-build",
-        "task-step-check",
-    ] {
-        assert!(
-            opened_keys.iter().any(|found| found == key),
-            "the board of the task has no {key}: {opened_keys:?}"
-        );
-    }
-    let closed: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the closed tree"),
-    )
-    .expect("the closed tree is valid JSON");
-    let closed_keys = tree_keys(&closed);
-    assert!(
-        closed_keys.iter().any(|found| found == "task-open-run-1"),
-        "the list of tasks is back: {closed_keys:?}"
+    run_scene_script(
+        "demo",
+        r#"[
+        {"t":0.1,"type":"tap","key":"desk-toggle"},
+        {"t":0.5,"type":"tap","key":"desk-tab-tasks"},
+        {"t":0.9,"type":"tap","key":"desk-task-demo:checks-g1"},
+        {"t":1.4,"type":"tap","key":"task-link-s1-dag-run-1"},
+        {"t":2.0,"type":"tap","key":"desk-pane-3-close"}
+    ]"#,
+        "1.2,1.8,2.5",
+        &[
+            &["task-link-s1-dag-run-1", "task-step-g1-s1"],
+            &[
+                "task-fork-3",
+                "task-canvas-3",
+                "task-step-3-read-notes",
+                "task-step-3-plan",
+                "task-step-3-build",
+                "task-step-3-check",
+            ],
+            &["desk-panes"],
+        ],
+        &[&["task-open-run-1"], &["dag-page"], &["task-fork-3"]],
     );
-    assert!(
-        !closed_keys.iter().any(|found| found == "task-fork"),
-        "the board of the task is put away: {closed_keys:?}"
-    );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -4146,48 +4089,37 @@ fn the_model_settings_roles_open_the_shared_picker() {
 
 #[test]
 fn a_node_of_a_graph_can_be_read_in_full() {
-    let dir = std::env::temp_dir().join(format!("raven-rune-dag-node-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create the dag node directory");
-    let tree = dir.join("tree.json");
-    let script = dir.join("dag-node.json");
-    std::fs::write(
-        &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "delivery-open-21"}]}"#,
-    )
-    .expect("write the dag node script");
-    App::new(raven_rune::headless_spec())
-        .args([
-            "--scene".to_owned(),
-            "demo".to_owned(),
-            "--script".to_owned(),
-            script.to_string_lossy().into_owned(),
-            "--tree-at".to_owned(),
-            "0.80".to_owned(),
-            "--tree".to_owned(),
-            tree.to_string_lossy().into_owned(),
-        ])
-        .try_run()
-        .expect("the scripted dag node run must finish");
-    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the dag node tree");
-    let tree: serde_json::Value =
-        serde_json::from_str(&raw).expect("the dag node tree is valid JSON");
-    let keys = tree_keys(&tree);
-    for key in [
-        "dag-page",
-        "dag-runs",
-        "dag-run-run-1",
-        "dag-node-open-read_notes",
-        "dag-node-open-compare",
-        "dag-node-detail",
-        "dag-node-prompt",
-        "dag-node-output",
-    ] {
-        assert!(
-            keys.iter().any(|found| found == key),
-            "the dag node tree has no {key}: {keys:?}"
-        );
-    }
-    std::fs::remove_dir_all(&dir).ok();
+    let frames = run_scene_script(
+        "demo",
+        r#"[
+        {"t":0.1,"type":"tap","key":"delivery-open-21"},
+        {"t":0.6,"type":"tap","key":"desk-pane-3-solo"},
+        {"t":1.1,"type":"tap","key":"task-step-3-read-notes"},
+        {"t":1.7,"type":"tap","key":"task-order-3"},
+        {"t":2.3,"type":"tap","key":"task-back-3"},
+        {"t":2.9,"type":"tap","key":"task-file-3-0"}
+    ]"#,
+        "1.5,2.1,2.7,3.4",
+        &[
+            &[
+                "task-context-3",
+                "task-order-3",
+                "task-record-3",
+                "task-message-3-0",
+                "task-canvas-3",
+            ],
+            &["task-spec-3", "task-copy-3", "task-instruction-3"],
+            &["task-canvas-3", "task-file-3-0"],
+            &["desk-pane-4", "desk-pane-4-change-copy"],
+        ],
+        &[
+            &["dag-page"],
+            &["task-record-3"],
+            &["task-tabs-3"],
+            &["dag-page"],
+        ],
+    );
+    assert!(tree_has_name(&frames[0], "planner x2"));
 }
 
 #[test]
@@ -4219,9 +4151,9 @@ fn the_graph_of_a_run_shows_its_nodes_in_the_layers_they_belong_to() {
         serde_json::from_str(&raw).expect("the dag graph tree is valid JSON");
     let keys = tree_keys(&tree);
     for key in [
-        "dag-graph",
-        "dag-graph-node-read_notes",
-        "dag-graph-node-compare",
+        "task-fork-graph",
+        "task-step-3-read-notes",
+        "task-step-3-plan",
     ] {
         assert!(
             keys.iter().any(|found| found == key),
@@ -4231,9 +4163,9 @@ fn the_graph_of_a_run_shows_its_nodes_in_the_layers_they_belong_to() {
     let accessibility = tree
         .get("accessibility")
         .expect("the tree carries accessibility nodes");
-    let first = a11y_node(accessibility, "dag-graph-node-read_notes")
+    let first = a11y_node(accessibility, "task-step-3-read-notes")
         .expect("the first node of the graph is on the canvas");
-    let second = a11y_node(accessibility, "dag-graph-node-compare")
+    let second = a11y_node(accessibility, "task-step-3-plan")
         .expect("the second node of the graph is on the canvas");
     assert_eq!(
         first.get("role").and_then(serde_json::Value::as_str),
@@ -4324,7 +4256,7 @@ fn the_graph_of_a_run_can_be_zoomed_into() {
     let script = dir.join("dag-zoom.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.20, "type": "tap", "key": "delivery-open-21"}, {"t": 0.60, "focus_key": "dag-canvas"}, {"t": 0.80, "type": "key", "name": "+"}, {"t": 1.00, "type": "key", "name": "+"}]}"#,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "delivery-open-21"}, {"t": 0.60, "focus_key": "task-canvas-3"}, {"t": 0.80, "type": "key", "name": "+"}, {"t": 1.00, "type": "key", "name": "+"}]}"#,
     )
     .expect("write the dag zoom script");
     App::new(raven_rune::headless_spec())
@@ -4348,9 +4280,9 @@ fn the_graph_of_a_run_can_be_zoomed_into() {
         &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the zoomed tree"),
     )
     .expect("the zoomed tree is valid JSON");
-    let before = a11y_bounds(&fitted, "dag-graph-node-read_notes")
+    let before = a11y_bounds(&fitted, "task-step-3-read-notes")
         .expect("the node of the graph is on the canvas");
-    let after = a11y_bounds(&zoomed, "dag-graph-node-read_notes")
+    let after = a11y_bounds(&zoomed, "task-step-3-read-notes")
         .expect("the node of the graph is on the canvas");
     assert!(
         after[2] > before[2],
@@ -4964,7 +4896,7 @@ fn the_desk_button_says_what_the_desk_is_doing() {
     .expect("the closed desk tree is valid JSON");
     let name = tree_name(&closed, "desk-toggle").expect("the desk button has a name");
     assert!(
-        name.contains("1 running"),
+        name.contains("2 running"),
         "the desk button does not say what is running: {name}"
     );
     assert!(
@@ -6627,7 +6559,7 @@ fn the_card_of_a_result_opens_the_run_it_came_from() {
     let tree: serde_json::Value =
         serde_json::from_str(&raw).expect("the delivery run tree is valid JSON");
     let keys = tree_keys(&tree);
-    for key in ["dag-page", "dag-run-run-1"] {
+    for key in ["desk-panes", "task-fork-3"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the run the result came from does not open: {keys:?}"
@@ -9288,114 +9220,42 @@ fn the_browser_scene_shows_its_page_and_controls() {
 
 #[test]
 fn the_running_dag_scene_offers_interrupt_and_labels_its_nodes() {
-    let dir = std::env::temp_dir().join(format!("raven-rune-dag-scene-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create the dag scene directory");
-    let tree = dir.join("tree.json");
-    App::new(raven_rune::headless_spec())
-        .args([
-            "--scene".to_owned(),
-            "dag".to_owned(),
-            "--at".to_owned(),
-            "0.80".to_owned(),
-            "--tree".to_owned(),
-            tree.to_string_lossy().into_owned(),
-        ])
-        .try_run()
-        .expect("the dag scene run must finish");
-    let raw = std::fs::read_to_string(&tree).expect("read the dag scene tree");
-    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the dag tree is valid JSON");
-    let keys = tree_keys(&tree);
-    assert!(element_rect(&tree, "dag-status-dot").is_some());
+    let frames = run_scene_script(
+        "dag",
+        "[]",
+        "0.8",
+        &[&[
+            "task-stop-3",
+            "task-canvas-3",
+            "task-step-3-read_notes",
+            "task-step-3-compare",
+            "task-step-3-summarize",
+        ]],
+        &[&["dag-page", "dag-runs"]],
+    );
+    let mut bottom = 0.;
     for key in [
-        "dag-page",
-        "dag-runs",
-        "dag-run-run-1",
-        "dag-interrupt",
-        "dag-canvas",
-        "dag-graph",
-        "dag-graph-node-read_notes",
-        "dag-graph-node-compare",
-        "dag-graph-node-summarize",
-        "dag-node-detail",
-        "dag-node-prompt",
-        "dag-node-output",
-        "dag-node-open-read_notes",
-        "dag-node-open-compare",
-        "dag-node-open-summarize",
+        "task-step-3-read_notes",
+        "task-step-3-compare",
+        "task-step-3-summarize",
     ] {
-        assert!(
-            keys.iter().any(|found| found == key),
-            "the running DAG page has no {key}: {keys:?}"
-        );
+        let [_, y, _, h] = a11y_bounds(&frames[0], key).unwrap();
+        assert!(y >= bottom && h > 0.);
+        bottom = y + h;
     }
-    for said in [
-        "Running",
-        "Interrupt",
-        "1/3 done",
-        "Done",
-        "Pending",
-        "Waits for",
-        "Node ID",
-        "Fit the whole graph",
-        "Read the release notes and flag anything stale.",
-        "The notes name version 1.4 while the build is 1.5.",
-        "@notes-session",
-    ] {
-        assert!(
-            tree_has_name(&tree, said),
-            "the running DAG page does not show {said:?}: {:?}",
-            tree_names(&tree)
-        );
-    }
-    let accessibility = tree
-        .get("accessibility")
-        .expect("the tree carries accessibility nodes");
-    let bounds = |key: &str| -> [f64; 4] {
-        let node =
-            a11y_node(accessibility, key).unwrap_or_else(|| panic!("the graph has no {key} node"));
-        let bounds = node
-            .get("bounds")
-            .and_then(serde_json::Value::as_array)
-            .expect("the graph node has bounds");
-        [
-            bounds[0].as_f64().unwrap(),
-            bounds[1].as_f64().unwrap(),
-            bounds[2].as_f64().unwrap(),
-            bounds[3].as_f64().unwrap(),
-        ]
-    };
-    let nodes = element_rect(&tree, "dag-nodes").expect("the node list is laid out");
-    let detail = element_rect(&tree, "dag-node-detail").expect("the detail pane is laid out");
-    let last = bounds("dag-node-open-summarize");
-    assert!(
-        nodes[0] + nodes[2] <= detail[0],
-        "the list and detail overlap"
-    );
-    assert!(
-        last[1] >= nodes[1] && last[1] + last[3] <= nodes[1] + nodes[3],
-        "the last node action {last:?} must fit in the default list {nodes:?}"
-    );
-    let first = bounds("dag-graph-node-read_notes");
-    let second = bounds("dag-graph-node-compare");
-    let third = bounds("dag-graph-node-summarize");
-    assert!(
-        second[1] >= first[1] + first[3] && third[1] >= second[1] + second[3],
-        "the three layers run top to bottom: {first:?} {second:?} {third:?}"
-    );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
-fn dag_details_and_nodes_scroll_independently_in_the_smallest_window() {
+fn dag_details_scroll_under_a_fixed_header_in_the_smallest_window() {
     let dir = std::env::temp_dir().join(format!("raven-rune-dag-scroll-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("scroll.json");
     std::fs::write(
         &script,
         r#"{"events": [
-        {"t": 0.30, "type": "wheel", "key": "dag-node-content", "dy": -4000},
-        {"t": 0.90, "type": "wheel", "key": "dag-nodes", "dy": -600},
-        {"t": 1.50, "type": "tap", "key": "dag-node-close"}
+        {"t": 0.30, "type": "tap", "key": "task-step-3-read_notes"},
+        {"t": 0.90, "type": "wheel", "key": "task-record-3", "dy": -4000},
+        {"t": 1.50, "type": "tap", "key": "task-back-3"}
     ]}"#,
     )
     .unwrap();
@@ -9421,43 +9281,17 @@ fn dag_details_and_nodes_scroll_independently_in_the_smallest_window() {
     let read = |i: usize| -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(dir.join(format!("tree.{i}.json"))).unwrap()).unwrap()
     };
-    let rect = |tree: &serde_json::Value, key: &str| {
-        element_rect(tree, key).unwrap_or_else(|| panic!("missing {key}"))
-    };
-    let inside = |child: [f64; 4], parent: [f64; 4]| {
-        child[1] >= parent[1] - 0.5 && child[1] + child[3] <= parent[1] + parent[3] + 0.5
-    };
-    let start = read(0);
-    let nodes = rect(&start, "dag-nodes");
-    let detail = rect(&start, "dag-node-detail");
-    let content = rect(&start, "dag-node-content");
-    let first = rect(&start, "dag-node-open-read_notes");
-    let last = "dag-node-open-summarize";
-    let message = "dag-node-message-0";
-    assert!(inside(first, nodes));
-    assert!(nodes[1] + nodes[3] <= detail[1]);
-    assert!(inside(detail, rect(&start, "dag-page")));
-    assert!(content[3] > 0.0 && !inside(rect(&start, message), content));
-    assert!(!inside(rect(&start, last), nodes));
-
-    let scrolled = read(1);
-    let end = rect(&scrolled, message);
+    let (start, opened, scrolled, closed) = (read(0), read(1), read(2), read(3));
+    assert!(element_rect(&start, "task-canvas-3").is_some());
+    assert!(element_rect(&opened, "task-canvas-3").is_none());
+    let header = element_rect(&opened, "task-back-3").unwrap();
+    assert_eq!(Some(header), element_rect(&scrolled, "task-back-3"));
     assert!(
-        inside(end, content),
-        "last message {end:?} outside {content:?}"
+        element_rect(&scrolled, "task-message-3-0").unwrap()[1]
+            < element_rect(&opened, "task-message-3-0").unwrap()[1]
     );
-    assert_eq!(first, rect(&scrolled, "dag-node-open-read_notes"));
-
-    let bottom = read(2);
-    assert!(inside(rect(&bottom, last), nodes));
-    assert_eq!(end, rect(&bottom, message));
-    for key in ["dag-node-close", "dag-interrupt", "dag-canvas"] {
-        assert_eq!(rect(&start, key), rect(&bottom, key));
-    }
-
-    let closed = read(3);
-    assert!(element_rect(&closed, "dag-node-detail").is_none());
-    assert!(rect(&closed, "dag-nodes")[3] > nodes[3]);
+    assert!(element_rect(&closed, "task-record-3").is_none());
+    assert!(element_rect(&closed, "task-canvas-3").is_some());
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -9573,7 +9407,7 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
     assert!(
         tree_names(&open)
             .iter()
-            .filter(|name| name.as_str() == "1")
+            .filter(|name| matches!(name.as_str(), "1" | "2"))
             .count()
             >= 2,
         "the desk marks the unseen change on its tab: {:?}",
@@ -9588,8 +9422,8 @@ fn the_desk_scene_lists_deliverables_and_opens_a_change() {
     let keys = tree_keys(&tasks);
     for key in [
         "desk-task-demo:checks-g1",
-        "desk-task-demo:checks-g2",
-        "desk-task-demo:checks-g3",
+        "desk-tasks-loose",
+        "desk-task-board",
     ] {
         assert!(
             keys.iter().any(|found| found == key),

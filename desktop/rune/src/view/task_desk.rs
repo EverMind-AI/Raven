@@ -417,6 +417,13 @@ pub(super) fn body(
             },
         );
     };
+    let mut frame = col().w_full().grow(1.).min_h(0.).gap(6.);
+    if let Some(why) = banner(task, state, id) {
+        frame = frame.child(why);
+    }
+    if let Some(files) = chips(state, id, task, slot[2]) {
+        frame = frame.child(files);
+    }
     let node = picked(state, task, id);
     let mut work = row()
         .key(format!("task-fork-{id}"))
@@ -437,20 +444,547 @@ pub(super) fn body(
         .key(key)
         .label(word("gui.tasks.canvas"))
         .padding(14.)
-        .min_scale(0.15)
+        .min_scale(0.3)
         .max_scale(2.)
         .build(&state.task_desk.panes[&id].zoom, size);
         work = work.child(col().grow(1.).min_w(0.).h_full().child(graph));
     }
     if let Some(n) = node {
-        work = work.child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .h_full()
-                .scroll(ScrollSpec::default())
-                .child(label(title(n), 13., 500., TEXT)),
+        let showing_order = order(state, id, n);
+        let content = branch_facts(col().w_full().gap(12.).padding(8.), n);
+        let content = if showing_order {
+            work_order(state, id, task, n, content)
+        } else {
+            context(state, id, task, n, content)
+        };
+        let panel = col()
+            .key(if showing_order {
+                format!("task-spec-{id}")
+            } else {
+                format!("task-record-{id}")
+            })
+            .grow(1.)
+            .min_w(0.)
+            .h_full()
+            .scroll(ScrollSpec {
+                stick_bottom: !showing_order && n.status == "running",
+            })
+            .on_scroll_tail_gap_if(40., move |s: &mut State, far| {
+                if let Some(p) = s.task_desk.panes.get_mut(&id) {
+                    p.away = far;
+                }
+                false
+            })
+            .child(content);
+        work = work.child(if solo {
+            panel.w_frac(0.46)
+        } else {
+            panel.w_full()
+        });
+    }
+    frame.child(work)
+}
+
+fn detail(text: &str, ink: Tone) -> El {
+    label(text, 12.5, 450., ink)
+        .wrap_anywhere()
+        .selectable(true)
+}
+
+fn field(label_key: &str, value: El) -> El {
+    col()
+        .w_full()
+        .gap(4.)
+        .child(label(&word(label_key), 11., 550., MUTED))
+        .child(value)
+}
+
+fn attempts(agents: &[String]) -> String {
+    let mut list = agents;
+    let mut parts = Vec::new();
+    while let Some(agent) = list.first() {
+        let count = list.iter().take_while(|a| *a == agent).count();
+        parts.push(if count > 1 {
+            format!("{agent} x{count}")
+        } else {
+            agent.clone()
+        });
+        list = &list[count..];
+    }
+    parts.join(" -> ")
+}
+
+fn branch_facts(mut body: El, node: &TaskNode) -> El {
+    if node.status == "not_executed"
+        && let Some(key) = match node.reason.as_deref() {
+            Some("when_false") => Some("gui.tasks.node_reason_when_false"),
+            Some("when_unknown") => Some("gui.tasks.node_reason_when_unknown"),
+            Some("upstream_not_executed") => Some("gui.tasks.node_reason_upstream"),
+            _ => None,
+        }
+    {
+        body = body.child(field("gui.tasks.node_reason", detail(&word(key), TEXT)));
+    }
+    if let Some(guard) = node.when.as_ref().filter(|g| !g.is_empty()) {
+        body = body.child(field(
+            "gui.tasks.node_guard",
+            mono_label(guard, 12., 450., TEXT)
+                .wrap_anywhere()
+                .selectable(true),
+        ));
+    }
+    if let Some(evidence) = node.route_evidence.as_ref().filter(|s| !s.is_empty()) {
+        body = body.child(field("gui.tasks.node_evidence", detail(evidence, TEXT)));
+    }
+    if let Some(agents) = node.attempt_agents.as_ref().filter(|v| !v.is_empty()) {
+        body = body.child(field(
+            "gui.tasks.node_attempts",
+            detail(&attempts(agents), TEXT),
+        ));
+    }
+    body
+}
+
+fn why(task: &TaskRow, node: &TaskNode) -> String {
+    match node.status.as_str() {
+        "not_executed" => word("gui.tasks.ctx_not_executed"),
+        "interrupted" => word("gui.tasks.ctx_why_interrupted"),
+        "skipped" => node
+            .depends_on
+            .iter()
+            .filter_map(|dep| task.nodes.iter().find(|n| &n.node_id == dep))
+            .find(|n| matches!(n.status.as_str(), "failed" | "skipped"))
+            .map_or_else(
+                || word("gui.tasks.skip_why"),
+                |n| shared_fill("gui.tasks.skip_why_named", &[("name", title(n))]),
+            ),
+        _ => word("gui.tasks.ctx_none"),
+    }
+}
+
+fn context(state: &State, id: u64, task: &TaskRow, node: &TaskNode, mut body: El) -> El {
+    let pane = &state.task_desk.panes[&id];
+    let Some(record) = &pane.record else {
+        if pane.loading {
+            return body.child(detail(&word("gui.tasks.ctx_loading"), MUTED));
+        }
+        if pane.failed {
+            return body
+                .child(detail(&word("gui.tasks.ctx_load_failed"), ERROR))
+                .child(caption_button(
+                    &format!("task-retry-{id}"),
+                    &word("gui.retry"),
+                    true,
+                    move |s| s.read_task_node(id),
+                ));
+        }
+        return body.child(detail(&why(task, node), MUTED));
+    };
+    let Some(prompt) = record.dispatch().filter(|p| !p.is_empty()) else {
+        return body.child(detail(&why(task, node), MUTED));
+    };
+    let mut messages = record.messages.iter().peekable();
+    let first = messages.next_if(|m| m.role == "user");
+    let ask = crate::protocol::SubagentMessage {
+        role: "user".into(),
+        text: prompt.to_owned(),
+        ..Default::default()
+    };
+    for (index, m) in std::iter::once(first.unwrap_or(&ask))
+        .chain(messages)
+        .enumerate()
+    {
+        if m.role == "console" {
+            continue;
+        }
+        let turn = DirectTurn {
+            call_id: String::new(),
+            role: m.role.clone(),
+            content: m.text.clone(),
+            at_ms: None,
+            reasoning_content: Some(m.reasoning_content.clone()),
+            tool_call_id: Some(m.tool_call_id.clone()),
+            tool_calls: m
+                .tool_calls
+                .iter()
+                .map(|c| crate::protocol::InstanceToolCall {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    arguments: c.arguments.clone(),
+                })
+                .collect(),
+            live: false,
+            steer: false,
+            interrupted: false,
+        };
+        body = body.child(
+            instance_turn_row(state, &turn, index).key(format!("task-message-{id}-{index}")),
         );
     }
-    work
+    if record.messages.iter().any(|m| m.role == "console") {
+        body = body.child(detail(&word("gui.tasks.ctx_console"), MUTED));
+    }
+    if !record
+        .messages
+        .last()
+        .is_some_and(|m| m.role == "assistant" && m.tool_calls.is_empty() && !m.text.is_empty())
+    {
+        if node.status == "failed" {
+            let reason = node
+                .error
+                .clone()
+                .or_else(|| task.nodes.iter().find_map(|n| n.error.clone()))
+                .unwrap_or_else(|| word("gui.tasks.ctx_failed"));
+            body = body.child(detail(&reason, ERROR));
+        } else if node.status == "interrupted" {
+            body = body.child(detail(&word("gui.tasks.ctx_interrupted"), ERROR));
+        }
+    }
+    if record.truncated {
+        body = body.child(detail(&word("gui.tasks.ctx_truncated"), MUTED));
+    }
+    body
+}
+
+fn tags(items: &[String], empty: &str) -> El {
+    if items.is_empty() {
+        return detail(&word(empty), MUTED);
+    }
+    items
+        .iter()
+        .fold(row().w_full().flex_wrap().gap(4.), |line, item| {
+            line.child(
+                detail(item, TEXT)
+                    .px(6.)
+                    .py(3.)
+                    .radius(5.)
+                    .fill(color(PANEL)),
+            )
+        })
+}
+
+fn work_order(state: &State, id: u64, task: &TaskRow, node: &TaskNode, mut body: El) -> El {
+    let pane = &state.task_desk.panes[&id];
+    let mut agent = row().w_full().flex_wrap().center_y().gap(6.);
+    if node.agent.is_empty() {
+        agent = agent.child(detail(&word("gui.tasks.left_blank"), MUTED));
+    } else {
+        agent = agent.child(detail(&node.agent, TEXT));
+        if state
+            .subagent_roster
+            .as_ref()
+            .is_some_and(|rows| !rows.iter().any(|r| r.name == node.agent))
+        {
+            agent = agent.child(caption_button(
+                &format!("task-missing-{id}"),
+                &word("gui.tasks.agent_missing"),
+                true,
+                State::open_extagents,
+            ));
+        }
+        if let Some(instance) = &node.instance {
+            agent = agent.child(detail(
+                &shared_fill("gui.tasks.instance_note", &[("instance", instance)]),
+                MUTED,
+            ));
+        }
+    }
+    body = body.child(field("gui.tasks.assigned_to", agent));
+    let mut external = std::collections::BTreeSet::new();
+    for dep in node.depends_on.iter().map(String::as_str).chain(
+        node.inputs
+            .iter()
+            .flat_map(|inputs| inputs.values())
+            .filter_map(|v| v.get("node")?.as_str()),
+    ) {
+        if !task.nodes.iter().any(|n| n.node_id == dep) && external.insert(dep) {
+            body = body.child(detail(
+                &format!(
+                    "{} {dep} {}",
+                    word("gui.tasks.depends_on_pre"),
+                    word("gui.tasks.depends_on_post")
+                ),
+                MUTED,
+            ));
+        }
+    }
+    body = body
+        .child(field(
+            "gui.tasks.skills",
+            tags(&node.skills, "gui.tasks.skills_none"),
+        ))
+        .child(field(
+            "gui.tasks.mcps",
+            tags(&node.mcps, "gui.tasks.mcps_none"),
+        ));
+    if let Some(inputs) = node.inputs.as_ref().filter(|m| !m.is_empty()) {
+        let mut list = col().w_full().gap(5.);
+        for (key, value) in inputs {
+            let mut line = row().w_full().gap(6.).child(
+                mono_label(key, 11.5, 500., MUTED)
+                    .max_w_frac(0.35)
+                    .wrap_anywhere(),
+            );
+            let text = if let Some((key, text)) = ["file", "node"]
+                .iter()
+                .find_map(|k| value.get(*k)?.as_str().map(|s| (*k, s)))
+            {
+                line = line.child(
+                    mono_label(key, 10.5, 450., SKY)
+                        .px(5.)
+                        .radius(5.)
+                        .fill(color(PANEL)),
+                );
+                text.to_owned()
+            } else {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string())
+            };
+            list = list.child(line.child(detail(&text, TEXT).grow(1.).min_w(0.)));
+        }
+        body = body.child(field("gui.tasks.inputs", list));
+    }
+    let rendered = pane.record.as_ref().and_then(|r| r.dispatch());
+    let left = node.status == "not_executed";
+    let (key, text) = if let Some(text) = rendered {
+        ("gui.tasks.instruction", text.to_owned())
+    } else if pane.loading {
+        (
+            "gui.tasks.instruction",
+            word("gui.tasks.instruction_loading"),
+        )
+    } else if let Some(template) = &node.prompt_template {
+        ("gui.tasks.instruction_template", template.clone())
+    } else {
+        (
+            "gui.tasks.instruction",
+            word(if left {
+                "gui.tasks.ctx_not_executed"
+            } else {
+                "gui.tasks.instruction_pending"
+            }),
+        )
+    };
+    body = body.child(field(
+        key,
+        detail(&text, TEXT).key(format!("task-instruction-{id}")),
+    ));
+    if rendered.is_none() && !pane.loading && node.prompt_template.is_some() {
+        body = body.child(detail(
+            &word(if left {
+                "gui.tasks.ctx_not_executed"
+            } else {
+                "gui.tasks.instruction_note"
+            }),
+            MUTED,
+        ));
+    }
+    let run = task.id.clone();
+    body.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.)
+            .child(detail(
+                &word(if task.kind == "dag" {
+                    "gui.tasks.run_label"
+                } else {
+                    "gui.tasks.call_label"
+                }),
+                MUTED,
+            ))
+            .child(
+                mono_label(&task.id, 11., 450., TEXT)
+                    .grow(1.)
+                    .wrap_anywhere()
+                    .selectable(true),
+            )
+            .child(task_icon_button(
+                &format!("task-copy-{id}"),
+                &icons::COPY,
+                &word("gui.tasks.copy"),
+                true,
+                move |_, tx| {
+                    tx.copy_then(
+                        run.clone(),
+                        |s: &mut State, r: Result<(), rune::CopyError>, _| {
+                            if r.is_ok() {
+                                s.notify(&word("gui.tasks.copied"));
+                            } else {
+                                s.path_copied(false);
+                            }
+                        },
+                    );
+                },
+            )),
+    )
+}
+
+fn banner(task: &TaskRow, state: &State, id: u64) -> Option<El> {
+    let mut banner = col()
+        .key(format!("task-why-{id}"))
+        .w_full()
+        .gap(3.)
+        .padding(8.)
+        .radius(8.)
+        .fill(color(AMBER).alpha(0.12));
+    if let Some(replan) = task.replan.as_ref().filter(|r| r.started) {
+        let next = replan.run_id.clone();
+        banner = banner.child(detail(&word("gui.tasks.replan_superseded"), TEXT));
+        return Some(
+            banner.child(
+                if state
+                    .task_rows
+                    .iter()
+                    .any(|t| t.id == next && t.kind == "dag")
+                {
+                    caption_button(
+                        &format!("task-successor-{id}"),
+                        &shared_fill("gui.tasks.replan_at", &[("id", &next)]),
+                        true,
+                        move |s| s.open_task("dag", &next),
+                    )
+                } else {
+                    detail(&next, MUTED)
+                },
+            ),
+        );
+    }
+    if !matches!(task.status.as_str(), "interrupted" | "failed") {
+        return None;
+    }
+    let bad = task
+        .nodes
+        .iter()
+        .find(|n| matches!(n.status.as_str(), "failed" | "interrupted"));
+    let reason = if let Some(r) = &task.replan {
+        r.error.clone()
+    } else if task.status == "interrupted" {
+        Some(word("gui.tasks.why_interrupted"))
+    } else {
+        bad.and_then(|n| n.error.clone())
+    }
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| word("gui.tasks.why_failed_fallback"));
+    banner = banner.child(label(&reason, 12., 450., TEXT).wrap_anywhere());
+    if let Some(n) = bad {
+        let key = n.node_id.clone();
+        let at = format!("{}{}", word("gui.tasks.why_at"), title(n));
+        banner = banner
+            .role("button")
+            .focusable(true)
+            .label(format!("{reason} {at}"))
+            .on_press(move |s: &mut State| s.desk_pick_task_node(id, Some(&key)))
+            .child(label(&at, 12., 600., TEXT).truncate());
+    }
+    Some(banner)
+}
+
+fn size_text(bytes: i64) -> String {
+    if bytes <= 0 {
+        return String::new();
+    }
+    let mut n = bytes as f64;
+    let mut unit = "B";
+    for next in ["KB", "MB", "GB"] {
+        if n < 1024. {
+            break;
+        }
+        n /= 1024.;
+        unit = next;
+    }
+    if unit != "B" && n < 10. {
+        format!(" {n:.1} {unit}")
+    } else {
+        format!(" {n:.0} {unit}")
+    }
+}
+
+fn chips(state: &State, id: u64, task: &TaskRow, width: f32) -> Option<El> {
+    let mut files = task
+        .nodes
+        .iter()
+        .flat_map(|n| n.files.iter().map(move |file| (n, file)))
+        .filter(|(_, f)| {
+            matches!(f.op.as_str(), "write" | "add" | "edit")
+                || f.op == "delete" && crate::app::has_task_diff(&f.path)
+        })
+        .collect::<Vec<_>>();
+    if files.is_empty() {
+        return None;
+    }
+    files.sort_by_key(|(_, f)| match f.op.as_str() {
+        "edit" => 1,
+        "delete" => 2,
+        _ => 0,
+    });
+    let expanded = state.task_desk.panes[&id].expanded;
+    let mut strip = row()
+        .key(format!("task-files-{id}"))
+        .w_full()
+        .flex_wrap()
+        .gap(4.);
+    let mut used = 0.;
+    let mut lines = 1;
+    let mut shown = 0;
+    for (n, file) in files.iter().copied() {
+        let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+        let (icon, stats) = match file.op.as_str() {
+            "edit" => (&icons::DIFF, format!(" +{} \u{2212}{}", file.add, file.del)),
+            "delete" => (&icons::DIFF, format!(" \u{2212}{}", file.del)),
+            _ => (&icons::FILE, size_text(file.size.unwrap_or_default())),
+        };
+        let text = format!("{name}{stats}");
+        let w = (text.chars().count() as f32 * 7. + 34.).min((width - 48.).max(60.));
+        if used > 0. && used + w > width - 48. {
+            lines += 1;
+            used = 0.;
+        }
+        if lines > 2 && !expanded {
+            break;
+        }
+        used += w + 4.;
+        let key = n.node_id.clone();
+        let file = file.clone();
+        strip = strip.child(
+            task_action_button(
+                &format!("task-file-{id}-{shown}"),
+                Some(icon),
+                &text,
+                true,
+                move |s, _| s.task_file(id, &key, &file),
+            )
+            .max_w(w),
+        );
+        shown += 1;
+    }
+    if shown < files.len() || expanded {
+        let label = if expanded {
+            shared_fill("gui.tasks.files_less", &[("n", &files.len().to_string())])
+        } else {
+            shared_fill(
+                "gui.tasks.files_more",
+                &[("n", &(files.len() - shown).to_string())],
+            )
+        };
+        strip = strip.child(caption_button(
+            &format!("task-more-{id}"),
+            &label,
+            true,
+            move |s| {
+                if let Some(pane) = s.task_desk.panes.get_mut(&id) {
+                    pane.expanded = !expanded;
+                }
+            },
+        ));
+    }
+    Some(
+        col()
+            .w_full()
+            .max_h(if expanded { 168. } else { 60. })
+            .scroll(ScrollSpec::default())
+            .child(strip),
+    )
 }

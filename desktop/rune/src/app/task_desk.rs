@@ -11,6 +11,7 @@ pub struct TaskDesk {
     pub focus: Option<(String, String)>,
     pub panes: BTreeMap<u64, TaskPane>,
     retry_at: f64,
+    retry: Option<(f64, TaskLookup)>,
 }
 
 #[derive(Default)]
@@ -18,6 +19,14 @@ pub struct TaskPane {
     pub zoom: ZoomPan,
     pub snapshot: Option<TaskRow>,
     pub order: Option<bool>,
+    pub record: Option<NodeRecord>,
+    pub loading: bool,
+    pub failed: bool,
+    pub expanded: bool,
+    pub away: bool,
+    pub(super) version: u64,
+    status: String,
+    next_read: f64,
 }
 
 impl TaskDesk {
@@ -27,6 +36,7 @@ impl TaskDesk {
         self.loose = false;
         self.done = false;
         self.retry_at = 0.0;
+        self.retry = None;
     }
 }
 
@@ -80,8 +90,16 @@ impl State {
     }
 
     pub fn poll_task_desk(&mut self, seconds: f64) -> bool {
+        if let Some((at, _)) = &self.task_desk.retry
+            && seconds >= *at
+            && let Some((_, req)) = self.task_desk.retry.take()
+            && self.update_belongs_here(&req.session)
+        {
+            self.lookup_task(&req.kind, &req.id, true, req.attempt + 1);
+        }
+        let retrying = self.task_desk.retry.is_some();
         if !self.desk_open {
-            return false;
+            return retrying;
         }
         let list = self.desk_showing("tasks");
         let retry = list
@@ -92,7 +110,10 @@ impl State {
             self.task_desk.retry_at = seconds + 2.;
             self.read_desk_tasks();
         }
-        retry || ((list || !self.task_desk.panes.is_empty()) && self.desk_running_tasks() > 0)
+        self.refresh_picked_nodes(true);
+        retrying
+            || retry
+            || ((list || !self.task_desk.panes.is_empty()) && self.desk_running_tasks() > 0)
     }
 
     pub fn open_task(&mut self, kind: &str, id: &str) {
@@ -106,7 +127,7 @@ impl State {
             })
             .cloned()
         else {
-            self.open_tasks_tab();
+            self.lookup_task(kind, id, true, 0);
             return;
         };
         self.open_task_row(task);
@@ -193,5 +214,499 @@ mod tests {
         s.desk_close_pane(1);
         assert!(!s.task_desk.panes.contains_key(&1));
         assert!(s.desk_task_nodes.is_empty());
+    }
+}
+
+#[derive(Clone)]
+pub struct TaskLookup {
+    pub session: String,
+    pub kind: String,
+    pub id: String,
+    pub epoch: u64,
+    pub open: bool,
+    pub attempt: u8,
+}
+
+#[derive(Clone)]
+pub struct NodeRead {
+    pub session: String,
+    pub pane: u64,
+    pub kind: String,
+    pub task: String,
+    pub node: String,
+    pub version: u64,
+    pub file: Option<crate::protocol::TaskFile>,
+}
+
+#[derive(Default)]
+pub struct NodeRecord {
+    pub prompt: Option<String>,
+    pub messages: Vec<SubagentMessage>,
+    pub truncated: bool,
+}
+
+impl NodeRecord {
+    pub fn dispatch(&self) -> Option<&str> {
+        self.prompt.as_deref().or_else(|| {
+            self.messages
+                .first()
+                .filter(|m| m.role == "user")
+                .map(|m| m.text.as_str())
+        })
+    }
+
+    pub fn from_dag(n: DagNodeDetail) -> Self {
+        Self {
+            prompt: n.prompt,
+            messages: n.messages,
+            truncated: n.output_truncated,
+        }
+    }
+
+    fn patch(&self, file: &crate::protocol::TaskFile) -> String {
+        let mut body: Option<String> = None;
+        let mut diff = String::new();
+        let mut append = |old: &str, new: &str| {
+            for (prefix, text) in [('-', old), ('+', new)] {
+                for line in text.lines() {
+                    diff.push(prefix);
+                    diff.push_str(line);
+                    diff.push('\n');
+                }
+            }
+        };
+        for call in self
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .flat_map(|m| &m.tool_calls)
+        {
+            let name = call.name.to_ascii_lowercase();
+            if !name.contains("write") && !name.contains("edit") {
+                continue;
+            }
+            let args = parse_arguments(&call.arguments);
+            let Some(path) = args.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            if path != file.path
+                && !path.ends_with(&format!("/{}", file.path))
+                && !file.path.ends_with(&format!("/{path}"))
+            {
+                continue;
+            }
+            if name.contains("edit")
+                && let (Some(old), Some(new)) = (
+                    args.get("old_text").and_then(Value::as_str),
+                    args.get("new_text").and_then(Value::as_str),
+                )
+            {
+                append(old, new);
+                let all = args.get("replace_all").and_then(Value::as_bool) == Some(true);
+                body = body
+                    .filter(|b| {
+                        !old.is_empty() && b.contains(old) && (all || b.matches(old).count() == 1)
+                    })
+                    .map(|b| {
+                        if all {
+                            b.replace(old, new)
+                        } else {
+                            b.replacen(old, new, 1)
+                        }
+                    });
+            } else if let Some(text) = args.get("content").and_then(Value::as_str) {
+                append("", text);
+                body = Some(text.to_owned());
+            }
+        }
+        if file.op == "delete"
+            && let Some(body) = body
+        {
+            append(&body, "");
+        }
+        diff
+    }
+}
+
+pub fn has_task_diff(path: &str) -> bool {
+    !is_image_path(path)
+        && !matches!(
+            path.rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "pdf"
+                | "ppt"
+                | "pptx"
+                | "doc"
+                | "docx"
+                | "xls"
+                | "xlsx"
+                | "odp"
+                | "odt"
+                | "ods"
+                | "rtf"
+                | "7z"
+                | "a"
+                | "aac"
+                | "ai"
+                | "avi"
+                | "bin"
+                | "bz2"
+                | "ckpt"
+                | "class"
+                | "db"
+                | "dll"
+                | "dmg"
+                | "dylib"
+                | "eot"
+                | "exe"
+                | "flac"
+                | "gguf"
+                | "gz"
+                | "heic"
+                | "iso"
+                | "jar"
+                | "key"
+                | "m4a"
+                | "mkv"
+                | "mov"
+                | "mp3"
+                | "mp4"
+                | "npy"
+                | "npz"
+                | "numbers"
+                | "o"
+                | "ogg"
+                | "onnx"
+                | "otf"
+                | "pages"
+                | "parquet"
+                | "pkl"
+                | "psd"
+                | "pt"
+                | "pth"
+                | "pyc"
+                | "rar"
+                | "safetensors"
+                | "so"
+                | "sqlite"
+                | "tar"
+                | "tgz"
+                | "tif"
+                | "tiff"
+                | "ttf"
+                | "wasm"
+                | "wav"
+                | "webm"
+                | "woff"
+                | "woff2"
+                | "xz"
+                | "zip"
+                | "zst"
+        )
+}
+
+impl State {
+    fn lookup_task(&mut self, kind: &str, id: &str, open: bool, attempt: u8) {
+        if !id.is_empty()
+            && let Some(session) = self.selected.as_ref().map(|s| s.id.clone())
+        {
+            let request = TaskLookup {
+                session,
+                kind: kind.into(),
+                id: id.into(),
+                epoch: self.task_epoch,
+                open,
+                attempt,
+            };
+            if self.dispatch(Action::LookupTask(request)) {
+                return;
+            }
+        }
+        if open {
+            self.open_tasks_tab();
+        }
+    }
+
+    pub(super) fn receive_task(&mut self, req: TaskLookup, row: Option<TaskRow>, failed: bool) {
+        if !self.update_belongs_here(&req.session) {
+            return;
+        }
+        if let Some(row) = row.filter(|r| r.kind == req.kind && r.id == req.id) {
+            if let Some(live) = self
+                .task_rows
+                .iter_mut()
+                .find(|t| t.kind == req.kind && t.id == req.id)
+            {
+                if self.task_epoch == req.epoch {
+                    *live = row.clone();
+                }
+            } else if self.task_epoch == req.epoch {
+                self.task_rows.insert(0, row.clone());
+            }
+            if req.open {
+                self.open_task_row(row);
+            }
+            self.refresh_picked_nodes(false);
+        } else if req.open {
+            if !failed && req.kind == "spawn" && req.attempt < 4 {
+                self.task_desk.retry = Some((self.clock_s + 0.7, req));
+            } else {
+                self.open_tasks_tab();
+            }
+        }
+    }
+
+    pub(super) fn reconcile_task(&mut self, kind: &str, id: &str) {
+        if self.commands.is_some() {
+            self.lookup_task(kind, id, false, 0);
+        }
+        self.refresh_picked_nodes(false);
+    }
+
+    fn refresh_picked_nodes(&mut self, beat: bool) {
+        let due = self
+            .desk_task_nodes
+            .iter()
+            .filter_map(|(&id, key)| {
+                let pane = self.desk_panes.iter().find(|p| p.id == id)?;
+                let task = self.pane_task(pane)?;
+                let node = task.nodes.iter().find(|n| &n.node_id == key)?;
+                let details = self.task_desk.panes.get(&id)?;
+                let changed = details.status != node.status;
+                (changed
+                    || (beat
+                        && !details.loading
+                        && node.status == "running"
+                        && self.clock_s >= details.next_read))
+                    .then_some(id)
+            })
+            .collect::<Vec<_>>();
+        for id in due {
+            self.read_task_node(id);
+        }
+    }
+
+    pub fn read_task_node(&mut self, id: u64) {
+        let Some(key) = self.desk_task_nodes.get(&id).cloned() else {
+            return;
+        };
+        let Some(task) = self
+            .desk_panes
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| self.pane_task(p))
+        else {
+            return;
+        };
+        let Some(node) = task.nodes.iter().find(|n| n.node_id == key) else {
+            return;
+        };
+        let (kind, task, status) = (task.kind.clone(), task.id.clone(), node.status.clone());
+        let Some(pane) = self.task_desk.panes.get_mut(&id) else {
+            return;
+        };
+        pane.status = status.clone();
+        pane.version += 1;
+        pane.next_read = self.clock_s + 1.;
+        if matches!(status.as_str(), "pending" | "not_executed" | "skipped") {
+            pane.record = None;
+            pane.loading = false;
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|s| s.id.clone()) else {
+            return;
+        };
+        let req = NodeRead {
+            session,
+            pane: id,
+            kind: kind.clone(),
+            task: task.clone(),
+            node: key,
+            version: pane.version,
+            file: None,
+        };
+        pane.loading = true;
+        pane.failed = false;
+        if self.connection == Connection::Demo {
+            let record = self.demo_task_record(&req);
+            self.receive_record(req, Some(record));
+        } else if !self.dispatch(Action::ReadTaskNode(req.clone())) {
+            self.receive_record(req, None);
+        } else if status == "running" {
+            self.lookup_task(&kind, &task, false, 0);
+        }
+    }
+
+    pub fn task_file(&mut self, id: u64, node: &str, file: &crate::protocol::TaskFile) {
+        if matches!(file.op.as_str(), "write" | "add") || !has_task_diff(&file.path) {
+            self.desk_open_path(&file.path);
+            return;
+        }
+        let Some(task) = self
+            .desk_panes
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| self.pane_task(p))
+        else {
+            return;
+        };
+        let Some(session) = self.selected.as_ref() else {
+            return;
+        };
+        let req = NodeRead {
+            session: session.id.clone(),
+            pane: id,
+            kind: task.kind.clone(),
+            task: task.id.clone(),
+            node: node.into(),
+            version: 0,
+            file: Some(file.clone()),
+        };
+        if self.connection == Connection::Demo {
+            let record = self.demo_task_record(&req);
+            self.receive_record(req, Some(record));
+        } else if !self.dispatch(Action::ReadTaskNode(req.clone())) {
+            self.receive_record(req, None);
+        }
+    }
+
+    pub(super) fn receive_record(&mut self, req: NodeRead, record: Option<NodeRecord>) {
+        if !self.update_belongs_here(&req.session)
+            || !self
+                .desk_panes
+                .iter()
+                .any(|p| p.id == req.pane && p.path == format!("{}:{}", req.kind, req.task))
+        {
+            return;
+        }
+        if let Some(file) = req.file {
+            let diff = record.map_or_else(String::new, |r| r.patch(&file));
+            let owner = format!("{}:{}:{}", req.kind, req.task, req.node);
+            self.open_change_pane(
+                DeskChange {
+                    path: file.path,
+                    kind: file.op,
+                    added: file.add.max(0) as u64,
+                    deleted: file.del.max(0) as u64,
+                    diff,
+                    turn: 0,
+                },
+                &owner,
+            );
+            return;
+        }
+        if self.desk_task_nodes.get(&req.pane) != Some(&req.node) {
+            return;
+        }
+        if let Some(pane) = self.task_desk.panes.get_mut(&req.pane)
+            && pane.version == req.version
+        {
+            pane.loading = false;
+            pane.failed = record.is_none();
+            if let Some(record) = record {
+                pane.record = Some(record);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[test]
+    fn stale_reads_cannot_replace_a_later_pick_and_unsent_nodes_do_not_read() {
+        let mut state = State::default();
+        state.selected = Some(Session::new("s1".into(), "One"));
+        state.open_task_row(TaskRow {
+            kind: "dag".into(),
+            id: "r".into(),
+            nodes: ["a", "b", "c"]
+                .into_iter()
+                .map(|name| TaskNode {
+                    node_id: name.into(),
+                    status: if name == "c" {
+                        "not_executed"
+                    } else {
+                        "completed"
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(tx);
+        state.desk_pick_task_node(1, Some("a"));
+        let Action::ReadTaskNode(old) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        state.desk_pick_task_node(1, Some("b"));
+        let Action::ReadTaskNode(new) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        state.receive_record(
+            new,
+            Some(NodeRecord {
+                prompt: Some("new".into()),
+                ..Default::default()
+            }),
+        );
+        state.receive_record(
+            old,
+            Some(NodeRecord {
+                prompt: Some("old".into()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            state.task_desk.panes[&1]
+                .record
+                .as_ref()
+                .unwrap()
+                .dispatch(),
+            Some("new")
+        );
+        state.desk_pick_task_node(1, Some("c"));
+        assert!(rx.try_recv().is_err());
+        assert!(state.task_desk.panes[&1].record.is_none());
+    }
+
+    #[test]
+    fn diff_follows_writes_edits_and_removal_only_on_segment_boundaries() {
+        let mut r = NodeRecord::default();
+        let tool = |name: &str, args: Value| crate::protocol::SubagentToolCall {
+            name: name.into(),
+            arguments: args.to_string(),
+            ..Default::default()
+        };
+        r.messages.push(SubagentMessage {
+            role: "assistant".into(),
+            tool_calls: vec![
+                tool(
+                    "write_file",
+                    json!({"path":"othermain.rs","content":"ignored"}),
+                ),
+                tool("write_file", json!({"path":"/p/main.rs","content":"a\nb"})),
+                tool(
+                    "edit_file",
+                    json!({"path":"main.rs","old_text":"b","new_text":"c"}),
+                ),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            r.patch(&crate::protocol::TaskFile {
+                path: "main.rs".into(),
+                op: "delete".into(),
+                ..Default::default()
+            }),
+            "+a\n+b\n-b\n+c\n-a\n-c\n"
+        );
+        assert!(!has_task_diff("s.PDF"));
     }
 }

@@ -4386,6 +4386,46 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 (self.notify)(Update::TaskStopped { found: reply.found });
             }
+            Action::LookupTask(req) => {
+                if active == Some(&req.session) {
+                    let reply = self
+                        .rpc
+                        .call::<TaskList>(
+                            "tasks.list",
+                            json!({"session_key":req.session,"kind":req.kind,"id":req.id}),
+                        )
+                        .await;
+                    let failed = reply.is_err();
+                    let row = reply
+                        .ok()
+                        .and_then(|r| r.tasks.into_iter().next())
+                        .map(Box::new);
+                    (self.notify)(Update::TaskResult(req, row, failed));
+                }
+            }
+            Action::ReadTaskNode(req) => {
+                if active == Some(&req.session) {
+                    let rec = if req.kind == "dag" {
+                        self.rpc.call::<DagNodeReply>("dag.node",json!({"session_key":req.session,"run_id":req.task,"node":req.node})).await.ok()
+                            .filter(|r|r.node.run_id==req.task && r.node.node==req.node)
+                            .map(|r|crate::app::NodeRecord::from_dag(r.node))
+                    } else {
+                        self.rpc
+                            .call::<SubagentContext>(
+                                "subagent.context",
+                                json!({"session_id":req.session,"id":req.node}),
+                            )
+                            .await
+                            .ok()
+                            .filter(|r| r.id == req.node)
+                            .map(|r| crate::app::NodeRecord {
+                                messages: r.messages,
+                                ..Default::default()
+                            })
+                    };
+                    (self.notify)(Update::TaskRecord(req, rec));
+                }
+            }
             Action::LoadTasks { epoch } => match self.load_tasks(epoch).await {
                 Ok(()) => {}
                 Err(Failure::Rejected { code: -32601, .. }) => (self.notify)(Update::Tasks {

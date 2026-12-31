@@ -2015,7 +2015,7 @@ pub fn apply_subagent_status(
         status: status.to_owned(),
         started_at: started_at.or(base.started_at),
         ended_at: ended_at.or(base.ended_at),
-        ..TaskNode::default()
+        ..base
     };
     let node_status = derive_task_status(std::slice::from_ref(&node));
     let row = match at {
@@ -2033,8 +2033,8 @@ pub fn apply_subagent_status(
                 id,
                 kind: "spawn".into(),
                 agent: agent_field,
-                handle: None,
-                task_summary: None,
+                handle: held.handle.clone(),
+                task_summary: held.task_summary.clone(),
                 status: node_status.into(),
                 started_at: started,
                 ended_at: ended,
@@ -3584,6 +3584,8 @@ pub enum Action {
     LoadBoards {
         include_completed: bool,
     },
+    LookupTask(TaskLookup),
+    ReadTaskNode(NodeRead),
     LoadTasks {
         epoch: u64,
     },
@@ -4572,6 +4574,8 @@ pub enum Update {
     TaskStopped {
         found: bool,
     },
+    TaskResult(TaskLookup, Option<Box<TaskRow>>, bool),
+    TaskRecord(NodeRead, Option<NodeRecord>),
     Tasks {
         session: String,
         rows: Vec<TaskRow>,
@@ -16575,11 +16579,18 @@ impl State {
             return;
         };
         self.mark_change_seen(path);
+        self.open_change_pane(change, "");
+    }
+
+    fn open_change_pane(&mut self, change: DeskChange, owner: &str) {
+        let path = change.path.as_str();
         self.show_desk_panes();
         if let Some(existing) = self
             .desk_panes
             .iter()
-            .find(|pane| pane.kind == DeskPaneKind::Change && pane.path == path)
+            .find(|pane| {
+                pane.kind == DeskPaneKind::Change && pane.path == path && pane.handle == owner
+            })
             .map(|pane| pane.id)
         {
             self.desk_active = Some(existing);
@@ -16596,7 +16607,7 @@ impl State {
             path: path.to_owned(),
             body,
             agent: String::new(),
-            handle: String::new(),
+            handle: owner.into(),
             loading: false,
             added: change.added,
             deleted: change.deleted,
@@ -18853,6 +18864,19 @@ impl State {
             Update::TaskBoardDelta(delta) => {
                 self.task_board_busy = self.board_read_pending();
                 self.accept_board_delta(delta);
+            }
+            Update::TaskResult(req, row, failed) => self.receive_task(req, row.map(|r| *r), failed),
+            Update::TaskRecord(req, record) => {
+                let id = req.pane;
+                self.receive_record(req, record);
+                if self
+                    .task_desk
+                    .panes
+                    .get(&id)
+                    .is_some_and(|p| !p.away && p.order != Some(true))
+                {
+                    tx.scroll_to_bottom_instant(format!("task-record-{id}"));
+                }
             }
             Update::Tasks {
                 rows,
@@ -21667,11 +21691,13 @@ impl State {
                     started_at,
                     ended_at,
                 );
+                self.reconcile_task("spawn", call_id.as_deref().unwrap_or(&task_id));
                 self.ensure_roster();
             }
             TurnEvent::DagRunStarted { run_id, nodes } => {
                 self.task_epoch += 1;
                 apply_dag_started(&mut self.task_rows, &run_id, &nodes);
+                self.reconcile_task("dag", &run_id);
                 self.ensure_roster();
             }
             TurnEvent::DagNodeUpdated {
@@ -21692,16 +21718,19 @@ impl State {
                     ended_at,
                     subagent.as_deref(),
                 );
+                self.reconcile_task("dag", &run_id);
                 self.ensure_roster();
             }
             TurnEvent::DagRunCompleted { run_id, files } => {
                 self.task_epoch += 1;
                 apply_dag_completed(&mut self.task_rows, &run_id, &files);
+                self.reconcile_task("dag", &run_id);
                 self.ensure_roster();
             }
             TurnEvent::DagRunReplanned { run_id } => {
                 self.task_epoch += 1;
                 apply_dag_replanned(&mut self.task_rows, &run_id);
+                self.reconcile_task("dag", &run_id);
             }
             _ => {}
         }

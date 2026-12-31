@@ -1427,7 +1427,12 @@ impl State {
                 status: "running".into(),
                 started_at: Some(now - 45_000),
                 ended_at: None,
-                nodes: Vec::new(),
+                nodes: vec![TaskNode {
+                    node_id: "call-1".into(),
+                    agent: "Raven-Code".into(),
+                    status: "running".into(),
+                    ..Default::default()
+                }],
                 ..TaskRow::default()
             },
             TaskRow {
@@ -1464,6 +1469,15 @@ impl State {
                         instance: Some("worker-1".into()),
                         depends_on: Vec::new(),
                         tool_call_count: Some(3),
+                        files: vec![crate::protocol::TaskFile {
+                            op: "edit".into(),
+                            path: "notes.md".into(),
+                            add: 1,
+                            del: 1,
+                            ..Default::default()
+                        }],
+                        attempt_agents: Some(vec!["planner".into(), "planner".into()]),
+                        when: Some("ready".into()),
                         ..TaskNode::default()
                     },
                     TaskNode {
@@ -1599,6 +1613,11 @@ impl State {
                             turn_at,
                             turn_id: None,
                             title: "Checked the release notes".into(),
+                            tasks: vec![crate::protocol::TaskLinkRef {
+                                kind: "dag".into(),
+                                id: "run-1".into(),
+                                summary: "Run the release playbook".into(),
+                            }],
                             summary: "Which fix should I apply?".into(),
                             questions: vec![
                                 "Which fix should I apply?".into(),
@@ -2460,6 +2479,38 @@ impl State {
 }
 
 impl State {
+    pub(super) fn demo_task_record(&self, req: &NodeRead) -> NodeRecord {
+        if let Some(n) = self
+            .dag_node
+            .as_ref()
+            .filter(|n| n.node == req.node && n.run_id == req.task)
+        {
+            let mut record = NodeRecord::from_dag(n.clone());
+            if let Some(text) = &n.output {
+                record.messages.push(SubagentMessage {
+                    role: "assistant".into(),
+                    text: text.clone(),
+                    ..Default::default()
+                });
+            }
+            return record;
+        }
+        NodeRecord {
+            prompt: Some("Read the release notes.".into()),
+            messages: vec![SubagentMessage {
+                role: "assistant".into(),
+                text: "The notes name version 1.4.".into(),
+                tool_calls: vec![crate::protocol::SubagentToolCall {
+                    name: "edit_file".into(),
+                    arguments: r#"{"path":"notes.md","old_text":"1.3","new_text":"1.4"}"#.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
     pub fn open_demo_graph(&mut self) {
         let Some(graph) = &self.dag_snapshot else {
             return;

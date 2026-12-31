@@ -1860,3 +1860,67 @@ async fn a_machine_connect_that_times_out_stops_its_run() {
         "expected timeout"
     );
 }
+
+#[tokio::test]
+async fn task_records_use_the_selected_session_and_the_right_address() {
+    for kind in ["dag", "spawn"] {
+        let req = crate::app::NodeRead {
+            session: "s1".into(),
+            pane: 3,
+            kind: kind.into(),
+            task: "job".into(),
+            node: "step".into(),
+            version: 2,
+            file: None,
+        };
+        let updates = run_action(Action::ReadTaskNode(req), async |mut gateway| {
+            if kind == "dag" {
+                let id = gateway
+                    .request(
+                        "dag.node",
+                        json!({"session_key":"s1","run_id":"job","node":"step"}),
+                    )
+                    .await;
+                gateway.answer(
+                    id,
+                    json!({"node":{"run_id":"job","node":"step","prompt":"go","messages":[]}}),
+                );
+            } else {
+                let id = gateway
+                    .request("subagent.context", json!({"session_id":"s1","id":"step"}))
+                    .await;
+                gateway.answer(
+                    id,
+                    json!({"id":"step","messages":[{"role":"user","text":"go"}]}),
+                );
+            }
+        })
+        .await;
+        assert!(
+            matches!(updates.as_slice(),[Update::TaskRecord(req,Some(rec))] if req.pane==3 && rec.dispatch()==Some("go"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_transcript_lookup_requests_just_one_task() {
+    let req = crate::app::TaskLookup {
+        session: "s1".into(),
+        kind: "dag".into(),
+        id: "run".into(),
+        open: true,
+        attempt: 0,
+        epoch: 1,
+    };
+    let updates = run_action(Action::LookupTask(req), async |mut gateway| {
+        let id = gateway
+            .request(
+                "tasks.list",
+                json!({"session_key":"s1","kind":"dag","id":"run"}),
+            )
+            .await;
+        gateway.answer(id, json!({"tasks":[{"kind":"dag","id":"run"}]}));
+    })
+    .await;
+    assert!(matches!(updates.as_slice(),[Update::TaskResult(_,Some(row),false)] if row.id=="run"));
+}
