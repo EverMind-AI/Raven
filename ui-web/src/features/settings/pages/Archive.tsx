@@ -3,6 +3,7 @@
 import { useEffect } from 'react'
 
 import { t } from '../../../i18n/t'
+import { previewBody } from '../../../lib/quote'
 import * as confirm from '../../../state/confirm'
 import { refreshList } from '../../../state/session/registry'
 import { whenLabel } from '../../rail/source'
@@ -20,7 +21,7 @@ function autoArchiveOn(raw: Record<string, unknown>): boolean {
   return !!(sessions && sessions.autoArchiveAfterDays)
 }
 
-const rowTitle = (r: ArchivedSession): string => r.title || r.preview || r.id
+const rowTitle = (r: ArchivedSession): string => r.title || previewBody(r.preview || '').trim() || r.id
 
 export function Archive(): JSX.Element {
   const s = store.get()

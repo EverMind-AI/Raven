@@ -186,6 +186,41 @@ describe('a listed session as a row', () => {
     expect(part.rowPreview(`${withQuote('follow up', { answer: 1, text: 'First answer' })}\n\n${note}`)).toBe('follow up')
     expect(part.rowPreview(`${withQuote('', { answer: 1, text: 'First answer' })}\n\n${note}`)).toBe('')
   })
+
+  it('shapes a listed row from the quoted body instead of the note', async () => {
+    const { part } = await harness()
+    const { withQuote } = await import('../../lib/quote')
+    const raw = withQuote('follow up', { answer: 1, text: 'First answer' })
+
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: raw, last_message_preview: raw, message_count: 2 })
+    expect(row.title).toBe('follow up')
+    expect(row.last).toBe('follow up')
+
+    const blank = withQuote('', { answer: 1, text: 'First answer' })
+    const quotedOnly = part.rowFrom({
+      id: 'tui:20260610_100000_a1', started_at: 1, preview: blank, last_message_preview: blank, message_count: 2,
+    })
+    expect(quotedOnly.title).toBe('gui.sess.fallback_title:{"id":"20260610_100000"}')
+    expect(quotedOnly.last).toBe('gui.sess.n_messages:{"n":2}')
+  })
+
+  it('shapes a listed row from the flattened preview the server sends', async () => {
+    const { part } = await harness()
+    const { withQuote } = await import('../../lib/quote')
+    const flatten = (text: string) => text.split(/\s+/).join(' ').slice(0, 120)
+    const preview = flatten(withQuote('follow up', { answer: 1, text: 'First answer' }))
+
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview, last_message_preview: preview, message_count: 2 })
+    expect(row.title).toBe('follow up')
+    expect(row.last).toBe('follow up')
+
+    const blank = flatten(withQuote('', { answer: 1, text: 'a long quoted answer '.repeat(20) }))
+    const quotedOnly = part.rowFrom({
+      id: 'tui:a', started_at: 1, preview: blank, last_message_preview: blank, message_count: 2,
+    })
+    expect(quotedOnly.title).toBe('gui.sess.fallback_title:{"id":"a"}')
+    expect(quotedOnly.last).toBe('gui.sess.n_messages:{"n":2}')
+  })
 })
 
 describe('touching a row', () => {
@@ -353,6 +388,32 @@ describe('re-reading the session list', () => {
 
     expect(h.log).toContainEqual(['reconcile', ['a'], ['b'], 'a'])
     expect(h.replaced[0]!.map((r) => r.id)).toEqual(['a', 'b'])
+  })
+
+  it('strips a quoted preview from the rows both list reads replace', async () => {
+    const { withQuote } = await import('../../lib/quote')
+    const raw = withQuote('follow up', { answer: 1, text: 'First answer' })
+    const blank = withQuote('', { answer: 1, text: 'First answer' })
+    const h = await refreshHarness({
+      rows: [{ id: 'a' }],
+      answer: {
+        sessions: [
+          { id: 'tui:a', started_at: 1, preview: raw, last_message_preview: raw, message_count: 2 },
+          { id: 'tui:b', started_at: 2, preview: blank, last_message_preview: blank, message_count: 3 },
+        ],
+      },
+    })
+
+    await h.rail.loadSessions()
+    await h.registry.refreshList()
+
+    expect(h.replaced).toHaveLength(2)
+    for (const rows of h.replaced) {
+      expect(Object.fromEntries(rows.map((r) => [r.id, r.last]))).toEqual({
+        'tui:a': 'follow up',
+        'tui:b': 'gui.sess.n_messages:{"n":3}',
+      })
+    }
   })
 
   it('keeps the stale list when the read fails', async () => {

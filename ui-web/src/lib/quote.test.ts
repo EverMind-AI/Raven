@@ -4,11 +4,12 @@
  * A message that carried a quote comes back out with the same quote, even when
  * the selection is itself an example of the quote format, while a note missing
  * its tail, carrying trailing text or naming an invalid answer is refused and
- * left as ordinary text.
+ * left as ordinary text. A listed session's flattened preview still yields the
+ * typed body ahead of a note whose JSON the server may have cut short.
  */
 import { describe, expect, it } from 'vitest'
 
-import { excerpt, quotedMessage, withQuote } from './quote'
+import { excerpt, previewBody, quotedMessage, withQuote } from './quote'
 
 describe('a quoted answer in a user message', () => {
   it('round trips multiline text, even an example of the quote format', () => {
@@ -35,5 +36,13 @@ describe('a quoted answer in a user message', () => {
     expect(quotedMessage(raw.slice(0, -1))).toBeNull()
     expect(quotedMessage(`${raw}\nmore`)).toBeNull()
     expect(quotedMessage(withQuote('test', { answer: 0, text: 'invalid' }))).toBeNull()
+  })
+
+  it('reads the typed body from a flattened server preview', () => {
+    const flatten = (text: string) => text.split(/\s+/).join(' ').slice(0, 120)
+    expect(previewBody(flatten(withQuote('follow up', { answer: 1, text: 'answer' })))).toBe('follow up')
+    expect(previewBody(flatten(withQuote('', { answer: 1, text: 'answer '.repeat(200) })))).toBe('')
+    expect(previewBody('[Quoted assistant answer] not a note')).toBe('[Quoted assistant answer] not a note')
+    expect(previewBody('plain text')).toBe('plain text')
   })
 })

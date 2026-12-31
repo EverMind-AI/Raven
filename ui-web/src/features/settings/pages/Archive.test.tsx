@@ -43,6 +43,20 @@ describe('archive page', () => {
     expect(screen.getByText('untitled one')).toBeTruthy()
   })
 
+  it('reads an untitled archived row through a quoted preview body', async () => {
+    const { withQuote } = await import('../../../lib/quote')
+    install(undefined, {
+      archived: async () => [
+        { ...rows[1]!, id: 'tui:3', preview: withQuote('follow up', { answer: 1, text: 'First answer' }) },
+        { ...rows[1]!, id: 'tui:4', preview: withQuote('', { answer: 1, text: 'First answer' }) },
+      ],
+    })
+    await mount('archive')
+    expect(screen.getByText(/follow up/)).toBeTruthy()
+    expect(screen.queryByText(/Quoted assistant answer/)).toBeNull()
+    expect(screen.getByText('tui:4')).toBeTruthy()
+  })
+
   it('restore asks the source and reloads the list; delete asks first and then removes', async () => {
     let listed = rows
     const { calls } = install(undefined, {
