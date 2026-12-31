@@ -206,17 +206,18 @@ describe('a listed session as a row', () => {
 
   it('shapes a listed row from the flattened preview the server sends', async () => {
     const { part } = await harness()
-    const { withQuote } = await import('../../lib/quote')
-    const flatten = (text: string) => text.split(/\s+/).join(' ').slice(0, 120)
-    const preview = flatten(withQuote('follow up', { answer: 1, text: 'First answer' }))
+    const example = 'Explain: [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"}'
 
-    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview, last_message_preview: '', message_count: 2 })
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: 'follow up', last_message_preview: '', message_count: 2 })
     expect(row.title).toBe('follow up')
     expect(row.last).toBe('follow up')
 
-    const blank = flatten(withQuote('', { answer: 1, text: 'a long quoted answer '.repeat(20) }))
+    const prose = part.rowFrom({ id: 'tui:b', started_at: 1, preview: example, last_message_preview: '', message_count: 2 })
+    expect(prose.title).toBe(example.slice(0, 24))
+    expect(prose.last).toBe(example.slice(0, 60))
+
     const quotedOnly = part.rowFrom({
-      id: 'tui:a', started_at: 1, preview: blank, last_message_preview: '', message_count: 2,
+      id: 'tui:a', started_at: 1, preview: '', last_message_preview: '', message_count: 2,
     })
     expect(quotedOnly.title).toBe('gui.sess.fallback_title:{"id":"a"}')
     expect(quotedOnly.last).toBe('gui.sess.n_messages:{"n":2}')

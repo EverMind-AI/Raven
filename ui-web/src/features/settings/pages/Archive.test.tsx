@@ -57,22 +57,22 @@ describe('archive page', () => {
     expect(screen.getByText('tui:4')).toBeTruthy()
   })
 
-  it('drops a label cut at the server preview limit and keeps assistant prose', async () => {
+  it('keeps a marker-like suffix in user and assistant previews and drops a note at the head', async () => {
     const { withQuote } = await import('../../../lib/quote')
-    const flatten = (text: string) => text.split(/\s+/).join(' ').slice(0, 120)
-    const body = `follow up ${'x'.repeat(90)}`
-    const cutLabel = flatten(withQuote(body, { answer: 1, text: 'First answer' }))
+    const example = 'Explain: ' + withQuote('', { answer: 1, text: 'x' })
     const assistant = 'See [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"} here'
+    const headCut = withQuote('', { answer: 1, text: 'x'.repeat(200) }).slice(0, 120)
     install(undefined, {
       archived: async () => [
-        { ...rows[1]!, id: 'tui:5', preview: cutLabel },
+        { ...rows[1]!, id: 'tui:5', preview: example },
         { ...rows[1]!, id: 'tui:6', preview: assistant },
+        { ...rows[1]!, id: 'tui:7', preview: headCut },
       ],
     })
     await mount('archive')
-    expect(screen.getByText(body)).toBeTruthy()
+    expect(screen.getByText(/Explain: \[Quoted assistant answer/)).toBeTruthy()
     expect(screen.getByText(/See \[Quoted assistant answer/)).toBeTruthy()
-    expect(screen.queryByText('tui:5')).toBeNull()
+    expect(screen.getByText('tui:7')).toBeTruthy()
   })
 
   it('restore asks the source and reloads the list; delete asks first and then removes', async () => {
