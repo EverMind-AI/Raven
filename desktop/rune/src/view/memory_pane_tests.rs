@@ -222,3 +222,55 @@ fn a_small_page_compacts_its_hero_and_hides_the_figure() {
     assert!(!short_desktop.hero_shows_sub());
     assert_eq!(short_desktop.figure_size(1004.0), (420.0, 132.0));
 }
+
+#[test]
+fn the_two_pane_stacks_between_640_and_900_and_sets_paddings() {
+    let wide = memory_page_layout(901.0, 900.0);
+    assert!(!wide.stacked && !wide.phone);
+    assert_eq!(wide.main_padding(), [22.0, 28.0, 22.0, 28.0]);
+    assert_eq!(wide.solo_padding(), [22.0, 32.0, 22.0, 32.0]);
+
+    let stacked = memory_page_layout(900.0, 900.0);
+    assert!(stacked.stacked && !stacked.phone);
+    assert_eq!(stacked.main_padding(), [14.0, 16.0, 18.0, 16.0]);
+    assert_eq!(stacked.solo_padding(), [14.0, 16.0, 18.0, 16.0]);
+
+    let edge = memory_page_layout(640.0, 844.0);
+    assert!(edge.stacked && !edge.phone);
+    assert!(!edge.kpi_two_cols);
+
+    let phone = memory_page_layout(639.0, 844.0);
+    assert!(phone.phone && !phone.stacked);
+    assert!(!phone.kpi_two_cols);
+
+    assert_eq!(super::MEMORY_TWO_PANE_MIN, 280.0);
+}
+
+#[test]
+fn the_memory_container_queries_follow_the_page_width() {
+    assert!(memory_page_layout(971.0, 900.0).compact);
+    assert!(!memory_page_layout(972.0, 900.0).compact);
+    assert!(memory_page_layout(591.0, 844.0).kpi_two_cols);
+    assert!(!memory_page_layout(592.0, 844.0).kpi_two_cols);
+    assert!(!memory_page_layout(390.0, 801.0).short);
+    assert!(memory_page_layout(390.0, 800.0).short);
+}
+
+#[test]
+fn the_hero_gradient_holds_its_first_colour_for_six_hundred_points() {
+    let wide = super::memory_hero_stops(1008.0, 228.0);
+    assert_eq!(wide.len(), 3);
+    let line = 1008.0 * 100f32.to_radians().sin() + 228.0 * 100f32.to_radians().cos().abs();
+    let want = 600.0 / line;
+    assert!((wide[1].0 - want).abs() < 1e-4, "{:?}", wide);
+    assert!((wide[1].0 - 0.5812).abs() < 1e-3, "{:?}", wide);
+
+    let narrow = super::memory_hero_stops(338.0, 345.48);
+    assert_eq!(narrow.len(), 2);
+    assert_eq!(narrow[0].0, 0.0);
+    assert_eq!(narrow[1].0, 1.0);
+    let solid = super::memory_hero_stops(540.0, 228.0);
+    assert_eq!(solid.len(), 2);
+    let split = super::memory_hero_stops(587.0, 228.0);
+    assert_eq!(split.len(), 3);
+}

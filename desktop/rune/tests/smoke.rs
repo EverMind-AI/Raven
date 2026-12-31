@@ -7314,16 +7314,16 @@ fn a_memory_detail_shows_its_scores_and_sections() {
     }
     for said in [
         "Shipped the release checks",
-        "Confidence",
+        "CONFIDENCE",
         "85%",
         "High",
-        "Maturity",
+        "MATURITY",
         "42%",
         "Low",
-        "Quality",
+        "QUALITY",
         "60%",
         "Medium",
-        "Detail",
+        "DETAIL",
         "Session \u{b7} demo:checks",
         "Dec 27 09:30",
         "What happened in your sessions",
@@ -7337,8 +7337,8 @@ fn a_memory_detail_shows_its_scores_and_sections() {
     let case = read(1);
     for said in [
         "Cut the release",
-        "Approach",
-        "Key insight",
+        "APPROACH",
+        "KEY INSIGHT",
         "Bump the version, then run the checks.",
         "The notes ship with the tag.",
         "90%",
@@ -7833,7 +7833,7 @@ fn the_memory_profile_takes_the_whole_pane() {
             "the profile has no list column ({absent}): {keys:?}"
         );
     }
-    for said in ["Ada", "name", "coffee"] {
+    for said in ["Ada", "NAME", "TOPICS", "coffee"] {
         assert!(
             tree_has_name(&tree, said),
             "the profile does not show {said:?}: {:?}",
@@ -10265,21 +10265,43 @@ fn the_landscape_memory_page_fits_the_window() {
     let side = element_rect(&tree, "memory-side").expect("the list column is laid out");
     let detail = element_rect(&tree, "memory-detail").expect("the detail is laid out");
     let search = element_rect(&tree, "memory-search").expect("the search field is laid out");
+    let pane = element_rect(&tree, "memory-pane").expect("the two-pane frame is laid out");
+    let main = element_rect(&tree, "memory-main").expect("the reading pane is laid out");
     assert!(
         inside(page, side),
         "the list column leaves the page: {side:?}"
     );
     assert!(
-        inside(page, detail),
-        "the detail leaves the page: {detail:?}"
+        side[3] <= 390.0 * 0.38 + 0.5,
+        "the stacked list is taller than 38vh: {side:?}"
+    );
+    assert!(
+        side[2] >= pane[2] - 2.5,
+        "the stacked list spans the frame: side {side:?}, pane {pane:?}"
+    );
+    assert!(
+        pane[3] >= 279.5,
+        "the two-pane frame keeps its 280px floor: {pane:?}"
+    );
+    assert!(
+        inside(pane, main),
+        "the reading pane leaves the frame: main {main:?}, pane {pane:?}"
+    );
+    assert!(
+        side[1] + side[3] <= main[1] + 0.5,
+        "the list stands above the reading pane: side {side:?}, main {main:?}"
+    );
+    assert!(
+        detail[0] >= main[0] + 15.5,
+        "the stacked reading pane keeps its 16px inset: {detail:?}"
+    );
+    assert!(
+        detail[1] >= main[1] + 13.5,
+        "the stacked reading pane keeps its 14px inset: {detail:?}"
     );
     assert!(
         inside(side, search),
         "the search leaves the list: {search:?}"
-    );
-    assert!(
-        side[0] + side[2] <= detail[0] + 0.5,
-        "the list overlaps the detail: side {side:?}, detail {detail:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

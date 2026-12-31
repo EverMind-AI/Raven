@@ -24020,35 +24020,41 @@ fn memory_row(state: &State, item: &MemoryItem) -> El {
         .label(subject)
         .focusable(true)
         .center_y()
-        .gap(9.0)
-        .pt(8.0)
-        .pb(8.0)
-        .px(9.0)
+        .gap(4.0)
         .w_full()
         .radius(8.0)
         .fill(if selected {
             color(RAISED)
         } else {
             Color::TRANSPARENT
-        })
-        .hover_fill(color(PANEL))
+        });
+    if selected {
+        row = row
+            .border_sides([1.0; 4], color(LINE))
+            .hover_fill(color(RAISED));
+    } else {
+        row = row.hover_fill(color(SURFACE));
+    }
+    row = row
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
+                .px(9.0)
+                .py(8.0)
                 .gap(1.0)
                 .child(
-                    label(
-                        subject,
-                        13.0,
-                        if selected { 500.0 } else { 400.0 },
-                        if selected { TEXT } else { TEXT },
-                    )
-                    .truncate(),
+                    label(subject, 13.0, if selected { 500.0 } else { 400.0 }, TEXT)
+                        .font(TextStyle::new(13.0, if selected { 500.0 } else { 400.0 }).lh(19.5))
+                        .truncate(),
                 )
-                .child(label(sub, 12.0, 450.0, FAINT).truncate()),
+                .child(label(sub, 12.0, 400.0, FAINT).truncate()),
         )
-        .child(mono_label(when.as_str(), 11.0, 450.0, FAINT));
+        .child(
+            plain_mono(when.as_str(), 11.0, 400.0, FAINT)
+                .self_start()
+                .mt(3.0),
+        );
     row = row.on_press(move |s: &mut State| s.select_memory(&id));
     row
 }
@@ -24059,6 +24065,10 @@ fn memory_when(iso: &str) -> String {
     let Some(when) = crate::clock::parse(iso) else {
         return iso.to_owned();
     };
+    memory_when_moment(&when)
+}
+
+fn memory_when_moment(when: &Moment) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -24075,18 +24085,10 @@ fn memory_when(iso: &str) -> String {
     )
 }
 
-/// The memory page's source switch: the backends this install can read, with
-/// the one the page reads marked and the rest offered only when installed.
 /// What the picked memory is: the scores it carries as percentages and
 /// bands, where it came from, and its text as prose.
 fn memory_detail(item: &MemoryItem) -> El {
-    let mut detail = col()
-        .key("memory-detail")
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .gap(10.0);
+    let mut detail = col().key("memory-detail").w_full().min_w(0.0).gap(0.0);
     if item.kind == "profile"
         && let Some(data) = &item.profile_data
         && !data.is_empty()
@@ -24098,18 +24100,46 @@ fn memory_detail(item: &MemoryItem) -> El {
     } else {
         item.subject.as_str()
     };
-    let mut meta = vec![memory_kind_label(&item.kind).to_owned()];
+    let mut meta_parts = vec![memory_kind_label(&item.kind).to_owned()];
     if let Some(when) = item.timestamp.as_deref().filter(|value| !value.is_empty()) {
-        meta.push(memory_when(when));
+        meta_parts.push(memory_when(when));
     }
-    detail = detail
-        .child(label(name, 16.0, 620.0, TEXT).wrap_anywhere())
-        .child(label(meta.join(" \u{b7} ").as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+    let mut meta = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .flex_wrap()
+        .gaps(4.0, 9.0)
+        .mt(5.0)
+        .child(plain(
+            meta_parts.join(" \u{b7} ").as_str(),
+            13.0,
+            400.0,
+            MUTED,
+        ));
     if let Some(session) = item.session_id.as_deref().filter(|value| !value.is_empty()) {
         let caption = crate::i18n::localize("Session".into());
-        detail = detail
-            .child(label(dotted(&caption, &session).as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+        meta = meta.child(plain_mono(
+            dotted(&caption, &session).as_str(),
+            10.5,
+            400.0,
+            FAINT,
+        ));
     }
+    detail = detail.child(
+        row().w_full().items_start().gap(10.0).child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(0.0)
+                .child(
+                    plain(name, 16.0, 600.0, TEXT)
+                        .font(TextStyle::new(16.0, 600.0).lh(21.6))
+                        .wrap_anywhere(),
+                )
+                .child(meta),
+        ),
+    );
     let scores: Vec<(&str, f64)> = [
         ("Confidence", item.confidence),
         ("Maturity", item.maturity_score),
@@ -24118,69 +24148,115 @@ fn memory_detail(item: &MemoryItem) -> El {
     .into_iter()
     .filter_map(|(caption, value)| value.map(|value| (caption, value)))
     .collect();
+    let scores_empty = scores.is_empty();
     if !scores.is_empty() {
-        let mut strip = row().key("memory-scores").w_full().gap(18.0).flex_wrap();
-        for (caption, value) in scores {
-            strip = strip.child(memory_score(caption, value));
+        let tracks: Vec<rune::GridTrack> = (0..scores.len())
+            .map(|_| rune::GridTrack::new(0.0, 1.0))
+            .collect();
+        let mut strip = el()
+            .key("memory-scores")
+            .w_full()
+            .grid_columns(&tracks)
+            .gaps(0.0, 22.0)
+            .mt(16.0)
+            .mb(2.0)
+            .pt(13.0)
+            .px(16.0)
+            .pb(14.0)
+            .radius(12.0)
+            .border_layout()
+            .fill(color(SURFACE))
+            .border_sides([1.0; 4], color(LINE_SOFT));
+        for (index, (caption, value)) in scores.into_iter().enumerate() {
+            strip = strip.child(memory_score(caption, value, index == 0));
         }
         detail = detail.child(strip);
     }
     let mut sections: Vec<(&str, &str)> = Vec::new();
     if item.kind == "agent_case" {
-        if !item.body.trim().is_empty() {
+        if !item.body.is_empty() {
             sections.push(("Approach", item.body.as_str()));
         }
-        if !item.key_insight.trim().is_empty() {
+        if !item.key_insight.is_empty() {
             sections.push(("Key insight", item.key_insight.as_str()));
         }
     } else {
-        let text = if !item.body.trim().is_empty() {
+        let text = if !item.body.is_empty() {
             item.body.as_str()
         } else {
             item.summary.as_str()
         };
-        if !text.trim().is_empty() {
-            sections.push(("Detail", text));
-        }
+        sections.push(("Detail", text));
     }
     if !sections.is_empty() {
         let kit = raven_kit(light_mode());
-        let mut body = col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(10.0)
-            .scroll(ScrollSpec::default());
-        for (caption, text) in sections {
-            body = body.child(
+        let style = prose(&kit)
+            .body_font(TextStyle::new(14.0, 400.0).lh(25.2))
+            .list_item_line_height(25.2);
+        let strip_margin = if scores_empty { 12.0 } else { 10.0 };
+        for (index, (caption, body_text)) in sections.into_iter().enumerate() {
+            let cap = crate::i18n::localize(caption.to_owned()).to_uppercase();
+            detail = detail.child(
                 col()
                     .w_full()
-                    .gap(3.0)
-                    .child(label(caption, 11.0, 600.0, MUTED))
+                    .min_w(0.0)
+                    .mt(if index == 0 { strip_margin } else { 12.0 })
+                    .pt(14.0)
+                    .pb(14.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], color(LINE_SOFT))
                     .child(
-                        Markdown::new(text)
+                        text(cap)
+                            .font(TextStyle::new(11.0, 400.0).mono().lh(16.5).tracking(1.32))
+                            .color(color(FAINT))
+                            .mb(9.0),
+                    )
+                    .child(
+                        Markdown::new(body_text)
                             .selectable(true)
                             .wrap_code(true)
-                            .render(&prose(&kit)),
+                            .render(&style),
                     ),
             );
         }
-        detail = detail.child(page_scroll(body, "memory-body"));
     }
     detail
 }
 
 /// One score a memory carries: its name, the share as a percentage, and the
 /// word the share bands it in.
-fn memory_score(caption: &str, value: f64) -> El {
+fn memory_score(caption: &str, value: f64, first: bool) -> El {
     let share = score_share(value);
     let pct = format!("{}%", (share * 100.0).round() as i64);
     let (band, ink) = score_band(share);
-    col()
-        .gap(1.0)
-        .child(label(caption, 10.5, 600.0, MUTED))
-        .child(mono_label(pct.as_str(), 16.0, 650.0, TEXT))
-        .child(label(band, 10.5, 550.0, ink))
+    let mut cell = col().grow(1.0).min_w(0.0).gap(0.0);
+    if !first {
+        cell = cell
+            .pl(22.0)
+            .border_sides([0.0, 0.0, 0.0, 1.0], color(LINE_SOFT));
+    }
+    cell.child(
+        text(crate::i18n::localize(caption.to_owned()).to_uppercase())
+            .font(TextStyle::new(10.5, 400.0).mono().lh(15.75).tracking(1.26))
+            .color(color(FAINT)),
+    )
+    .child(
+        text(pct)
+            .font(TextStyle::new(25.0, 600.0).mono().lh(31.25).tracking(-0.5))
+            .color(color(TEXT))
+            .mt(3.0),
+    )
+    .child(
+        row()
+            .gap(5.0)
+            .center_y()
+            .mt(3.0)
+            .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
+            .child(
+                text(crate::i18n::localize(band.to_owned()))
+                    .font(TextStyle::new(12.0, 400.0).lh(18.0))
+                    .color(color(ink)),
+            ),
+    )
 }
 
 /// The share a score names: a 0..1 fraction, or a 0..100 percentage.
@@ -24191,41 +24267,62 @@ fn score_share(value: f64) -> f64 {
 /// The word a share is banded in, and the ink it wears.
 fn score_band(share: f64) -> (&'static str, Tone) {
     if share >= 0.8 {
-        ("High", GREEN)
+        ("High", MOSS)
     } else if share >= 0.5 {
         ("Medium", GOLD)
     } else {
-        ("Low", MUTED)
+        ("Low", CLAY)
     }
 }
 
-/// A profile's engine-shaped values, one line each: a millisecond stamp
-/// reads as a date and the rest as text.
+/// A profile's engine-shaped values, stacked key over value in a card: a
+/// millisecond stamp reads as a date and the rest as text.
 fn memory_profile_card(data: &Map<String, Value>) -> El {
-    let mut card = col().key("memory-profile").w_full().gap(6.0);
-    let now = crate::clock::now();
-    for (key, value) in data {
-        let text = if key.to_ascii_lowercase().ends_with("_ms")
-            && let Some(ms) = value.as_f64()
-            && ms > 1e12
-        {
-            crate::clock::instant_label(ms as u64, &now)
-        } else {
-            memory_profile_value(value)
-        };
-        if text.is_empty() {
-            continue;
+    let mut card = col()
+        .key("memory-profile")
+        .w_full()
+        .padding(4.0)
+        .px(16.0)
+        .radius(12.0)
+        .border_layout()
+        .fill(color(INK))
+        .border_sides([1.0; 4], color(LINE))
+        .box_shadows_slice(&elevation(light_mode()));
+    let rows: Vec<(&String, &Value, String)> = data
+        .iter()
+        .filter_map(|(key, value)| {
+            let text = if key.to_ascii_lowercase().ends_with("_ms")
+                && let Some(ms) = value.as_f64()
+                && ms > 1e12
+            {
+                crate::clock::from_epoch(ms / 1000.0)
+                    .map(|moment| memory_when_moment(&moment))
+                    .unwrap_or_default()
+            } else {
+                memory_profile_value(value)
+            };
+            (!text.is_empty()).then_some((key, value, text))
+        })
+        .collect();
+    let total = rows.len();
+    for (index, (key, _value, value_text)) in rows.into_iter().enumerate() {
+        let mut row_el = col().w_full().min_w(0.0).gap(0.0).py(12.0);
+        if index + 1 < total {
+            row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT));
         }
         card = card.child(
-            row()
-                .w_full()
-                .items_start()
-                .gap(10.0)
-                .child(label(key.as_str(), 12.0, 600.0, MUTED))
+            row_el
                 .child(
-                    label(text.as_str(), 12.0, 450.0, TEXT)
-                        .wrap_anywhere()
-                        .grow(1.0),
+                    text(key.to_uppercase())
+                        .font(TextStyle::new(10.5, 400.0).mono().lh(15.75).tracking(1.05))
+                        .color(color(FAINT))
+                        .mb(4.0),
+                )
+                .child(
+                    text(value_text)
+                        .font(TextStyle::new(13.0, 400.0).lh(22.75))
+                        .color(color(TEXT))
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -24252,17 +24349,27 @@ fn memory_profile_value(value: &Value) -> String {
     }
 }
 
-fn memory_source_switch(state: &State) -> Option<El> {
+fn memory_source_switch(state: &State, width: f32) -> Option<El> {
     let stats = state.memory_stats.as_ref()?;
     if stats.backend.is_none() && stats.available_backends.is_empty() {
         return None;
     }
-    let mut group = row()
+    let mut group = el()
         .key("memory-backends")
         .role("group")
         .label(crate::i18n::localize("Memory source".into()))
-        .gap(4.0)
-        .flex_wrap();
+        .w(width)
+        .max_w(width)
+        .grid_columns(&[
+            rune::GridTrack::new(0.0, 1.0),
+            rune::GridTrack::new(0.0, 1.0),
+            rune::GridTrack::new(0.0, 0.75),
+        ])
+        .gap(2.0)
+        .padding(2.0)
+        .radius(9.0)
+        .border_layout()
+        .fill(color(SURFACE));
     for (name, title) in [
         ("everos", "Local EverOS"),
         ("everos-cloud", "EverOS Cloud"),
@@ -24271,13 +24378,6 @@ fn memory_source_switch(state: &State) -> Option<El> {
         let available = stats.available_backends.iter().any(|other| other == name);
         let selected = stats.backend.as_deref() == Some(name);
         let enabled = available && !state.memory_switch_busy;
-        let (bg, ink) = if selected {
-            (GOLD, BASE)
-        } else if enabled {
-            (PANEL, TEXT)
-        } else {
-            (RAISED, FAINT)
-        };
         let mut control = row()
             .key(format!("memory-backend-{name}"))
             .role("button")
@@ -24285,19 +24385,39 @@ fn memory_source_switch(state: &State) -> Option<El> {
             .checked(selected)
             .focusable(enabled)
             .disabled(!enabled)
-            .h(30.0)
-            .px(10.0)
+            .min_w(0.0)
+            .py(5.0)
+            .px(4.0)
+            .radius(7.0)
             .center()
-            .radius(CTL_R)
-            .fill(color(bg))
-            .child(label(title, 12.0, 600.0, ink));
+            .fill(if selected {
+                color(PAPER)
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(
+                plain(
+                    crate::i18n::localize(title.into()),
+                    11.5,
+                    400.0,
+                    if selected { TEXT } else { MUTED },
+                )
+                .truncate(),
+            );
+        if selected {
+            control = control.box_shadow(rune::Shadow {
+                inset: true,
+                ..shadow(0.0, 0.0, 1.0, color(LINE_SOFT))
+            });
+        } else if enabled {
+            control = control.hover_fill(color(RAISED));
+        }
         if enabled {
             control = control.on_press(move |s: &mut State| {
                 s.switch_memory_backend(name);
             });
-            if !selected {
-                control = control.hover_fill(color(WASH));
-            }
+        } else {
+            control = control.opacity(0.45);
         }
         if !available {
             let help = if name == "everme" {
@@ -24380,25 +24500,33 @@ const HERO_KPI: Tone = Tone::rgba(0xfffdf5, 0.88, 0xfffdf5, 0.88);
 const HERO_ACCENT: Tone = Tone::fixed(0xffe9a6);
 const HERO_FROM: Tone = Tone::fixed(0x7e6328);
 const HERO_TO: Tone = Tone::fixed(0xa3884a);
-const HERO_HOVER: Tone = Tone::rgba(0xfffdf5, 0.12, 0xfffdf5, 0.12);
 const HERO_SUB: Tone = Tone::rgba(0xfffdf5, 0.92, 0xfffdf5, 0.92);
 const HERO_RULE: Tone = Tone::rgba(0xfffdf5, 0.24, 0xfffdf5, 0.24);
 
-const MEMORY_COMPACT_WIDTH: f32 = 920.0;
+const MEMORY_PAGE_SIDE: f32 = 26.0;
+const MEMORY_CONTAINER_COMPACT: f32 = 919.0;
+const MEMORY_KPI_WRAP: f32 = 539.0;
+const MEMORY_STACK_WIDTH: f32 = 900.0;
 const MEMORY_PHONE_WIDTH: f32 = PHONE;
 const MEMORY_SHORT_HEIGHT: f32 = 800.0;
+const MEMORY_TWO_PANE_MIN: f32 = 280.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MemoryPageLayout {
     compact: bool,
     phone: bool,
+    stacked: bool,
+    kpi_two_cols: bool,
     short: bool,
 }
 
 fn memory_page_layout(width: f32, height: f32) -> MemoryPageLayout {
+    let container = (width - MEMORY_PAGE_SIDE * 2.0).max(0.0);
     MemoryPageLayout {
-        compact: width < MEMORY_COMPACT_WIDTH,
+        compact: container <= MEMORY_CONTAINER_COMPACT,
         phone: width < MEMORY_PHONE_WIDTH,
+        stacked: width >= MEMORY_PHONE_WIDTH && width <= MEMORY_STACK_WIDTH,
+        kpi_two_cols: container <= MEMORY_KPI_WRAP,
         short: height <= MEMORY_SHORT_HEIGHT,
     }
 }
@@ -24420,10 +24548,6 @@ impl MemoryPageLayout {
         }
     }
 
-    fn hero_gap(self) -> f32 {
-        8.0
-    }
-
     fn hero_height(self) -> f32 {
         if self.short { 132.0 } else { 228.0 }
     }
@@ -24437,11 +24561,48 @@ impl MemoryPageLayout {
     }
 
     fn figure_size(self, _content_width: f32) -> (f32, f32) {
-        if self.compact {
+        if self.compact || self.phone {
             (0.0, 0.0)
         } else {
             (420.0, self.hero_height())
         }
+    }
+
+    fn main_padding(self) -> [f32; 4] {
+        if self.stacked || self.phone {
+            [14.0, 16.0, 18.0, 16.0]
+        } else {
+            [22.0, 28.0, 22.0, 28.0]
+        }
+    }
+
+    fn solo_padding(self) -> [f32; 4] {
+        if self.stacked || self.phone {
+            [14.0, 16.0, 18.0, 16.0]
+        } else {
+            [22.0, 32.0, 22.0, 32.0]
+        }
+    }
+}
+
+/// Where a linear gradient at 100deg holds its first colour: `max(42%, 600px)`
+/// along the box's gradient line.
+fn memory_hero_stops(width: f32, height: f32) -> Vec<(f32, Color)> {
+    let angle = 100f32.to_radians();
+    let line = (width * angle.sin()).abs() + (height * angle.cos()).abs();
+    let stop = if line <= 0.0 {
+        1.0
+    } else {
+        (600.0_f32.max(line * 0.42) / line).min(1.0)
+    };
+    if stop >= 1.0 {
+        vec![(0.0, color(HERO_FROM)), (1.0, color(HERO_FROM))]
+    } else {
+        vec![
+            (0.0, color(HERO_FROM)),
+            (stop, color(HERO_FROM)),
+            (1.0, color(HERO_TO)),
+        ]
     }
 }
 
@@ -24564,8 +24725,9 @@ fn memory_title(size: f32, wrap: bool) -> El {
             } else {
                 Some(
                     rune::Span::new(before.len(), before.len() + accent.len())
+                        .size(size * 1.16)
                         .italic()
-                        .color(color(GOLD)),
+                        .color(color(HERO_TEXT)),
                 )
             };
             (content, span)
@@ -24592,16 +24754,20 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
     let stats = state.memory_stats.as_ref();
     let hero = memory_hero_state(stats, &state.memory_kind, pane);
     let everme = stats.is_some_and(|stats| stats.backend.as_deref() == Some("everme"));
-    let mut text_col = if page.phone {
+    let pad = page.hero_padding();
+    let hero_auto = page.kpi_two_cols;
+    let mut text_col = if page.phone && hero_auto {
         col().w_full().min_w(0.0)
+    } else if page.phone {
+        col().w_full().h_full().min_w(0.0)
     } else {
         col().grow(1.0).min_w(0.0).h_full()
     }
-    .pt(page.hero_padding()[0])
-    .pr(page.hero_padding()[1])
-    .pb(page.hero_padding()[2])
-    .pl(page.hero_padding()[3])
-    .gap(page.hero_gap());
+    .pt(pad[0])
+    .pr(pad[1])
+    .pb(pad[2])
+    .pl(pad[3])
+    .gap(0.0);
     if everme {
         let connected = !state.memory_switching
             && stats.is_some_and(|stats| stats.everme_status.as_deref() == Some("ready"));
@@ -24610,23 +24776,24 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
         } else {
             "EverMe"
         };
-        text_col = text_col.child(row().key("memory-hero-eyebrow").role("status").child(label(
-            said,
-            12.5,
-            500.0,
-            HERO_ACCENT,
-        )));
+        text_col = text_col.child(
+            row().key("memory-hero-eyebrow").role("status").child(
+                label(said, 12.5, 500.0, HERO_ACCENT)
+                    .font(TextStyle::new(12.5, 500.0).lh(18.75).tracking(0.25)),
+            ),
+        );
     } else if let Some(source) = hero.source {
         let source = crate::i18n::localize(source.to_owned());
         let said = crate::i18n::fill("[ Kept by {source} ]", &[("source", &source)]);
-        text_col = text_col.child(row().key("memory-hero-eyebrow").child(label(
-            said.as_str(),
-            12.5,
-            500.0,
-            HERO_ACCENT,
-        )));
+        text_col = text_col.child(
+            row().key("memory-hero-eyebrow").child(
+                label(said.as_str(), 12.5, 500.0, HERO_ACCENT)
+                    .font(TextStyle::new(12.5, 500.0).lh(18.75).tracking(0.25)),
+            ),
+        );
     }
-    text_col = text_col.child(memory_title(page.hero_title_size(), page.compact));
+    text_col = text_col
+        .child(memory_title(page.hero_title_size(), true).mt(if page.short { 3.0 } else { 8.0 }));
     if page.hero_shows_sub() {
         let sub = if everme {
             "Search your memories, read your profile, or look up episodes and cases by session."
@@ -24634,13 +24801,14 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them."
         };
         text_col = text_col.child(
-            label(sub, 13.5, 450.0, HERO_SUB)
-                .font(TextStyle::new(13.5, 450.0).lh(20.25))
+            label(sub, 13.5, 400.0, HERO_SUB)
+                .font(TextStyle::new(13.5, 400.0).lh(20.25))
+                .mt(8.0)
                 .max_w(520.0)
                 .wrap_anywhere(),
         );
     }
-    if !page.phone {
+    if !hero_auto {
         text_col = text_col.child(rune::spacer());
     }
     let mut kpi_items = Vec::with_capacity(4);
@@ -24650,8 +24818,26 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
     {
         let word = crate::i18n::localize(memory_kind_label(kind).to_owned());
         let pressed = hero.switchable && state.memory_kind == kind;
-        let first = index == 0 || (page.phone && index == 2);
-        let mut inner = col().w_full().min_w(0.0).gap(1.0);
+        let first = index == 0 || (page.kpi_two_cols && index == 2);
+        let mut kpi = col()
+            .key(format!("memory-kind-{kind}"))
+            .role("button")
+            .label(word.clone())
+            .checked(pressed)
+            .focusable(hero.switchable)
+            .disabled(!hero.switchable)
+            .min_w(0.0)
+            .pt(2.0)
+            .pb(6.0)
+            .pr(18.0)
+            .pl(if first { 0.0 } else { 18.0 })
+            .gap(1.0);
+        if !first {
+            kpi = kpi.border_sides([0.0, 0.0, 0.0, 1.0], color(HERO_RULE));
+        }
+        if hero.switchable {
+            kpi = kpi.hover_group_pointer();
+        }
         if !everme {
             let count = stats.map(|stats| match kind {
                 "profile" => stats.profiles,
@@ -24665,41 +24851,23 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
                 "\u{2014}".to_owned()
             };
             let value_size = if page.short { 20.0 } else { 24.0 };
-            inner = inner.child(
+            kpi = kpi.child(
                 label(value.as_str(), value_size, 500.0, HERO_TEXT)
                     .font(
                         TextStyle::new(value_size, 500.0)
                             .lh(value_size * 1.15)
                             .tracking(-value_size * 0.02),
                     )
-                    .max_lines(1),
+                    .max_lines(1)
+                    .group_color(color(HERO_TEXT)),
             );
         }
-        inner = inner.child(label(word.as_str(), 12.5, 450.0, HERO_KPI));
-        let mut kpi = col()
-            .key(format!("memory-kind-{kind}"))
-            .role("button")
-            .label(word.clone())
-            .checked(pressed)
-            .focusable(hero.switchable)
-            .disabled(!hero.switchable)
-            .grow(1.0)
-            .min_w(0.0)
-            .pt(2.0)
-            .pb(6.0)
-            .pr(if page.phone { 10.0 } else { 18.0 })
-            .pl(if first {
-                0.0
-            } else if page.phone {
-                10.0
-            } else {
-                18.0
-            })
-            .radius(6.0)
-            .child(inner);
-        if !first {
-            kpi = kpi.border_sides([0.0, 0.0, 0.0, 1.0], color(HERO_RULE));
-        }
+        kpi = kpi.child(
+            text(word)
+                .font(TextStyle::new(12.5, 400.0).lh(18.75))
+                .color(color(if pressed { HERO_TEXT } else { HERO_KPI }))
+                .group_color(color(HERO_TEXT)),
+        );
         if pressed {
             let left = if first { 0.0 } else { 18.0 };
             kpi = kpi.child(
@@ -24712,68 +24880,55 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
             );
         }
         if hero.switchable {
-            kpi = kpi
-                .hover_fill(color(HERO_HOVER))
-                .on_press(move |s: &mut State| s.set_memory_kind(kind));
+            kpi = kpi.on_press(move |s: &mut State| s.set_memory_kind(kind));
         }
         kpi_items.push(kpi);
     }
-    let kpis = if page.phone {
-        let mut grid = col().key("memory-kpis").w_full().gap(10.0).pt(14.0);
-        let mut items = kpi_items.into_iter();
-        for _ in 0..2 {
-            let mut line = row().w_full().gap(6.0);
-            if let Some(first) = items.next() {
-                line = line.child(first);
-            }
-            if let Some(second) = items.next() {
-                line = line.child(second);
-            }
-            grid = grid.child(line);
-        }
-        grid
+    let kpi_cols = if page.kpi_two_cols { 2 } else { 4 };
+    let kpi_tracks: Vec<rune::GridTrack> = (0..kpi_cols)
+        .map(|_| rune::GridTrack::new(0.0, 1.0))
+        .collect();
+    let mut kpis = el().key("memory-kpis").w_full().grid_columns(&kpi_tracks);
+    if page.kpi_two_cols {
+        kpis = kpis.gaps(10.0, 0.0).mt(14.0);
     } else {
-        let mut strip = row().key("memory-kpis").w_full().max_w(540.0);
-        for item in kpi_items {
-            strip = strip.child(item);
-        }
-        strip
-    };
+        kpis = kpis.max_w(540.0);
+    }
+    for item in kpi_items {
+        kpis = kpis.child(item);
+    }
     text_col = text_col.child(kpis);
     let (figure_width, figure_height) = page.figure_size(content_width);
-    if page.phone {
-        let hero_col = col()
+    if hero_auto {
+        let stops = memory_hero_stops(content_width, 0.0);
+        col()
             .key("memory-hero")
             .w_full()
             .radius(18.0)
             .clip_rounded(18.0)
-            .fill(color(HERO_FROM))
-            .linear_gradient(
-                100f32.to_radians(),
-                [
-                    (0.0, color(HERO_FROM)),
-                    (0.42, color(HERO_FROM)),
-                    (1.0, color(HERO_TO)),
-                ],
-            )
-            .child(text_col);
-        hero_col
+            .linear_gradient(100f32.to_radians(), stops)
+            .child(text_col)
+    } else if page.phone {
+        let hero_height = page.hero_height();
+        let stops = memory_hero_stops(content_width, hero_height);
+        col()
+            .key("memory-hero")
+            .w_full()
+            .h(hero_height)
+            .radius(18.0)
+            .clip_rounded(18.0)
+            .linear_gradient(100f32.to_radians(), stops)
+            .child(text_col)
     } else {
+        let hero_height = page.hero_height();
+        let stops = memory_hero_stops(content_width, hero_height);
         let mut hero_row = row()
             .key("memory-hero")
             .w_full()
-            .h(page.hero_height())
+            .h(hero_height)
             .radius(18.0)
             .clip_rounded(18.0)
-            .fill(color(HERO_FROM))
-            .linear_gradient(
-                100f32.to_radians(),
-                [
-                    (0.0, color(HERO_FROM)),
-                    (0.42, color(HERO_FROM)),
-                    (1.0, color(HERO_TO)),
-                ],
-            )
+            .linear_gradient(100f32.to_radians(), stops)
             .child(text_col);
         if figure_width >= 16.0 && figure_height >= 16.0 {
             hero_row = hero_row.child(memory_figure(
@@ -24787,96 +24942,321 @@ fn memory_hero(state: &State, pane: MemoryPane, page: MemoryPageLayout, content_
     }
 }
 
-/// A pane the memory page shows in place of the store: a title, the
-/// sentence that says why there is nothing to read, and an optional way out.
-fn memory_pane_shell(
+/// A pane the memory page shows in place of the store: the centered mark,
+/// title, sentence and one control of `.two-pane-none`.
+static MEM_GLYPH_ICON: Icon = Icon {
+    name: "mem-glyph",
+    view: 24.0,
+    body: r#"<path d="m12 4.5 8 4-8 4-8-4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="m4 12.5 8 4 8-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="m4 16.5 8 4 8-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static MEM_CLOUD_ICON: Icon = Icon {
+    name: "mem-cloud",
+    view: 24.0,
+    body: r#"<path d="M7.5 18.5h9a4 4 0 0 0 .6-7.95A6 6 0 0 0 5.6 9.4a4.55 4.55 0 0 0 1.9 9.1Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>"#,
+};
+static MEM_LOCAL_ICON: Icon = Icon {
+    name: "mem-local",
+    view: 24.0,
+    body: r#"<path d="M4.5 6.5h15v11h-15zM4.5 10.5h15M7 14h3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>"#,
+};
+static MEM_PICK_ICON: Icon = Icon {
+    name: "mem-pick",
+    view: 24.0,
+    body: r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9.5 4.5v15M6 8.5h1M6 11.5h1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemoryButtonKind {
+    Normal,
+    Go,
+    Ghost,
+}
+
+fn memory_mini(
+    state: &State,
     key: &str,
     title: &str,
-    detail: &str,
-    action: Option<(&str, &str, fn(&mut State))>,
-    compact: bool,
+    kind: MemoryButtonKind,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
 ) -> El {
-    let mut inner = col()
-        .key(key)
-        .w_full()
-        .max_w(460.0)
-        .padding(if compact { 16.0 } else { 22.0 })
-        .gap(if compact { 8.0 } else { 10.0 })
-        .radius(12.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label(title, FS_TITLE, 500.0, TEXT))
-        .child(label(detail, 12.0, 450.0, MUTED).wrap_anywhere());
-    if let Some((key, title, action)) = action {
-        inner = inner.child(button(key, title, false, true, action));
+    let title = crate::i18n::localize(title.to_owned());
+    let (bg, border, ink) = match kind {
+        MemoryButtonKind::Normal => (color(INK), color(LINE), TEXT),
+        MemoryButtonKind::Go => (color(TEXT), color(TEXT), INK),
+        MemoryButtonKind::Ghost => (Color::TRANSPARENT, color(LINE), MUTED),
+    };
+    let mut label_el = text(title.clone())
+        .font(TextStyle::new(12.5, 400.0).lh(18.75))
+        .color(color(ink));
+    if kind == MemoryButtonKind::Ghost {
+        label_el = label_el.group_color(color(TEXT));
     }
-    col().w_full().grow(1.0).center().child(inner)
+    let mut control = row()
+        .key(key)
+        .role("button")
+        .label(title.clone())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(28.0)
+        .px(12.0)
+        .gap(6.0)
+        .center()
+        .radius(7.0)
+        .min_w(if state.language == "en" { 96.0 } else { 68.0 })
+        .border_layout()
+        .fill(bg)
+        .border_sides([1.0; 4], border)
+        .child(label_el);
+    control = match kind {
+        MemoryButtonKind::Normal => control
+            .hover_fill(color(SURFACE))
+            .hover_border(color(MUTED)),
+        MemoryButtonKind::Go => control.hover_brightness(1.18),
+        MemoryButtonKind::Ghost => control.hover_group_pointer().hover_border(color(FAINT)),
+    };
+    if !enabled {
+        control = control.opacity(0.4);
+    } else {
+        control = control.on_press(action);
+    }
+    control
+}
+
+fn memory_none(
+    key: &str,
+    title: Option<&str>,
+    body: Option<&str>,
+    detail: Option<&str>,
+    action: Option<El>,
+) -> El {
+    let titled = title.is_some();
+    let mut none = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .items_center()
+        .justify_center()
+        .pt(32.0)
+        .px(24.0)
+        .pb(56.0);
+    if !key.is_empty() {
+        none = none.key(key);
+    }
+    let mut mark = col()
+        .size(44.0, 44.0)
+        .center()
+        .radius(12.0)
+        .mb(if titled { 14.0 } else { 8.0 })
+        .child(glyph(
+            if titled {
+                &MEM_GLYPH_ICON
+            } else {
+                &MEM_PICK_ICON
+            },
+            20.0,
+            FAINT,
+        ));
+    if titled {
+        mark = mark.fill(color(SURFACE)).box_shadow(rune::Shadow {
+            inset: true,
+            ..shadow(0.0, 0.0, 1.0, color(LINE_SOFT))
+        });
+    }
+    none = none.child(mark);
+    if let Some(title) = title {
+        none = none.child(
+            text(crate::i18n::localize(title.to_owned()))
+                .font(TextStyle::new(14.0, 600.0).lh(21.0))
+                .color(color(TEXT))
+                .align(rune::Align::Center),
+        );
+    }
+    if let Some(body) = body {
+        none = none.child(
+            text(crate::i18n::localize(body.to_owned()))
+                .font(TextStyle::new(12.5, 400.0).lh(20.0))
+                .color(color(if titled { MUTED } else { FAINT }))
+                .align(rune::Align::Center)
+                .wrap_anywhere()
+                .max_w(325.0)
+                .mt(if titled { 5.0 } else { 0.0 }),
+        );
+    }
+    if let Some(detail) = detail {
+        none = none.child(
+            text(crate::i18n::localize(detail.to_owned()))
+                .font(TextStyle::new(11.0, 400.0).mono().lh(16.5))
+                .color(color(FAINT))
+                .align(rune::Align::Center)
+                .wrap_anywhere()
+                .max_w(352.0)
+                .mt(8.0),
+        );
+    }
+    if let Some(action) = action {
+        none = none.child(action.mt(16.0));
+    }
+    none
+}
+
+/// The solo two-pane frame the memory page shows in place of the store:
+/// a bordered paper card with the main column's padding.
+fn memory_solo_frame(page: MemoryPageLayout, content: El) -> El {
+    let pad = page.solo_padding();
+    col()
+        .key("memory-pane")
+        .w_full()
+        .grow(1.0)
+        .min_h(MEMORY_TWO_PANE_MIN)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .border_layout()
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(LINE))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .pt(pad[0])
+                .pr(pad[1])
+                .pb(pad[2])
+                .pl(pad[3])
+                .child(content),
+        )
+}
+
+fn memory_connect(
+    key: &str,
+    icon: Option<&'static Icon>,
+    spinner_on: bool,
+    title: &str,
+    sub: Option<&str>,
+    row: Option<El>,
+    notes: Vec<El>,
+) -> El {
+    let mut inner = col().key(key).w_full().max_w(400.0).items_center();
+    let mut mark = col()
+        .size(44.0, 44.0)
+        .center()
+        .radius(12.0)
+        .fill(color(RAISED))
+        .mb(14.0);
+    if spinner_on {
+        mark = mark.child(spinner(14.0, FAINT));
+    } else if let Some(icon) = icon {
+        mark = mark.child(glyph(icon, 21.0, FAINT));
+    }
+    inner = inner.child(mark);
+    inner = inner.child(
+        text(crate::i18n::localize(title.to_owned()))
+            .font(TextStyle::new(16.0, 600.0).lh(24.0))
+            .color(color(TEXT))
+            .align(rune::Align::Center),
+    );
+    if let Some(sub) = sub {
+        inner = inner.child(
+            text(crate::i18n::localize(sub.to_owned()))
+                .font(TextStyle::new(13.0, 400.0).lh(22.1))
+                .color(color(MUTED))
+                .align(rune::Align::Center)
+                .wrap_anywhere()
+                .w_full()
+                .mt(7.0),
+        );
+    }
+    if let Some(row) = row {
+        inner = inner.child(row.mt(18.0));
+    }
+    for note in notes {
+        inner = inner.child(note);
+    }
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .items_center()
+        .justify_center()
+        .pt(32.0)
+        .px(24.0)
+        .pb(56.0)
+        .child(inner)
+}
+
+fn memory_note_line(key: &str, message: &str) -> El {
+    row().key(key).role("alert").w_full().mt(8.0).child(
+        text(crate::i18n::localize(message.to_owned()))
+            .font(TextStyle::new(11.5, 400.0).lh(19.55))
+            .color(color(CLAY))
+            .align(rune::Align::Center)
+            .wrap_anywhere()
+            .w_full(),
+    )
 }
 
 /// The local backend with no server: the one action that brings it back.
-fn memory_local_panel(state: &State, compact: bool) -> El {
+fn memory_local_panel(state: &State, page: MemoryPageLayout) -> El {
     let theirs = state
         .memory_stats
         .as_ref()
         .is_some_and(|stats| !stats.local_startable);
-    let mut inner = col()
-        .key("memory-local-panel")
-        .w_full()
-        .max_w(460.0)
-        .padding(if compact { 16.0 } else { 22.0 })
-        .gap(if compact { 8.0 } else { 10.0 })
-        .radius(12.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label("Local EverOS is not running", 16.0, 620.0, TEXT))
-        .child(
-            label(
-                if theirs {
-                    "This EverOS is one you manage, so Raven does not start it. Start it yourself; Raven reads it as soon as it answers."
-                } else {
-                    "Start it here; Raven uses it to keep long-term memory on this machine."
-                },
-                12.0,
-                450.0,
-                MUTED,
-            )
-            .wrap_anywhere(),
-        );
-    if theirs {
-        inner = inner.child(button(
+    let sub = if theirs {
+        "This EverOS is one you manage, so Raven does not start it. Start it yourself; Raven reads it as soon as it answers."
+    } else {
+        "Start it here; Raven uses it to keep long-term memory on this machine."
+    };
+    let action = if theirs {
+        memory_mini(
+            state,
             "memory-local-recheck",
             "Check again",
-            false,
-            !state.memory_local_busy,
+            MemoryButtonKind::Normal,
+            true,
             State::recheck_memory,
-        ));
+        )
     } else {
-        inner = inner.child(button(
+        memory_mini(
+            state,
             "memory-local-start",
             if state.memory_local_busy {
                 "Starting..."
             } else {
                 "Start EverOS"
             },
-            true,
+            MemoryButtonKind::Normal,
             !state.memory_local_busy,
             State::start_memory_local,
-        ));
-    }
-    if let Some(error) = &state.memory_local_error {
-        inner = inner.child(
-            row()
-                .key("memory-local-error")
-                .role("alert")
-                .child(label(error, 12.0, 450.0, ERROR).wrap_anywhere()),
-        );
-    }
-    col().w_full().grow(1.0).center().child(inner)
+        )
+    };
+    let note = state
+        .memory_local_error
+        .as_deref()
+        .map(|error| memory_note_line("memory-local-error", error));
+    let row_el = row()
+        .w_full()
+        .center_y()
+        .justify_center()
+        .gap(8.0)
+        .child(action);
+    memory_solo_frame(
+        page,
+        memory_connect(
+            "memory-local-panel",
+            Some(&MEM_LOCAL_ICON),
+            false,
+            "Local EverOS is not running",
+            Some(sub),
+            Some(row_el),
+            note.into_iter().collect(),
+        ),
+    )
 }
 
 /// The hosted backend with no key on file, or with a key being replaced: one
 /// field and one save, the way the web client's panel does it.
-fn memory_cloud_panel(state: &State, compact: bool) -> El {
+fn memory_cloud_panel(state: &State, page: MemoryPageLayout) -> El {
     let editing = state
         .memory_stats
         .as_ref()
@@ -24891,21 +25271,24 @@ fn memory_cloud_panel(state: &State, compact: bool) -> El {
     } else {
         "Long-term memory runs on the hosted EverOS. Paste an API key to turn it on."
     };
+    let placeholder = crate::i18n::localize("EverOS Cloud API key".into());
     let mut input = text_input(
         &state.memory_cloud_key,
-        TextStyle::new(13.0, 450.0).lh(19.0),
+        TextStyle::new(13.0, 400.0).lh(19.5),
     )
     .key("memory-cloud-key")
-    .label(crate::i18n::localize("EverOS Cloud API key".into()))
+    .label(placeholder.clone())
     .grow(1.0)
     .min_w(0.0)
-    .h(34.0)
-    .px(9.0)
+    .h(32.0)
+    .px(11.0)
+    .radius(8.0)
+    .border_layout()
     .color(color(TEXT))
-    .placeholder(
-        crate::i18n::localize("EverOS Cloud API key".into()),
-        color(MUTED),
-    )
+    .fill(color(PAPER))
+    .border_sides([1.0; 4], color(LINE))
+    .focus_within_ring(1.0, -1.0, color(FOCUS_WARM))
+    .placeholder(placeholder, color(PH))
     .secure()
     .on_edit(|s: &mut State| &mut s.memory_cloud_key)
     .on_submit(|s: &mut State, _| s.save_memory_cloud_key());
@@ -24913,66 +25296,57 @@ fn memory_cloud_panel(state: &State, compact: bool) -> El {
         input = input.disabled(true);
     }
     let ready = !state.memory_cloud_busy && !state.memory_cloud_key.text.trim().is_empty();
-    let mut inner = col()
-        .key("memory-cloud-panel")
-        .w_full()
-        .max_w(460.0)
-        .padding(if compact { 16.0 } else { 22.0 })
-        .gap(if compact { 8.0 } else { 10.0 })
-        .radius(12.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label(title, FS_TITLE, 500.0, TEXT))
-        .child(label(sub, 12.0, 450.0, MUTED).wrap_anywhere())
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(input)
-                .child(button(
-                    "memory-cloud-save",
-                    if state.memory_cloud_busy {
-                        "Checking..."
-                    } else {
-                        "Save"
-                    },
-                    true,
-                    ready,
-                    State::save_memory_cloud_key,
-                )),
-        );
-    if let Some(error) = &state.memory_cloud_error {
-        inner = inner.child(
-            row()
-                .key("memory-cloud-error")
-                .role("alert")
-                .child(label(error, 12.0, 450.0, ERROR).wrap_anywhere()),
-        );
-    }
-    inner = inner.child(
-        row()
-            .key("memory-cloud-get")
-            .role("button")
-            .label(crate::i18n::localize(
-                "Get a key at everos.evermind.ai".into(),
-            ))
-            .focusable(true)
-            .px(5.0)
-            .py(1.0)
-            .radius(4.0)
-            .hover_fill(color(WASH))
-            .child(label("Get a key at everos.evermind.ai", 12.0, 500.0, GOLD))
-            .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                s.open_link("https://everos.evermind.ai", tx)
-            }),
+    let save = memory_mini(
+        state,
+        "memory-cloud-save",
+        if state.memory_cloud_busy {
+            "Checking..."
+        } else {
+            "Save"
+        },
+        MemoryButtonKind::Normal,
+        ready,
+        State::save_memory_cloud_key,
     );
-    col().w_full().grow(1.0).center().child(inner)
+    let row_el = row().w_full().gap(8.0).center_y().child(input).child(save);
+    let note = state
+        .memory_cloud_error
+        .as_deref()
+        .map(|error| memory_note_line("memory-cloud-error", error));
+    let link_text = crate::i18n::localize("Get a key at everos.evermind.ai".into());
+    let link = row()
+        .key("memory-cloud-get")
+        .role("button")
+        .label(link_text.clone())
+        .focusable(true)
+        .mt(12.0)
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_link("https://everos.evermind.ai", tx))
+        .child(
+            rune::rich(
+                link_text.clone(),
+                vec![rune::Span::new(0, link_text.len()).underline(color(MUTED))],
+            )
+            .font(TextStyle::new(11.5, 400.0).lh(19.55))
+            .color(color(MUTED))
+            .align(rune::Align::Center),
+        );
+    memory_solo_frame(
+        page,
+        memory_connect(
+            "memory-cloud-panel",
+            Some(&MEM_CLOUD_ICON),
+            false,
+            title,
+            Some(sub),
+            Some(row_el),
+            note.into_iter().chain(std::iter::once(link)).collect(),
+        ),
+    )
 }
 
 /// EverMe selected but not connected yet: what stands in for the store and
 /// the one check that reads it again.
-fn memory_everme_panel(state: &State, compact: bool) -> El {
+fn memory_everme_panel(state: &State, page: MemoryPageLayout) -> El {
     let status = state
         .memory_stats
         .as_ref()
@@ -24995,74 +25369,79 @@ fn memory_everme_panel(state: &State, compact: bool) -> El {
             "Run evercli plugin install raven in a terminal, then restart Raven.",
         ),
     };
-    memory_pane_shell(
-        "memory-everme-panel",
-        title,
-        detail,
-        Some((
-            "memory-everme-recheck",
-            "Check again",
-            State::recheck_memory,
-        )),
-        compact,
+    let action = memory_mini(
+        state,
+        "memory-everme-recheck",
+        "Check again",
+        MemoryButtonKind::Go,
+        true,
+        State::recheck_memory,
+    );
+    memory_solo_frame(
+        page,
+        memory_none(
+            "memory-everme-panel",
+            Some(title),
+            Some(detail),
+            None,
+            Some(action),
+        ),
     )
 }
 
 /// The store was consulted but this page has nothing to read: the gateway's
 /// note says where the memories live instead.
-fn memory_note_panel(state: &State, compact: bool) -> El {
+fn memory_note_panel(state: &State, page: MemoryPageLayout) -> El {
     let note = state
         .memory_stats
         .as_ref()
         .and_then(|stats| stats.note.as_deref())
         .unwrap_or("");
-    memory_pane_shell(
-        "memory-note-panel",
-        "Long-term memory is not connected",
-        note,
-        None,
-        compact,
+    memory_solo_frame(
+        page,
+        memory_none(
+            "memory-note-panel",
+            Some("Long-term memory is not connected"),
+            Some(note),
+            None,
+            None,
+        ),
     )
 }
 
 /// The memory store could not be read: the service's own sentence, and the
 /// one retry that reads it again.
-fn memory_error_panel(detail: &str, compact: bool) -> El {
-    let inner = col()
-        .key("memory-error-panel")
-        .w_full()
-        .max_w(460.0)
-        .padding(if compact { 16.0 } else { 22.0 })
-        .gap(if compact { 8.0 } else { 10.0 })
-        .radius(12.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(label("Can't reach the memory service", 16.0, 620.0, TEXT))
-        .child(label(detail, 12.0, 450.0, ERROR).wrap_anywhere())
-        .child(label("Retry once it is back up.", 12.0, 450.0, MUTED).wrap_anywhere())
-        .child(button(
-            "memory-error-retry",
-            "Retry",
-            false,
-            true,
-            State::recheck_memory,
-        ));
-    col().w_full().grow(1.0).center().child(inner)
+fn memory_error_panel(state: &State, detail: &str, page: MemoryPageLayout) -> El {
+    let action = memory_mini(
+        state,
+        "memory-error-retry",
+        "Retry",
+        MemoryButtonKind::Go,
+        true,
+        State::recheck_memory,
+    );
+    memory_solo_frame(
+        page,
+        memory_none(
+            "memory-error-panel",
+            Some("Can't reach the memory service"),
+            Some("Retry once it is back up."),
+            Some(detail),
+            Some(action),
+        ),
+    )
 }
 
 fn memory_switching_panel() -> El {
-    col()
-        .key("memory-switching")
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .center()
-        .gap(6.0)
-        .child(
-            row()
-                .role("status")
-                .child(label("Switching...", 15.0, 600.0, TEXT)),
-        )
+    memory_connect(
+        "memory-switching",
+        None,
+        true,
+        "Switching...",
+        None,
+        None,
+        Vec::new(),
+    )
 }
 
 fn memory_pager(state: &State) -> Option<El> {
@@ -25105,41 +25484,158 @@ fn memory_pager(state: &State) -> Option<El> {
             .w_full()
             .center_y()
             .justify_between()
-            .child(caption_button(
+            .mt(4.0)
+            .child(memory_mini(
+                state,
                 "memory-prev",
                 prev_label.as_str(),
+                MemoryButtonKind::Ghost,
                 !state.memory_busy && state.memory_page > 1,
                 |s: &mut State| s.memory_page_by(-1),
             ))
-            .child(label(position.as_str(), 11.0, 450.0, MUTED))
-            .child(caption_button(
+            .child(
+                text(position.as_str())
+                    .font(TextStyle::new(11.5, 400.0).lh(19.55))
+                    .color(color(FAINT)),
+            )
+            .child(memory_mini(
+                state,
                 "memory-next",
                 next_label.as_str(),
+                MemoryButtonKind::Ghost,
                 next_enabled,
                 |s: &mut State| s.memory_page_by(1),
             )),
     )
 }
 
-fn memory_side(state: &State, width: Option<f32>) -> El {
-    let narrow = width.is_none();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemorySideKind {
+    Row,
+    Stacked,
+    Phone,
+}
+
+fn memory_lookup_switch(
+    state: &State,
+    lookup_title: &str,
+    items: Vec<(&str, String, bool, bool, bool)>,
+) -> El {
+    let mut group = el()
+        .key("memory-lookup")
+        .role("group")
+        .label(lookup_title.to_owned())
+        .w_full()
+        .grid_columns(&[
+            rune::GridTrack::new(0.0, 1.0),
+            rune::GridTrack::new(0.0, 1.0),
+        ])
+        .gap(2.0)
+        .padding(2.0)
+        .radius(9.0)
+        .border_layout()
+        .fill(color(SURFACE));
+    for (key, title, selected, enabled, by_session) in items {
+        let mut control = row()
+            .key(key)
+            .role("button")
+            .label(title.clone())
+            .checked(selected)
+            .focusable(enabled)
+            .disabled(!enabled)
+            .min_w(0.0)
+            .py(5.0)
+            .px(4.0)
+            .radius(7.0)
+            .center()
+            .fill(if selected {
+                color(PAPER)
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(
+                text(title)
+                    .font(TextStyle::new(11.5, 400.0).lh(17.25))
+                    .color(color(if selected { TEXT } else { MUTED }))
+                    .truncate(),
+            );
+        if selected {
+            control = control.box_shadow(rune::Shadow {
+                inset: true,
+                ..shadow(0.0, 0.0, 1.0, color(LINE_SOFT))
+            });
+        } else if enabled {
+            control = control.hover_fill(color(RAISED));
+        }
+        if enabled {
+            control = control.on_press(move |s: &mut State| s.set_memory_by_session(by_session));
+        }
+        group = group.child(control);
+    }
+    let _ = state;
+    group
+}
+
+fn memory_side_wait(width: f32) -> El {
+    let txt_w = (width - 18.0).max(20.0);
+    let mut wait = col().key("memory-list-wait").w_full().gap(1.0);
+    for i in 0..7usize {
+        let w1 = (46 + (i * 23) % 38) as f32 / 100.0 * txt_w;
+        let w2 = (34 + (i * 17) % 30) as f32 / 100.0 * txt_w;
+        wait = wait.child(
+            row().w_full().center_y().px(9.0).py(8.0).child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(el().w(w1).h(11.0).radius(5.0).fill(color(TEXT).alpha(0.10)))
+                    .child(el().w(w2).h(9.0).radius(5.0).fill(color(TEXT).alpha(0.10))),
+            ),
+        );
+    }
+    wait
+}
+
+fn memory_side(state: &State, width: f32, kind: MemorySideKind, max_height: Option<f32>) -> El {
+    let narrow = kind == MemorySideKind::Phone;
     let items = state.memory_items.as_deref().unwrap_or(&[]);
     let query = state.memory_query.text.trim();
     let loading = state.memory_busy || state.memory_items.is_none();
-    let mut side = col().key("memory-side").min_h(0.0).gap(9.0).padding(13.0);
-    side = if let Some(width) = width {
-        side.w(width)
+    let list_w = (width
+        - if kind == MemorySideKind::Row {
+            27.0
+        } else {
+            26.0
+        })
+    .max(0.0);
+    let mut side = col()
+        .key("memory-side")
+        .min_h(0.0)
+        .gap(9.0)
+        .padding(13.0)
+        .clip_rounded(0.0)
+        .border_layout();
+    side = match kind {
+        MemorySideKind::Row => side
+            .w(width)
             .h_full()
-            .border_sides([0.0, 1.0, 0.0, 0.0], color(LINE_SOFT))
-    } else {
-        side.w_full().grow(1.0)
+            .shrink_by(0.0)
+            .border_sides([0.0, 1.0, 0.0, 0.0], color(LINE_SOFT)),
+        MemorySideKind::Stacked => side
+            .w_full()
+            .max_h(max_height.unwrap_or(f32::INFINITY))
+            .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE_SOFT)),
+        MemorySideKind::Phone => side.w_full().grow(1.0),
     };
-    side = side.child(label(
-        memory_kind_hint(&state.memory_kind),
-        11.5,
-        450.0,
-        MUTED,
-    ));
+    side = side.child(
+        text(crate::i18n::localize(
+            memory_kind_hint(&state.memory_kind).to_owned(),
+        ))
+        .font(TextStyle::new(11.5, 400.0).lh(19.55))
+        .color(color(FAINT))
+        .wrap_anywhere()
+        .mx(2.0),
+    );
     let can_read_session = state
         .memory_stats
         .as_ref()
@@ -25149,47 +25645,62 @@ fn memory_side(state: &State, width: Option<f32>) -> El {
         let lookup_title = shared_word("gui.mem.everme_lookup", "Find memories by");
         let search_tab = shared_word("gui.mem.everme_search", "Search");
         let session_tab = shared_word("gui.mem.everme_session", "By session");
-        side = side.child(
-            row()
-                .key("memory-lookup")
-                .role("group")
-                .label(lookup_title.as_str())
-                .gap(4.0)
-                .child(button(
+        side = side.child(memory_lookup_switch(
+            state,
+            lookup_title.as_str(),
+            vec![
+                (
                     "memory-lookup-search",
-                    search_tab.as_str(),
+                    search_tab,
                     !state.memory_by_session,
                     true,
-                    |s| s.set_memory_by_session(false),
-                ))
-                .child(button(
+                    false,
+                ),
+                (
                     "memory-lookup-session",
-                    session_tab.as_str(),
+                    session_tab,
                     state.memory_by_session,
                     true,
-                    |s| s.set_memory_by_session(true),
-                )),
-        );
+                    true,
+                ),
+            ],
+        ));
     }
     let search_label = if state.memory_by_session {
         shared_word("gui.mem.everme_session_ph", "Raven session ID")
     } else {
         shared_word("gui.mem.search_ph", "Search this memory semantically...")
     };
-    let mut search = text_input(&state.memory_query, TextStyle::new(12.5, 450.0))
+    let mut search = text_input(&state.memory_query, TextStyle::new(13.0, 400.0).lh(19.5))
         .key("memory-search")
         .label(search_label.clone())
-        .w_full()
-        .h(32.0)
-        .px(9.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(30.0)
+        .px(0.0)
         .color(color(TEXT))
-        .placeholder(search_label, color(MUTED))
+        .fill(Color::TRANSPARENT)
+        .placeholder(search_label, color(PH))
         .on_edit(|s: &mut State| &mut s.memory_query)
         .on_submit(|s: &mut State, _| s.search_memory());
     if state.memory_busy {
         search = search.disabled(true);
     }
-    side = side.child(search);
+    side = side.child(
+        row()
+            .w_full()
+            .h(32.0)
+            .center_y()
+            .gap(9.0)
+            .px(11.0)
+            .radius(8.0)
+            .border_layout()
+            .fill(color(PAPER))
+            .border_sides([1.0; 4], color(RULE))
+            .focus_within_ring(1.0, -1.0, color(FOCUS_WARM))
+            .child(glyph(&icons::SEARCH, 15.0, FAINT))
+            .child(search),
+    );
     if narrow && !loading && items.is_empty() && query.is_empty() && state.memory_note.is_none() {
         side = side.child(
             col()
@@ -25200,36 +25711,57 @@ fn memory_side(state: &State, width: Option<f32>) -> El {
                 .child(memory_empty_none(state)),
         );
     } else {
-        let mut list = col()
-            .key("memory-list")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .gap(1.0);
+        let mut list = col().w_full().px(5.0).gap(1.0).pb(2.0);
         if items.is_empty() {
             if loading {
-                let mut wait = col().key("memory-list-wait").w_full().gap(6.0);
-                for _ in 0..3 {
-                    wait = wait.child(el().w_full().h(34.0).radius(6.0).fill(color(PANEL)));
-                }
-                list = list.child(wait);
+                list = list.child(memory_side_wait(list_w));
             } else if let Some(note) = state.memory_note.as_deref().filter(|note| !note.is_empty())
             {
-                list = list.child(label(note, 12.0, 450.0, MUTED).wrap_anywhere());
+                list = list.child(
+                    plain(note, 12.5, 400.0, MUTED)
+                        .wrap_anywhere()
+                        .px(9.0)
+                        .py(8.0),
+                );
             } else if !query.is_empty() {
                 let said = shared_fill(
                     "gui.mem.none_found",
                     "No memories match \"{q}\"",
                     &[("q", query)],
                 );
-                list = list.child(label(said.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+                list = list.child(
+                    col()
+                        .w_full()
+                        .items_center()
+                        .gap(8.0)
+                        .pt(30.0)
+                        .px(12.0)
+                        .pb(30.0)
+                        .child(glyph(&icons::SEARCH, 18.0, FAINT))
+                        .child(
+                            text(said)
+                                .font(TextStyle::new(12.5, 400.0).lh(18.75))
+                                .color(color(FAINT))
+                                .align(rune::Align::Center)
+                                .wrap_anywhere(),
+                        ),
+                );
             }
         }
         for item in items {
             list = list.child(memory_row(state, item));
         }
-        side = side.child(page_scroll(list, "memory-list"));
+        let mut viewport = col()
+            .w(list_w + 10.0)
+            .mx(-5.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default());
+        if kind == MemorySideKind::Stacked {
+            viewport = viewport.shrink_by(1.0);
+        } else {
+            viewport = viewport.grow(1.0);
+        }
+        side = side.child(page_scroll(viewport.child(list), "memory-list"));
         if let Some(pager) = memory_pager(state) {
             side = side.child(pager);
         }
@@ -25245,7 +25777,14 @@ fn memory_side(state: &State, width: Option<f32>) -> El {
                     .key("memory-count")
                     .role("status")
                     .w_full()
-                    .child(label(said.as_str(), 11.0, 450.0, MUTED)),
+                    .mx(2.0)
+                    .mt(-3.0)
+                    .child(
+                        text(said)
+                            .font(TextStyle::new(11.5, 400.0).lh(19.55))
+                            .color(color(FAINT))
+                            .wrap_anywhere(),
+                    ),
             );
         }
     }
@@ -25258,54 +25797,56 @@ fn memory_empty_none(state: &State) -> El {
         .as_ref()
         .is_some_and(|stats| stats.backend.as_deref() == Some("everme"));
     if everme && state.memory_kind != "profile" {
-        col().key("memory-empty").w_full().grow(1.0).center().child(
-            label(
-                if state.memory_by_session {
-                    "Enter the Raven session ID used to save the conversation."
-                } else {
-                    "Enter a topic to search EverMe."
-                },
-                13.0,
-                500.0,
-                MUTED,
-            )
-            .wrap_anywhere(),
+        memory_none(
+            "memory-empty",
+            None,
+            Some(if state.memory_by_session {
+                "Enter the Raven session ID used to save the conversation."
+            } else {
+                "Enter a topic to search EverMe."
+            }),
+            None,
+            None,
         )
     } else {
-        col()
-            .key("memory-empty")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .gap(6.0)
-            .child(label("No memories yet", 15.0, 620.0, TEXT))
-            .child(
-                label("They build up as you work with Raven.", 12.0, 450.0, MUTED).wrap_anywhere(),
-            )
+        memory_none(
+            "memory-empty",
+            Some("No memories yet"),
+            Some("They build up as you work with Raven."),
+            None,
+            None,
+        )
     }
 }
 
-fn memory_profile_pane(item: &MemoryItem) -> El {
+fn memory_profile_pane(item: &MemoryItem, scrollable: bool) -> El {
     let data = item.profile_data.clone().unwrap_or_default();
-    page_scroll(
-        col()
+    let mut pane = col()
+        .key("memory-profile-pane")
+        .w_full()
+        .min_w(0.0)
+        .child(memory_profile_card(&data));
+    if scrollable {
+        pane = col()
             .key("memory-profile-pane")
             .w_full()
             .grow(1.0)
             .min_w(0.0)
+            .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .child(memory_profile_card(&data)),
-        "memory-profile-pane",
-    )
+            .child(memory_profile_card(&data))
+            .scroll_bar_styled(overlay_bar());
+    }
+    pane
 }
 
-fn memory_main(state: &State, items: &[MemoryItem], query: &str) -> El {
+fn memory_main(state: &State, items: &[MemoryItem], query: &str) -> (El, bool) {
     let loading = state.memory_busy || state.memory_items.is_none();
     if state.memory_kind == "profile" {
         return match items.first() {
-            Some(item) => memory_profile_pane(item),
-            None if loading => col().w_full().grow(1.0),
-            None => memory_empty_none(state),
+            Some(item) => (memory_profile_pane(item, false), true),
+            None if loading => (col().w_full().grow(1.0), false),
+            None => (memory_empty_none(state), false),
         };
     }
     if let Some(item) = state
@@ -25313,24 +25854,33 @@ fn memory_main(state: &State, items: &[MemoryItem], query: &str) -> El {
         .as_deref()
         .and_then(|id| items.iter().find(|item| item.id == id))
     {
-        return memory_detail(item);
+        return (memory_detail(item), true);
     }
     if items.is_empty() && query.is_empty() && !loading {
-        return memory_empty_none(state);
+        return (memory_empty_none(state), false);
     }
     if items.is_empty() && loading {
-        return col().w_full().grow(1.0);
+        return (col().w_full().grow(1.0), false);
     }
-    col()
-        .w_full()
-        .grow(1.0)
-        .center()
-        .child(label("Pick a memory on the left", 13.0, 500.0, MUTED))
+    (
+        memory_none(
+            "memory-pick",
+            None,
+            Some("Pick a memory on the left"),
+            None,
+            None,
+        ),
+        false,
+    )
 }
 
-fn memory_phone_body(state: &State, items: &[MemoryItem], query: &str) -> El {
+fn memory_phone_body(state: &State, items: &[MemoryItem], _query: &str, width: f32) -> El {
     if state.memory_kind == "profile" {
-        return memory_main(state, items, query);
+        return match items.first() {
+            Some(item) => memory_profile_pane(item, true),
+            None if state.memory_busy || state.memory_items.is_none() => col().w_full().grow(1.0),
+            None => memory_empty_none(state),
+        };
     }
     if let Some(item) = state
         .memory_selected
@@ -25350,9 +25900,17 @@ fn memory_phone_body(state: &State, items: &[MemoryItem], query: &str) -> El {
                 true,
                 State::clear_memory_selection,
             )))
-            .child(memory_detail(item));
+            .child(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .child(memory_detail(item))
+                    .scroll_bar_styled(overlay_bar()),
+            );
     }
-    memory_side(state, None)
+    memory_side(state, width, MemorySideKind::Phone, None)
 }
 
 fn memory_page(state: &State, layout: Layout) -> El {
@@ -25360,6 +25918,7 @@ fn memory_page(state: &State, layout: Layout) -> El {
     let page = memory_page_layout(usable_width, layout.visible_height());
     let padding = page.page_padding();
     let content_width = (usable_width - padding[1] - padding[3]).max(0.0);
+    let viewport_h = layout.visible_height();
     let pane = memory_pane(
         state.memory_stats.as_ref(),
         state.memory_cloud_rejected,
@@ -25368,56 +25927,127 @@ fn memory_page(state: &State, layout: Layout) -> El {
         state.memory_error.is_some(),
     );
     let mut panel = col()
-        .key("memory-page")
         .w_full()
-        .h_full()
         .pt(padding[0])
         .pr(padding[1])
         .pb(padding[2])
         .pl(padding[3])
         .gap(page.gap())
         .fill(color(PAGE));
-    let close = icon_button(
+    if page.phone {
+        panel = panel.key("memory-page").h_full();
+    } else {
+        panel = panel.min_h(viewport_h);
+    }
+    let close = ghost_icon(
         "memory-close",
         &icons::CLOSE,
-        "Close",
-        false,
+        &shared_word("gui.close", "Close"),
+        &shared_word("gui.close", "Close"),
         true,
         State::close_memory,
     );
+    let title_text = shared_word("gui.page.memory", "Memory");
+    let switch_width = 320.0_f32.min(content_width);
     if page.phone {
-        let mut header = col().w_full().gap(6.0).child(
+        let mut header = col().w_full().gap(12.0).child(
             row()
                 .w_full()
                 .min_h(33.0)
                 .center_y()
                 .justify_between()
-                .child(label(
-                    shared_word("gui.page.memory", "Memory").as_str(),
-                    FS_PAGE,
-                    600.0,
-                    TEXT,
-                ))
+                .gap(12.0)
+                .child(
+                    label(title_text.as_str(), FS_PAGE, 600.0, TEXT)
+                        .font(TextStyle::new(FS_PAGE, 600.0).lh(27.0))
+                        .self_start()
+                        .mt(3.0),
+                )
                 .child(close),
         );
-        if let Some(switch) = memory_source_switch(state) {
-            header = header.child(switch);
+        if let Some(switch) = memory_source_switch(state, switch_width) {
+            header = header.child(switch.self_end());
         }
         panel = panel.child(header);
     } else {
-        let mut header = row().w_full().center_y().justify_between().child(label(
-            shared_word("gui.page.memory", "Memory").as_str(),
-            FS_PAGE,
-            600.0,
-            TEXT,
-        ));
-        let mut end = row().center_y().gap(10.0);
-        if let Some(switch) = memory_source_switch(state) {
+        let mut header = row()
+            .w_full()
+            .min_h(33.0)
+            .flex_wrap()
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .child(
+                label(title_text.as_str(), FS_PAGE, 600.0, TEXT)
+                    .font(TextStyle::new(FS_PAGE, 600.0).lh(27.0))
+                    .self_start()
+                    .mt(3.0),
+            );
+        let mut end = row().center_y().gap(12.0).shrink_by(0.0);
+        if let Some(switch) = memory_source_switch(state, switch_width) {
             end = end.child(switch);
         }
         end = end.child(close);
         header = header.child(end);
         panel = panel.child(header);
+    }
+    let cloud_change = pane == MemoryPane::Store
+        && state.memory_stats.as_ref().is_some_and(|stats| {
+            stats.backend.as_deref() == Some("everos-cloud")
+                && stats.cloud_key_set
+                && !state.memory_cloud_rejected
+        });
+    let show_notes =
+        state.memory_switch_notice.is_some() || state.memory_switch_error.is_some() || cloud_change;
+    if show_notes {
+        let mut notes = col().w_full().items_end().gap(2.0).mt(-10.0);
+        if let Some(notice) = &state.memory_switch_notice {
+            notes = notes.child(
+                row().key("memory-switch-notice").role("status").child(
+                    text(notice.as_str())
+                        .font(TextStyle::new(11.5, 400.0).lh(19.55))
+                        .color(color(FAINT))
+                        .align(rune::Align::End)
+                        .wrap_anywhere()
+                        .max_w(420.0),
+                ),
+            );
+        }
+        if let Some(error) = &state.memory_switch_error {
+            notes = notes.child(
+                row().key("memory-switch-error").role("alert").child(
+                    text(error.as_str())
+                        .font(TextStyle::new(11.5, 400.0).lh(19.55))
+                        .color(color(CLAY))
+                        .align(rune::Align::End)
+                        .wrap_anywhere()
+                        .max_w(420.0),
+                ),
+            );
+        }
+        if cloud_change {
+            let label_text = crate::i18n::localize("Change key".into());
+            notes = notes.child(
+                row()
+                    .key("memory-cloud-change")
+                    .role("button")
+                    .label(label_text.clone())
+                    .focusable(!state.memory_cloud_busy)
+                    .disabled(state.memory_cloud_busy)
+                    .hover_group_pointer()
+                    .on_press(State::edit_memory_cloud_key)
+                    .child(
+                        rune::rich(
+                            label_text.clone(),
+                            vec![rune::Span::new(0, label_text.len()).underline(color(FAINT))],
+                        )
+                        .font(TextStyle::new(11.5, 400.0).lh(17.25))
+                        .color(color(FAINT))
+                        .group_color(color(MUTED)),
+                    ),
+            );
+        }
+        panel = panel.child(notes);
     }
     if state.memory_switch_confirm.is_some() {
         let mut text_col = col()
@@ -25428,7 +26058,7 @@ fn memory_page(state: &State, layout: Layout) -> El {
                 label(
                     "Long-term memory switches when that turn finishes. Continue?",
                     12.0,
-                    450.0,
+                    400.0,
                     MUTED,
                 )
                 .wrap_anywhere(),
@@ -25471,50 +26101,34 @@ fn memory_page(state: &State, layout: Layout) -> El {
         };
         panel = panel.child(confirm);
     }
-    if let Some(notice) = &state.memory_switch_notice {
-        panel = panel.child(
-            row()
-                .key("memory-switch-notice")
-                .role("status")
-                .child(label(notice, 12.0, 450.0, MUTED).wrap_anywhere()),
-        );
-    }
-    if let Some(error) = &state.memory_switch_error {
-        panel = panel.child(
-            row()
-                .key("memory-switch-error")
-                .role("alert")
-                .child(label(error, 12.0, 450.0, ERROR).wrap_anywhere()),
-        );
-    }
-    let cloud_change = pane == MemoryPane::Store
-        && state.memory_stats.as_ref().is_some_and(|stats| {
-            stats.backend.as_deref() == Some("everos-cloud")
-                && stats.cloud_key_set
-                && !state.memory_cloud_rejected
-        });
-    if cloud_change {
-        panel = panel.child(caption_button(
-            "memory-cloud-change",
-            "Change key",
-            !state.memory_cloud_busy,
-            State::edit_memory_cloud_key,
-        ));
-    }
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
     panel = panel.child(memory_hero(state, pane, page, content_width));
     match pane {
-        MemoryPane::LocalStart => return panel.child(memory_local_panel(state, page.compact)),
-        MemoryPane::CloudKey => return panel.child(memory_cloud_panel(state, page.compact)),
-        MemoryPane::EverMeSetup => return panel.child(memory_everme_panel(state, page.compact)),
-        MemoryPane::Note => return panel.child(memory_note_panel(state, page.compact)),
+        MemoryPane::LocalStart => {
+            panel = panel.child(memory_local_panel(state, page));
+            return memory_page_frame(panel, page, viewport_h);
+        }
+        MemoryPane::CloudKey => {
+            panel = panel.child(memory_cloud_panel(state, page));
+            return memory_page_frame(panel, page, viewport_h);
+        }
+        MemoryPane::EverMeSetup => {
+            panel = panel.child(memory_everme_panel(state, page));
+            return memory_page_frame(panel, page, viewport_h);
+        }
+        MemoryPane::Note => {
+            panel = panel.child(memory_note_panel(state, page));
+            return memory_page_frame(panel, page, viewport_h);
+        }
         MemoryPane::Error => {
-            return panel.child(memory_error_panel(
+            panel = panel.child(memory_error_panel(
+                state,
                 state.memory_error.as_deref().unwrap_or(""),
-                page.compact,
+                page,
             ));
+            return memory_page_frame(panel, page, viewport_h);
         }
         MemoryPane::Switching | MemoryPane::Store => {}
     }
@@ -25524,47 +26138,98 @@ fn memory_page(state: &State, layout: Layout) -> El {
         if pane == MemoryPane::Switching {
             return panel.child(memory_switching_panel());
         }
-        return panel.child(memory_phone_body(state, items, query));
+        return panel.child(memory_phone_body(state, items, query, content_width));
     }
-    let main_content = if pane == MemoryPane::Switching {
-        memory_switching_panel()
+    let solo = state.memory_kind == "profile";
+    let (main_content, scroll_main) = if pane == MemoryPane::Switching {
+        (memory_switching_panel(), false)
     } else {
         memory_main(state, items, query)
     };
-    let solo = state.memory_kind == "profile";
-    let main_pad = if page.compact {
-        [17.0, 20.0, 20.0, 20.0]
-    } else if solo {
-        [22.0, 32.0, 22.0, 32.0]
+    let main_pad = if solo {
+        page.solo_padding()
     } else {
-        [22.0, 28.0, 22.0, 28.0]
+        page.main_padding()
     };
-    let main = col()
-        .key("memory-main")
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .pt(main_pad[0])
-        .pr(main_pad[1])
-        .pb(main_pad[2])
-        .pl(main_pad[3])
-        .scroll(ScrollSpec::default())
-        .child(main_content);
-    let mut body = row()
+    let main = if scroll_main {
+        col()
+            .key("memory-main")
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .self_stretch()
+            .scroll(ScrollSpec::default())
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .pt(main_pad[0])
+                    .pr(main_pad[1])
+                    .pb(main_pad[2])
+                    .pl(main_pad[3])
+                    .child(main_content),
+            )
+            .scroll_bar_styled(overlay_bar())
+    } else {
+        col()
+            .key("memory-main")
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .self_stretch()
+            .pt(main_pad[0])
+            .pr(main_pad[1])
+            .pb(main_pad[2])
+            .pl(main_pad[3])
+            .child(main_content)
+    };
+    let mut body = if page.stacked { col() } else { row() };
+    body = body
         .key("memory-pane")
         .w_full()
         .grow(1.0)
-        .min_h(0.0)
+        .min_h(MEMORY_TWO_PANE_MIN)
         .gap(0.0)
         .radius(14.0)
         .clip_rounded(14.0)
+        .border_layout()
         .fill(color(PAPER))
         .border_sides([1.0; 4], color(LINE));
-    if state.memory_kind != "profile" {
-        let side_width = (content_width * 0.45).min(372.0);
-        body = body.child(memory_side(state, Some(side_width)));
+    if !solo {
+        let side_width = if page.stacked {
+            content_width
+        } else {
+            ((content_width - 2.0) * 0.45).min(372.0)
+        };
+        let side_kind = if page.stacked {
+            MemorySideKind::Stacked
+        } else {
+            MemorySideKind::Row
+        };
+        body = body.child(memory_side(
+            state,
+            side_width,
+            side_kind,
+            Some(layout.height * 0.38),
+        ));
     }
-    panel.child(body.child(main))
+    body = body.child(main);
+    panel = panel.child(body);
+    memory_page_frame(panel, page, viewport_h)
+}
+
+fn memory_page_frame(panel: El, page: MemoryPageLayout, _viewport_h: f32) -> El {
+    if page.phone {
+        return panel;
+    }
+    page_scroll(
+        col()
+            .w_full()
+            .h_full()
+            .scroll(ScrollSpec::default())
+            .child(panel),
+        "memory-page",
+    )
 }
 
 /// The agents a fresh instance can be made of. Only an agent that keeps a
