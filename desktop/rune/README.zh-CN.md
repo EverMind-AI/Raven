@@ -108,7 +108,7 @@ rustup show active-toolchain
 cargo test --locked --lib
 ```
 
-`cargo test --locked --lib` 运行单元测试。用 `cargo test --locked -- --test-threads=1` 可同时串行运行单元测试、207 个交互冒烟测试和 6 个虚拟化回归测试。
+`cargo test --locked --lib` 运行单元测试。用 `cargo test --locked -- --test-threads=1` 可同时串行运行单元测试、208 个交互冒烟测试和 6 个虚拟化回归测试。
 
 把测试通过的版本打包并打开。首次构建会下载 Cargo 依赖并编译 Rune。
 
@@ -170,7 +170,7 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 open /tmp/raven-rune.png
 ```
 
-在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 1,081 个单元测试。207 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。用例覆盖悬停或键盘聚焦时显示附件删除按钮、在轨迹详情内按 Escape 关闭详情、用 Enter 和空格键激活控件，以及拖动工作区分隔线。
+在 Linux 上，`cargo test --locked --lib` 运行共享状态机、协议和视图辅助函数的 1,081 个单元测试。208 个交互冒烟测试直接驱动窗口，每个用例都会启动独立的无头图形上下文，请串行运行。用例覆盖悬停或键盘聚焦时显示附件删除按钮、在轨迹详情内按 Escape 关闭详情、用 Enter 和空格键激活控件，以及拖动工作区分隔线。
 
 ```sh
 cargo test --locked --test smoke -- --test-threads=1

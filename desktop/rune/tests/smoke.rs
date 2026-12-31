@@ -11211,6 +11211,38 @@ fn a_shortcut_view_and_a_preview_window_are_pages_of_their_own() {
 }
 
 #[test]
+fn the_agent_model_picker_filters_across_providers_and_closes_before_the_sheet() {
+    let frames = run_scene_script(
+        "demo",
+        r#"[
+            {"t": 0.25, "type": "tap", "key": "agents"},
+            {"t": 0.65, "type": "tap", "key": "agent-mira_agent"},
+            {"t": 1.05, "type": "tap", "key": "agent-model-toggle"},
+            {"t": 1.50, "type": "type", "text": "sonnet"},
+            {"t": 1.95, "type": "key", "name": "Escape"},
+            {"t": 2.40, "type": "key", "name": "Escape"}
+        ]"#,
+        "1.40,1.85,2.30,2.80",
+        &[
+            &["agent-model-picker-search", "agent-model-gpt-5"],
+            &[
+                "agent-model-provider-Anthropic",
+                "agent-model-claude-sonnet",
+            ],
+            &["agent-detail", "agent-model-toggle"],
+            &["agents-module"],
+        ],
+        &[
+            &["agent-model-claude-sonnet"],
+            &["agent-model-provider-OpenAI", "agent-model-gpt-5"],
+            &["agent-model-picker"],
+            &["agent-detail"],
+        ],
+    );
+    assert!(a11y_focused(&frames[2], "agent-model-toggle"));
+}
+
+#[test]
 fn the_agent_hub_folds_a_preset_family_and_shows_test_remedies() {
     let dir = std::env::temp_dir().join(format!("raven-rune-agent-hub-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the agent hub directory");

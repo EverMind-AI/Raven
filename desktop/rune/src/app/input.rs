@@ -25,6 +25,7 @@ impl State {
             || self.channel_scratch.is_composing()
             || self.skill_search.is_composing()
             || self.hub_query.is_composing()
+            || self.agent_model_query.is_composing()
             || self.project_path_input.is_composing()
             || self.tool_search.is_composing()
             || self.web_key_input.is_composing()

@@ -302,7 +302,7 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 ```
 
 On Linux, `cargo test --locked --lib` runs 1,081 unit tests for the shared
-state machine, protocol and view helpers. To include all 207 smoke tests
+state machine, protocol and view helpers. To include all 208 smoke tests
 and six virtualization tests, run `cargo test --locked -- --test-threads=1`.
 
 The snapshot uses built-in data and runs without a Gateway or a display
@@ -338,7 +338,7 @@ conversation when available. Pins last until the app closes or the browser
 page reloads. The two waterfall scenes show overlapping workers and a
 300-turn scroll test.
 
-The 207 smoke tests drive the window headlessly. Run them serially because
+The 208 smoke tests drive the window headlessly. Run them serially because
 each starts its own graphics context. They check that hovering or focusing
 an attachment reveals its remove button, Escape closes focused Trajectory
 details, Enter and Space activate controls, and dragging the workspace

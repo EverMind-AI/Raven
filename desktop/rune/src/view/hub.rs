@@ -3415,10 +3415,13 @@ fn agent_model_picker_panel(
     }
     right = right.scroll_bar_styled(overlay_bar());
 
+    let escape_target = view.target.clone();
     let mut panel = col()
         .key("agent-model-picker")
         .role("dialog")
         .label(title)
+        .on_escape(move |s: &mut State, _| close_agent_picker(s, &escape_target))
+        .focus_return(view.anchor_key.as_str())
         .anchored(
             view.anchor_key.as_str(),
             if above {
