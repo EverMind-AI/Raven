@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import stat
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -478,6 +480,156 @@ def test_reset_attempts_each_credential_file_and_reports_failures(
 
     assert blocked.is_dir()
     assert not api_key.exists(), "the API key outlived a failure on the first credential file"
+
+
+def test_reset_reports_a_minimax_lock_timeout_as_incomplete_cleanup(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lock timeout is not an OSError or RuntimeError; it must still reach the
+    failure summary instead of escaping past the caller's RuntimeError handler."""
+    from contextlib import contextmanager
+
+    import portalocker
+
+    from raven.providers import minimax_oauth
+
+    monkeypatch.setenv("MINIMAX_OAUTH_TOKEN_DIR", str(tmp_path))
+    minimax_oauth.save_token(
+        "global",
+        minimax_oauth.MiniMaxOAuthToken(
+            "access",
+            "refresh",
+            4_000_000_000_000,
+            "https://api.minimax.io/anthropic/v1",
+        ),
+    )
+    token_file = tmp_path / "minimax_global.json"
+
+    @contextmanager
+    def locked(_region: str):
+        raise portalocker.exceptions.LockException("timed out waiting for lock")
+        yield
+
+    monkeypatch.setattr(minimax_oauth, "_token_lock", locked)
+
+    with pytest.raises(RuntimeError) as caught:
+        reset_provider("minimax_global", config_path=cfg_path)
+
+    assert "could not clear OAuth credentials" in str(caught.value)
+    assert str(token_file) in str(caught.value)
+    assert token_file.exists()
+
+
+def test_reset_clears_a_read_only_minimax_token(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from raven.providers import minimax_oauth
+
+    monkeypatch.setenv("MINIMAX_OAUTH_TOKEN_DIR", str(tmp_path))
+    minimax_oauth.save_token(
+        "global",
+        minimax_oauth.MiniMaxOAuthToken(
+            "access",
+            "refresh",
+            4_000_000_000_000,
+            "https://api.minimax.io/anthropic/v1",
+        ),
+    )
+    token_file = tmp_path / "minimax_global.json"
+    token_file.chmod(stat.S_IREAD)
+
+    real_unlink = Path.unlink
+
+    def refused_while_read_only(self: Path, *args, **kwargs) -> None:
+        if self == token_file and self.exists() and not self.stat().st_mode & stat.S_IWRITE:
+            error = PermissionError(13, "Access is denied", str(self))
+            error.winerror = 5
+            raise error
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused_while_read_only)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    reset_provider("minimax_global", config_path=cfg_path)
+
+    assert not token_file.exists()
+
+
+@pytest.mark.parametrize(
+    "leftovers",
+    [
+        pytest.param(("auth.json",), id="credential"),
+        pytest.param(("auth.json.tmp",), id="replacement-copy"),
+        pytest.param(("auth.json", "auth.json.tmp"), id="both"),
+    ],
+)
+def test_reset_clears_read_only_credential_files(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    leftovers: tuple[str, ...],
+) -> None:
+    """Windows refuses to unlink a read-only credential or replacement copy;
+    reset clears the attribute and retries the same way a sign-in does."""
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    for name in leftovers:
+        path = token_dir / name
+        path.write_text('{"access_token":"X","refresh_token":"R"}')
+        path.chmod(stat.S_IREAD)
+
+    real_unlink = Path.unlink
+
+    def refused_while_read_only(self: Path, *args, **kwargs) -> None:
+        if self.parent == token_dir and self.exists() and not self.stat().st_mode & stat.S_IWRITE:
+            error = PermissionError(13, "Access is denied", str(self))
+            error.winerror = 5
+            raise error
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused_while_read_only)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    reset_provider("openai_codex", config_path=cfg_path)
+
+    assert list(token_dir.iterdir()) == []
+
+
+def test_reset_reports_a_credential_file_it_cannot_unlink(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    auth = token_dir / "auth.json"
+    auth.write_text('{"access_token":"X","refresh_token":"R"}')
+
+    real_unlink = Path.unlink
+
+    def refused(self: Path, *args, **kwargs) -> None:
+        if self == auth:
+            error = PermissionError(13, "Access is denied", str(self))
+            error.winerror = 32
+            raise error
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    with pytest.raises(RuntimeError) as caught:
+        reset_provider("openai_codex", config_path=cfg_path)
+
+    assert "could not clear OAuth credentials" in str(caught.value)
+    assert str(auth) in str(caught.value)
+    assert "Access is denied" in str(caught.value)
+    assert auth.exists()
 
 
 def test_reset_oauth_idempotent_when_no_token_file(

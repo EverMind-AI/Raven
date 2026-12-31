@@ -358,5 +358,8 @@ def login(
 
 
 def delete_token(region: str) -> None:
+    from raven.providers.chatgpt_token import _change_auth_file
+
+    path = token_path(region)
     with _token_lock(region):
-        token_path(region).unlink(missing_ok=True)
+        _change_auth_file(path, lambda: path.unlink(missing_ok=True))

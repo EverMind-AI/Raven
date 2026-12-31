@@ -888,14 +888,15 @@ def reset_provider(
        ``api_key_list=[]`` for Gemini, etc.). For OAuth providers those are
        already at defaults, so the write is a no-op for them but harmless.
 
-    2. **OAuth credential files** (``is_oauth=True``) — unlinked from disk so the
+    2. **OAuth credential files** (``is_oauth=True``) — removed from disk so the
        user is effectively logged out. Every file a sign-in can leave behind
        goes, Copilot's API key and the ChatGPT replacement copy (``auth.json.tmp``)
-       a failed replace can leave beside it included. Each owned file is attempted
-       independently; if one cannot be removed the rest still are, and
-       ``RuntimeError`` names the ones left behind so callers report the
-       incomplete sign-out. Idempotent: ``missing_ok`` treats an already-absent
-       file as removed.
+       a failed replace can leave beside it included. A read-only file is cleared
+       with the same short retry a sign-in uses, so a Windows attribute does not
+       leave the credential behind. Each owned file is attempted independently; if
+       one cannot be removed the rest still are, and ``RuntimeError`` names the
+       ones left behind so callers report the incomplete sign-out. Idempotent:
+       ``missing_ok`` treats an already-absent file as removed.
 
     Callers don't need to know which case applies — one mental model covers
     both API-key and OAuth providers.
@@ -916,24 +917,26 @@ def reset_provider(
     if spec and spec.is_oauth:
         failures: list[str] = []
         if name in {"minimax_global", "minimax_cn"}:
+            from portalocker.exceptions import LockException
+
             from raven.providers.minimax_oauth import delete_token, token_path
 
             region = "global" if name == "minimax_global" else "cn"
             try:
                 delete_token(region)
-            except (OSError, RuntimeError) as exc:
+            except (OSError, RuntimeError, LockException) as exc:
                 failures.append(f"{token_path(region)} ({exc})")
         else:
+            from raven.providers.chatgpt_token import _change_auth_file, auth_tmp_file
+
             owned = list(oauth_credential_files(name))
             if name == "openai_codex":
-                from raven.providers.chatgpt_token import auth_tmp_file
-
                 owned.append(auth_tmp_file())
             for stale in owned:
                 try:
-                    stale.unlink(missing_ok=True)
-                except OSError as exc:
-                    failures.append(f"{stale} ({exc})")
+                    _change_auth_file(stale, lambda path=stale: path.unlink(missing_ok=True))
+                except (OSError, RuntimeError) as exc:
+                    failures.append(str(exc))
 
         if failures:
             raise RuntimeError(f"could not clear OAuth credentials for {name}: {'; '.join(failures)}")

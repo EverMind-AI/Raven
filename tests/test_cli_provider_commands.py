@@ -473,6 +473,46 @@ def test_reset_clears_minimax_oauth_token(
     assert not token_file.exists()
 
 
+def test_reset_reports_a_minimax_lock_timeout_without_a_traceback(
+    tmp_config: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    import portalocker
+
+    from raven.providers import minimax_oauth
+
+    token_file = tmp_path / "minimax_global.json"
+    monkeypatch.setenv("MINIMAX_OAUTH_TOKEN_DIR", str(tmp_path))
+    minimax_oauth.save_token(
+        "global",
+        minimax_oauth.MiniMaxOAuthToken(
+            "access",
+            "refresh",
+            4_000_000_000_000,
+            "https://api.minimax.io/anthropic/v1",
+        ),
+    )
+
+    @contextmanager
+    def locked(_region: str):
+        raise portalocker.exceptions.LockException("timed out waiting for lock")
+        yield
+
+    monkeypatch.setattr(minimax_oauth, "_token_lock", locked)
+
+    r = runner.invoke(app, ["provider", "reset", "minimax_global", "--yes"])
+
+    assert r.exit_code == 1
+    assert isinstance(r.exception, SystemExit)
+    flat = "".join(r.stdout.split())
+    assert "couldnotclearOAuthcredentials" in flat
+    assert "".join(str(token_file).split()) in flat
+    assert token_file.exists()
+
+
 def test_reset_reports_incomplete_credential_cleanup(tmp_config: Path) -> None:
     from raven.config.update_providers import copilot_token_dir
 

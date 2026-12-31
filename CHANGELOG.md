@@ -558,8 +558,9 @@ All notable changes to Raven are documented here.
   `auth.json.tmp`, the copy that replaces it, created owner-only before any
   bytes are written; one left by an interrupted replace is removed first only
   while it is still that copy. `provider reset` removes the leftover
-  `auth.json.tmp` and reports an incomplete credential cleanup instead of
-  returning success.
+  `auth.json.tmp`, clears read-only credential files with the same retry, and
+  reports an incomplete credential cleanup instead of returning success,
+  including when a MiniMax token lock times out.
 
 - `oauth_credentials_present()` decodes the GitHub Copilot device token with the
   same encoding detection as LiteLLM. Bytes it cannot decode count as signed
