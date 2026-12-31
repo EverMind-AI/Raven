@@ -47,12 +47,12 @@ use crate::app::{
     model_type_fallback, model_type_key, provider_kind, provider_needs_key, provider_rows,
     provider_takes_base, provider_takes_key, role_clearable, role_display_name,
     role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
-    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
-    role_providers, role_use, role_value, role_visible, sheet_all_rows, sheet_groups,
-    sheet_kind_counts, sheet_picked_effective, sheet_row_name, sheet_shown_rows,
-    sheet_unadded_rows, split_attachments, strip_frontmatter, tool_blocker, tool_role_of,
-    web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices, web_vendor_label,
-    web_vendor_serves_pictures, web_vendor_url,
+    role_media_kind, role_name, role_optional, role_provider_name, role_providers, role_use,
+    role_value, role_visible, sheet_all_rows, sheet_groups, sheet_kind_counts,
+    sheet_picked_effective, sheet_row_name, sheet_shown_rows, sheet_unadded_rows,
+    split_attachments, strip_frontmatter, tool_blocker, tool_role_of, web_borrowed_key,
+    web_key_on_file, web_vendor, web_vendor_choices, web_vendor_label, web_vendor_serves_pictures,
+    web_vendor_url,
 };
 use crate::clock::{self, Moment};
 use crate::cron::Freq;
@@ -963,6 +963,12 @@ fn session_row(state: &State, entry: &Session) -> El {
     let id = entry.id.clone();
     let editing = state.rail_edit.as_deref() == Some(id.as_str());
     let menu_open = state.rail_menu.as_deref() == Some(id.as_str());
+    let naming = state.session_is_naming(&id);
+    let row_label = if naming {
+        shared_word("gui.sess.naming", "Naming this session")
+    } else {
+        entry.label()
+    };
     let title: El = if editing {
         text_input(&state.rail_edit_text, TextStyle::new(14.0, 450.0))
             .key(format!("session-rename-{id}"))
@@ -973,6 +979,8 @@ fn session_row(state: &State, entry: &Session) -> El {
             .color(color(TEXT))
             .on_edit(|s: &mut State| &mut s.rail_edit_text)
             .on_submit(|s: &mut State, _| s.commit_row_rename())
+    } else if naming {
+        naming_bar(format!("session-naming-{id}"), 116.0, 11.0)
     } else {
         label(
             entry.label(),
@@ -1004,7 +1012,7 @@ fn session_row(state: &State, entry: &Session) -> El {
     let mut item = row()
         .key(format!("session-{}", entry.id))
         .role("button")
-        .label(entry.label())
+        .label(row_label)
         .focusable(enabled)
         .h(32.0)
         .center_y()
@@ -2052,15 +2060,36 @@ fn rail_grip(state: &State) -> El {
 /// The notice in the rail's foot: a newer Raven is out, and the row says so
 /// and offers the upgrade, the way the web client's foot does.
 fn update_note(state: &State) -> Option<El> {
-    if !state.upgrade_known() {
-        return None;
+    #[derive(Clone, Copy)]
+    enum Notice {
+        Upgrade,
+        Behind,
+        Page,
     }
-    let text = match state.upgrade_latest() {
-        Some(latest) => {
-            let version = format!("v{latest}");
-            shared_fill("gui.upg.note", "New version {v}", &[("v", &version)])
-        }
-        None => shared_word("gui.upg.note_bare", "New version available"),
+    let (text, action, notice) = if state.upgrade_known() {
+        let text = match state.upgrade_latest() {
+            Some(latest) => {
+                let version = format!("v{latest}");
+                shared_fill("gui.upg.note", "New version {v}", &[("v", &version)])
+            }
+            None => shared_word("gui.upg.note_bare", "New version available"),
+        };
+        let action = shared_word("gui.upg.go", "Upgrade");
+        (text, action, Notice::Upgrade)
+    } else if state.page_behind {
+        (
+            shared_word("gui.update.behind", "Stale page build"),
+            shared_word("gui.update.behind_how", "How to rebuild"),
+            Notice::Behind,
+        )
+    } else if state.page_ui_updated {
+        (
+            shared_word("gui.update.note", "UI updated on disk"),
+            shared_word("gui.update.reload", "Reload"),
+            Notice::Page,
+        )
+    } else {
+        return None;
     };
     Some(
         row()
@@ -2083,13 +2112,12 @@ fn update_note(state: &State) -> Option<El> {
                     .shrink()
                     .truncate(),
             )
-            .child(label(
-                shared_word("gui.upg.go", "Upgrade").as_str(),
-                12.5,
-                600.0,
-                GOLD,
-            ))
-            .on_press(State::ask_upgrade_from_rail),
+            .child(label(action.as_str(), 12.5, 600.0, GOLD))
+            .on_press(move |s: &mut State| match notice {
+                Notice::Upgrade => s.ask_upgrade_from_rail(),
+                Notice::Behind => s.explain_page_behind(),
+                Notice::Page => s.reload_page(),
+            }),
     )
 }
 
@@ -8578,33 +8606,56 @@ fn move_on_bar(held: &MoveOn) -> El {
     let title = held.title.clone();
     let group = held.group.clone();
     let summary = held.summary.clone();
-    row()
-        .key("move-on-bar")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .px(10.0)
-        .py(7.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(GOLD))
-        .transition(appear())
-        .child(label("Move on", 11.5, 650.0, GOLD))
-        .child(label(title.as_str(), 12.5, 620.0, TEXT))
-        .child(label(group.as_str(), 11.0, 500.0, MUTED))
-        .child(
-            label(summary.as_str(), 12.0, 450.0, MUTED)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        )
-        .child(button(
-            "move-on-clear",
-            "Put away",
-            false,
-            true,
-            State::clear_move_on,
-        ))
+    let label_text = shared_word("gui.tasks.board.move_on", "Move on");
+    let bar_label = shared_word(
+        "gui.tasks.board.move_on_bar",
+        "The task your next message moves on",
+    );
+    let clear_label = shared_word("gui.tasks.board.move_on_clear", "Don't move this task on");
+    let mut body = col().grow(1.0).min_w(0.0).gap(0.0).child(
+        row()
+            .w_full()
+            .min_w(0.0)
+            .items_baseline()
+            .gap(6.0)
+            .child(plain(label_text, 12.5, 450.0, FAINT).shrink())
+            .child(plain(title, 12.5, 500.0, TEXT).shrink().truncate())
+            .child(plain_mono(group, 11.0, 450.0, FAINT).shrink()),
+    );
+    if !summary.is_empty() {
+        body = body.child(plain(summary, 12.5, 450.0, MUTED).truncate());
+    }
+    col().w_full().px(10.0).pt(8.0).pb(2.0).child(
+        row()
+            .key("move-on-bar")
+            .role("note")
+            .label(bar_label)
+            .w_full()
+            .items_start()
+            .gap(8.0)
+            .py(6.0)
+            .pl(10.0)
+            .pr(4.0)
+            .corners([0.0, 8.0, 8.0, 0.0])
+            .border_sides([0.0, 0.0, 0.0, 2.0], color(FAINT))
+            .fill(color(RAISED))
+            .child(body)
+            .child(
+                row()
+                    .key("move-on-clear")
+                    .role("button")
+                    .label(clear_label.clone())
+                    .help(clear_label)
+                    .focusable(true)
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(11.0)
+                    .hover_fill(color(LINE_SOFT))
+                    .hover_group()
+                    .child(glyph(&icons::CLOSE, 13.0, FAINT).group_color(color(TEXT)))
+                    .on_press(State::clear_move_on),
+            ),
+    )
 }
 
 /// The seam on the composer's top edge: the reader drags it to make the
@@ -10519,7 +10570,9 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.trajectory_open {
         trajectory_view::trajectory_page(state, cx, layout)
     } else if state.extagents_open {
-        hub::hub_page(state, layout)
+        let page = hub::hub_page(state, layout);
+        layer.extend(hub::hub_overlays(state, layout, cx));
+        page
     } else if state.knowledge_open {
         knowledge_page(state, layout, &mut layer, cx)
     } else if state.memory_open {
@@ -10986,6 +11039,12 @@ fn main_window(state: &State, cx: &mut Cx<State>, layout: Layout) -> El {
     let fresh = is_fresh(state);
     if fresh {
         heading = heading.child(el().key("title-fresh").size(0.0, 0.0));
+    } else if state
+        .selected
+        .as_ref()
+        .is_some_and(|s| state.session_is_naming(&s.id))
+    {
+        heading = heading.child(naming_bar("title-naming".to_owned(), 180.0, 14.0));
     } else if state.renaming.is_some() {
         // The name is edited where the name is shown: the heading gives way
         // to a field, the way the web client's heading does.
@@ -11487,7 +11546,7 @@ fn settings_section(tab: SettingsTab) -> &'static SettingsSection {
         .unwrap_or(&SETTINGS_SECTIONS[0])
 }
 
-fn settings_nav_row(state: &State, section: &SettingsSection) -> El {
+fn settings_nav_row(state: &State, section: &SettingsSection, stacked: bool) -> El {
     let active = state.settings_tab == section.tab;
     let title = shared_word(section.label_key, section.label_fallback);
     let mut control = row()
@@ -11496,7 +11555,7 @@ fn settings_nav_row(state: &State, section: &SettingsSection) -> El {
         .label(title.as_str())
         .focusable(true)
         .w_full()
-        .h(34.0)
+        .min_h(if stacked { 44.0 } else { 34.0 })
         .px(10.0)
         .gap(9.0)
         .center_y()
@@ -11522,16 +11581,29 @@ fn settings_nav_row(state: &State, section: &SettingsSection) -> El {
             .grow(1.0)
             .truncate(),
         );
+    if stacked {
+        control = control.py(4.0);
+        if !active {
+            control = control.border_sides([1.0; 4], color(SET_RULE_SOFT));
+        }
+    } else {
+        control = control.h(34.0);
+    }
     if active {
         control = control
             .current(rune::Current::True)
-            .border_sides([0.0, 0.0, 0.0, 3.0], color(FOCUS_WARM));
+            .border_sides([0.0, 0.0, 0.0, 3.0], color(SET_ACCENT));
     }
     let tab = section.tab;
     control.on_press(move |s: &mut State| s.show_settings_tab(tab))
 }
 
-fn settings_nav_group(state: &State, group: usize, sections: &[SettingsSection]) -> Option<El> {
+fn settings_nav_group(
+    state: &State,
+    group: usize,
+    sections: &[SettingsSection],
+    stacked: bool,
+) -> Option<El> {
     let needle = settings_needle(state);
     let (group_key, group_fallback) = SETTINGS_GROUPS[group];
     let group_title = shared_word(group_key, group_fallback);
@@ -11543,13 +11615,43 @@ fn settings_nav_group(state: &State, group: usize, sections: &[SettingsSection])
     if shown.is_empty() {
         return None;
     }
+    if stacked {
+        let tracks = [
+            rune::GridTrack::new(0.0, 1.0),
+            rune::GridTrack::new(0.0, 1.0),
+        ];
+        let mut grid = el()
+            .key(format!("settings-nav-group-{group}"))
+            .w_full()
+            .gaps(4.0, 4.0)
+            .grid_columns(&tracks)
+            .child(
+                group_label(group_title.as_str())
+                    .px(10.0)
+                    .py(4.0)
+                    .grid_place(0, 2, 0, 1),
+            );
+        for (index, section) in shown.iter().enumerate() {
+            grid = grid.child(settings_nav_row(state, section, true).grid_place(
+                index % 2,
+                1,
+                1 + index / 2,
+                1,
+            ));
+        }
+        return Some(grid);
+    }
     Some(
         col()
             .key(format!("settings-nav-group-{group}"))
             .w_full()
             .gap(2.0)
             .child(group_label(group_title.as_str()).px(10.0).py(4.0))
-            .children(shown.iter().map(|section| settings_nav_row(state, section))),
+            .children(
+                shown
+                    .iter()
+                    .map(|section| settings_nav_row(state, section, false)),
+            ),
     )
 }
 
@@ -11601,8 +11703,46 @@ fn settings_search(state: &State) -> El {
         .radius(8.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
+        .focus_within_ring(2.0, -1.0, color(SET_ACCENT))
         .child(glyph(&icons::SEARCH, 14.0, FAINT))
         .child(field)
+}
+
+fn settings_nav_toggle(state: &State) -> El {
+    let sections = shared_word("gui.settings.nav.sections", "Settings sections");
+    let section = settings_section(state.settings_tab);
+    let current = shared_word(section.label_key, section.label_fallback);
+    let open = state.settings_nav_open;
+    let label_text = format!("{sections} {current}");
+    row()
+        .key("settings-nav-toggle")
+        .role("button")
+        .label(label_text)
+        .expanded(open)
+        .focusable(true)
+        .w_full()
+        .min_h(44.0)
+        .px(11.0)
+        .py(7.0)
+        .gap(8.0)
+        .center_y()
+        .radius(CTL_R)
+        .fill(color(SET_PAPER_2))
+        .border_sides([1.0; 4], color(SET_RULE))
+        .child(plain(sections, 14.0, 450.0, SET_INK).shrink())
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_end()
+                .child(plain(current, 14.0, 450.0, SET_MUTED).truncate()),
+        )
+        .child(glyph(&icons::CHEVRON_DOWN, 16.0, SET_INK).rotate(if open {
+            std::f32::consts::PI
+        } else {
+            0.0
+        }))
+        .on_press(State::toggle_settings_nav)
 }
 
 fn settings_nav(state: &State, stacked: bool, height: f32) -> El {
@@ -11610,35 +11750,76 @@ fn settings_nav(state: &State, stacked: bool, height: f32) -> El {
     if stacked {
         nav = nav
             .w_full()
-            .h((height * 0.54).min(288.0))
             .border_sides([0.0, 0.0, 1.0, 0.0], color(SET_RULE));
-    } else {
-        nav = nav
-            .w(236.0)
-            .h_full()
-            .border_sides([0.0, 1.0, 0.0, 0.0], color(SET_RULE))
-            .child(row().h(58.0).px(18.0).center_y().child(label(
-                shared_word("gui.page.set", "Settings").as_str(),
-                16.0,
-                600.0,
-                SET_INK,
-            )));
+        let mut list = col()
+            .key("settings-nav-list")
+            .w_full()
+            .min_h(0.0)
+            .pl(16.0)
+            .pr(16.0)
+            .pt(12.0)
+            .pb(12.0)
+            .gap(0.0)
+            .scroll(ScrollSpec::default())
+            .child(settings_nav_toggle(state));
+        if state.settings_nav_open {
+            list = list.max_h((height * 0.54).min(288.0));
+            let mut items = col()
+                .key("settings-nav-items")
+                .w_full()
+                .gap(10.0)
+                .mt(8.0)
+                .child(settings_search(state));
+            let mut groups = 0;
+            for group in 0..SETTINGS_GROUPS.len() {
+                if let Some(block) = settings_nav_group(state, group, &SETTINGS_SECTIONS, true) {
+                    items = items.child(block);
+                    groups += 1;
+                }
+            }
+            if groups == 0 {
+                items = items.child(
+                    label(
+                        shared_word("gui.settings.nav.no_matches", "No matching sections"),
+                        13.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .key("settings-nav-empty")
+                    .px(10.0)
+                    .py(4.0)
+                    .w_full()
+                    .wrap_anywhere(),
+                );
+            }
+            list = list.child(items);
+        }
+        return nav.child(list.scroll_bar_styled(overlay_bar()));
     }
+    nav = nav
+        .w(236.0)
+        .h_full()
+        .border_sides([0.0, 1.0, 0.0, 0.0], color(SET_RULE))
+        .child(row().h(58.0).px(18.0).center_y().child(label(
+            shared_word("gui.page.set", "Settings").as_str(),
+            16.0,
+            600.0,
+            SET_INK,
+        )));
     let mut items = col()
         .key("settings-nav-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .pl(if stacked { 16.0 } else { 12.0 })
-        .pr(if stacked { 16.0 } else { 8.0 })
-        .pt(if stacked { 12.0 } else { 0.0 })
-        .pb(if stacked { 12.0 } else { 16.0 })
+        .pl(12.0)
+        .pr(8.0)
+        .pb(16.0)
         .gap(10.0)
         .scroll(ScrollSpec::default())
         .child(settings_search(state));
     let mut groups = 0;
     for group in 0..SETTINGS_GROUPS.len() {
-        if let Some(block) = settings_nav_group(state, group, &SETTINGS_SECTIONS) {
+        if let Some(block) = settings_nav_group(state, group, &SETTINGS_SECTIONS, false) {
             items = items.child(block);
             groups += 1;
         }
@@ -11658,8 +11839,7 @@ fn settings_nav(state: &State, stacked: bool, height: f32) -> El {
             .wrap_anywhere(),
         );
     }
-    nav = nav.child(items.scroll_bar_styled(overlay_bar()));
-    nav
+    nav.child(items.scroll_bar_styled(overlay_bar()))
 }
 
 fn settings_content(state: &State, width: f32) -> El {
@@ -11801,6 +11981,7 @@ fn settings_modal(state: &State, layout: Layout) -> El {
     } else {
         card = card.transition(Transition::none());
     }
+    card = settings_focus_ring(card);
     el().key("settings-veil")
         .absolute(0.0, 0.0)
         .w_full()
@@ -11809,6 +11990,42 @@ fn settings_modal(state: &State, layout: Layout) -> El {
         .backdrop_blur(3.0)
         .center()
         .child(card)
+}
+
+/// The settings dialog runs on its own warm token set: the web dialog
+/// re-points `--focus-warm` at `--set-accent`, so every keyboard ring inside
+/// it draws in the accent rather than the page's focus gold.
+fn settings_focus_ring(mut node: El) -> El {
+    if !node.children.is_empty() {
+        let children = std::mem::take(&mut node.children);
+        node.children = children.into_iter().map(settings_focus_ring).collect();
+    }
+    let Some(cold) = node.cold.get() else {
+        return node;
+    };
+    let Some(focus) = cold.focus.get() else {
+        return node;
+    };
+    if let Some(ring) = &focus.ring {
+        if ring.color == color(FOCUS_WARM)
+            && let Some(ring) = node.cold_mut().focus.ring.as_mut()
+        {
+            ring.color = color(SET_ACCENT);
+        }
+        return node;
+    }
+    let draws_default = focus.enabled
+        && !focus.disabled
+        && !focus.opt_out
+        && !focus.ring_off
+        && !focus.within
+        && focus.ring_for.is_none()
+        && focus.highlight.is_none()
+        && cold.input.is_none();
+    if draws_default {
+        node = node.focus_ring(2.0, 1.0, color(SET_ACCENT));
+    }
+    node
 }
 
 #[cfg(test)]
@@ -11869,6 +12086,34 @@ mod settings_search_tests {
         assert_eq!(settings_needle(&state), "");
         state.settings_query = TextEdit::new("  Cron ");
         assert_eq!(settings_needle(&state), "cron");
+    }
+
+    #[test]
+    fn settings_controls_focus_in_the_accent() {
+        use super::{FOCUS_WARM, LIGHT, SET_ACCENT, color, settings_focus_ring, theme::Tone};
+        use rune::{col, row};
+        use std::sync::atomic::Ordering;
+        for light in [true, false] {
+            LIGHT.store(light, Ordering::Relaxed);
+            let accent = Tone::resolve(SET_ACCENT, light);
+            let control = row().key("control").focusable(true);
+            let explicit =
+                row()
+                    .key("explicit")
+                    .focusable(true)
+                    .focus_ring(2.0, -2.0, color(FOCUS_WARM));
+            let silent = row().key("silent").focusable(true).no_focus_ring();
+            let tree = settings_focus_ring(col().child(control).child(explicit).child(silent));
+            let ring = |node: &rune::El| {
+                node.cold
+                    .get()
+                    .and_then(|cold| cold.focus.get())
+                    .and_then(|focus| focus.ring)
+            };
+            assert_eq!(ring(&tree.children[0]).map(|ring| ring.color), Some(accent));
+            assert_eq!(ring(&tree.children[1]).map(|ring| ring.color), Some(accent));
+            assert!(ring(&tree.children[2]).is_none());
+        }
     }
 }
 
@@ -14706,19 +14951,29 @@ fn about_page(state: &State) -> El {
                     .min_w(0.0)
                     .wrap_anywhere(),
             )
-            .child(button_tx(
-                button_key,
-                go.as_str(),
-                false,
-                true,
-                move |s: &mut State, tx: &mut rune::Tx| {
-                    if local {
-                        s.reveal_place(place);
-                    } else {
-                        s.copy_path(&path_owned, tx);
-                    }
-                },
-            ))
+            .child(
+                row()
+                    .key(button_key)
+                    .role("button")
+                    .label(go.as_str())
+                    .help(go.clone())
+                    .focusable(true)
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(6.0)
+                    .border_sides([1.0; 4], Color::TRANSPARENT)
+                    .hover_fill(color(SET_PAPER_2))
+                    .hover_border(color(SET_RULE))
+                    .hover_group()
+                    .child(glyph(&icons::OPEN_PATH, 14.0, SET_FAINT).group_color(color(SET_INK)))
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        if local {
+                            s.reveal_place(place);
+                        } else {
+                            s.copy_path(&path_owned, tx);
+                        }
+                    }),
+            )
     };
     let config_title = shared_word("gui.settings.about.config", "Config file");
     panel = panel.child(path_row(
@@ -15316,6 +15571,24 @@ fn st_wait_bar(width: f32, height: f32) -> El {
         .h(height)
         .radius(6.0)
         .fill(color(TEXT).alpha(0.10))
+}
+
+fn naming_bar(key: String, width: f32, height: f32) -> El {
+    let word = shared_word("gui.sess.naming", "Naming this session");
+    el().key(key)
+        .role("status")
+        .label(word)
+        .w(width)
+        .h(height)
+        .radius(5.0)
+        .linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [
+                (0.0, color(TEXT).alpha(0.07)),
+                (0.5, color(TEXT).alpha(0.15)),
+                (1.0, color(TEXT).alpha(0.07)),
+            ],
+        )
 }
 
 fn grid_columns(avail: f32, min_w: f32, gap: f32) -> (usize, f32) {
@@ -18744,7 +19017,12 @@ fn tool_detail_modal(state: &State, layout: Layout) -> Option<El> {
             content = content.child(plain(status.as_str(), 11.5, 450.0, MUTED));
         }
     } else {
-        content = content.child(plain("This tool is not configured.", 13.0, 500.0, MUTED));
+        content = content.child(plain(
+            crate::i18n::localize("This tool is not configured.".into()),
+            13.0,
+            500.0,
+            MUTED,
+        ));
     }
     if let Some(error) = &state.error {
         content = content.child(st_inline_err("tool-detail-error", error.as_str()));
@@ -19179,7 +19457,12 @@ fn mcp_detail_modal(state: &State, layout: Layout) -> Option<El> {
         })
         .padding(18.0)
         .gap(12.0)
-        .child(plain("This server is not configured.", 13.0, 500.0, MUTED));
+        .child(plain(
+            crate::i18n::localize("This server is not configured.".into()),
+            13.0,
+            500.0,
+            MUTED,
+        ));
         return Some(skills_veil("mcp-detail-veil", card));
     };
     let busy = state.ext_busy;
@@ -19935,7 +20218,12 @@ fn plugin_detail_modal(state: &State, layout: Layout) -> Option<El> {
         )
         .padding(18.0)
         .gap(12.0)
-        .child(plain("This package is not installed.", 13.0, 500.0, MUTED));
+        .child(plain(
+            crate::i18n::localize("This package is not installed.".into()),
+            13.0,
+            500.0,
+            MUTED,
+        ));
         return Some(skills_veil("plugin-detail-veil", card));
     };
     let chip = plugin_chip_meta(package);
@@ -21892,13 +22180,45 @@ fn tasks_since(at_ms: i64, now_ms: i64) -> String {
     }
     let minutes = (now_ms - at_ms).div_euclid(60_000);
     if minutes < 1 {
-        crate::i18n::localize("just now".into())
+        shared_word("gui.time.ago_now", "just now")
     } else if minutes < 60 {
-        crate::i18n::fill("{n}m ago", &[("n", &minutes.to_string())])
+        shared_fill("gui.time.ago_m", "{n}m ago", &[("n", &minutes.to_string())])
     } else if minutes < 60 * 24 {
-        crate::i18n::fill("{n}h ago", &[("n", &(minutes / 60).to_string())])
+        shared_fill(
+            "gui.time.ago_h",
+            "{n}h ago",
+            &[("n", &(minutes / 60).to_string())],
+        )
     } else {
-        crate::i18n::fill("{n}d ago", &[("n", &(minutes / (60 * 24)).to_string())])
+        shared_fill(
+            "gui.time.ago_d",
+            "{n}d ago",
+            &[("n", &(minutes / (60 * 24)).to_string())],
+        )
+    }
+}
+
+fn tasks_for(at_ms: i64, now_ms: i64) -> String {
+    if at_ms <= 0 {
+        return String::new();
+    }
+    let minutes = (now_ms - at_ms).div_euclid(60_000);
+    if minutes < 1 {
+        shared_word("gui.time.for_now", "<1m")
+    } else if minutes < 60 {
+        shared_fill("gui.time.for_m", "{n}m", &[("n", &minutes.to_string())])
+    } else if minutes < 60 * 24 {
+        shared_fill(
+            "gui.time.for_h",
+            "{n}h",
+            &[("n", &(minutes / 60).to_string())],
+        )
+    } else {
+        shared_fill(
+            "gui.time.for_d",
+            "{n}d",
+            &[("n", &(minutes / (60 * 24)).to_string())],
+        )
     }
 }
 
@@ -21909,7 +22229,7 @@ fn task_words(card: &TaskBoardCard, now_ms: i64) -> (String, Tone) {
         "needs_you" => (
             crate::i18n::shared_fill(
                 "gui.tasks.page.foot_needs_you",
-                &[("t", &tasks_since(card.updated_at, now_ms))],
+                &[("t", &tasks_for(card.updated_at, now_ms))],
             ),
             GOLD,
         ),
@@ -21937,7 +22257,7 @@ fn task_words(card: &TaskBoardCard, now_ms: i64) -> (String, Tone) {
         _ => (
             crate::i18n::shared_fill(
                 "gui.tasks.page.foot_idle",
-                &[("t", &tasks_since(card.updated_at, now_ms))],
+                &[("t", &tasks_for(card.updated_at, now_ms))],
             ),
             MUTED,
         ),
@@ -22116,10 +22436,43 @@ fn task_icon_button(
         .disabled(!enabled)
         .size(22.0, 22.0)
         .center()
-        .radius(5.0)
-        .hover_fill(color(WASH))
-        .child(glyph(icon, 11.0, MUTED))
+        .radius(6.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color(RAISED))
+        .hover_border(color(FAINT))
+        .hover_group()
+        .focus_ring(2.0, -1.0, color(FOCUS_WARM))
+        .child(glyph(icon, 11.0, MUTED).group_color(color(TEXT)))
         .help(name.to_owned());
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+fn answer_button(
+    key: &str,
+    word: &str,
+    enabled: bool,
+    action: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(word)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .py(3.0)
+        .px(12.0)
+        .center()
+        .radius(8.0)
+        .fill(color(AMBER))
+        .border_sides([1.0; 4], color(AMBER))
+        .hover_fill(color(AMBER_DP))
+        .hover_border(color(AMBER_DP))
+        .child(plain(word, 12.0, 450.0, INK_ON_AMBER).font(TextStyle::new(12.0, 450.0).lh(18.0)));
     if enabled {
         control.on_press(action)
     } else {
@@ -22487,6 +22840,17 @@ fn task_card_thread(state: &State, card: &TaskBoardCard, desk: bool, folded: boo
         if !asks {
             continue;
         }
+        if step.questions.is_empty() {
+            continue;
+        }
+        let questions_label = crate::i18n::shared("gui.tasks.board.questions").unwrap_or_default();
+        let mut question_list = col()
+            .key(format!("task-questions-{}-{}", card.group_id, step.id))
+            .role("list")
+            .label(questions_label)
+            .w_full()
+            .gap(6.0)
+            .mb(8.0);
         for (number, question) in step.questions.iter().enumerate() {
             let session = card.session_key.clone();
             let group_id = card.group_id.clone();
@@ -22496,15 +22860,28 @@ fn task_card_thread(state: &State, card: &TaskBoardCard, desk: bool, folded: boo
                 "gui.tasks.board.ignore_question",
                 &[("n", &(number + 1).to_string())],
             );
-            thread = thread.child(
+            let number_prefix = format!("{}. ", number + 1);
+            let text = format!("{number_prefix}{question}");
+            let span = rune::Span::new(0, number_prefix.len()).color(color(MUTED));
+            question_list = question_list.child(
                 row()
                     .key(format!("task-question-{}-{}", card.group_id, number))
+                    .role("listitem")
                     .w_full()
+                    .items_start()
                     .gap(8.0)
-                    .center_y()
+                    .py(7.0)
+                    .pl(10.0)
+                    .pr(8.0)
+                    .radius(8.0)
+                    .border_sides([1.0; 4], color(LINE).mix(color(AMBER), 0.45))
+                    .fill(color(PAPER).mix(color(AMBER), 0.06))
                     .child(
-                        label(question.as_str(), 11.5, 450.0, TEXT)
+                        rune::rich(text, vec![span])
+                            .font(TextStyle::new(12.5, 450.0).lh(18.75))
+                            .color(color(TEXT))
                             .grow(1.0)
+                            .min_w(0.0)
                             .wrap_anywhere(),
                     )
                     .child(task_icon_button(
@@ -22518,6 +22895,7 @@ fn task_card_thread(state: &State, card: &TaskBoardCard, desk: bool, folded: boo
                     )),
             );
         }
+        thread = thread.child(question_list);
     }
     let toggle_session = card.session_key.clone();
     let toggle_group = card.group_id.clone();
@@ -22569,9 +22947,8 @@ fn task_card_thread(state: &State, card: &TaskBoardCard, desk: bool, folded: boo
         let answer_session = card.session_key.clone();
         let answer_group = card.group_id.clone();
         let word = crate::i18n::shared("gui.tasks.board.answer").unwrap_or_default();
-        actions = actions.child(task_action_button(
+        actions = actions.child(answer_button(
             &format!("task-answer-{}-{}", card.session_key, card.group_id),
-            None,
             word.as_str(),
             true,
             move |s: &mut State, tx: &mut rune::Tx| {
@@ -26749,51 +27126,6 @@ fn agent_copy_button(key: &str, text: String, copied: bool) -> El {
         })
 }
 
-struct AgentModelOption {
-    value: String,
-    provider: Option<String>,
-    label: String,
-    selected: bool,
-}
-
-fn agent_models(state: &State, agent: &ExtAgentRow, current: &str) -> Vec<AgentModelOption> {
-    if agent.model_source != "raven" {
-        return agent
-            .model_choices
-            .iter()
-            .map(|choice| AgentModelOption {
-                value: choice.value.clone(),
-                provider: None,
-                label: if choice.name.is_empty() {
-                    choice.value.clone()
-                } else {
-                    choice.name.clone()
-                },
-                selected: choice.value == current,
-            })
-            .collect();
-    }
-    let mut options = Vec::new();
-    for provider in role_providers(state, "chat") {
-        let held = current
-            .split_once('/')
-            .filter(|(slug, _)| {
-                slug.replace('-', "_")
-                    .eq_ignore_ascii_case(&provider.slug.replace('-', "_"))
-            })
-            .map(|(_, model)| model);
-        for value in role_offered_models(provider, "text", held) {
-            options.push(AgentModelOption {
-                selected: held == Some(value.as_str()),
-                label: format!("{} / {value}", provider.name),
-                provider: Some(provider.slug.clone()),
-                value,
-            });
-        }
-    }
-    options
-}
-
 /// Why a machine was not registered, as the page says it: the reader's own
 /// words for the kind, with the server's sentence under it.
 
@@ -26968,7 +27300,7 @@ mod memory_detail_tests {
 
 #[cfg(test)]
 mod task_words_tests {
-    use super::{task_words, tasks_since};
+    use super::{task_words, tasks_for, tasks_since};
     use crate::protocol::TaskBoardCard;
 
     fn card(
@@ -27002,6 +27334,11 @@ mod task_words_tests {
         assert_eq!(tasks_since(now - 120_000, now), "2m ago");
         assert_eq!(tasks_since(now - 3 * 3_600_000, now), "3h ago");
         assert_eq!(tasks_since(now - 2 * 86_400_000, now), "2d ago");
+        assert_eq!(tasks_for(0, now), "");
+        assert_eq!(tasks_for(now - 30_000, now), "<1m");
+        assert_eq!(tasks_for(now - 120_000, now), "2m");
+        assert_eq!(tasks_for(now - 3 * 3_600_000, now), "3h");
+        assert_eq!(tasks_for(now - 2 * 86_400_000, now), "2d");
     }
 
     #[test]
@@ -27088,7 +27425,7 @@ mod task_words_tests {
         let now = 100_000_000;
         assert_eq!(
             task_words(&card("needs_you", 0, now - 120_000, None), now).0,
-            "Needs you \u{b7} 2m ago"
+            "Needs you \u{b7} 2m"
         );
         assert_eq!(
             task_words(&card("running", 0, now - 65_000, Some(now - 65_000)), now).0,
@@ -27100,7 +27437,7 @@ mod task_words_tests {
         );
         assert_eq!(
             task_words(&card("idle", 0, now - 3 * 3_600_000, None), now).0,
-            "Idle \u{b7} 3h ago"
+            "Idle \u{b7} 3h"
         );
     }
 }

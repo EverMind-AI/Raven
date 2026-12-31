@@ -1606,6 +1606,40 @@ fn agent_sheet(state: &State, row: &ExtAgentRow, layout: Layout) -> El {
             !state.extagents_busy,
             move |s: &mut State| s.recheck_agent(&owner),
         ));
+        let picked_machine = state
+            .agent_where
+            .get(&name)
+            .filter(|(id, _)| !id.is_empty())
+            .and_then(|(id, _)| {
+                state
+                    .machines
+                    .as_ref()
+                    .and_then(|rows| rows.iter().find(|machine| &machine.id == id))
+            });
+        let offers_machines = !row.configured
+            && !row.builtin
+            && !row.vendored
+            && state
+                .machines
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|m| m.transport == "ssh"));
+        if offers_machines && let Some(machine) = picked_machine {
+            let connect_label = hub_fill(
+                "gui.machine.connect_on",
+                "Connect on {name}",
+                &[("name", &machine.name)],
+            );
+            let owner = name.clone();
+            actions = actions.child(mini_button_busy(
+                "agent-connect-machine",
+                connect_label.as_str(),
+                true,
+                false,
+                !busy,
+                busy,
+                move |s: &mut State| s.connect_agent_row(&owner),
+            ));
+        }
     } else if shown == AgentShown::On {
         if !row.builtin {
             if testing {
@@ -2253,7 +2287,13 @@ fn agent_model_field(state: &State, row: &ExtAgentRow) -> El {
         pill_btn = pill_btn.child(glyph(&icons::CHEVRON_DOWN, 12.0, FAINT));
     }
     if !menuless && !busy {
-        pill_btn = pill_btn.on_press(State::toggle_agent_model_list);
+        pill_btn = pill_btn.on_press(|s: &mut State, tx: &mut rune::Tx| {
+            let opening = !s.agent_model_open;
+            s.toggle_agent_model_list();
+            if opening {
+                tx.focus("agent-model-picker-search", true);
+            }
+        });
     }
     let mut pill_row = rune::row()
         .grow(1.0)
@@ -2322,71 +2362,6 @@ fn agent_model_field(state: &State, row: &ExtAgentRow) -> El {
             )
             .key("agent-model-error")
             .wrap_anywhere(),
-        );
-    }
-    if state.agent_model_open {
-        let choices = agent_models(state, row, current.as_deref().unwrap_or(""));
-        let mut list = col()
-            .key("agent-model-list")
-            .w_full()
-            .max_h(200.0)
-            .scroll(ScrollSpec::default())
-            .gap(4.0);
-        if choices.is_empty() && !state.model_busy {
-            let (key, fallback) = if source == "raven" {
-                ("gui.agent.model_no_provider", "Connect a provider first")
-            } else {
-                ("gui.agent.model_managed", "Managed by itself")
-            };
-            list = list.child(label(
-                shared_word(key, fallback).as_str(),
-                12.0,
-                450.0,
-                MUTED,
-            ));
-        }
-        for choice in choices {
-            let value = choice.value;
-            let title = choice.label;
-            let selected = choice.selected;
-            let provider = choice.provider;
-            let key = provider
-                .as_ref()
-                .map(|slug| format!("agent-model-{slug}-{value}"))
-                .unwrap_or_else(|| format!("agent-model-{value}"));
-            let owner = name.clone();
-            let value_owned = value.clone();
-            let enabled = !selected && !busy && !state.agent_menu_pending.contains(&name);
-            list = list.child(
-                rune::row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        label(title.as_str(), 12.0, 450.0, TEXT)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(caption_button(
-                        &key,
-                        if selected { "Selected" } else { "Use" },
-                        enabled,
-                        move |s: &mut State| {
-                            s.pick_agent_model(&owner, Some(value_owned.clone()), provider.clone());
-                            s.agent_model_open = false;
-                        },
-                    )),
-            );
-        }
-        stack = stack.child(
-            col()
-                .w_full()
-                .padding(6.0)
-                .radius(8.0)
-                .fill(color(PAPER))
-                .border_sides([1.0; 4], color(RULE))
-                .child(list.scroll_bar_styled(overlay_bar())),
         );
     }
     let label_key = shared_word("gui.agent.model_label", "Model");
@@ -2818,7 +2793,13 @@ fn family_sheet(state: &State, family: &str, layout: Layout) -> El {
             let pill = if menuless || busy_here {
                 pill
             } else {
-                pill.on_press(move |s: &mut State| s.toggle_family_model(&owner))
+                pill.on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    let opening = s.agent_family_model.as_deref() != Some(owner.as_str());
+                    s.toggle_family_model(&owner);
+                    if opening {
+                        tx.focus("agent-model-picker-search", true);
+                    }
+                })
             };
             let mut pill_box = rune::row().shrink().gap(4.0).center_y().child(pill);
             if picked.is_some() {
@@ -2874,69 +2855,6 @@ fn family_sheet(state: &State, family: &str, layout: Layout) -> El {
             },
         ));
         body = body.child(row_item);
-        if state.agent_family_model.as_deref() == Some(name.as_str()) && !missing {
-            let mut list = col()
-                .key(format!("family-model-list-{name}"))
-                .w_full()
-                .max_h(180.0)
-                .scroll(ScrollSpec::default())
-                .gap(3.0)
-                .padding(6.0)
-                .radius(8.0)
-                .fill(color(PAPER))
-                .border_sides([1.0; 4], color(RULE));
-            let choices = agent_models(
-                state,
-                member,
-                state
-                    .agent_picked
-                    .get(&name)
-                    .map(String::as_str)
-                    .unwrap_or(""),
-            );
-            if choices.is_empty() && !state.model_busy {
-                let (key, fallback) = if member.model_source == "raven" {
-                    ("gui.agent.model_no_provider", "Connect a provider first")
-                } else {
-                    ("gui.agent.model_managed", "Managed by itself")
-                };
-                list = list.child(label(
-                    shared_word(key, fallback).as_str(),
-                    12.0,
-                    450.0,
-                    MUTED,
-                ));
-            }
-            for choice in choices {
-                let value = choice.value;
-                let title = choice.label;
-                let selected = state.agent_picked.get(&name) == Some(&value);
-                let owner = name.clone();
-                let value_owned = value.clone();
-                list = list.child(
-                    rune::row()
-                        .w_full()
-                        .center_y()
-                        .gap(8.0)
-                        .child(
-                            label(title.as_str(), 12.0, 450.0, TEXT)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate(),
-                        )
-                        .child(caption_button(
-                            &format!("family-model-{name}-{value}"),
-                            if selected { "Selected" } else { "Use" },
-                            !selected,
-                            move |s: &mut State| {
-                                s.pick_family_model(&owner, Some(value_owned.clone()));
-                                s.agent_family_model = None;
-                            },
-                        )),
-                );
-            }
-            body = body.child(list);
-        }
     }
     body = body.scroll_bar_styled(overlay_bar());
     let header = rune::row()
@@ -2982,6 +2900,572 @@ fn family_sheet(state: &State, family: &str, layout: Layout) -> El {
         .border_sides([1.0; 4], color(RULE))
         .child(header)
         .child(body)
+}
+
+// -- the agent model picker ------------------------------------------------
+
+#[derive(Clone)]
+struct AgentPickerLabel {
+    label: String,
+    context_window: Option<u64>,
+}
+
+#[derive(Clone)]
+struct AgentPickerProvider {
+    id: String,
+    name: String,
+    models: Vec<String>,
+    labels: std::collections::BTreeMap<String, AgentPickerLabel>,
+}
+
+#[derive(Clone)]
+enum AgentPickerTarget {
+    Sheet(String),
+    Family(String),
+}
+
+struct AgentPickerView {
+    target: AgentPickerTarget,
+    providers: Vec<AgentPickerProvider>,
+    current: Option<(String, String)>,
+    empty_key: (&'static str, &'static str),
+    send_provider: bool,
+    anchor_key: String,
+    dialog_key: &'static str,
+}
+
+fn agent_picker_view(state: &State) -> Option<AgentPickerView> {
+    if state.agent_model_open {
+        let name = state.agent_selected.clone()?;
+        let row = state.agent_row(&name)?;
+        if crate::app::agent_model_menuless(state, row) {
+            return None;
+        }
+        let value = state.agent_model(row).unwrap_or("").to_owned();
+        let shown = (row.model_source != "fixed")
+            .then(|| {
+                crate::app::agent_shown_model(
+                    state,
+                    row,
+                    (!value.is_empty()).then_some(value.as_str()),
+                )
+            })
+            .flatten();
+        let current = shown.as_ref().map(|shown| {
+            let model = if row.model_source == "agent" {
+                value.clone()
+            } else {
+                shown.id.clone()
+            };
+            (model, shown.provider.clone())
+        });
+        let providers = agent_picker_providers(state, row, current.as_ref());
+        let empty_key = if row.model_source == "raven" {
+            ("gui.agent.model_no_provider", "Connect a provider first")
+        } else {
+            ("gui.agent.model_managed", "Managed by itself")
+        };
+        return Some(AgentPickerView {
+            target: AgentPickerTarget::Sheet(name),
+            providers,
+            current,
+            empty_key,
+            send_provider: row.model_source == "raven",
+            anchor_key: "agent-field-model".into(),
+            dialog_key: "agent-detail",
+        });
+    }
+    let name = state.agent_family_model.clone()?;
+    let family = state.agent_family_selected.as_deref()?;
+    let row = state.agent_row(&name)?;
+    if agent_family_of(row) != Some(family)
+        || crate::app::agent_section(row) == "missing"
+        || crate::app::agent_model_menuless(state, row)
+    {
+        return None;
+    }
+    let pick = state.agent_picked.get(&name).cloned().unwrap_or_default();
+    let shown = (!pick.is_empty())
+        .then(|| crate::app::agent_shown_model(state, row, Some(pick.as_str())))
+        .flatten();
+    let current = shown
+        .as_ref()
+        .map(|shown| (pick.clone(), shown.provider.clone()));
+    let providers = agent_picker_providers(state, row, current.as_ref());
+    Some(AgentPickerView {
+        target: AgentPickerTarget::Family(name.clone()),
+        providers,
+        current,
+        empty_key: ("gui.agent.model_managed", "Managed by itself"),
+        send_provider: false,
+        anchor_key: format!("agent-family-member-{name}"),
+        dialog_key: "agent-family-detail",
+    })
+}
+
+fn agent_picker_providers(
+    state: &State,
+    row: &ExtAgentRow,
+    current: Option<&(String, String)>,
+) -> Vec<AgentPickerProvider> {
+    if row.model_source == "raven" {
+        return crate::app::role_providers(state, "chat")
+            .into_iter()
+            .map(|provider| {
+                let held = current
+                    .filter(|(_, provider_id)| provider_id == &provider.slug)
+                    .map(|(model, _)| model.as_str());
+                let models = crate::app::role_offered_models(provider, "text", held);
+                let labels = provider
+                    .model_labels
+                    .iter()
+                    .map(|(model, facts)| {
+                        (
+                            model.clone(),
+                            AgentPickerLabel {
+                                label: facts.label.trim().to_owned(),
+                                context_window: facts.context_window,
+                            },
+                        )
+                    })
+                    .collect();
+                AgentPickerProvider {
+                    id: provider.slug.clone(),
+                    name: provider.name.clone(),
+                    models,
+                    labels,
+                }
+            })
+            .collect();
+    }
+    if row.model_source != "agent" {
+        return Vec::new();
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, AgentPickerProvider> =
+        std::collections::BTreeMap::new();
+    for choice in &row.model_choices {
+        let id = if choice.group.is_empty() {
+            row.name.clone()
+        } else {
+            choice.group.clone()
+        };
+        if !groups.contains_key(&id) {
+            order.push(id.clone());
+            groups.insert(
+                id.clone(),
+                AgentPickerProvider {
+                    id: id.clone(),
+                    name: id.clone(),
+                    models: Vec::new(),
+                    labels: std::collections::BTreeMap::new(),
+                },
+            );
+        }
+        if let Some(group) = groups.get_mut(&id) {
+            group.models.push(choice.value.clone());
+            if !choice.name.is_empty() {
+                group.labels.insert(
+                    choice.value.clone(),
+                    AgentPickerLabel {
+                        label: choice.name.clone(),
+                        context_window: None,
+                    },
+                );
+            }
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|id| groups.remove(&id))
+        .collect()
+}
+
+fn commit_agent_picker(
+    state: &mut State,
+    target: &AgentPickerTarget,
+    model: &str,
+    provider: Option<String>,
+) {
+    match target {
+        AgentPickerTarget::Sheet(name) => {
+            state.pick_agent_model(name, Some(model.to_owned()), provider);
+            state.close_agent_model_picker();
+        }
+        AgentPickerTarget::Family(name) => {
+            state.pick_family_model(name, Some(model.to_owned()));
+            state.close_family_model_picker();
+        }
+    }
+}
+
+fn close_agent_picker(state: &mut State, target: &AgentPickerTarget) {
+    match target {
+        AgentPickerTarget::Sheet(_) => state.close_agent_model_picker(),
+        AgentPickerTarget::Family(_) => state.close_family_model_picker(),
+    }
+}
+
+fn picker_empty(note: String) -> El {
+    el().key("agent-model-empty")
+        .w_full()
+        .px(14.0)
+        .py(18.0)
+        .center()
+        .transition(Transition::none())
+        .child(plain(note, 12.5, 450.0, FAINT))
+}
+
+fn agent_picker_placement(
+    anchor: Option<[f32; 4]>,
+    bounds: [f32; 4],
+    vw: f32,
+    vh: f32,
+) -> (f32, f32, bool) {
+    const TALL: f32 = 400.0;
+    const SHALLOW: f32 = 0.65;
+    if let Some([ax, ay, _, ah]) = anchor {
+        let bottom = ay + ah;
+        let w = (bounds[2] - 20.0 - ax).max(320.0).min(560.0);
+        let below = vh - bottom - 14.0;
+        let above = ay - 14.0;
+        let down = below >= TALL * SHALLOW || below >= above;
+        let h = (if down { below } else { above }).max(160.0).min(TALL);
+        return (w, h, !down);
+    }
+    let w = 320.0_f32.min((vw - 16.0).max(160.0));
+    let h = TALL.min((vh - 24.0).max(160.0));
+    let _ = bounds;
+    (w, h, false)
+}
+
+pub(super) fn hub_overlays(state: &State, layout: Layout, cx: &Cx<State>) -> Vec<El> {
+    let Some(view) = agent_picker_view(state) else {
+        return Vec::new();
+    };
+    let bounds = match cx.window_layout(view.dialog_key) {
+        Some(rect) => [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]],
+        None => [0.0, 0.0, layout.width, layout.height],
+    };
+    let anchor = cx
+        .window_layout(&view.anchor_key)
+        .or_else(|| cx.layout(&view.anchor_key));
+    let (w, h, above) = agent_picker_placement(anchor, bounds, layout.width, layout.height);
+    let backdrop_target = view.target.clone();
+    let panel = agent_model_picker_panel(state, &view, layout.width, w, h, above);
+    vec![
+        el().key("agent-model-picker-backdrop")
+            .w_full()
+            .h_full()
+            .anchored_backdrop(view.dialog_key)
+            .on_press(move |s: &mut State| close_agent_picker(s, &backdrop_target)),
+        panel,
+    ]
+}
+
+fn agent_model_picker_panel(
+    state: &State,
+    view: &AgentPickerView,
+    vw: f32,
+    w: f32,
+    h: f32,
+    above: bool,
+) -> El {
+    let title = shared_word("gui.agent.model_label", "Model");
+    let placeholder = shared_word("gui.model.pick_search", "Search or type a model ID");
+    let raw_query = state.agent_model_query.text.trim().to_owned();
+    let ql = raw_query.to_lowercase();
+    let hits_for = |provider: &AgentPickerProvider| -> Vec<String> {
+        if ql.is_empty() {
+            provider.models.clone()
+        } else {
+            provider
+                .models
+                .iter()
+                .filter(|model| model.to_lowercase().contains(&ql))
+                .cloned()
+                .collect()
+        }
+    };
+    let with_hits: Vec<&AgentPickerProvider> = view
+        .providers
+        .iter()
+        .filter(|provider| !hits_for(provider).is_empty())
+        .collect();
+    let shown_providers: Vec<&AgentPickerProvider> = if !ql.is_empty() && !with_hits.is_empty() {
+        with_hits.clone()
+    } else {
+        view.providers.iter().collect()
+    };
+    let current_provider = view
+        .current
+        .as_ref()
+        .map(|(_, provider)| provider.as_str())
+        .unwrap_or("");
+    let mut selected_id = state
+        .agent_model_provider
+        .clone()
+        .filter(|id| view.providers.iter().any(|provider| &provider.id == id))
+        .or_else(|| {
+            view.providers
+                .iter()
+                .find(|provider| provider.id == current_provider)
+                .map(|provider| provider.id.clone())
+        })
+        .unwrap_or_else(|| {
+            view.providers
+                .first()
+                .map(|provider| provider.id.clone())
+                .unwrap_or_default()
+        });
+    if !ql.is_empty()
+        && !with_hits.is_empty()
+        && !with_hits.iter().any(|provider| provider.id == selected_id)
+    {
+        selected_id = with_hits[0].id.clone();
+    }
+    let selected = shown_providers
+        .iter()
+        .find(|provider| provider.id == selected_id)
+        .or_else(|| shown_providers.first())
+        .map(|provider| (*provider).clone());
+    let rows = selected.as_ref().map(|p| hits_for(p)).unwrap_or_default();
+
+    let submit_target = view.target.clone();
+    let submit_model = rows.first().cloned();
+    let submit_provider = if view.send_provider {
+        selected.as_ref().map(|provider| provider.id.clone())
+    } else {
+        None
+    };
+    let submit_enabled = selected.is_some() && submit_model.is_some();
+    let search = text_input(
+        &state.agent_model_query,
+        TextStyle::new(14.0, 450.0).lh(21.0),
+    )
+    .key("agent-model-picker-search")
+    .label(placeholder.clone())
+    .grow(1.0)
+    .min_w(0.0)
+    .h(21.0)
+    .color(color(TEXT))
+    .placeholder(placeholder, color(FAINT))
+    .on_edit(|s: &mut State| &mut s.agent_model_query)
+    .on_submit(move |s: &mut State, _tx: &mut rune::Tx| {
+        if submit_enabled && let Some(model) = submit_model.as_ref() {
+            commit_agent_picker(s, &submit_target, model, submit_provider.clone());
+        }
+    });
+    let head = row()
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .px(14.0)
+        .py(10.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(LINE))
+        .child(plain(title.clone(), 13.5, 600.0, TEXT).shrink())
+        .child(glyph(&icons::SEARCH, 15.0, FAINT).ml(6.0))
+        .child(search);
+
+    let left_width = if vw <= 560.0 { 140.0 } else { 200.0 };
+    let mut left = col()
+        .key("agent-model-providers")
+        .w(left_width)
+        .h_full()
+        .min_h(0.0)
+        .gap(0.0)
+        .padding(8.0)
+        .border_sides([0.0, 1.0, 0.0, 0.0], color(LINE))
+        .scroll(ScrollSpec::default());
+    for provider in &shown_providers {
+        let id = provider.id.clone();
+        let selected_provider = selected_id == id;
+        let hits = hits_for(provider).len().to_string();
+        let mut button = row()
+            .key(format!("agent-model-provider-{id}"))
+            .role("button")
+            .label(provider.name.clone())
+            .help(provider.name.clone())
+            .focusable(true)
+            .w_full()
+            .py(7.0)
+            .px(10.0)
+            .gap(8.0)
+            .center_y()
+            .radius(8.0)
+            .transition(Transition::none())
+            .fill(if selected_provider {
+                color(RAISED)
+            } else {
+                Color::TRANSPARENT
+            });
+        if selected_provider {
+            button = button.current(rune::Current::True);
+        } else {
+            button = button.hover_fill(color(SURFACE));
+        }
+        let press_id = id.clone();
+        button = button
+            .child(provider_mark(state, &provider.name, &id, 20.0))
+            .child(
+                plain(
+                    provider.name.clone(),
+                    13.5,
+                    if selected_provider { 600.0 } else { 450.0 },
+                    TEXT,
+                )
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+            )
+            .child(plain(hits, 12.5, 450.0, FAINT));
+        if current_provider == id {
+            button = button.child(
+                el().key(format!("agent-model-provider-dot-{id}"))
+                    .size(5.0, 5.0)
+                    .radius(2.5)
+                    .fill(color(GOLD)),
+            );
+        }
+        left = left.child(button.on_press(move |s: &mut State| {
+            s.agent_model_provider = Some(press_id.clone());
+        }));
+    }
+    left = left.scroll_bar_styled(overlay_bar());
+
+    let mut right = col()
+        .key("agent-model-list")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .gap(0.0)
+        .padding(8.0)
+        .pb(12.0)
+        .scroll(ScrollSpec::default());
+    if selected.is_none() {
+        let note = shared_word(view.empty_key.0, view.empty_key.1);
+        right = right.child(picker_empty(note));
+    } else if rows.is_empty() {
+        let note = shared_word("gui.model.pick_none", "No models added here yet");
+        right = right.child(picker_empty(note));
+    } else if let Some(provider) = selected.as_ref() {
+        for model in &rows {
+            let facts = provider.labels.get(model);
+            let display = facts
+                .map(|facts| facts.label.as_str())
+                .filter(|label| !label.is_empty())
+                .unwrap_or(model.as_str())
+                .to_owned();
+            let on = view
+                .current
+                .as_ref()
+                .is_some_and(|(current_model, current_provider)| {
+                    current_model == model && current_provider == &provider.id
+                });
+            let win = facts
+                .and_then(|facts| facts.context_window)
+                .filter(|w| *w > 0);
+            let key = if view.send_provider {
+                format!("agent-model-{}-{model}", provider.id)
+            } else {
+                format!("agent-model-{model}")
+            };
+            let target = view.target.clone();
+            let picked_model = model.clone();
+            let provider_arg = if view.send_provider {
+                Some(provider.id.clone())
+            } else {
+                None
+            };
+            let mut item = row()
+                .key(key)
+                .role("button")
+                .label(display.clone())
+                .focusable(true)
+                .w_full()
+                .py(7.0)
+                .px(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(8.0)
+                .transition(Transition::none())
+                .hover_fill(color(SURFACE))
+                .child(
+                    plain(display, 13.0, 450.0, TEXT)
+                        .font(TextStyle::new(13.0, 450.0).mono().lh(19.5))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                );
+            if on {
+                item = item.child(plain("\u{2713}", 14.0, 450.0, WARM));
+            }
+            if let Some(win) = win {
+                let mut win_el = plain(format!("{}k", win / 1000), 11.5, 450.0, FAINT);
+                if on {
+                    win_el = win_el.ml(8.0);
+                }
+                item = item.child(win_el);
+            }
+            right = right.child(item.on_press(move |s: &mut State| {
+                commit_agent_picker(s, &target, &picked_model, provider_arg.clone());
+            }));
+        }
+    }
+    right = right.scroll_bar_styled(overlay_bar());
+
+    let mut panel = col()
+        .key("agent-model-picker")
+        .role("dialog")
+        .label(title)
+        .anchored(
+            view.anchor_key.as_str(),
+            if above {
+                rune::Side::Top
+            } else {
+                rune::Side::Bottom
+            },
+            rune::Align::Start,
+            6.0,
+        )
+        .anchored_flip(false)
+        .w(w)
+        .h(h)
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(color(PAPER))
+        .border_sides([1.0; 4], color(LINE))
+        .box_shadows_slice(&floating(light_mode()))
+        .child(head)
+        .child(
+            row()
+                .key("agent-model-picker-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(left)
+                .child(right),
+        );
+    if motion_allowed() {
+        let origin = rune::Vec2::new(0.0, if above { 1.0 } else { 0.0 });
+        let enter = Transition::scale_anchor(0.94, origin)
+            .combined(Transition::offset(0.0, if above { 6.0 } else { -6.0 }))
+            .combined(Transition::opacity());
+        panel = panel
+            .transition(Transition::asymmetric(enter, enter))
+            .transition_motion(
+                Curve::tween(0.36, Easing::cubic(0.2, 1.45, 0.35, 1.0)),
+                Curve::tween(0.15, Easing::EASE_IN),
+            )
+            .transition_opacity_motion(
+                Curve::tween(0.17, Easing::EASE),
+                Curve::tween(0.15, Easing::EASE_IN),
+            );
+    } else {
+        panel = panel.transition(Transition::none());
+    }
+    panel
 }
 
 // -- channels --------------------------------------------------------------
@@ -3935,4 +4419,26 @@ fn channel_form_body(state: &State, channel: &ChannelRow, name: &str) -> El {
         |s: &mut State| s.save_channel(),
     ));
     body.child(foot).scroll_bar_styled(overlay_bar())
+}
+
+#[cfg(test)]
+mod picker_geometry_tests {
+    use super::agent_picker_placement;
+
+    #[test]
+    fn the_picker_keeps_the_web_client_geometry() {
+        let bounds = [200.0, 100.0, 720.0, 600.0];
+        let (w, h, above) =
+            agent_picker_placement(Some([300.0, 150.0, 200.0, 34.0]), bounds, 1060.0, 730.0);
+        assert_eq!((w, h, above), (400.0, 400.0, false));
+        let (w, h, above) =
+            agent_picker_placement(Some([100.0, 412.0, 200.0, 34.0]), bounds, 1060.0, 730.0);
+        assert_eq!((w, h, above), (560.0, 270.0, false));
+        let (w, h, above) =
+            agent_picker_placement(Some([600.0, 650.0, 100.0, 30.0]), bounds, 1060.0, 730.0);
+        assert_eq!((w, h, above), (320.0, 400.0, true));
+        let (w, h, above) =
+            agent_picker_placement(Some([600.0, 100.0, 100.0, 30.0]), bounds, 1060.0, 730.0);
+        assert_eq!((w, h, above), (320.0, 400.0, false));
+    }
 }

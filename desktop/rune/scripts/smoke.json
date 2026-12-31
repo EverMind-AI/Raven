@@ -362,7 +362,12 @@
       "key": "agent-model-toggle"
     },
     {
-      "t": 15.05,
+      "t": 14.92,
+      "type": "tap",
+      "key": "agent-model-provider-Anthropic"
+    },
+    {
+      "t": 15.1,
       "type": "tap",
       "key": "agent-model-claude-sonnet"
     },

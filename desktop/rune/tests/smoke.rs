@@ -502,12 +502,14 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 52] = [
         &[
             "agent-detail",
             "agent-field-model",
+            "agent-model-picker",
             "agent-model-list",
+            "agent-model-provider-OpenAI",
+            "agent-model-provider-Anthropic",
             "agent-model-gpt-5",
-            "agent-model-claude-sonnet",
             "agent-model-clear",
         ],
-        &["agent-install"],
+        &["agent-install", "agent-model-claude-sonnet"],
     ),
     (
         "15.20",
@@ -2589,7 +2591,7 @@ fn the_task_board_counts_its_cards_and_folds_completed() {
         "Idle 0",
         "Nothing here",
         "Show completed 1",
-        "Needs you \u{b7} 2m ago",
+        "Needs you \u{b7} 2m",
         "Running \u{b7} 1m ",
         "events 2 \u{b7} subagents 1",
     ] {
