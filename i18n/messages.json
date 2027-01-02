@@ -12765,6 +12765,18 @@
       "en": "Session",
       "zh": "会话"
     },
+    "gui.trajectory.loading": {
+      "en": "Loading trajectory...",
+      "zh": "正在加载轨迹…"
+    },
+    "gui.trajectory.empty": {
+      "en": "No trajectory entries for this session",
+      "zh": "此会话没有轨迹记录"
+    },
+    "gui.trajectory.index_failed": {
+      "en": "Trajectory indexing failed",
+      "zh": "轨迹索引失败"
+    },
     "gui.trajectory.scanning": {
       "en": "Scanning {done} / {total} MiB",
       "zh": "正在扫描 {done} / {total} MiB"

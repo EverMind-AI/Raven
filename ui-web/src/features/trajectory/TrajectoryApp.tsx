@@ -26,14 +26,18 @@ function Status(): JSX.Element | null {
   const s = useSyncExternalStore(store.subscribe, store.get)
   const lines: JSX.Element[] = []
   const index = s.indexState
-  if (index && index.phase !== 'ready' && s.entries.length) {
+  if (!s.fault && index?.phase === 'scanning') {
     lines.push(<span key="scan">{t('gui.trajectory.scanning', { done: mib(index.scanned_bytes), total: mib(index.total_bytes) })}</span>)
+  } else if (!s.entries.length && !s.fault && !index?.failure && index?.phase !== 'failed') {
+    const ready = s.snapshotReady && !s.listing && index?.phase === 'ready'
+    lines.push(<span key="result">{ready ? t('gui.trajectory.empty') : t('gui.trajectory.loading')}</span>)
   }
   if (index && index.head_truncated > 0) {
     lines.push(<span key="head">{t('gui.trajectory.truncated', { n: index.head_truncated })}</span>)
   }
-  if (index && index.failure) {
-    lines.push(<span key="index" className="trajectory-status-bad">{t('gui.trajectory.failure', { detail: index.failure })}</span>)
+  if (index?.failure || index?.phase === 'failed') {
+    const message = index.failure ? t('gui.trajectory.failure', { detail: index.failure }) : t('gui.trajectory.index_failed')
+    lines.push(<span key="index" className="trajectory-status-bad">{message}</span>)
   }
   if (s.fault) {
     lines.push(<span key="fault" className="trajectory-status-bad">{t('gui.trajectory.fault', { detail: s.fault })}</span>)

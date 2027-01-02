@@ -37,11 +37,13 @@ const one: TrajectoryEntry = {
 let indexState: TrajectoryIndexState = READY
 let recording = true
 
+const snapshot = (entries: TrajectoryEntry[]) => ({
+  epoch: 'e1', snapshot_revision: 1, entries, next_cursor: null, index_state: indexState, complete: indexState.phase === 'ready',
+})
+
 const source: TrajectorySource = {
   state: async () => ({ enabled: true, policy_revision: 1, recording_enabled: recording }),
-  list: async () => ({
-    epoch: 'e1', snapshot_revision: 1, entries: [one], next_cursor: null, index_state: indexState, complete: true,
-  }),
+  list: async () => snapshot([one]),
   changes: async (_k, epoch, after) => ({
     epoch, from_revision: after, to_revision: after, upserts: [], removed: [], has_more: false,
     reset_required: false, index_state: indexState,
@@ -90,6 +92,48 @@ describe('the trajectory island', () => {
     expect([...root.children].map((c) => c.className)).toEqual(['trajectory-body'])
     expect(document.querySelectorAll('[data-row="agent"]').length).toBeGreaterThan(0)
     expect(document.querySelectorAll('[data-row="turn"]').length).toBeGreaterThan(0)
+  })
+
+  it('announces loading and scan progress before the first row, then clears the status when ready', async () => {
+    indexState = { ...READY, phase: 'scanning', scanned_bytes: 1048576, total_bytes: 4194304 }
+    vi.spyOn(source, 'list').mockResolvedValueOnce(snapshot([]))
+    const { getByRole } = render(<TrajectoryApp />)
+    const line = getByRole('status')
+    expect(line.textContent).toBe('gui.trajectory.loading')
+    await act(() => store.load())
+    expect(line.textContent).toBe('gui.trajectory.scanning {"done":"1.0","total":"4.0"}')
+
+    const batch = await source.changes('gui:a', 'e1', 1)
+    act(() => { store.applyChanges({ ...batch, upserts: [one], to_revision: 2 }) })
+    expect(document.querySelector('[data-row="turn"]')).not.toBeNull()
+    expect(status()).toEqual(['gui.trajectory.scanning {"done":"1.0","total":"4.0"}'])
+    act(() => { store.applyChanges({ ...batch, from_revision: 2, to_revision: 2, index_state: READY }) })
+    expect(status()).toEqual([])
+  })
+
+  it('reports an empty trajectory only once the live index is ready', async () => {
+    indexState = { ...READY, phase: 'scanning' }
+    vi.spyOn(source, 'list').mockResolvedValueOnce(snapshot([]))
+    await draw()
+    expect(status()).not.toContain('gui.trajectory.empty')
+    const batch = await source.changes('gui:a', 'e1', 1)
+    act(() => { store.applyChanges({ ...batch, index_state: READY }) })
+    expect(status()).toEqual(['gui.trajectory.empty'])
+    act(() => { store.snapshotStale() })
+    expect(status()).toEqual(['gui.trajectory.loading'])
+  })
+
+  it('shows faults and index failures instead of loading or an empty result', async () => {
+    indexState = { ...READY, phase: 'failed' }
+    vi.spyOn(source, 'list').mockResolvedValueOnce(snapshot([]))
+    render(<TrajectoryApp />)
+    act(() => { store.liveFailed(new Error('offline')) })
+    expect(status()).toEqual(['gui.trajectory.fault {"detail":"offline"}'])
+    await act(() => store.load())
+    expect(status()).toEqual(['gui.trajectory.index_failed'])
+    const batch = await source.changes('gui:a', 'e1', 1)
+    act(() => { store.applyChanges({ ...batch, index_state: { ...indexState, failure: 'disk' } }) })
+    expect(status()).toEqual(['gui.trajectory.failure {"detail":"disk"}'])
   })
 
   it('says what the index wants said, one line each', async () => {
