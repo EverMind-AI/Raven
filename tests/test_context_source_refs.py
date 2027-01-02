@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from raven.agent.tools.context_retrieve import ContextRetrieveTool
-from raven.security.trust import wrap_untrusted
+from raven.security.trust import fence_span, wrap_untrusted
 from raven.session.manager import Session, SessionManager
 from raven.session.refs import (
     TOOL_RESULT_TRUNCATION_MARKER,
@@ -440,6 +440,31 @@ def test_a_tail_preview_marker_is_reported_truncated() -> None:
 
     assert is_truncated(fenced)
     assert tool_result_view(fenced) == fenced
+
+
+def test_an_unfenced_tail_preview_over_the_view_limit_keeps_its_marker() -> None:
+    tail = TOOL_RESULT_TRUNCATION_MARKER + "\n" + "y" * 120
+
+    view = tool_result_view(tail, limit=100)
+
+    assert view.startswith(TOOL_RESULT_TRUNCATION_MARKER + "\n")
+    assert view.count("y") == 99
+    assert "21 more characters of the stored result not shown here" in view
+
+
+def test_a_fenced_tail_preview_over_the_view_limit_keeps_its_marker_and_fence() -> None:
+    tail = TOOL_RESULT_TRUNCATION_MARKER + "\n" + "y" * 120
+    fenced = wrap_untrusted(tail, source="exec")
+
+    view = tool_result_view(fenced, limit=100)
+    span = fence_span(view)
+
+    assert span is not None
+    assert view.startswith("[BEGIN UNTRUSTED exec #")
+    assert "[END UNTRUSTED exec #" in view
+    assert span[1].startswith(TOOL_RESULT_TRUNCATION_MARKER + "\n")
+    assert span[1].count("y") == 99
+    assert "21 more characters of the stored result not shown here" in span[1]
 
 
 def test_a_tool_result_view_cuts_long_text_and_says_how_much() -> None:
