@@ -24,6 +24,7 @@ from loguru import logger
 
 from raven.i18n import zh_lexicon
 from raven.observability.purpose import purpose as _llm_purpose
+from raven.utils.text import CJK_RE
 
 TITLE_BUDGET = 24
 """Codepoints a generated title is asked (and clamped) to fit."""
@@ -83,14 +84,7 @@ def _unwrap(text: str) -> str:
     return text
 
 
-def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
-    """A model's answer as a storable title, or ``None`` to keep the fallback.
-
-    Strips the label and the wrapping quotes a model adds around an otherwise
-    good title, then clamps to ``budget``. Returns ``None`` for an empty answer
-    and for one past ``budget * TITLE_DISCARD_FACTOR`` -- see
-    ``TITLE_DISCARD_FACTOR`` for why that case is dropped rather than cut.
-    """
+def _prepare_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
     text = collapse_to_line(raw)
     text = _unwrap(_LABEL.sub("", text).strip())
     text = text.rstrip("\u3002.!\uff01?\uff1f ,\uff0c;\uff1b:\uff1a")
@@ -103,7 +97,42 @@ def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
     if len(text) > budget * TITLE_DISCARD_FACTOR:
         logger.debug("session title: model answered {} chars, past the discard line; keeping fallback", len(text))
         return None
-    return text[:budget]
+    return text
+
+
+def clean_model_title(raw: str, *, budget: int = TITLE_BUDGET) -> str | None:
+    """A model's answer as a storable title, or ``None`` to keep the fallback.
+
+    Strips the label and the wrapping quotes a model adds around an otherwise
+    good title, then clamps to ``budget``. Returns ``None`` for an empty answer
+    and for one past ``budget * TITLE_DISCARD_FACTOR`` -- see
+    ``TITLE_DISCARD_FACTOR`` for why that case is dropped rather than cut.
+    """
+    text = _prepare_model_title(raw, budget=budget)
+    if text is None:
+        return None
+    return clip_auto_title(text, budget) or None
+
+
+def clip_auto_title(text: str, budget: int) -> str:
+    """Clip to ``budget`` characters, preferring a word boundary.
+
+    A space boundary that keeps less than half the budget is skipped in favor
+    of the hard cut: a short leading word before a long path or URL would
+    otherwise collapse the title to that word alone. Strip trailing spaces,
+    slashes, and hyphens before testing whether the boundary is usable. If
+    stripping empties the hard cut, keep the original prefix, including any
+    trailing space.
+    """
+    if len(text) <= budget:
+        return text
+    boundary = text.rfind(" ", 0, budget + 1)
+    if boundary > 0:
+        clipped = text[:boundary].rstrip(" /-")
+        if clipped and len(clipped) >= budget // 2:
+            return clipped
+    hard = text[:budget]
+    return hard.rstrip(" /-") or hard
 
 
 def title_tool_schema(budget: int = TITLE_BUDGET) -> list[dict[str, Any]]:
@@ -125,11 +154,8 @@ def title_tool_schema(budget: int = TITLE_BUDGET) -> list[dict[str, Any]]:
                         "title": {
                             "type": "string",
                             "description": (
-                                f"The conversation's title, at most {budget} characters "
-                                f"(about {budget // 2} Chinese characters). Name what the user "
-                                "wants done, in the user's own language: 'Fix the login redirect' / "
-                                f"'{zh_lexicon.TITLE_EXAMPLE}'. No quotes, no trailing punctuation, "
-                                "no 'Title:' prefix."
+                                f"At most {budget} characters in the language of the request. "
+                                "Name the specific task or question. No quotes, trailing punctuation or 'Title:' prefix."
                             ),
                         },
                     },
@@ -153,7 +179,9 @@ def build_title_prompt(first_message: str, *, budget: int = TITLE_BUDGET) -> lis
             "content": (
                 "You name conversations. Read the user's opening message and call "
                 f"{_TOOL_NAME} with a title of at most {budget} characters that says what "
-                "they want done. Write it in the language they used. Nothing else."
+                "they want done. Match the language of the request, not quoted material. "
+                "Do not translate. Preserve names and acronyms. Include the specific action, "
+                "issue or metric when given, not just the project name. Nothing else."
             ),
         },
         {"role": "user", "content": first_message},
@@ -184,6 +212,15 @@ def extract_title(response: Any) -> str | None:
     # this config steers people toward is exactly the one that skips the tool
     # call and adds preamble, so the mechanical title is the better answer here.
     return None
+
+
+def _matches_request(title: str, request: str) -> bool:
+    if CJK_RE.search(title):
+        return bool(CJK_RE.search(request))
+    if " " in title:
+        return True
+    words = re.findall(r"\w+(?:[.-]\w+)*", request.casefold())
+    return len(words) < 2 or title.casefold() not in words
 
 
 async def generate_title(
@@ -218,4 +255,13 @@ async def generate_title(
         # without this line there is nothing anywhere saying why.
         logger.debug("session title: the model answered without calling the tool; keeping fallback")
         return None
-    return clean_model_title(raw, budget=budget)
+    title = _prepare_model_title(raw, budget=budget)
+    if title is None:
+        return None
+    if not _matches_request(title, first_message):
+        if CJK_RE.search(title):
+            logger.debug("session title: model answered in a script the request did not use; keeping fallback")
+        else:
+            logger.debug("session title: model repeated one word of the request; keeping fallback")
+        return None
+    return clip_auto_title(title, budget) or None

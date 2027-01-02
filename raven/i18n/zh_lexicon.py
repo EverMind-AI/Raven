@@ -203,10 +203,6 @@ LEGACY_ATTENTION_HEADERS: dict[str, str] = {
 TOOL_SEARCH_QUERY_EXAMPLE = "生成图片"
 """A tool-search query in Chinese, shown beside an English one so the model
 recognises either phrasing."""
-TITLE_EXAMPLE = "修复登录跳转"
-"""A conversation title in Chinese, paired with its English form in the
-title tool's parameter description."""
-
 TRIGGER_STOPWORDS: frozenset[str] = frozenset(
     {
         "帮我",  # bang wo: "help me"

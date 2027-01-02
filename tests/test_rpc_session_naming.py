@@ -89,6 +89,55 @@ async def test_names_a_fresh_session_and_says_so_on_its_own_conversation(tmp_pat
     ]
 
 
+@pytest.mark.parametrize(
+    ("opening", "answer", "keyword"),
+    [
+        ("Why did the Skylark build fail?", "Skylark\u6784\u5efa\u5931\u8d25", "build"),
+        ("Fix the Orchard checkout timeout", "Orchard API \u8d85\u65f6", "checkout"),
+        ("Fix the orchard checkout timeout", "Title: Orchard.", "checkout"),
+        ("Check Skylark-Web latency", "Skylark-Web", "latency"),
+        ("Fix Skylark API timeout errors in checkout", "\u4fee\u590d Skylark API \u8d85\u65f6", "timeout"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_bad_title_keeps_the_saved_request(tmp_path: Path, opening: str, answer: str, keyword: str) -> None:
+    mgr = SessionManager(tmp_path)
+    provider, emitter = _Provider(answer), _Emitter()
+    task = _start(mgr, provider, emitter, text=opening)
+    assert task is not None
+    session = mgr.get_or_create("tui:name01")
+    session.add_message("user", opening)
+    mgr.save(session)
+    fallback = session.metadata["title"]
+    await task
+
+    stored = SessionManager(tmp_path).get_or_create("tui:name01").metadata
+    assert stored["title"] == fallback
+    assert keyword in fallback.lower()
+    assert fallback.split() == opening.split()[: len(fallback.split())]
+    assert stored["title_auto"] is True
+    assert provider.calls == 1
+    assert [(e["type"], e["payload"]["reason"]) for _, e in emitter.events] == [("session.naming_ended", "no_title")]
+
+
+@pytest.mark.parametrize(
+    ("opening", "answer"),
+    [
+        ("Why did the Skylark build fail?", "Skylark Build Failure"),
+        ("Skylark", "Skylark"),
+        ("Skylark \u6784\u5efa\u5931\u8d25", "Skylark \u6784\u5efa"),
+        ("\u4fee\u590d\u767b\u5f55\u8df3\u8f6c", "\u4fee\u590d\u767b\u5f55"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_preserves_valid_task_and_sparse_titles(tmp_path: Path, opening: str, answer: str) -> None:
+    mgr = SessionManager(tmp_path)
+    task = _start(mgr, _Provider(answer), _Emitter(), text=opening)
+    assert task is not None
+    await task
+    assert mgr.get_or_create("tui:name01").metadata["title"] == answer
+
+
 @pytest.mark.asyncio
 async def test_a_greeting_is_not_worth_a_model_call(tmp_path: Path) -> None:
     mgr = SessionManager(tmp_path)
@@ -546,6 +595,47 @@ async def test_a_rename_typed_mid_call_is_reported_as_a_rename(tmp_path: Path) -
     await task
 
     assert _ended_reasons(emitter) == ["renamed"]
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_generated_title_is_logged_without_the_title(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.session.manager import TITLE_STORAGE_MAX
+
+    messages: list[str] = []
+    monkeypatch.setattr(
+        "raven.rpc.session_naming.logger.debug",
+        lambda msg, *args: messages.append(msg.format(*args)),
+    )
+    mgr = SessionManager(tmp_path)
+
+    emitter = _Emitter()
+    task = _start(mgr, _Provider(delay=0.05), emitter, session_key="tui:dropped-rename")
+    assert task is not None
+    mgr.get_or_create("tui:dropped-rename").set_title("Release checklist")
+    await task
+
+    assert _ended_reasons(emitter) == ["renamed"]
+    assert messages
+    assert all("Cut a release" not in message for message in messages)
+
+    messages.clear()
+    emitter = _Emitter()
+    long_title = "secret-" + "y" * (TITLE_STORAGE_MAX + 10)
+    task = _start(
+        mgr,
+        _Provider(long_title),
+        emitter,
+        session_key="tui:dropped-long",
+        budget=TITLE_STORAGE_MAX + 50,
+    )
+    assert task is not None
+    await task
+
+    assert _ended_reasons(emitter) == ["no_title"]
+    assert messages
+    assert all(long_title not in message and "secret-" not in message for message in messages)
 
 
 class TestTheQuickPinDecidesWhoNamesTheSession:

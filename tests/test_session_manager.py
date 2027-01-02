@@ -22,6 +22,7 @@ from raven.session.manager import (
     Session,
     SessionManager,
     SessionWriterConflictError,
+    derive_title,
     new_chat_id,
     read_session_file,
     repair_dangling_tool_calls,
@@ -3294,6 +3295,18 @@ def test_set_title_refuses_a_name_past_the_storage_ceiling(tmp_path: Path):
         session.set_title("x" * 201)
 
     assert session.metadata.get("title") is None
+
+
+def test_derived_title_falls_back_to_the_hard_cut_before_a_long_token():
+    """A short opening word before a long path must not become the whole name."""
+    assert derive_title("Please investigate src/features/composer/store.ts error") == (
+        "Please investigate src/features/composer"
+    )
+
+
+def test_derived_title_keeps_a_separator_only_opening():
+    """A separator-only opening still yields a title instead of None."""
+    assert derive_title("-" * 41) == "-" * 40
 
 
 def test_generated_title_replaces_an_auto_named_one(tmp_path: Path):

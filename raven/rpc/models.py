@@ -1956,11 +1956,11 @@ class SessionNamingEndedPayload(_Strict):
         ...,
         description=(
             "Why no title was published. 'timeout' the call outran its budget; 'no_title' it came "
-            "back with nothing usable -- the "
-            "model answered without calling the naming tool, or the provider failed and "
-            "`generate_title` swallowed it (that one logs its cause at debug); 'error' the naming "
-            "code itself raised, which is a bug in this seam rather than a model that had nothing "
-            "to say; 'renamed' a person named the session while the call was running."
+            "back with nothing usable -- for example, the model did not call the naming tool, its "
+            "title was rejected for not matching the request's language or task, or the provider "
+            "failed and `generate_title` swallowed it; 'error' the naming code itself raised, which "
+            "is a bug in this seam rather than a model that had nothing to say; 'renamed' a person "
+            "named the session while the call was running."
         ),
     )
 
