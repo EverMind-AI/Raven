@@ -458,6 +458,33 @@ def test_the_tool_guide_gives_the_syntax_note_s_advice():
     assert "fix it before moving on" not in guide
 
 
+def test_the_tool_guide_tells_the_two_grep_incomplete_warnings_apart(tmp_path, monkeypatch):
+    """Both grep warnings open with "Warning: search incomplete": a guide naming only the timeout sent the model after the wrong
+    cause when rg skipped unreadable paths. The guide quotes each cause's own
+    wording, so it must keep matching the text the tool emits."""
+    from raven.agent.tools import file_search
+
+    guide = " ".join((PLUGIN_DIR / "prompts" / "TOOLS_CODE.md").read_text(encoding="utf-8").split())
+    skipped = file_search.GrepTool()._skipped_warning(["a/b"], Path("."))
+    assert skipped.startswith("Warning: search incomplete")
+    assert "these paths could not be read and were skipped" in skipped
+    assert "these paths could not be read and were skipped" in guide
+    assert "the Python fallback exceeded its" in guide
+
+    # force the fallback to time out and read the warning it really emits
+    async def timed_out():
+        tool = file_search.GrepTool(workspace=tmp_path, allowed_dirs=(tmp_path,))
+        (tmp_path / "f.txt").write_text("hello\n")
+        with monkeypatch.context() as m:
+            m.setattr(file_search, "_resolve_rg", lambda: None)
+            m.setattr(file_search.tree_walk, "WALK_DEADLINE_S", 0)
+            return await tool.execute(pattern="hello")
+
+    emitted = " ".join(asyncio.run(timed_out()).split())
+    assert emitted.startswith("Warning: search incomplete")
+    assert "the Python fallback exceeded its" in emitted
+
+
 def test_the_name_checker_is_loaded_with_the_module_not_by_the_first_check():
     """A cold import of the checker inside a check's wait can outlast the wait
     on a cold runner, which reported diagnostics unavailable for a file with a

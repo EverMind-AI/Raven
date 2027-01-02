@@ -107,9 +107,14 @@ the host exec instead; follow that tool's stated limits and failure behavior.
   before it covered the tree, absence of a match is NOT conclusive there, and a
   higher `limit` does not help — narrow the path or pattern and run it again;
   an error means the search failed, not that there are no matching files
-- A `grep` result that begins "Warning: search incomplete" means the fallback
-  scanner ran out of time: absence of a match is NOT conclusive there — narrow
-  the search path and run it again
+- A `grep` result that begins "Warning: search incomplete" has two causes, told
+  apart by the rest of the line. "the Python fallback exceeded its ... traversal
+  budget" means the fallback scanner ran out of time: absence of a match is NOT
+  conclusive — narrow the search path and run it again. "these paths could not
+  be read and were skipped: ..." means the search finished but the listed paths
+  were NOT searched: matches shown are real, but absence of a match inside
+  those paths is NOT conclusive — fix access to them or inspect them another
+  way; narrowing the path does not help
 
 ## todo — the checklist
 
