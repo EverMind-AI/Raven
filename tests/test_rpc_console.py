@@ -68,6 +68,7 @@ def test_the_settings_whitelist_is_exactly_this_set() -> None:
                 "keenable",
                 "deepseek",
                 "sofya",
+                "searchapi",
             )
         ),
         "tools.media.image.apiKey",

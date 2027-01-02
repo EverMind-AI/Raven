@@ -276,6 +276,13 @@ _SEARCH_REQUESTS: dict[str, tuple[str, str, dict[str, Any], dict[str, str]]] = {
         {"json": {"query": "q1", "max_results": 4, "search_depth": "snippets"}},
         {"Authorization": "Bearer k"},
     ),
+    # No count: Google answers one page of up to ten rows, and the cut is ours.
+    "searchapi": (
+        "GET",
+        "https://www.searchapi.io/api/v1/search",
+        {"params": {"engine": "google", "q": "q1"}},
+        {"Authorization": "Bearer k"},
+    ),
 }
 
 
@@ -339,7 +346,11 @@ async def test_probe_spends_exactly_one_result_on_the_vendors_own_request(
     got_method, got_url, kwargs = client.calls[0]
     assert (got_method, got_url) == (method, url)
     size = kwargs.get("json") or kwargs.get("params")
-    assert 1 in size.values(), "one result is the whole budget of a probe"
+    if vendor == "searchapi":
+        # No count to shrink: Google answers one page whatever is asked.
+        assert set(size) == {"engine", "q"}
+    else:
+        assert 1 in size.values(), "one result is the whole budget of a probe"
     for header, value in auth.items():
         assert kwargs["headers"][header] == value
     assert detail == ("1 result(s)" if vendor == "serper" else "0 result(s)")
@@ -406,6 +417,9 @@ _SEARCH_PAYLOADS: dict[str, Any] = {
     "keenable": {"results": [{"title": "T1", "url": "https://a.example", "description": "", "snippet": "S1"}]},
     "deepseek": {"results": [{"title": "T1", "url": "https://a.example", "snippet": "SHORT", "summary": "S1"}]},
     "sofya": {"results": [{"title": "T1", "url": "https://a.example", "content": "S1", "description": "S1"}]},
+    "searchapi": {
+        "organic_results": [{"title": "T1", "link": "https://a.example", "snippet": "S1", "domain": "a.example"}]
+    },
 }
 
 
@@ -483,6 +497,93 @@ async def test_a_sofya_status_error_names_the_vendor_and_status_only(
 
     assert rendered == f"Error: Sofya answered HTTP {status}"
     assert "sofya_live_test" not in rendered
+
+
+_GOTO = "https://www.google.com/goto?url=CAESabc&gsessionid=xyz"
+
+
+async def test_searchapi_names_the_site_behind_a_google_redirect_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Google serves most links, top results included, as ``google.com/goto``
+    redirects. The link is kept, since it is the only one to the page, and the
+    site from ``domain`` goes in front of the snippet; a direct link is left as
+    it came. A row without ``domain`` falls back to ``source``."""
+    payload = {
+        "search_metadata": {"status": "Success"},
+        "organic_results": [
+            {"position": 1, "title": "T1", "link": "https://a.example/p", "domain": "a.example", "snippet": "S1"},
+            {"position": 2, "title": "T2", "link": _GOTO, "domain": "www.b.example", "snippet": "S2"},
+            {"position": 3, "title": "T3", "link": _GOTO, "domain": "c.example"},
+            {"position": 4, "title": "T4", "link": _GOTO, "source": "Medium", "snippet": "S4"},
+        ],
+    }
+    with _patched(monkeypatch, payload):
+        rendered = await WebSearchTool(api_key="k", provider="searchapi").execute("q1")
+
+    assert "1. T1\n   https://a.example/p\n   S1" in rendered
+    assert f"2. T2\n   {_GOTO}\n   [www.b.example] S2" in rendered
+    assert f"3. T3\n   {_GOTO}\n   [c.example]" in rendered
+    # Some redirect rows carry no ``domain``; ``source`` names the site instead.
+    assert f"4. T4\n   {_GOTO}\n   [Medium] S4" in rendered
+
+
+async def test_searchapi_cuts_googles_page_to_the_count_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [{"title": f"T{i}", "link": f"https://{i}.example", "snippet": f"S{i}"} for i in range(1, 11)]
+    with _patched(monkeypatch, {"organic_results": rows}) as client:
+        rendered = await WebSearchTool(api_key="k", provider="searchapi").execute("q1", count=3)
+
+    assert "num" not in client.calls[0][2]["params"]
+    assert "3. T3" in rendered and "4. T4" not in rendered
+
+
+async def test_searchapi_renders_the_answer_box_and_knowledge_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {
+        "answer_box": {"answer": "ANSWER"},
+        "knowledge_graph": {"title": "KG", "description": "KG-DESC"},
+        "organic_results": [{"title": "T1", "link": "https://a.example", "snippet": "S1"}],
+    }
+    with _patched(monkeypatch, payload):
+        rendered = await WebSearchTool(api_key="k", provider="searchapi").execute("q1")
+
+    assert "Answer: ANSWER" in rendered
+    assert "Knowledge: KG\n   KG-DESC" in rendered
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"search_metadata": {"status": "Success"}, "error": "Google didn't return any results."},
+        {"search_metadata": {"status": "Success"}},
+    ],
+    ids=["error-says-no-results", "no-error-no-rows"],
+)
+async def test_searchapi_with_no_results_is_a_dry_search(
+    payload: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _patched(monkeypatch, payload):
+        rendered = await WebSearchTool(api_key="k", provider="searchapi").execute("q1")
+
+    assert rendered == "No results for: q1"
+
+
+async def test_a_searchapi_error_inside_a_200_reads_as_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    with _patched(monkeypatch, {"error": "Something went wrong."}):
+        rendered = await WebSearchTool(api_key="k", provider="searchapi").execute("q1")
+
+    assert rendered == "Error: SearchApi: Something went wrong."
+    with _patched(monkeypatch, {"error": "Something went wrong."}):
+        ok, detail = await WebSearchTool(api_key="k", provider="searchapi").probe()
+
+    assert ok is False and "Something went wrong." in detail
+
+
+async def test_searchapi_without_a_key_is_refused_before_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert not WebSearchTool.is_configured(None, provider="searchapi")
+    with _patched(monkeypatch, {}) as client:
+        rendered = await WebSearchTool(provider="searchapi").execute("q1")
+
+    assert client.calls == [], "a keyless call must not spend a request"
+    assert rendered.startswith("Error: SearchApi API key not configured.")
+    assert "tools.web.providers.searchapi.apiKey" in rendered and "SEARCHAPI_API_KEY" in rendered
 
 
 async def test_a_firecrawl_refusal_inside_a_200_reads_as_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1239,7 +1340,7 @@ def test_the_settings_page_offers_exactly_the_schemas_vendors() -> None:
     assert search["vendors"] == list(get_args(WebSearchProvider))
     assert fetch["vendors"] == list(get_args(WebFetchProvider))
     # Not vacuous: the parse found real lists, so an empty one cannot pass.
-    assert len(search["vendors"]) == 11 and len(fetch["vendors"]) == 8
+    assert len(search["vendors"]) == 12 and len(fetch["vendors"]) == 8
     assert search["fallback"] == DEFAULT_SEARCH_PROVIDER
     assert fetch["fallback"] == DEFAULT_FETCH_PROVIDER
     assert search["path"] == "tools.web.search.provider"
