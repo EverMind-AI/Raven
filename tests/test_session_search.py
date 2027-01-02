@@ -127,6 +127,18 @@ def test_snippet_windows_the_first_match(tmp_path: Path) -> None:
     assert "needle" not in snippet[3:].split("needle")[1][65:]
 
 
+def test_snippet_keeps_match_after_case_expanding_prefix(tmp_path: Path) -> None:
+    path = tmp_path / "tui_test.jsonl"
+    text = "\u0130" * 30 + "needle"
+    _write(path, _conversation([{"role": "user", "content": text}]))
+    hits, _, _ = search_sessions([_entry(path)], "needle")
+    assert len(hits) == 1
+    snippet = hits[0].text
+    assert "needle" in snippet
+    assert snippet.endswith("needle")
+    assert "\u0130" in snippet
+
+
 def test_skips_rows_the_transcript_does_not_speak(tmp_path: Path) -> None:
     path = tmp_path / "tui_test.jsonl"
     _write(
