@@ -112,12 +112,16 @@ def tool_result_view(text: str, limit: int = TOOL_RESULT_VIEW_MAX_CHARS) -> str:
     A result already cut on the way to disk counts by its body, so one filed
     under a cap at or below ``limit`` goes out as stored, marker included. A
     fenced result is counted by the body inside the fence, not by the fence's
-    own bytes; a marker at either cut end is stripped for the count.
+    own bytes; a marker at either cut end is stripped for the count. A marker
+    at the head of the stored body stays before the kept prefix; a marker at
+    the tail is removed with the omitted tail.
     """
     span = fence_span(text)
     body = span[1] if span is not None else text
+    marker = ""
     stored = body
     if stored.startswith(TOOL_RESULT_TRUNCATION_MARKER):
+        marker = TOOL_RESULT_TRUNCATION_MARKER
         stored = stored[len(TOOL_RESULT_TRUNCATION_MARKER) :]
     elif stored.endswith(TOOL_RESULT_TRUNCATION_MARKER):
         stored = stored[: -len(TOOL_RESULT_TRUNCATION_MARKER)]
@@ -125,9 +129,9 @@ def tool_result_view(text: str, limit: int = TOOL_RESULT_VIEW_MAX_CHARS) -> str:
         return text
     more = f"... ({len(stored) - limit:,} more characters of the stored result not shown here)"
     if span is not None:
-        opening, body, closing = span
-        return f"{opening}{body[:limit]}\n{more}{closing}"
-    return f"{text[:limit]}\n{more}"
+        opening, _, closing = span
+        return f"{opening}{marker}{stored[:limit]}\n{more}{closing}"
+    return f"{marker}{stored[:limit]}\n{more}"
 
 
 __all__ = [
