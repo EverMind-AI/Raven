@@ -47,6 +47,17 @@ describe('diff hunk builders', () => {
     expect(fromDelete('')).toEqual({ add: 0, del: 0, rows: [] })
   })
 
+  it('counts an empty written file as no lines rather than one', () => {
+    expect(fromWrite('')).toEqual({ add: 0, del: 0, rows: [] })
+  })
+
+  it('keeps a single blank line in both directions', () => {
+    expect(fromWrite('\n')).toEqual({ add: 1, del: 0, rows: [['add', '', null, 1]] })
+    const removed = fromDelete('\n')
+    expect(removed).toEqual({ add: 0, del: 1, rows: [['del', '', 1, null]] })
+    expect(toUnified('blank', [removed])).toBe('diff --git a/blank b/blank\n@@ -1,1 +0,0 @@\n-')
+  })
+
   it('keeps forty deleted lines and folds the rest without counting a trailing split', () => {
     const lines = Array.from({ length: 41 }, (_, i) => `line ${i + 1}`)
     const hunk = fromDelete(lines.join('\n') + '\n')

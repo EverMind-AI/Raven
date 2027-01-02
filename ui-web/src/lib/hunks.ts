@@ -37,10 +37,14 @@ export function fromEdit(oldText: string, newText: string): WsHunk {
   return { rows, add: added.length - head - tail, del: removed.length - head - tail }
 }
 
+function fileLines(content: string): string[] {
+  const lines = String(content ?? '').split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
 export function fromWrite(content: string): WsHunk {
-  const all = String(content == null ? '' : content).split('\n')
-  /* A trailing empty split is not a line in the file or in a diff count. */
-  if (all.length > 1 && all[all.length - 1] === '') all.pop()
+  const all = fileLines(content)
   const rows: DiffRow[] = all.slice(0, 40).map((line, i) => ['add', line, null, i + 1])
   if (all.length > 40) rows.push(['gap', all.slice(40)])
   return { rows, add: all.length, del: 0 }
@@ -49,12 +53,7 @@ export function fromWrite(content: string): WsHunk {
 /* The mirror of fromWrite, for a file that is gone rather than one that
    arrived: every line it held, as a del row numbered on the old side. */
 export function fromDelete(content: string): WsHunk {
-  const all = String(content == null ? '' : content).split('\n')
-  /* A trailing empty split is not a line in the file or in a diff count. */
-  if (all.length > 1 && all[all.length - 1] === '') all.pop()
-  /* An empty file held no lines at all -- and the count a reload carries for
-     it is the runtime's own `splitlines`, which says zero here too. */
-  if (all.length === 1 && all[0] === '') all.pop()
+  const all = fileLines(content)
   const rows: DiffRow[] = all.slice(0, 40).map((line, i) => ['del', line, i + 1, null])
   if (all.length > 40) rows.push(['gap', all.slice(40)])
   return { rows, add: 0, del: all.length }
