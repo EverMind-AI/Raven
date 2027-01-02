@@ -1081,6 +1081,46 @@
       ]
     },
     {
+      "id": "depot",
+      "version": "1.0.0",
+      "name": {
+        "zh": "Depot",
+        "en": "Depot"
+      },
+      "summary": {
+        "zh": "排查 CI 运行与容器构建的失败原因",
+        "en": "Investigate failed CI runs and container builds"
+      },
+      "description": {
+        "zh": "Depot 官方 MCP 服务。授权后智能体可以查看 CI 运行与容器构建、读取日志、重试失败的任务,并查询用量。首次连接会打开浏览器完成授权并选择组织。",
+        "en": "Depot's official MCP server. After authorization the agent can inspect CI runs and container builds, read their logs, retry failed jobs, and check usage. You choose the organization when you sign in."
+      },
+      "category": "infra",
+      "publisher": {
+        "name": "Depot",
+        "verified": true
+      },
+      "homepage": "https://depot.dev/docs/mcp",
+      "risk_tier": 1,
+      "contributes": [
+        {
+          "kind": "mcp",
+          "connection": {
+            "type": "streamableHttp",
+            "url": "https://mcp.depot.dev/mcp"
+          },
+          "auth": {
+            "mode": "oauth"
+          },
+          "tools_preview": [
+            "get_ci_failure_diagnosis",
+            "get_build_step_logs",
+            "retry_failed_ci_jobs"
+          ]
+        }
+      ]
+    },
+    {
       "id": "globalping",
       "version": "1.0.0",
       "name": {
