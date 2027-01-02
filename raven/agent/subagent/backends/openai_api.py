@@ -63,6 +63,23 @@ def _with_files(task: str, media: Sequence[Media], target: Machine | None) -> st
     return f"{task}\n\n{note}" if note else task
 
 
+async def _sse_lines(stream: aiohttp.StreamReader) -> AsyncIterator[bytes]:
+    """The lines of an SSE body, however long.
+
+    Iterating the reader itself goes through ``readline``, which raises
+    ``LineTooLong`` past 512 KiB, and a deep-research step can carry a whole
+    fetched page in one ``data:`` line.
+    """
+    pending: list[bytes] = []
+    async for chunk in stream.iter_any():
+        head, *rest = chunk.split(b"\n")
+        pending.append(head)
+        for piece in rest:
+            yield b"".join(pending)
+            pending = [piece]
+    yield b"".join(pending)
+
+
 class OpenAIApiBackend:
     kind = "openai"
     streams = True
@@ -212,7 +229,7 @@ class OpenAIApiBackend:
         async with aiohttp.ClientSession(timeout=timeout, trust_env=not self.machine) as session:
             async with session.post(url, json=payload, headers=headers) as resp:
                 await self._raise_for_status(resp)
-                async for raw in resp.content:
+                async for raw in _sse_lines(resp.content):
                     line = raw.decode("utf-8", "replace").strip()
                     if not line.startswith("data:"):
                         continue

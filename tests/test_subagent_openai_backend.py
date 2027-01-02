@@ -413,3 +413,31 @@ async def test_a_streamed_call_skips_keep_alives_unreadable_frames_and_a_null_er
         reply = await backend.run("q", task_id="t12", workspace=None, executor=None, on_delta=_no_delta)
 
     assert reply == "fine"
+
+
+async def test_a_streamed_frame_longer_than_aiohttps_line_limit_is_read_whole() -> None:
+    """A deep-research step can carry a whole fetched page in one `data:` line,
+    which is past what aiohttp's own line reader accepts."""
+    answer = "x" * (3 * 1024 * 1024)
+    frame = json.dumps({"choices": [{"delta": {"content": answer}}]})
+    frames = [f"data: {frame}\n\n".encode(), b"data: [DONE]\n\n"]
+
+    async with _sse_endpoint(frames) as base_url:
+        backend = OpenAIApiBackend(name="miro", base_url=base_url, model="m", max_output_chars=len(answer))
+        reply = await backend.run("q", task_id="t", workspace=Path("."), executor=None, on_delta=_no_delta)
+
+    assert reply == answer
+
+
+async def test_a_streamed_reply_reads_lines_split_across_writes_and_an_unterminated_last_one() -> None:
+    frames = [
+        b'data: {"choices":[{"delta":{"con',
+        b'tent":"one "}}]}\r\n\r\ndata: {"choices":[{"delta":{"content":"two "}}]}\n\nda',
+        b'ta: {"choices":[{"delta":{"content":"three"}}]}',
+    ]
+
+    async with _sse_endpoint(frames) as base_url:
+        backend = OpenAIApiBackend(name="miro", base_url=base_url, model="m")
+        reply = await backend.run("q", task_id="t", workspace=Path("."), executor=None, on_delta=_no_delta)
+
+    assert reply == "one two three"
