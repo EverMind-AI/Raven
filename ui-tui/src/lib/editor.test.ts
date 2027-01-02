@@ -34,6 +34,11 @@ describe('resolveEditor', () => {
     expect(resolveEditor({ EDITOR: 'nvim', PATH: dir })).toEqual(['nvim'])
   })
 
+  it('falls back to $EDITOR when $VISUAL is empty or whitespace', () => {
+    expect(resolveEditor({ EDITOR: 'nvim', PATH: dir, VISUAL: '' })).toEqual(['nvim'])
+    expect(resolveEditor({ EDITOR: 'nvim', PATH: dir, VISUAL: '   ' })).toEqual(['nvim'])
+  })
+
   it('shell-tokenizes editors with arguments', () => {
     expect(resolveEditor({ EDITOR: 'code --wait', PATH: dir })).toEqual(['code', '--wait'])
     expect(resolveEditor({ PATH: dir, VISUAL: 'emacsclient -t' })).toEqual(['emacsclient', '-t'])
