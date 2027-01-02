@@ -8,7 +8,7 @@ import contextlib
 import json
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -239,6 +239,52 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
     return max(1, text_tokens + extra_tokens + wire_tokens)
 
 
+CONTEXT_USED_KEY = "_context_used"
+"""The private key a model call's window reading is stamped under on the row it ended at."""
+
+
+def context_used_anchor(messages: Sequence[Mapping[str, Any]] | None, reading: int) -> int:
+    """Index of the newest row stamped with ``reading``, or -1 when none carries it."""
+    if not reading or reading <= 0 or not messages:
+        return -1
+    for index in range(len(messages) - 1, -1, -1):
+        row = messages[index]
+        if isinstance(row, Mapping) and row.get(CONTEXT_USED_KEY) == reading:
+            return index
+    return -1
+
+
+def estimate_prompt_tokens_with_reading(
+    messages: Sequence[Mapping[str, Any]],
+    tools: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    reading: int = 0,
+    anchor: int = -1,
+    system_tokens: int = 0,
+) -> int:
+    """Size a prompt from the last provider reading plus cl100k for what is new.
+
+    ``reading`` is the provider's count for the last call -- its prompt and the
+    reply it returned -- and it covers every row through ``anchor``, including
+    the system message whose cl100k estimate was ``system_tokens`` (0 when the
+    reading covered the transcript's current system message as it stands). Rows
+    after the anchor and a rewritten system message are estimated with cl100k
+    and added; the tool schemas are taken as billed. Without a reading or the
+    row it was stamped on, the whole prompt is estimated.
+    """
+    rows = list(messages)
+    if reading > 0 and 0 <= anchor < len(rows):
+        added = estimate_prompt_tokens(rows[anchor + 1 :])
+        system = next(
+            (row for row in rows[: anchor + 1] if isinstance(row, Mapping) and row.get("role") == "system"),
+            None,
+        )
+        if system is not None and system_tokens > 0:
+            added += estimate_prompt_tokens([dict(system)]) - system_tokens
+        return max(0, reading + added)
+    return estimate_prompt_tokens(rows, list(tools) if tools else None)
+
+
 def estimate_prompt_tokens_chain(
     provider: Any,
     model: str | None,
@@ -262,8 +308,11 @@ def estimate_prompt_tokens_chain(
 
 
 __all__ = [
+    "CONTEXT_USED_KEY",
+    "context_used_anchor",
     "estimate_message_tokens",
     "estimate_prompt_tokens",
     "estimate_prompt_tokens_chain",
+    "estimate_prompt_tokens_with_reading",
     "reuse_prompt_tokenization",
 ]

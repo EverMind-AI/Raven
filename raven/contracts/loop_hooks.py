@@ -143,6 +143,11 @@ class AgentHookContext:
     #: mid-turn provider fallback can run this turn on a window that
     #: differs. Populated with ``max_iterations``.
     context_window_tokens: int | None = None
+    #: How full the window was after this turn's last billed call (the
+    #: provider's count of that call's prompt plus its reply); 0 before the
+    #: first reading and after a window pass clears it. Populated at the
+    #: iteration phases.
+    context_used: int = 0
 
     # ── after_send ──
     outbound_content: str | None = None
@@ -403,11 +408,12 @@ class AgentHook(ABC):
 #: chained by the composite, and the observers stamp moved to persist time,
 #: after the send fire; 4: ``after_send`` fires on a silent turn too;
 #: 5: the iteration context carries the configured minimum reply headroom;
-#: 6: ``after_send`` carries the turn's live ``messages`` and ``turn_base``). The
+#: 6: ``after_send`` carries the turn's live ``messages`` and ``turn_base``;
+#: 7: the iteration context carries the turn's last billed window reading). The
 #: fingerprint test (tests/test_agent_hook_contract.py) pins the field and
 #: phase rosters to this number, so growth is a bump a reviewer -- and a
 #: product hook author -- sees, rather than a drift nobody counted.
-FACTORY_LOOP_SURFACE_VERSION = 6
+FACTORY_LOOP_SURFACE_VERSION = 7
 
 __tier__ = "factory_loop"
 __all__ = ["AgentHook", "AgentHookContext", "FACTORY_LOOP_SURFACE_VERSION", "HookDecision"]

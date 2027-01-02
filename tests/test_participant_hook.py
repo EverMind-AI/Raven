@@ -904,3 +904,52 @@ async def test_a_raised_participant_answer_is_silence_for_the_rest_of_the_roster
 
     assert events == ["broken", "later"]
     assert decision.short_circuit_result == "closed"
+
+
+@pytest.mark.asyncio
+async def test_the_step_carries_the_last_reading_and_the_row_it_ended_at():
+    from raven.utils.tokens import CONTEXT_USED_KEY, estimate_prompt_tokens
+
+    class Capture(AgentParticipant):
+        def __init__(self):
+            self.step = None
+
+        async def system_addendum(self, step):
+            self.step = step
+            return None
+
+    seen = Capture()
+    hook = ParticipantHook("probe", lambda: seen)
+    system = {"role": "system", "content": "base"}
+    messages = [
+        system,
+        {"role": "assistant", "content": "ok", CONTEXT_USED_KEY: 700},
+        {"role": "tool", "content": "new result"},
+    ]
+    ctx = _ctx(iteration=2, messages=messages, tools=[], context_used=700)
+
+    await hook.before_iteration(ctx)
+
+    step = seen.step
+    assert (step.context_used, step.context_anchor) == (700, 1)
+    assert step.context_system_tokens == estimate_prompt_tokens([system])
+    assert [row.get(CONTEXT_USED_KEY) for row in step.transcript] == [None, 700, None]
+
+
+@pytest.mark.asyncio
+async def test_a_stale_reading_with_no_stamped_row_is_not_handed_on():
+    class Capture(AgentParticipant):
+        def __init__(self):
+            self.step = None
+
+        async def system_addendum(self, step):
+            self.step = step
+            return None
+
+    seen = Capture()
+    hook = ParticipantHook("probe", lambda: seen)
+    ctx = _ctx(iteration=2, messages=[{"role": "system", "content": "base"}], context_used=700)
+
+    await hook.before_iteration(ctx)
+
+    assert (seen.step.context_used, seen.step.context_anchor, seen.step.context_system_tokens) == (700, -1, 0)

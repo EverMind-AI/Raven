@@ -743,6 +743,8 @@ def test_the_factory_loop_surface_is_versioned() -> None:
     pinned[5] = {**pinned[4], "context": sorted([*pinned[4]["context"], "min_reply_headroom_tokens"])}
     # 6 changed when ``after_send`` carries ``messages`` and ``turn_base``, not the vocabulary.
     pinned[6] = pinned[5]
+    # 7 carries the turn's last billed window reading on the iteration context.
+    pinned[7] = {**pinned[6], "context": sorted([*pinned[6]["context"], "context_used"])}
 
     assert lh.FACTORY_LOOP_SURFACE_VERSION in pinned, (
         "a new surface version needs its roster pinned here in the same change"
@@ -754,8 +756,8 @@ def test_the_factory_loop_surface_is_versioned() -> None:
     )
 
 
-def test_the_surface_version_is_6() -> None:
-    """``after_send`` carries the turn's live ``messages`` and ``turn_base``."""
+def test_the_surface_version_is_7() -> None:
+    """The iteration context carries the turn's last billed window reading."""
     import raven.contracts.loop_hooks as lh
 
-    assert lh.FACTORY_LOOP_SURFACE_VERSION == 6
+    assert lh.FACTORY_LOOP_SURFACE_VERSION == 7

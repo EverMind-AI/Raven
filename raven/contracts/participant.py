@@ -67,6 +67,16 @@ class StepView:
     """The loop's iteration cap this turn, for a participant that paces itself against it."""
     min_reply_headroom_tokens: int | None = None
     """The configured floor for reply headroom, in tokens."""
+    context_used: int = 0
+    """How full the window was after this turn's last billed call: the
+    provider's count of that call's prompt plus its reply. 0 before the first
+    reading and after a window pass clears it."""
+    context_anchor: int = -1
+    """Index of the transcript row the reading was stamped on; the reading
+    covers every row through it. -1 when there is no reading to stand on."""
+    context_system_tokens: int = 0
+    """cl100k estimate of the system message the reading covered; 0 when the
+    reading did not cover a system message that is being rewritten."""
 
     @property
     def tools_ran(self) -> bool:

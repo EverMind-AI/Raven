@@ -248,6 +248,9 @@ class CodeParticipant(AgentParticipant):
             window=step.window,
             min_reply_headroom_tokens=step.min_reply_headroom_tokens,
             pending_note=self._pending_note,
+            context_used=step.context_used,
+            context_anchor=step.context_anchor,
+            context_system_tokens=step.context_system_tokens,
         )
 
     async def review(self, step: StepView) -> Answer | None:

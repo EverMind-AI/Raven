@@ -360,6 +360,20 @@ Measured at 3,938, and the twenty-odd above it is the headroom this docstring
 has argued for since the first bump: a ceiling the next field trips is a
 ceiling somebody edits on the way past.
 
+
+3,960 -> 4,000 (2026-12-31), for the token accounting on the hook and
+participant papers. ``AgentHookContext.context_used`` (six lines with its
+prose, hook surface version 7) carries the turn's last billed window reading
+to the iteration hooks, and ``StepView`` gains ``context_used``,
+``context_anchor`` and ``context_system_tokens`` (ten lines with their prose)
+so a participant can size the prompt from that reading plus cl100k for what
+was added since, instead of re-estimating the whole conversation. Sixteen
+lines, all of them this addition: the base measured 3,960 without them.
+
+Measured at 3,976, and the twenty-four above it is the headroom this docstring
+has argued for since the first bump: a ceiling the next field trips is a
+ceiling somebody edits on the way past.
+
 """
 
 from __future__ import annotations
@@ -370,7 +384,7 @@ import sys
 from pathlib import Path
 
 LINE_CEILING = 2_000
-CONTRACTS_LINE_CEILING = 3_960
+CONTRACTS_LINE_CEILING = 4_000
 THIRD_PARTY_ALLOWED = frozenset({"loguru"})
 DEBT_MARKER = re.compile(r"\b(TODO|FIXME|HACK)\b")
 

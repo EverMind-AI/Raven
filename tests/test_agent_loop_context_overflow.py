@@ -5,7 +5,7 @@ overflow; the loop elides older tool-result bodies and retries the iteration
 rather than ending the turn with an error.
 
 Also the in-turn transcript compaction layers gated on
-``agents.defaults.compaction`` (factory-off): with the flag off no proactive
+``agents.defaults.compaction`` (on by default): with the flag off no proactive
 layer runs (pinned here) and the loop's in-turn shrinks are the standing image
 window (``_window_images``) and the reactive elision above; with it on a
 proactive threshold prunes and, when pruning is not enough, an LLM head summary
@@ -354,13 +354,13 @@ def _initial(seed_rounds: int = 0, body=_seed_body) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_factory_default_runs_no_proactive_layer(workspace):
+async def test_compaction_off_runs_no_proactive_layer(workspace):
     """Off is byte-identical to today: usage far over any threshold moves
     nothing -- no summary call, no pruning, no extra or repeated iterations."""
     provider = _CompactionScriptProvider(
         [_tool_step(1, usage=_HUGE_USAGE), _tool_step(2, usage=_HUGE_USAGE), _answer()]
     )
-    agent = _agent(workspace, provider, cfg=None)
+    agent = _agent(workspace, provider, cfg=CompactionConfig(enabled=False))
     episodes: list[int] = []
 
     async def on_episode(i: int) -> None:
@@ -379,11 +379,27 @@ async def test_factory_default_runs_no_proactive_layer(workspace):
 
 
 @pytest.mark.asyncio
+async def test_factory_default_enables_the_proactive_layer(workspace):
+    """No explicit slice: the factory default is on, so a context reading over
+    the trigger line compacts before the window blows."""
+    usage = {"prompt_tokens": 15_000, "completion_tokens": 10}
+    provider = _CompactionScriptProvider([_tool_step(1, usage=usage), _answer()])
+    agent = _agent(workspace, provider, cfg=None)
+
+    final, _used, _messages, outcome = await agent._run_agent_loop(_initial(seed_rounds=6))
+
+    assert final == "answer after compaction"
+    assert outcome.status == "completed"
+    last_call = provider.main_calls[-1]
+    assert any(m.get("content") == _PLACEHOLDER for m in last_call), "the proactive prune ran with no config slice"
+
+
+@pytest.mark.asyncio
 async def test_disabled_overflow_with_nothing_to_elide_stays_fatal(workspace):
     """The reactive completion layer does not exist while the flag is off."""
     seeds = _seed_rounds(5, lambda i: _PLACEHOLDER) + _seed_rounds(1, lambda i: "tail body " * 100)
     provider = _CompactionScriptProvider([_tool_step(1), _overflow_error(), _answer()])
-    agent = _agent(workspace, provider, cfg=None)
+    agent = _agent(workspace, provider, cfg=CompactionConfig(enabled=False))
 
     final, _used, _messages, outcome = await agent._run_agent_loop([*_initial(), *seeds])
 
@@ -718,9 +734,9 @@ async def test_failed_reactive_summary_leaves_todays_fatal_outcome(workspace):
     script = [_tool_step(1), _overflow_error(), _answer()]
 
     off_provider = _CompactionScriptProvider(list(script))
-    off_final, _u, _m, off_outcome = await _agent(workspace, off_provider, cfg=None)._run_agent_loop(
-        [*_initial(), *seeds]
-    )
+    off_final, _u, _m, off_outcome = await _agent(
+        workspace, off_provider, cfg=CompactionConfig(enabled=False)
+    )._run_agent_loop([*_initial(), *seeds])
     on_provider = _CompactionScriptProvider(list(script), fail_summary=True)
     on_final, _u, _m, on_outcome = await _agent(workspace, on_provider, cfg=_cfg())._run_agent_loop(
         [*_initial(), *seeds]

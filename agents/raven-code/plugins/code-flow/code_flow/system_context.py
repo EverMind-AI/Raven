@@ -17,7 +17,7 @@ from typing import Any
 from raven.context_engine.headroom import reply_headroom
 from raven.contracts.participant import Answer, Intake
 from raven.providers.binding import active_binding
-from raven.utils.tokens import estimate_prompt_tokens
+from raven.utils.tokens import estimate_prompt_tokens_with_reading
 
 _TRUNCATED = (
     "\n\n[Repository instructions truncated to fit the context window. "
@@ -43,6 +43,9 @@ def sized_addendum(
     window: int | None = None,
     min_reply_headroom_tokens: int | None = None,
     pending_note: str | None = None,
+    context_used: int = 0,
+    context_anchor: int = -1,
+    context_system_tokens: int = 0,
 ) -> Answer | None:
     """The system addition this call carries, sized to fit, or the reply that ends the turn.
 
@@ -53,8 +56,11 @@ def sized_addendum(
     ``optional_guidance`` joins the prompt only if it fits without displacing
     repository instructions or guidance.
     ``pending_note`` is counted in the sizing because it lands on the prompt in
-    the same call. Nothing to add answers nothing; a prompt with no system
-    message to splice into ends the turn with the fix named.
+    the same call. The prompt is sized from the host's last billed reading plus
+    cl100k for what was added since (``context_used``, ``context_anchor`` and
+    ``context_system_tokens``); with no reading it is estimated whole. Nothing
+    to add answers nothing; a prompt with no system message to splice into ends
+    the turn with the fix named.
     """
     # ``optional_guidance`` counts here too, though the product's only caller
     # always passes the workspace safety note as ``guidance``: a caller holding
@@ -96,7 +102,10 @@ def sized_addendum(
             reserved = min(window // 2, reply_headroom(wire_id, window=window))
         else:
             reserved = window // 2
-        allowance = max(0, window - reserved - 32)
+        # The line the in-turn compaction triggers at: its pass runs earlier in
+        # the iteration, so a prompt this close is compacted before it could be
+        # refused here.
+        allowance = max(0, window - reserved)
 
     def fits(text: str) -> bool:
         if allowance is None:
@@ -104,7 +113,16 @@ def sized_addendum(
         candidate = [({**message, "content": render(text)} if message is system else message) for message in messages]
         if pending_note:
             candidate.append({"role": "user", "content": pending_note})
-        return estimate_prompt_tokens(candidate, list(tools) or None) <= allowance
+        return (
+            estimate_prompt_tokens_with_reading(
+                candidate,
+                list(tools) or None,
+                reading=context_used,
+                anchor=context_anchor,
+                system_tokens=context_system_tokens,
+            )
+            <= allowance
+        )
 
     tail = ("\n\n" if repository else "") + guidance
     text = repository + tail

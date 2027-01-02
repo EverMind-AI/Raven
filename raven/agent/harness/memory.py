@@ -45,12 +45,17 @@ from raven.agent.harness.participants import Intake, compose_addendum, compose_i
 from raven.agent.window import compaction, shrink
 from raven.agent.window.images import ATTACHED_IMAGE_KEY
 from raven.context_engine import headroom
+from raven.context_engine.history_trimmer import HistoryTrimmer
 from raven.context_engine.runtime_context import retell_notices, without_runtime_context
 from raven.contracts.assembled import TokenBudget
 from raven.contracts.harness import MemoryModule, ShrinkResult, WindowPressure, WindowState
 from raven.contracts.participant import AgentParticipant, StepView
 from raven.providers.rates import declared_max_output_tokens
-from raven.utils.tokens import estimate_prompt_tokens
+from raven.utils.tokens import (
+    context_used_anchor,
+    estimate_prompt_tokens,
+    estimate_prompt_tokens_with_reading,
+)
 
 if TYPE_CHECKING:
     from raven.contracts.assembled import AssembledContext
@@ -217,12 +222,19 @@ class DefaultMemory:
     async def _compact_ahead(
         self, messages: list[dict[str, Any]], state: WindowState, model: str | None
     ) -> ShrinkResult:
-        """The proactive layer: act on the last billed reading before the next
-        call, so recovery does not have to wait for the window to blow.
+        """The proactive layer: act before the next call once its prompt
+        crosses the line, so recovery does not have to wait for the window to
+        blow.
 
-        Deterministic pruning runs first; the LLM head summary runs only when
-        pruning is not enough, and shares the overflow-retry budget so summary
-        calls stay bounded per turn.
+        The prompt is sized from the last billed reading plus cl100k for what
+        has been added since. Compaction rewrites only the context the reading
+        covered; rows added after it are carried across the rewrite unchanged
+        and rejoined to it, so an oversized new input cannot pin the old
+        context or be summarized away. Only when the old context alone cannot
+        clear the line, even after compaction, are the new rows pruned as well;
+        they are still never summarized. Deterministic pruning runs first; the
+        LLM head summary runs only when pruning is not enough, and shares the
+        overflow-retry budget so summary calls stay bounded per turn.
         """
         cfg = self._compaction()
         if not (cfg.enabled and state.last_context_used):
@@ -232,26 +244,94 @@ class DefaultMemory:
         # that window, and a fallback or a before_llm_call model must not spend
         # another model's learned room against it.
         reserved = compaction.reserved_tokens(cfg.reserved_tokens, self._reply_headroom(self._effective_model(), limit))
-        if not compaction.should_compact(state.last_context_used, limit, reserved, cfg.trigger_ratio):
+        anchor = context_used_anchor(messages, state.last_context_used)
+        if anchor >= 0:
+            used = estimate_prompt_tokens_with_reading(
+                messages,
+                self._tool_definitions(),
+                reading=state.last_context_used,
+                anchor=anchor,
+            )
+            base, added = messages[: anchor + 1], messages[anchor + 1 :]
+        else:
+            used = state.last_context_used
+            base, added = messages, []
+        if not compaction.should_compact(used, limit, reserved, cfg.trigger_ratio):
             return ShrinkResult(messages, False)
         changed = False
-        projected = state.last_context_used
+        projected = used
         keep_exchanges = self._proactive_keep_exchanges()
-        if cfg.prune:
-            pruned, elided = shrink.emergency_shrink(messages, keep_exchanges=keep_exchanges)
+        base_keep = keep_exchanges
+        if (
+            keep_exchanges > 0
+            and anchor >= 0
+            and base[-1].get("tool_calls")
+            and anchor in HistoryTrimmer.exchange_starts(messages)
+        ):
+            # The anchor's exchange continues into the rows held out, so it is
+            # one of the exchanges the config protects: count it here.
+            base_keep -= 1
+
+        async def compact_part(
+            part: list[dict[str, Any]], keep: int, remaining: int
+        ) -> tuple[list[dict[str, Any]], int, bool]:
+            # No server reading exists for a rewritten list until the next
+            # response, so judge the summary tier by projecting the estimated
+            # savings onto the observed size (local estimates do not know the
+            # server's tokenizer; the delta is safer than the absolute).
+            saved = 0
+            touched = False
+            if cfg.prune:
+                pruned, elided = shrink.emergency_shrink(part, keep_exchanges=keep)
+                if elided > 0:
+                    saved += max(0, estimate_prompt_tokens(part) - estimate_prompt_tokens(pruned))
+                    part = pruned
+                    touched = True
+                    logger.warning(
+                        "Context near window; elided {} older transcript item(s) before the next call{}",
+                        elided,
+                        (
+                            " (the head summary failed earlier this turn, so eliding is all that is left)"
+                            if state.head_summary_failures
+                            else ""
+                        ),
+                    )
+            if (
+                compaction.should_compact(remaining - saved, limit, reserved, cfg.trigger_ratio)
+                and state.compress_retries < shrink.MAX_COMPRESS_RETRIES
+            ):
+                summarized, verdict = await self._summarize_head(part, model, cfg, keep_exchanges=keep)
+                if verdict != "skipped":
+                    state.compress_retries += 1
+                if verdict == "failed":
+                    state.head_summary_failures += 1
+                if verdict == "changed":
+                    saved += max(0, estimate_prompt_tokens(part) - estimate_prompt_tokens(summarized))
+                    part = summarized
+                    touched = True
+                    logger.warning(
+                        "Context near window; summarized the transcript head before the next call ({}/{})",
+                        state.compress_retries,
+                        shrink.MAX_COMPRESS_RETRIES,
+                    )
+            return part, saved, touched
+
+        base, saved, touched = await compact_part(base, base_keep, projected)
+        if touched:
+            projected = max(0, projected - saved)
+            state.last_context_used = 0
+            changed = True
+        if added and cfg.prune and compaction.should_compact(projected, limit, reserved, cfg.trigger_ratio):
+            joined = [*base, *added]
+            pruned, elided = shrink.emergency_shrink(joined, keep_exchanges=keep_exchanges)
             if elided > 0:
-                # No server reading exists for the pruned list until the next
-                # response, so judge the summary tier by projecting the
-                # estimated savings onto the observed size (local estimates do
-                # not know the server's tokenizer; the delta is safer than the
-                # absolute).
-                saved = max(0, estimate_prompt_tokens(messages) - estimate_prompt_tokens(pruned))
-                messages = pruned
-                projected = max(0, state.last_context_used - saved)
+                saved = max(0, estimate_prompt_tokens(joined) - estimate_prompt_tokens(pruned))
+                base, added = pruned, []
+                projected = max(0, projected - saved)
                 state.last_context_used = 0
                 changed = True
                 logger.warning(
-                    "Context near window; elided {} older transcript item(s) before the next call{}",
+                    "Context near window; elided {} newer transcript item(s) before the next call{}",
                     elided,
                     (
                         " (the head summary failed earlier this turn, so eliding is all that is left)"
@@ -259,25 +339,7 @@ class DefaultMemory:
                         else ""
                     ),
                 )
-        if (
-            compaction.should_compact(projected, limit, reserved, cfg.trigger_ratio)
-            and state.compress_retries < shrink.MAX_COMPRESS_RETRIES
-        ):
-            summarized, verdict = await self._summarize_head(messages, model, cfg, keep_exchanges=keep_exchanges)
-            if verdict != "skipped":
-                state.compress_retries += 1
-            if verdict == "failed":
-                state.head_summary_failures += 1
-            if verdict == "changed":
-                messages = summarized
-                state.last_context_used = 0
-                changed = True
-                logger.warning(
-                    "Context near window; summarized the transcript head before the next call ({}/{})",
-                    state.compress_retries,
-                    shrink.MAX_COMPRESS_RETRIES,
-                )
-        return ShrinkResult(messages, changed)
+        return ShrinkResult([*base, *added] if changed else messages, changed)
 
     @staticmethod
     def _standing_window(messages: list[dict[str, Any]], state: WindowState) -> ShrinkResult:
@@ -312,7 +374,9 @@ class DefaultMemory:
         Then the engine is asked, because a strategy that put the history
         there knows what it can give back of it; when it declines, elide the
         bulk of accumulated tool output (a smaller window would not help), and
-        when nothing is left to elide, summarize the head once per turn.
+        when nothing is left to elide, summarize the head once per turn. Both
+        fallbacks rewrite only the context through the row the last reading
+        was stamped on, carrying the rows added after it across unchanged.
         Bounded by the shared retry budget."""
         window = self._window()
         self._learn_from_overflow(messages, model, window, state.refused_output_limit)
@@ -344,7 +408,9 @@ class DefaultMemory:
                 shrink.MAX_COMPRESS_RETRIES,
             )
             return ShrinkResult(outcome.messages, True)
-        shrunk, elided = shrink.emergency_shrink(messages)
+        anchor = context_used_anchor(messages, state.last_context_used)
+        base, added = (messages[: anchor + 1], messages[anchor + 1 :]) if anchor >= 0 else (messages, [])
+        shrunk, elided = shrink.emergency_shrink(base)
         if elided > 0:
             state.compress_retries += 1
             state.last_context_used = 0
@@ -354,11 +420,23 @@ class DefaultMemory:
                 state.compress_retries,
                 shrink.MAX_COMPRESS_RETRIES,
             )
-            return ShrinkResult(shrunk, True)
+            return ShrinkResult([*shrunk, *added], True)
+        if added:
+            shrunk, elided = shrink.emergency_shrink(messages)
+            if elided > 0:
+                state.compress_retries += 1
+                state.last_context_used = 0
+                logger.warning(
+                    "Context overflow; elided {} old tool result(s), retrying ({}/{})",
+                    elided,
+                    state.compress_retries,
+                    shrink.MAX_COMPRESS_RETRIES,
+                )
+                return ShrinkResult(shrunk, True)
         cfg = self._compaction()
         if cfg.enabled and not state.reactive_summary_tried:
             state.reactive_summary_tried = True
-            summarized, verdict = await self._summarize_head(messages, model, cfg)
+            summarized, verdict = await self._summarize_head(base, model, cfg)
             if verdict == "failed":
                 state.head_summary_failures += 1
             if verdict == "changed":
@@ -369,7 +447,20 @@ class DefaultMemory:
                     state.compress_retries,
                     shrink.MAX_COMPRESS_RETRIES,
                 )
-                return ShrinkResult(summarized, True)
+                return ShrinkResult([*summarized, *added], True)
+            if verdict == "skipped" and added:
+                summarized, verdict = await self._summarize_head(messages, model, cfg)
+                if verdict == "failed":
+                    state.head_summary_failures += 1
+                if verdict == "changed":
+                    state.compress_retries += 1
+                    state.last_context_used = 0
+                    logger.warning(
+                        "Context overflow with nothing left to elide; summarized the transcript head, retrying ({}/{})",
+                        state.compress_retries,
+                        shrink.MAX_COMPRESS_RETRIES,
+                    )
+                    return ShrinkResult(summarized, True)
         return ShrinkResult(messages, False)
 
     def _learn_from_overflow(

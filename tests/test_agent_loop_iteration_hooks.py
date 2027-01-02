@@ -1243,3 +1243,22 @@ async def test_tool_ok_marker_reaches_hooks_but_not_the_provider_or_stored_trans
     stored = loop.sessions.get_or_create("cli:c").messages
     stored_tool = next(m for m in stored if m.get("role") == "tool")
     assert "_tool_ok" not in stored_tool
+
+
+@pytest.mark.asyncio
+async def test_the_iteration_context_carries_the_last_billed_window_reading(tmp_path):
+    seen: list[tuple[int, int]] = []
+
+    class Reader(AgentHook):
+        async def before_iteration(self, ctx):
+            seen.append((ctx.iteration, ctx.context_used))
+            return HookDecision()
+
+    first = replace(_tool_call("list_dir", {"path": "."}), usage={"prompt_tokens": 800, "completion_tokens": 200})
+    provider = _ScriptedProvider([first, _text("done")])
+    loop = _loop(tmp_path, provider, [Reader()])
+
+    out = await loop._process_message(_req())
+
+    assert out is not None
+    assert seen == [(1, 0), (2, 1_000)], "prompt plus reply, and only once a call has been billed"

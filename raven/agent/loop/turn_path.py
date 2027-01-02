@@ -2355,6 +2355,7 @@ class TurnPathMixin:
                 hook_ctx.iteration = iteration
                 hook_ctx.messages = messages
                 hook_ctx.tools = tool_defs
+                hook_ctx.context_used = window.last_context_used
                 hook_ctx.response = None
                 # CompositeHook survives a hook that raises and has nothing to
                 # say about one that never returns. A neutral decision is what
