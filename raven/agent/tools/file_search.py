@@ -228,8 +228,9 @@ class GrepTool(_FsTool):
         # Make paths relative to the search root for compact, readable output.
         # rg emits forward-slash paths (--path-separator above); match that when
         # stripping the search-root prefix so the strip works on Windows too.
-        base_str = str(base).replace(os.sep, "/")
-        text = text.replace(base_str + "/", "").replace(base_str, base.name or ".")
+        # Only at the start of a line: matched content may hold the same path.
+        root = (base if base.is_dir() else base.parent).as_posix().rstrip("/")
+        text = re.sub(f"^{re.escape(root)}/", "", text, flags=re.MULTILINE)
         lines = [ln for ln in text.splitlines() if ln]
         if not lines:
             return "No matches found."

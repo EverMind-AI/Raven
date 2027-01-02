@@ -98,6 +98,18 @@ async def test_grep_context(tree: Path, monkeypatch):
     assert "def hello" in out  # context line above the match
 
 
+@pytest.mark.parametrize("backend", ["rg", "python"])
+@pytest.mark.parametrize(("path", "shown"), [(".", "src/cfg.txt"), ("src/cfg.txt", "cfg.txt")])
+async def test_grep_leaves_the_root_path_in_file_content(tree: Path, monkeypatch, backend, path, shown):
+    line = f"out={tree.as_posix()}/build old={tree.as_posix()}-old file={tree.as_posix()}/src/cfg.txt"
+    (tree / "src" / "cfg.txt").write_text(f"# paths\n{line}\n")
+    if backend == "python":
+        monkeypatch.setattr(file_search, "_resolve_rg", lambda: None)
+    tool = GrepTool(workspace=tree, allowed_dirs=(tree,))
+    out = await tool.execute(pattern="out=", path=path, context=1)
+    assert out.splitlines() == [f"{shown}-1-# paths", f"{shown}:2:{line}"]
+
+
 async def test_grep_outside_allowed_dir(tmp_path: Path):
     workspace = tmp_path / "chanwork"
     workspace.mkdir()
