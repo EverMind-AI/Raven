@@ -46,7 +46,7 @@ export function onContextMenu(event: MouseEvent): void {
   for (let node: Declaring | null = target; node; node = node.parentElement) {
     if (!node._ctx) continue
     const items = node._ctx()
-    if (items && items.length) menuAt(event.clientX, event.clientY, items)
+    if (items && items.length) menuAt(event.clientX, event.clientY, items, target)
     return
   }
 }

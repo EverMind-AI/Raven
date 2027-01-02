@@ -68,8 +68,16 @@ const sizeOf = (item: OutlineItem): string => {
 
 function FoldedRow({ item, onOpen }: { item: OutlineItem; onOpen: () => void }): JSX.Element {
   const preview = item.missing ? t('gui.trajectory.details.msg_missing') : item.preview
+  const partialHint = item.partial ? t('gui.trajectory.details.msg_partial') : undefined
   return (
-    <button className="trajectory-msg-fold" data-index={item.index} onClick={onOpen} title={item.partial ? t('gui.trajectory.details.msg_partial') : undefined}>
+    <button
+      className="trajectory-msg-fold"
+      data-index={item.index}
+      onClick={onOpen}
+      data-tip={partialHint}
+      data-tip-wrap={partialHint ? '' : undefined}
+      aria-description={partialHint}
+    >
       <span className="trajectory-msg-role">{item.role}</span>
       <span className="trajectory-msg-first">{preview}{item.partial ? '…' : ''}</span>
       <span className="trajectory-msg-size">{sizeOf(item)}</span>

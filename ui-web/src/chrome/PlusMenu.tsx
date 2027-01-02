@@ -7,11 +7,11 @@
  * state the page is in.
  *
  * The menu is a child of the anchor wrapper around the button (`.chrome-anch`), and
- * stays one: the stylesheet hangs it off the button's top edge, so nothing
- * here measures an element, and every row carries a plain onClick because the
- * tree never leaves the container React delegates from. The verbs the rows
- * run are the composer island's (features/composer/mount.tsx), which owns the
- * file input and the template sheet.
+ * stays one: the stylesheet hangs it off the button's top edge and state/room.ts
+ * clamps its horizontal edge to the overlay room, and every row carries a plain
+ * onClick because the tree never leaves the container React delegates from. The
+ * verbs the rows run are the composer island's (features/composer/mount.tsx),
+ * which owns the file input and the template sheet.
  */
 
 import { PlusSignIcon } from '@hugeicons/core-free-icons'
@@ -22,6 +22,7 @@ import * as composer from '../features/composer/mount'
 import { t } from '../i18n/t'
 import * as lang from '../state/lang'
 import * as plus from '../state/plus'
+import { usePopoverFit } from '../state/room'
 
 import type { JSX } from 'react'
 
@@ -57,6 +58,7 @@ export function PlusBtn(): JSX.Element {
 export function PlusPopover(): JSX.Element {
   const s = useSyncExternalStore(plus.subscribe, plus.get)
   useSyncExternalStore(lang.subscribe, lang.get)
+  const popRef = useRef<HTMLDivElement>(null)
   /* The rows the reader last saw stay through the exit, so the closing popover
      leaves with its content and height; inert takes them out of reach in the
      same commit the close lands. Nothing is here before the first open, so the
@@ -65,9 +67,11 @@ export function PlusPopover(): JSX.Element {
   useLayoutEffect(() => {
     if (s.open) last.current = s
   }, [s])
+  usePopoverFit(popRef, s.open)
   const shown = s.open ? s : last.current
   return (
     <div
+      ref={popRef}
       className="pop"
       id="plusPop"
       data-open={s.open ? 'true' : 'false'}

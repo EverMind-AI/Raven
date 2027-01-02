@@ -61,19 +61,19 @@ exports[`the model picker > keeps its rendered shape 1`] = `
         img.provider-icon.mark-dark[data-provider=minimax]
         span.nm
         span.ct
-      button.row
+      button.row[data-tip=minimax-m3]
         span.nm
         span.tick
-      button.row
+      button.row[data-tip=minimax-m2]
         span.nm
     div.model-group[data-provider=anthropic]
       div.model-group-hd
         img.provider-icon[data-provider=anthropic][data-tone=hybrid]
         span.nm
         span.ct
-      button.row
+      button.row[data-tip=claude-opus-5]
         span.nm
-      button.row
+      button.row[data-tip=claude-sonnet-5]
         span.nm
     div.model-group[data-provider=empty]
       div.model-group-hd
@@ -145,9 +145,9 @@ exports[`the names > keeps its rendered shape 1`] = `
         img.provider-icon[data-provider=anthropic][data-tone=hybrid]
         span.nm
         span.ct
-      button.row
+      button.row[data-tip=claude-opus-5]
         span.nm
-        span.model-tags
+        span.model-tags[data-tip=gui.model.reads {"list":"gui.model.modality.text, gui.model.modality.image"} · gui.model.writes {"list":"gui.model.modality.text"}][data-tip-wrap=]
           svg.model-tag
             title
             use
@@ -157,8 +157,8 @@ exports[`the names > keeps its rendered shape 1`] = `
           svg.model-tag
             title
             use
-          span.model-window
-      button.row
+          span.model-window[data-tip=gui.model.context_window {"tokens":"1000000"}]
+      button.row[data-tip=claude-sonnet-5]
         span.nm
   div.foot
     button"

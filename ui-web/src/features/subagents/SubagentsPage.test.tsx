@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
+// @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setTranslator } from '../../i18n/t'
@@ -174,7 +176,8 @@ describe('subagents island, the list', () => {
     expect(screen.getByText('hermes')).toBeTruthy()
     expect(screen.getByText('gui.ws.instance_done')).toBeTruthy()
     const row = document.querySelector('.salist .sarow') as HTMLElement
-    expect(row.querySelector('.nm')?.getAttribute('title')).toBe('research-a2a-726da8')
+    expect(row.querySelector('.nm')?.getAttribute('data-tip')).toBe('research-a2a-726da8')
+    expect(row.querySelector('.nm')?.getAttribute('aria-description')).toBe('research-a2a-726da8')
     expect(row.getAttribute('role')).toBe('button')
     expect(row.querySelector('.dot.ok')).toBeTruthy()
     /* Both facts about this row, as tags rather than as two headings. */
@@ -343,8 +346,10 @@ describe('subagents island, the list', () => {
     /* The warning the standalone row already carries, not a second wording:
        this drops an ACP agent's own session too, and the reader is owed that
        before clicking rather than after. */
-    expect(button.title).toBe('gui.ws.instance_forget_note')
+    expect(button.dataset.tip).toBe('gui.ws.instance_forget_note')
+    expect(button.hasAttribute('data-tip-wrap')).toBe(true)
     expect(button.getAttribute('aria-label')).toBe('gui.ws.instance_forget')
+    expect(button.getAttribute('aria-description')).toBe('gui.ws.instance_forget_note')
     await act(async () => {
       button.click()
     })
@@ -2061,6 +2066,8 @@ describe('subagents island, what a desk row is called', () => {
     }))
 
     expect(el.querySelector('.nm')!.textContent).toBe('scan today’s ai news')
+    expect(el.querySelector('.nm')!.getAttribute('data-tip')).toBe('scan today’s ai news')
+    expect(el.querySelector('.nm')!.getAttribute('aria-description')).toBe('scan today’s ai news')
     expect(el.querySelector('.source')!.textContent).toBe('compile the daily ai digest')
   })
 
@@ -2089,6 +2096,8 @@ describe('subagents island, what a desk row is called', () => {
     const el = draw(inst({ handle: 'made-by-hand' }))
 
     expect(el.querySelector('.nm')!.textContent).toBe('made-by-hand')
+    expect(el.querySelector('.nm')!.getAttribute('data-tip')).toBe('made-by-hand')
+    expect(el.querySelector('.nm')!.getAttribute('aria-description')).toBe('made-by-hand')
     expect(el.querySelector('.source')).toBeNull()
   })
 })
@@ -2358,6 +2367,23 @@ describe('the compact roster', () => {
     }
     expect((group?.firstElementChild as HTMLElement).dataset.empty).toBe('false')
     expect((leaf?.firstElementChild as HTMLElement).dataset.empty).toBe('true')
+  })
+
+  it('puts a leaf agent name tip on the enabled row instead of the disabled head', () => {
+    draw()
+    const [group, leaf] = heads() as HTMLButtonElement[]
+    expect(group?.disabled).toBe(false)
+    expect(leaf?.disabled).toBe(true)
+    for (const head of [group!, leaf!]) {
+      const row = head.closest('.agent-headrow') as HTMLElement
+      const name = head.querySelector('b')!
+      expect(row.dataset.tip).toBe(name.textContent)
+      expect(name.getAttribute('aria-description')).toBe(name.textContent)
+      expect(head.querySelector('[data-tip]')).toBeNull()
+    }
+    expect((leaf!.closest('.agent-headrow') as HTMLElement).hasAttribute('disabled')).toBe(false)
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toMatch(/\.agent-head:disabled\s*\{[^}]*pointer-events:\s*none/)
   })
 
   /* Which field the brand mark comes off. The roster answers a preset per row

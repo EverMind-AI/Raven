@@ -179,7 +179,8 @@ describe('the board card', () => {
       render(<BoardCard node={node({ status: 'completed', selected_routes: ['bug', 'docs', 'question'] })} now={1000} />)
       expect(document.querySelector('.tkrunl2')?.textContent).toContain('\u2192 bug, docs, question')
       for (const part of document.querySelectorAll('.tkrunsel, .tkrunselrest')) {
-        expect(part.getAttribute('title')).toBe('\u2192 bug, docs, question')
+        expect(part.getAttribute('data-tip')).toBe('\u2192 bug, docs, question')
+        expect(part.getAttribute('aria-description')).toBe('\u2192 bug, docs, question')
       }
     })
 

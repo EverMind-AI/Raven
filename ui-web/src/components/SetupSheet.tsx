@@ -17,14 +17,15 @@
  * rather than sitting in the page's path.
  */
 
-import { show as showMenu } from '../state/menu'
+import { toggleAnchored } from '../state/menu'
 
 import type { MenuItem } from '../state/menu'
 import type { JSX, ReactNode } from 'react'
 
-/* The overflow button. Anchors the shared context menu (#menu) under itself, which
-   is the same menu the session rows use -- one menu on the page, not a popup
-   per sheet. */
+/* The overflow button. Anchors the shared context menu (#menu) to itself --
+   right-aligned with the trigger and flipped above when the room below is
+   short -- the same menu the session rows use: one menu on the page, not a
+   popup per sheet. */
 function SheetMenu({ items }: { items: Array<MenuItem | '-'> }): JSX.Element | null {
   if (!items.length) return null
   return (
@@ -32,8 +33,7 @@ function SheetMenu({ items }: { items: Array<MenuItem | '-'> }): JSX.Element | n
       className="mini ghost sumenu"
       aria-label="…"
       onClick={(e) => {
-        const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-        showMenu(r.right - 4, r.bottom + 4, items)
+        toggleAnchored(e.currentTarget, items)
       }}
     >
       ⋯
@@ -113,6 +113,7 @@ export function StateLine({
 export function Field({
   label,
   title,
+  wrap,
   err,
   children,
 }: {
@@ -121,12 +122,13 @@ export function Field({
      a line: the raw config key behind a translated label, or the schema's own
      paragraph when it was too long to be a label. */
   title?: string
+  wrap?: boolean
   err?: string
   children: ReactNode
 }): JSX.Element {
   return (
     <div className="sufield">
-      <label title={title}>{label}</label>
+      <label data-tip={title} data-tip-wrap={wrap ? '' : undefined} aria-description={title}>{label}</label>
       {children}
       {err ? <div className="e">{err}</div> : null}
     </div>

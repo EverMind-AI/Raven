@@ -30,6 +30,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { t } from '../i18n/t'
 import { anchorRow } from '../lib/popover'
+import { inScrollableTip } from '../state/tooltip'
 import { ProviderIcon } from './ProviderMark'
 
 import type { JSX } from 'react'
@@ -139,6 +140,7 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
     const off = (e: PointerEvent): void => {
       const t = e.target as Node | null
       if (!t) return
+      if (inScrollableTip(t)) return
       if (box.current?.contains(t)) return
       if (anchor?.contains(t)) return
       onClose()
@@ -187,7 +189,7 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
       <div className="model-picker-body">
         <div className="model-picker-left">
           {shown.map((p) => (
-            <button key={p.id} type="button" className="model-picker-prov" aria-current={p.id === selId} onClick={() => setProv(p.id)} title={p.name}>
+            <button key={p.id} type="button" className="model-picker-prov" aria-current={p.id === selId} onClick={() => setProv(p.id)} data-tip={p.name}>
               <ProviderIcon id={p.id} name={p.name} />
               <span className="model-picker-name">{p.name}</span><span className="model-picker-count">{hits(p).length}</span>
               {current && current.provider === p.id && <span className="model-picker-dot" />}

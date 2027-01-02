@@ -30,7 +30,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { t } from '../../i18n/t'
-import { show as menuAt } from '../../state/menu'
+import { MENU_GAP, show as menuAt } from '../../state/menu'
 import { watch as watchTier } from '../../state/tier'
 import { show as toast } from '../../state/toast'
 import * as store from './store'
@@ -124,7 +124,8 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
 
   const open = (event: MouseEvent<HTMLButtonElement>): void => {
     event.stopPropagation()
-    const at = event.currentTarget.getBoundingClientRect()
+    const trigger = event.currentTarget
+    const at = trigger.getBoundingClientRect()
     /* Auto first and always present: it is the state an instance starts in, and
        the only way back to it. Its row says where it currently lands, so the
        reader can see what they are choosing between rather than what it is
@@ -140,9 +141,10 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
         fn: () => { void pick(m.id) },
       })
     })
-    menuAt(at.left, at.bottom + 6, rows)
+    menuAt(at.left, at.bottom + MENU_GAP, rows, { trigger, rect: at })
   }
 
+  const tip = auto ? t('gui.imode.auto_tip') : t('gui.imode.set_tip')
   return (
     <button
       className={'pane-imode' + (auto ? ' auto' : '')}
@@ -150,7 +152,9 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
       onClick={open}
       aria-haspopup="true"
       aria-label={`${t('gui.imode.title')}: ${label}`}
-      title={auto ? t('gui.imode.auto_tip') : t('gui.imode.set_tip')}
+      data-tip={tip}
+      data-tip-wrap=""
+      aria-description={tip}
     >
       {label}
     </button>

@@ -224,7 +224,8 @@ describe('provider detail', () => {
     install(many())
     await open('openrouter')
     expect(chips()[0]).toBe('vendor/model-0')
-    expect(document.querySelector('.settings-tag2')!.getAttribute('title')).toBe('openrouter/vendor/model-0')
+    expect(document.querySelector('.settings-tag2')!.getAttribute('data-tip')).toBe('openrouter/vendor/model-0')
+    expect(document.querySelector('.settings-tag2')!.getAttribute('aria-description')).toBe('openrouter/vendor/model-0')
   })
 
   it('asks a keyless local server for its address once', async () => {
@@ -480,6 +481,24 @@ describe('provider detail', () => {
     expect(calls[calls.length - 1]).toEqual(['addModels', { slug: 'anthropic', models: ['gpt-5', 'o4'] }])
   })
 
+  it('keeps the add-model popover open for a press on a clipped tooltip', async () => {
+    await catalogue([
+      { id: 'gpt-5', label: 'gpt-5', kind: 'text', added: false },
+    ])
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
+    const line = document.createElement('span')
+    tip.appendChild(line)
+    document.body.appendChild(tip)
+    await act(async () => { fireEvent.pointerDown(line) })
+    expect(document.querySelector('.settings-apop')).not.toBeNull()
+    await act(async () => { fireEvent.pointerDown(document.body) })
+    expect(document.querySelector('.settings-apop')).toBeNull()
+    tip.remove()
+  })
+
   it('counts the kinds over the search result and narrows the rows to the tab', async () => {
     await catalogue([
       { id: 'gpt-5', label: 'gpt-5', kind: 'text', added: false },
@@ -622,7 +641,8 @@ describe('provider detail', () => {
     const names = popRows().map((r) => r.querySelector('.settings-apnm')!.textContent)
     expect(names).toEqual(['DeepSeek V4 Pro', '1111', 'bare-one'])
     /* The full id stays on the row for anyone who needs it. */
-    expect(popRows()[1]!.getAttribute('title')).toBe('deepseek/1111')
+    expect(popRows()[1]!.getAttribute('data-tip')).toBe('deepseek/1111')
+    expect(popRows()[1]!.getAttribute('aria-description')).toBe('deepseek/1111')
   })
 
   it('groups a gateway\'s qualified ids by vendor, not under the gateway\'s own name', async () => {

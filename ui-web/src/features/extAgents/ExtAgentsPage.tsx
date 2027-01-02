@@ -6,6 +6,7 @@ import { AgentMark, MIRASIM_GROUP } from '../../components/AgentMark'
 import { HubHead } from '../../components/HubHead'
 import { KeyInput } from '../../components/KeyInput'
 import { ModelPicker } from '../../components/ModelPicker'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { ago } from '../../lib/ago'
 import * as lang from '../../state/lang'
@@ -435,16 +436,18 @@ function ModelPill({
           the model should be able to read it again without opening the picker
           first. Only for a row whose model is the agent's own menu. */}
       {row.model_source === 'agent' ? (
-        <button
-          aria-label={t('gui.agent.model_refresh')}
-          className="extAgents-mrf"
-          disabled={refreshing || !!s.joining[row.name] || testing}
-          onClick={() => void store.refreshMenus(row, { force: true })}
-          title={t('gui.agent.model_refresh')}
-          type="button"
-        >
-          {refreshing ? <Spin /> : <RefreshGlyph />}
-        </button>
+        <TipWrap tip={t('gui.agent.model_refresh')}>
+          <button
+            aria-label={t('gui.agent.model_refresh')}
+            aria-description={t('gui.agent.model_refresh')}
+            className="extAgents-mrf"
+            disabled={refreshing || !!s.joining[row.name] || testing}
+            onClick={() => void store.refreshMenus(row, { force: true })}
+            type="button"
+          >
+            {refreshing ? <Spin /> : <RefreshGlyph />}
+          </button>
+        </TipWrap>
       ) : null}
       {refreshFailed ? <div className="extAgents-mnote">{t('gui.agent.model_refresh_failed', { detail: refreshFailed })}</div> : null}
       </div>
@@ -475,20 +478,21 @@ function ModelPill({
           <span className="extAgents-k">{t('gui.agent.effort_label')}</span>
           <div aria-label={t('gui.agent.effort_label')} className="extAgents-seg extAgents-rungs" role="group">
             {rungs.map((r) => (
-              <button
-                aria-pressed={(row.effort || '') === r.value}
-                disabled={busy}
-                key={r.value || '-'}
-                onClick={() => {
-                  if ((row.effort || '') === r.value) return
-                  if (r.value) void store.setEffort(row, r.value)
-                  else void store.clearEffort(row)
-                }}
-                title={r.title}
-                type="button"
-              >
-                {r.label}
-              </button>
+              <TipWrap key={r.value || '-'} tip={r.title}>
+                <button
+                  aria-pressed={(row.effort || '') === r.value}
+                  aria-description={r.title}
+                  disabled={busy}
+                  onClick={() => {
+                    if ((row.effort || '') === r.value) return
+                    if (r.value) void store.setEffort(row, r.value)
+                    else void store.clearEffort(row)
+                  }}
+                  type="button"
+                >
+                  {r.label}
+                </button>
+              </TipWrap>
             ))}
           </div>
         </div>
@@ -1083,6 +1087,7 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
   const busy = !!s.joining[row.name]
   const refreshing = s.menusBusy.includes(row.name)
   const refreshFailed = s.menusFailed[row.name] || ''
+  const refreshTip = refreshFailed || t('gui.agent.model_refresh')
   const missing = sectionOf(row) === 'missing'
   /* The same verdict the card carries, and for the same reason: the handshake
      already refused this agent for want of a credential, and the fix -- signing
@@ -1107,13 +1112,19 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
      one -- most often the model, which is the one thing this row can change
      before pressing again. */
   const line = failed ? [refusedLabel(failed), failed.remedy ? whyOf(failed.remedy) : ''].filter(Boolean).join(' · ') : oneLine(row)
+  const tip = failed ? failed.detail : line
   return (
     <>
       <div className="extAgents-pickrow" ref={rowEl}>
         <Tile plain row={row} />
         <div className="extAgents-pickwho">
           <span className="extAgents-picknm">{row.name}</span>
-          <span className={'extAgents-pickone' + (failed ? ' extAgents-pickone-bad' : '')} title={failed ? failed.detail : line}>
+          <span
+            className={'extAgents-pickone' + (failed ? ' extAgents-pickone-bad' : '')}
+            data-tip={tip}
+            data-tip-wrap={tip ? '' : undefined}
+            aria-description={failed ? failed.detail : undefined}
+          >
             {line}
           </span>
         </div>
@@ -1145,16 +1156,18 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
               </button>
             </span>
             {row.model_source === 'agent' ? (
-              <button
-                aria-label={t('gui.agent.model_refresh')}
-                className="extAgents-mrf"
-                disabled={refreshing || busy}
-                onClick={() => void store.refreshMenus(row, { force: true })}
-                title={refreshFailed || t('gui.agent.model_refresh')}
-                type="button"
-              >
-                {refreshing ? <Spin /> : <RefreshGlyph />}
-              </button>
+              <TipWrap tip={refreshTip} wrap={!!refreshFailed}>
+                <button
+                  aria-label={t('gui.agent.model_refresh')}
+                  aria-description={refreshTip}
+                  className="extAgents-mrf"
+                  disabled={refreshing || busy}
+                  onClick={() => void store.refreshMenus(row, { force: true })}
+                  type="button"
+                >
+                  {refreshing ? <Spin /> : <RefreshGlyph />}
+                </button>
+              </TipWrap>
             ) : null}
           </span>
         </div>}

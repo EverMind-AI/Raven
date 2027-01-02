@@ -97,7 +97,12 @@ export function RolePill({ role, setup }: { role: Role; setup?: boolean }): JSX.
   /* No EverOS to configure: say that, not that the vendors fall short. */
   if (role.everos && s.snap.everos?.available === false && !val) {
     return (
-      <span className="settings-mpill settings-dim" title={s.snap.everos.note || undefined}>
+      <span
+        className="settings-mpill settings-dim"
+        data-tip={s.snap.everos.note || undefined}
+        data-tip-wrap={s.snap.everos.note ? '' : undefined}
+        aria-description={s.snap.everos.note || undefined}
+      >
         <span className="settings-id">{t('gui.settings.roles.everos_missing')}</span>
       </span>
     )
@@ -154,8 +159,14 @@ export function RolePill({ role, setup }: { role: Role; setup?: boolean }): JSX.
      click and saved anyway would report success for a value that never applies. */
   const locked = everosLocked(role, s.snap)
   if (locked) {
+    const why = t(`gui.settings.roles.locked_${locked}`)
     return (
-      <span className="settings-mpill settings-dim" title={t(`gui.settings.roles.locked_${locked}`)}>
+      <span
+        className="settings-mpill settings-dim"
+        data-tip={why}
+        data-tip-wrap=""
+        aria-description={why}
+      >
         <span className="settings-id">{val ? val.model : t('gui.settings.roles.unset')}</span>
         {val && <span className="settings-pv">{providerName(s.snap, val.provider)}</span>}
       </span>

@@ -12,7 +12,8 @@
  *
  * The button and the menu share one anchor (`.chrome-anch`), the way the "+"
  * and the chips beside it do, so the stylesheet hangs the menu off the
- * button's top edge and nothing here measures an element.
+ * button's top edge and state/room.ts keeps its horizontal edge inside the
+ * room.
  */
 
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
@@ -20,6 +21,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { t } from '../i18n/t'
 import * as lang from '../state/lang'
 import * as mentions from '../state/mentions'
+import { usePopoverFit } from '../state/room'
 import * as wd from '../state/workdir'
 import { FOLDER, WorkdirPopover } from './WorkdirPopover'
 
@@ -99,6 +101,7 @@ export function AtPopover(): JSX.Element {
   const s = useSyncExternalStore(mentions.subscribe, mentions.get)
   const folder = useSyncExternalStore(wd.subscribe, wd.get)
   useSyncExternalStore(lang.subscribe, lang.get)
+  const popRef = useRef<HTMLDivElement>(null)
   /* The panel the reader last saw (the root rows or the bases list) stays
      through the exit, so the closing popover leaves with its content and
      height; inert takes it out of reach in the same commit the close lands.
@@ -107,6 +110,7 @@ export function AtPopover(): JSX.Element {
   useLayoutEffect(() => {
     if (s.open) last.current = s
   }, [s])
+  usePopoverFit(popRef, s.open)
   const shown = s.open ? s : last.current
   /* A conversation takes its working directory at the create and cannot be
      moved afterwards, which is why the chip hides itself there. The row has to
@@ -116,6 +120,7 @@ export function AtPopover(): JSX.Element {
   const movable = !folder.paint?.locked
   return (
     <div
+      ref={popRef}
       className="pop"
       id="atPop"
       data-open={s.open ? 'true' : 'false'}

@@ -14,7 +14,7 @@
  */
 import { ProviderIcon } from '../../../components/ProviderMark'
 import { t } from '../../../i18n/t'
-import { show as menuAt } from '../../../state/menu'
+import { MENU_GAP, show as menuAt } from '../../../state/menu'
 import { Empty, GLYPH } from '../Fields'
 import * as store from '../store'
 import { groupOf } from './Providers'
@@ -73,12 +73,13 @@ export function ProviderSide(): JSX.Element {
           aria-label={t('gui.model.prov_filter_tip')}
           aria-expanded={false}
           onClick={(e) => {
-            const b = e.currentTarget.getBoundingClientRect()
-            menuAt(b.left, b.bottom + 6, FILTERS.map(([id, key]) => ({
+            const trigger = e.currentTarget
+            const b = trigger.getBoundingClientRect()
+            menuAt(b.left, b.bottom + MENU_GAP, FILTERS.map(([id, key]) => ({
               label: t(key),
               on: s.provFilt === id,
               fn: () => store.set({ provFilt: id }),
-            })))
+            })), { trigger, rect: b })
           }}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>

@@ -236,8 +236,9 @@ which is an island graph it does not otherwise carry. Enforced by
    things the text match does not count, the first on purpose and the second
    not: `event.target.closest()`, which climbs from a node the handler was
    handed rather than reaching for one, and a reach spelled through an alias
-   (`const doc = globalThis.document`), which no module does today and which
-   the gate would not see.
+   (`const doc = globalThis.document`), which no module does today; the text
+   count would not see that, so a separate check rejects assigning `document`
+   or `document.body` to a local.
 3. **Language.** Every `<Domain>App` subscribes with
    `useSyncExternalStore(lang.subscribe, lang.get)`, so a flip re-renders the
    island by construction (**enforced by `island-lang`**, `NO_ROOT` naming the

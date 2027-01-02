@@ -213,7 +213,9 @@ describe('the model chip on an instance pane', () => {
     await mount()
     expect(chip()!.textContent).toBe('gui.imodel.agent')
     expect(chip()!.className).toContain('auto')
-    expect(chip()!.title).toBe('gui.imodel.agent_tip')
+    expect(chip()!.dataset.tip).toBe('gui.imodel.agent_tip')
+    expect(chip()!.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(chip()!.getAttribute('aria-description')).toBe('gui.imodel.agent_tip')
   })
 
   it('shows the short name of an override, not the id that was sent', async () => {
@@ -226,7 +228,7 @@ describe('the model chip on an instance pane', () => {
     await mount()
     expect(chip()!.textContent).toBe('claude-opus-5')
     expect(chip()!.className).not.toContain('auto')
-    expect(chip()!.title).toBe('gui.imodel.set_tip')
+    expect(chip()!.dataset.tip).toBe('gui.imodel.set_tip')
   })
 
   it('falls back to the id when the agent named no short form', async () => {

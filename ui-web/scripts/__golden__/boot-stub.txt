@@ -95,7 +95,7 @@ div.app[data-rail=on]
             path
         span.who
           span.n
-    div#railGrip.grip
+    div#railGrip.grip[data-tip]
   div.main
     div#split.split[data-full=false][data-open=false]
       div.chat[data-fresh=1]
@@ -131,7 +131,7 @@ div.app[data-rail=on]
           svg
             path
         div#turnNav
-        div#wsGrip.grip
+        div#wsGrip.grip[data-tip]
         div#brand
           div.chrome-greeting
             div
@@ -161,7 +161,7 @@ div.app[data-rail=on]
         div.dock
           div#sheetRack.sheets
           div.dock-in
-            div#composerGrip.chrome-composer-grip
+            div#composerGrip.chrome-composer-grip[data-tip]
             div#queued.queued
             div#atts.atts
             div.field
@@ -191,12 +191,13 @@ div.app[data-rail=on]
                       path
                     span#permName
                   div#permPop.pop[data-open=false]
-                button#modelChip.chip.model
-                  img.provider-icon[data-provider=anthropic][data-tone=hybrid]
-                  span#modelName
-                  span.chrome-model-caret
-                    svg
-                      path
+                span.tip-wrap[data-tip]
+                  button#modelChip.chip.model
+                    img.provider-icon[data-provider=anthropic][data-tone=hybrid]
+                    span#modelName
+                    span.chrome-model-caret
+                      svg
+                        path
                 span.chrome-anch
                   button#ctxChip.chip.ctx
                     svg.ring
@@ -364,7 +365,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one
@@ -376,7 +377,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one
@@ -388,7 +389,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one
@@ -400,7 +401,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one
@@ -412,7 +413,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one
@@ -424,7 +425,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one
@@ -436,7 +437,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one
@@ -448,7 +449,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one
@@ -460,7 +461,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one
@@ -472,7 +473,7 @@ section#connectionsPage.page[data-open=false]
               img
             div.su-nm
               span.su-t
-            button.su-cbtn
+            button.su-cbtn[data-tip]
               svg
                 path
           div.su-one

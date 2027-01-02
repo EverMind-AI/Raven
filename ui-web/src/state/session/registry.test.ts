@@ -368,7 +368,7 @@ describe('the live session switch', () => {
         let opening!: Promise<void>
         flushSync(() => { opening = h.click({ id }) })
         expect(label()).toBe('model-' + id)
-        expect(chip.title).toBe('vendor/model-' + id)
+        expect(chip.closest('[data-tip]')?.getAttribute('data-tip')).toBe('vendor/model-' + id)
         expect(chip.disabled).toBe(false)
         await opening
         expect(h.turnState().phase).toBe('streaming')

@@ -218,8 +218,15 @@ export function ModelTags({ facts }: { facts: ModelTagFacts | undefined }): JSX.
   const drawn = ORDER.filter((name) => facts.capabilities?.includes(name))
   const window = facts.context_window
   if (!drawn.length && !window) return null
+  const modality = modalitySentence(facts) || undefined
+  const windowTip = window ? t('gui.model.context_window', { tokens: String(window) }) : undefined
   return (
-    <span className="model-tags" title={modalitySentence(facts) || undefined}>
+    <span
+      className="model-tags"
+      data-tip={modality}
+      data-tip-wrap={modality ? '' : undefined}
+      aria-description={modality}
+    >
       {drawn.map((name) => {
         const label = t(LABELS[name] as string, undefined, name)
         return (
@@ -230,7 +237,7 @@ export function ModelTags({ facts }: { facts: ModelTagFacts | undefined }): JSX.
         )
       })}
       {window ? (
-        <span className="model-window" title={t('gui.model.context_window', { tokens: String(window) })}>
+        <span className="model-window" data-tip={windowTip} aria-description={windowTip}>
           {contextLabel(window)}
         </span>
       ) : null}

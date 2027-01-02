@@ -124,7 +124,7 @@ describe('browser island, links shape (the fixture source)', () => {
   it('opens a row through the source, and offers open/copy on right-click', () => {
     const { opened } = links([{ url: 'https://a.example/x', kind: 'fetch', at: 'now' }])
     mount()
-    const row = screen.getByTitle('https://a.example/x') as HTMLButtonElement & { _ctx?: () => Array<{ fn: () => void }> }
+    const row = document.querySelector('[data-tip="https://a.example/x"]') as HTMLButtonElement & { _ctx?: () => Array<{ fn: () => void }> }
     act(() => row.click())
     expect(opened).toEqual(['https://a.example/x'])
     const items = row._ctx!()
@@ -186,7 +186,7 @@ describe('browser island, embedded shape (the rpc source)', () => {
     const { calls } = chromium({ urls: () => [{ url: 'https://raven.dev/spec', kind: 'fetch', at: 'now' }] })
     mount()
     expect(await screen.findByText('gui.br.idle')).toBeTruthy()
-    const row = screen.getByTitle('https://raven.dev/spec')
+    const row = document.querySelector<HTMLElement>('[data-tip="https://raven.dev/spec"]')!
     await act(async () => row.click())
     expect(calls).toContainEqual(['open', { url: 'https://raven.dev/spec' }])
   })
@@ -672,5 +672,25 @@ describe('browser island, embedded shape (the rpc source)', () => {
     mount()
     await screen.findByText('Example')
     expect(domSnapshot(document.getElementById('wsBody')!)).toMatchSnapshot()
+  })
+
+  it('puts a disabled navigation button\'s label on its enabled wrapper', async () => {
+    chromium({ frame: async () => ({ started: true, url: 'https://example.com/a' }) })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    for (const [cls, label] of [
+      ['.bk', 'gui.br.back'],
+      ['.fw', 'gui.br.forward'],
+      ['.brl', 'gui.br.reload'],
+    ] as const) {
+      const button = document.querySelector<HTMLButtonElement>(`.bbar .nav ${cls}`)!
+      expect(button.hasAttribute('data-tip'), cls).toBe(false)
+      const holder = button.parentElement as HTMLElement
+      expect(holder.matches('span.tip-wrap'), cls).toBe(true)
+      expect(holder.dataset.tip, cls).toBe(label)
+      expect(holder.hasAttribute('disabled'), cls).toBe(false)
+    }
+    expect(document.querySelector<HTMLButtonElement>('.bbar .bk')!.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('.bbar .fw')!.disabled).toBe(true)
   })
 })

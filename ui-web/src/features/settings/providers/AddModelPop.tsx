@@ -25,6 +25,7 @@ import { createPortal } from 'react-dom'
 
 import { ModelTagDefs, ModelTags, TagGlyph } from '../../../components/ModelTags'
 import { t } from '../../../i18n/t'
+import { inScrollableTip } from '../../../state/tooltip'
 import { KIND_GLYPH, KIND_LABEL, KIND_ORDER, bareModel as bare, guessKind, modelKind, nextKind } from '../../model/types'
 import { Rov } from '../Fields'
 import { ModelListWait } from '../Skeletons'
@@ -216,7 +217,7 @@ export function AddModelPop({ p }: { p: ProviderRow }): JSX.Element {
   useEffect(() => {
     const away = (e: PointerEvent): void => {
       const target = e.target as HTMLElement | null
-      if (!target || target.closest('.settings-apop') || target.closest(`[data-addmodel="${p.id}"]`)) return
+      if (!target || inScrollableTip(target) || target.closest('.settings-apop') || target.closest(`[data-addmodel="${p.id}"]`)) return
       store.set({ sheet: null })
     }
     const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') store.set({ sheet: null }) }
@@ -344,7 +345,8 @@ export function AddModelPop({ p }: { p: ProviderRow }): JSX.Element {
                     className="settings-apm"
                     role="menuitemcheckbox"
                     aria-checked={has}
-                    title={m.id}
+                    data-tip={m.id}
+                    aria-description={m.id}
                     onClick={() => flip([m.id], !has)}
                   >
                     <span className="settings-aptick">{has ? '✓' : ''}</span>

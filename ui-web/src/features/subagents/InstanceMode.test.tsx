@@ -87,6 +87,9 @@ describe('an instance own effort', () => {
     expect(chip()).not.toBeNull()
     expect(chip()!.textContent).toBe('Deep')
     expect(chip()!.className).toContain('auto')
+    expect(chip()!.dataset.tip).toBe('gui.imode.auto_tip')
+    expect(chip()!.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(chip()!.getAttribute('aria-description')).toBe('gui.imode.auto_tip')
     expect(asked).toEqual([['read', 'raven-research', 'h1']])
   })
 

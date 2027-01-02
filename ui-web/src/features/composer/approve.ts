@@ -33,6 +33,7 @@ import { t } from '../../i18n/t'
 import { ESC_LABEL, chordLabel, sendChord } from '../../lib/platform'
 import { add as sheetAdd, dropClass, remove as sheetRemove, session } from '../../state/sheetRack'
 import { ds } from '../../state/sources'
+import { inPillLayer } from '../../state/tooltip'
 import { AskApproveSheet } from './AskApproveSheet'
 import { blockedTargets, configRows, GateSheet, LandedSheet } from './GateSheet'
 import { composing } from './store'
@@ -128,7 +129,7 @@ export function open(
        destroying it so the reader comes back to the same question. Only the
        mounted one may be answered from the keyboard, or a chord pressed here
        would allow something another conversation asked. */
-    if (!sheet.isConnected || composing(e) || !topmost(sheet)) return
+    if (!sheet.isConnected || composing(e) || !topmost(sheet) || inPillLayer(e.target)) return
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(onDeny); return }
     if (typing(e)) return
     if (sendChord(e) === 'plain') { e.preventDefault(); close(onAllow) }
@@ -386,7 +387,7 @@ export function openApproval(req: ApprovalReq, handlers: ApprovalHandlers, owner
   ]
 
   function onKey(e: KeyboardEvent): void {
-    if (!sheet.isConnected || composing(e) || !topmost(sheet)) return
+    if (!sheet.isConnected || composing(e) || !topmost(sheet) || inPillLayer(e.target)) return
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); answer('deny'); return }
     if (typing(e)) return
     const chord = sendChord(e)

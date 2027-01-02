@@ -22,7 +22,7 @@ export function band(event: MouseEvent): boolean {
      so the click its handler needs never fired. */
   return !target.closest(
     'button, a, input, textarea, select, [role="link"], [role="button"], ' +
-      '[contenteditable]:not([contenteditable="false"]), #title, .grip',
+      '[contenteditable]:not([contenteditable="false"]), #title, .grip, .tip-wrap',
   )
 }
 

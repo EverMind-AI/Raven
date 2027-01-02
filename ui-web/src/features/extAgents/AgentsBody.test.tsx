@@ -170,7 +170,8 @@ describe('the onboarding wizard\'s agents step', () => {
     expect(rowNamed('claude_code').querySelector('.extAgents-mc')).toBeNull()
     const chip = rowNamed('claude_code@ravenx2').querySelector('.extAgents-nm .extAgents-mc')!
     expect(chip.textContent).toBe('ravenx2')
-    expect(chip.getAttribute('title')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
+    expect(chip.getAttribute('data-tip')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
+    expect(chip.getAttribute('aria-description')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
   })
 
   it('says so when this machine has no agent of its own to connect', async () => {
@@ -303,7 +304,10 @@ describe('the onboarding wizard\'s agents step', () => {
     expect(rowNamed('preset_a').querySelector('.extAgents-foot-r')!.textContent).toBe('gui.agent.why_hover')
     /* ...and the sentence is kept on hover: with no sheet to fold it into, it
        is the only reason this row has. */
-    expect(rowNamed('preset_a').querySelector('.extAgents-row2')!.getAttribute('title')).toBe('did not answer a test message')
+    const row2 = rowNamed('preset_a').querySelector('.extAgents-row2')!
+    expect(row2.getAttribute('data-tip')).toBe('did not answer a test message')
+    expect(row2.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(row2.getAttribute('aria-description')).toBe('did not answer a test message')
     expect(control('preset_a').textContent).toBe('gui.retry')
     expect(toastWriter.items).toEqual([])
 
@@ -436,6 +440,23 @@ describe('the onboarding wizard\'s agents step', () => {
       `gui.agent.row_download ${JSON.stringify({ button: 'gui.retry' })}`,
     )
     expect(rowNamed('Claude Code').querySelector('.extAgents-foot-r code')).toBeNull()
+  })
+
+  it('keeps the install control label on the wrapper around its button', async () => {
+    const r = row({ name: 'preset_a', configured: false, enabled: false, installation: {
+      availability: 'auto', reason: '', method: 'npm', candidate_version: '0.30.5', prepared: false, operation: null,
+    } })
+    await mounted([r])
+    const holder = control(r.name)
+    const button = holder.querySelector('button')!
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.dataset.tip).toBe('gui.plug.install')
+    expect(holder.hasAttribute('disabled')).toBe(false)
+    expect(button.className).toBe('mini go')
+    expect(button.getAttribute('aria-label')).toBe('gui.plug.install')
+    expect(button.getAttribute('aria-description')).toBe('gui.plug.install')
+    expect(button.hasAttribute('title')).toBe(false)
+    expect(button.hasAttribute('data-tip')).toBe(false)
   })
 
   it('disconnects a connected row through act(toggle, {enabled: false})', async () => {

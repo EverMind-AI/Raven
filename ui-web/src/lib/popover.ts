@@ -1,11 +1,13 @@
 /* Where a panel opened from a settings row lands.
  *
  * The composer's own popovers -- the "+" menu, the workspace, the permission
- * modes -- hang off the bar with the stylesheet (`.chrome-anch`, `.chrome-seg` and
- * `.pop` in page.css) and measure nothing; the model picker opened from the composer
- * chip measures its own chip (features/model/ModelPicker.tsx). What is left
- * here is the one placement that has to know about a dialog: `anchorRow`
- * serves `components/ModelPicker`, whose last caller is the agents page.
+ * modes, the context card and the slash palette -- hang off the bar with the
+ * stylesheet (`.chrome-anch`, `.chrome-seg` and `.pop` in page.css) and get
+ * their width and height limits from state/room.ts's fitPopover; the model picker
+ * opened from the composer chip measures its own chip
+ * (features/model/ModelPicker.tsx). What is left here is the one placement
+ * that has to know about a dialog: `anchorRow` serves
+ * `components/ModelPicker`, whose last caller is the agents page.
  */
 
 /* The settings dialog, which is the box a panel opened from a settings row has

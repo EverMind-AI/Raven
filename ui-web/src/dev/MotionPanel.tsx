@@ -288,7 +288,7 @@ export function MotionPanel(): JSX.Element {
                   }}
                   onPointerUp={replay} />
                 <output className={changed ? 'mtune-changed' : undefined}>{row.show ? row.show(v) : String(v)}</output>
-                {changed ? <i className="mtune-def" title={`default ${row.show ? row.show(row.value) : row.value}`} /> : null}
+                {changed ? <i className="mtune-def" data-tip={`default ${row.show ? row.show(row.value) : row.value}`} /> : null}
               </label>
             )
           })}

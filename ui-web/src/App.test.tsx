@@ -11,6 +11,8 @@
  * a language pick writes the keyed attributes no golden can hold, and that a
  * re-render does not undo the flags another store writes.
  */
+// @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
+import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -101,6 +103,23 @@ describe('the page root', () => {
     }
   })
 
+  it('keeps toasts on the window inset while a full-window surface covers the dock', () => {
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toMatch(/\.toasts\s*\{[^}]*bottom:\s*calc\(max\(var\(--lift, 0px\), var\(--tabbar-total\) \+ var\(--safe-bottom\)\) \+ 16px\)/)
+    expect(css).toContain('body:has(.app[data-page="on"]) .toasts { bottom: calc(16px + var(--tabbar-total) + var(--safe-bottom)); }')
+    for (const layer of [
+      '.veil[data-open="true"]',
+      '.detail[data-open="true"]',
+      '.split[data-full="true"]',
+      '.desk-grid[data-solo="true"]',
+      '> .lightbox',
+      '> .upshade',
+      '#onb:not([hidden])',
+    ]) {
+      expect(css, layer).toContain(`body:has(${layer}) .toasts { bottom: 16px; }`)
+    }
+  })
+
   /* Shared ground: the detail-drawer openers append their own host under
      #dBody, the settings island portals its nav into #snavList and roots its
      panels in #spanels, each module page's body is the root of its own island,
@@ -166,7 +185,7 @@ describe('the page root', () => {
     expect(document.getElementById('setModal')!.getAttribute('aria-label')).toBe(null)
     expect(document.getElementById('setClose')!.dataset.tip).toBe(undefined)
     expect(document.getElementById('extAgentsPage')!.getAttribute('aria-label')).toBe(null)
-    expect(document.getElementById('wsGrip')!.getAttribute('title')).toBe(null)
+    expect(document.getElementById('wsGrip')!.getAttribute('data-tip')).toBe(null)
   })
 })
 
@@ -184,7 +203,7 @@ describe('the page root once a language is applied', () => {
     expect(document.getElementById('extAgentsPage')!.getAttribute('aria-label')).toBe(t('gui.page.agents'))
     expect(document.getElementById('railShow')!.dataset.tip).toBe(t('gui.expand_rail'))
     expect(document.getElementById('railShow')!.getAttribute('aria-label')).toBe(t('gui.expand_rail'))
-    expect(document.getElementById('wsGrip')!.getAttribute('title')).toBe(t('gui.resize_ws'))
+    expect(document.getElementById('wsGrip')!.getAttribute('data-tip')).toBe(t('gui.resize_ws'))
     expect(document.getElementById('detail')!.getAttribute('aria-label')).toBe(t('gui.cap_detail'))
     const settingsHeading = document.getElementById('setModal')!.getAttribute('aria-labelledby')!
     expect(document.getElementById(settingsHeading)!.textContent).toBe(t('gui.page.set'))

@@ -42,13 +42,13 @@ function Row({
   count: number
   on: boolean
   onPick: () => void
-  onMenu?: (at: DOMRect) => void
+  onMenu?: (trigger: HTMLElement) => void
 }): JSX.Element {
   return (
     <div className={`knowledge-frow${on ? ' knowledge-cur' : ''}`}>
       <button className="knowledge-fname" onClick={onPick}>
         <FolderGlyph open={on} />
-        <span title={name}>{name}</span>
+        <span data-tip={name} aria-description={name}>{name}</span>
       </button>
       <span className="knowledge-fcount">{count}</span>
       {onMenu && (
@@ -56,7 +56,7 @@ function Row({
           className="knowledge-fdots"
           aria-haspopup="menu"
           aria-label={t('gui.knowledge.more')}
-          onClick={(e) => onMenu(e.currentTarget.getBoundingClientRect())}
+          onClick={(e) => onMenu(e.currentTarget)}
         >
           &#8943;
         </button>
@@ -87,14 +87,15 @@ export function FolderTree({
   /* A folder's own menu. Rename is not here: the one thing a reader does to a
      folder from this panel is get rid of it, and its documents come back to
      Root rather than going with it. */
-  const raise = (target: KbFolder, at: DOMRect): void => {
-    menu.show(at.left, at.bottom + 4, [
+  const raise = (target: KbFolder, trigger: HTMLElement): void => {
+    const at = trigger.getBoundingClientRect()
+    menu.show(at.left, at.bottom + menu.MENU_GAP, [
       {
         label: t('gui.knowledge.folder_delete'),
         bad: true,
         fn: () => void store.removeFolder(target),
       },
-    ])
+    ], { trigger, rect: at })
   }
 
   return (
@@ -104,7 +105,7 @@ export function FolderTree({
         <button
           className="knowledge-fadd"
           aria-label={t('gui.knowledge.folder_new')}
-          title={t('gui.knowledge.folder_new')}
+          data-tip={t('gui.knowledge.folder_new')}
           onClick={() => setNaming(true)}
         >
           +
@@ -112,7 +113,7 @@ export function FolderTree({
         <button
           className="knowledge-fhide"
           aria-label={t('gui.knowledge.folders_hide')}
-          title={t('gui.knowledge.folders_hide')}
+          data-tip={t('gui.knowledge.folders_hide')}
           onClick={() => store.toggleTree()}
         >
           &#171;
@@ -128,7 +129,7 @@ export function FolderTree({
             count={row.documents}
             on={folder === row.id}
             onPick={() => store.setFolder(row.id)}
-            onMenu={(at) => raise(row, at)}
+            onMenu={(trigger) => raise(row, trigger)}
           />
         ))}
         {naming && (

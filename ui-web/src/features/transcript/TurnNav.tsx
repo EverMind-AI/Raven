@@ -16,11 +16,12 @@
  * watches the stage for the host swaps the session layer makes as the reader
  * moves between conversations.
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { t } from '../../i18n/t'
 import { ago } from '../../lib/ago'
 import { HEADER_LEAD, headerBand } from '../../lib/dom'
+import { overlayRoom } from '../../state/room'
 import { endIndex, startIndex } from './laneWindow'
 import { reveal, shownLane } from './mount'
 import * as store from './store'
@@ -105,9 +106,10 @@ export function TurnNav(): JSX.Element | null {
   const [reading, setReading] = useState(-1)
   /* Keyed by the question rather than its index, so a turn arriving while the
      card is up does not move the card onto another turn. */
-  const [tip, setTip] = useState<{ id: number; y: number } | null>(null)
+  const [tip, setTip] = useState<{ id: number; mark: HTMLElement } | null>(null)
   const navRef = useRef<HTMLElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const tipRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     const stage = document.getElementById('stage')
@@ -166,13 +168,54 @@ export function TurnNav(): JSX.Element | null {
     list.scrollTop = Math.max(0, Math.min(centred, list.scrollHeight - list.clientHeight))
   }, [reading])
 
+  /* The card is centred on the mark it describes; near either end of the band
+     that would put half of it outside the nav, so it is clamped inside it, and
+     capped to the band's height and the room's width so a long ask or a short
+     window cannot carry it out of either. It is placed again when the window
+     resizes, the strip scrolls, or the band, mark or card changes size, so a
+     moving composer cannot leave it outside. */
+  useLayoutEffect(() => {
+    if (!tip) return
+    const place = (): void => {
+      const el = tipRef.current
+      const nav = navRef.current
+      if (!el || !nav || !tip.mark.isConnected) return
+      const band = Math.max(0, nav.clientHeight)
+      const room = overlayRoom(nav)
+      el.style.setProperty('--nav-tip-room', `${Math.max(0, room.right - room.left)}px`)
+      el.style.maxHeight = `${band}px`
+      const w = el.offsetWidth
+      const h = Math.min(el.offsetHeight, band)
+      const navBox = nav.getBoundingClientRect()
+      const r = tip.mark.getBoundingClientRect()
+      const centre = r.top + r.height / 2 - navBox.top
+      el.style.top = `${Math.max(h / 2, Math.min(centre, Math.max(h / 2, band - h / 2)))}px`
+      const left = Math.max(room.left, Math.min(navBox.left - 6 - w, Math.max(room.left, room.right - w)))
+      el.style.left = `${left - navBox.left}px`
+    }
+    place()
+    const list = listRef.current
+    list?.addEventListener('scroll', place, { passive: true })
+    window.addEventListener('resize', place)
+    let watcher: ResizeObserver | null = null
+    if (typeof ResizeObserver === 'function') {
+      watcher = new ResizeObserver(place)
+      watcher.observe(tip.mark)
+      if (navRef.current) watcher.observe(navRef.current)
+      if (tipRef.current) watcher.observe(tipRef.current)
+    }
+    return () => {
+      list?.removeEventListener('scroll', place)
+      window.removeEventListener('resize', place)
+      watcher?.disconnect()
+    }
+  }, [tip])
+
   const turns = lane ? turnsOf(lane.segs) : []
   /* One turn is nowhere to go. */
   if (turns.length < 2) return null
   const point = (seg: AskData, mark: HTMLElement): void => {
-    const nav = navRef.current
-    const r = mark.getBoundingClientRect()
-    setTip({ id: seg.id, y: nav ? r.top + r.height / 2 - nav.getBoundingClientRect().top : 0 })
+    setTip({ id: seg.id, mark })
   }
   const label = (i: number): string => t('gui.transcript.nav_turn', { n: i + 1 })
   const shown = tip ? turns.findIndex((seg) => seg.id === tip.id) : -1
@@ -200,7 +243,7 @@ export function TurnNav(): JSX.Element | null {
         })}
       </div>
       {said && tip ? (
-        <div className="transcript-navtip" style={{ top: tip.y }} aria-hidden="true">
+        <div ref={tipRef} className="transcript-navtip" aria-hidden="true">
           <span className="transcript-navwhen">{[label(shown), ago(said.at)].filter(Boolean).join(' · ')}</span>
           <span className="transcript-navsaid">{saidOf(said)}</span>
         </div>

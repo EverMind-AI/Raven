@@ -12,7 +12,7 @@ import { installWsPane } from '../../test/wsPaneHarness'
 import * as deliveries from './deliveries'
 import { wsSetRoot } from './source'
 import * as store from './store'
-import { WorkspaceApp } from './WorkspacePage';
+import { ChgDiff, WorkspaceApp } from './WorkspacePage';
 
 import type { WorkspaceSnapshot, WorkspaceSource, WsChange } from './types'
 
@@ -24,6 +24,7 @@ vi.mock('../../state/toast', () => ({
   show: (text: string) => { writers.calls.push(['toast', text]) },
 }))
 vi.mock('../../state/menu', () => ({
+  MENU_GAP: 8,
   show: (_x: number, _y: number, items: unknown) => { writers.calls.push(['menuAt', items]) },
 }))
 
@@ -837,6 +838,39 @@ describe('workspace island', () => {
     })
     expect(reveal).toHaveBeenCalledWith('/repo/src/app.py')
     expect(state.ws.file?.err).toBeNull()
+  })
+
+  it('keeps the full file path as a description on the truncated file bar', async () => {
+    install(emptyWs({
+      file: { path: '/repo/src/a-long-file.py', kind: 'code', raw: false, text: 'x = 1', err: null, size: null, loading: false, seq: 1 },
+    }), { canBrowse: true }, { tab: 'file', open: true, picked: true })
+    await mount()
+    expect(await screen.findByText('x = 1')).toBeTruthy()
+
+    const nm = document.querySelector('.fbar .nm') as HTMLElement
+    expect(nm.dataset.tip).toBe('/repo/src/a-long-file.py')
+    expect(nm.getAttribute('aria-description')).toBe('/repo/src/a-long-file.py')
+  })
+
+  it('keeps the full patch path as a description on the diff bar', () => {
+    setTranslator((key) => key)
+    render(<ChgDiff c={change()} patch />)
+
+    const nm = document.querySelector('.fwrap .fbar .nm') as HTMLElement
+    expect(nm.dataset.tip).toBe('src/app.py')
+    expect(nm.getAttribute('aria-description')).toBe('src/app.py')
+  })
+
+  it('keeps the full changed path as a description on the change row', async () => {
+    install(emptyWs({ changes: [change()] }))
+    await mount()
+    await screen.findByText('app.py')
+
+    const nm = document.querySelector('.chgp') as HTMLElement
+    expect(nm.dataset.tip).toBe('/repo/src/app.py')
+    expect(nm.hasAttribute('aria-description')).toBe(false)
+    const hd = document.querySelector('.chghd') as HTMLElement
+    expect(hd.getAttribute('aria-description')).toBe('gui.ws.chip.edit_t /repo/src/app.py')
   })
 
   it('renders a markdown file through the bundle renderer, not a shell verb', async () => {

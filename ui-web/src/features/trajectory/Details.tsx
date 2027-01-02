@@ -353,18 +353,18 @@ export function Details(): JSX.Element | null {
         }}
       >
         {kind ? <span className={`trajectory-tag ${kindClass(kind)}`}>{kindLabel(kind)}</span> : null}
-        <span className="trajectory-head-name" title={value ? shortName(value, entry) : undefined}>{value ? shortName(value, entry) : (entry?.span_name ?? '')}</span>
+        <span className="trajectory-head-name" data-tip={value ? shortName(value, entry) : undefined} aria-description={value ? shortName(value, entry) : undefined}>{value ? shortName(value, entry) : (entry?.span_name ?? '')}</span>
         {jump !== null && entry ? (
-          <button className="trajectory-scope-jump" title={jump} onClick={() => { if (scopes.openFromEntry(entry)) scopes.focusList() }}>
+          <button className="trajectory-scope-jump" data-tip={jump} aria-description={jump} onClick={() => { if (scopes.openFromEntry(entry)) scopes.focusList() }}>
             {jump}
           </button>
         ) : null}
         {value ? (
-          <button className="trajectory-pin" aria-pressed={here} aria-label={pinLabel} title={pinLabel} onClick={() => details.togglePin(entryId)}>
+          <button className="trajectory-pin" aria-pressed={here} aria-label={pinLabel} data-tip={pinLabel} onClick={() => details.togglePin(entryId)}>
             <Icon icon={Pin02Icon} size={15} />
           </button>
         ) : null}
-        <button className="trajectory-close" aria-label={closeLabel} title={closeLabel} onClick={() => details.closeDetails()}>
+        <button className="trajectory-close" aria-label={closeLabel} data-tip={closeLabel} onClick={() => details.closeDetails()}>
           {narrow ? t('gui.trajectory.details.back') : '✕'}
         </button>
       </div>

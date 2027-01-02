@@ -21,6 +21,7 @@ import { createElement } from 'react'
 import { t } from '../../i18n/t'
 import { ESC_LABEL, chordLabel, sendChord } from '../../lib/platform'
 import { add as sheetAdd, dropClass, remove as sheetRemove, session } from '../../state/sheetRack'
+import { inPillLayer } from '../../state/tooltip'
 import { sparePendingApproval } from './approve'
 import { CredentialSheet } from './CredentialSheet'
 import { composing } from './store'
@@ -141,7 +142,7 @@ export function openCredential(req: CredentialReq, handlers: CredentialHandlers,
 
   function onKey(e: KeyboardEvent): void {
     /* Parked with another conversation, or under a newer sheet: not this card's key. */
-    if (!sheet.isConnected || composing(e) || !topmost(sheet)) return
+    if (!sheet.isConnected || composing(e) || !topmost(sheet) || inPillLayer(e.target)) return
     /* Skipping a key leaves the turn running. The tool is told the key was
        skipped and the turn goes on to say where it can be entered, so the
        page's Escape chain (state/escapeOrder.ts, on the document's bubble

@@ -26,7 +26,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 
 import { t } from '../../i18n/t'
-import { show as menuAt } from '../../state/menu'
+import { MENU_GAP, show as menuAt } from '../../state/menu'
 import { show as toast } from '../../state/toast'
 import { defaultProviders as hostProviders, loadDefaultProviders } from '../model/source'
 import { offered, withCurrent } from '../model/types'
@@ -164,7 +164,8 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
 
   const open = (event: MouseEvent<HTMLButtonElement>): void => {
     event.stopPropagation()
-    const at = event.currentTarget.getBoundingClientRect()
+    const trigger = event.currentTarget
+    const at = trigger.getBoundingClientRect()
     /* The agent's own first and always present: it is the state an instance
        starts in and the only way back to it. */
     const rows: Array<{ label: string; fn: () => void } | '-'> = [{
@@ -185,9 +186,10 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
         fn: () => { void pick(m.value) },
       })
     })
-    menuAt(at.left, at.bottom + 6, rows)
+    menuAt(at.left, at.bottom + MENU_GAP, rows, { trigger, rect: at })
   }
 
+  const tip = own ? t('gui.imodel.agent_tip') : t('gui.imodel.set_tip')
   return (
     <button
       className={'pane-imodel' + (own ? ' auto' : '')}
@@ -195,7 +197,9 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
       onClick={open}
       aria-haspopup="true"
       aria-label={`${t('gui.imodel.title')}: ${label}`}
-      title={own ? t('gui.imodel.agent_tip') : t('gui.imodel.set_tip')}
+      data-tip={tip}
+      data-tip-wrap=""
+      aria-description={tip}
     >
       {label}
     </button>

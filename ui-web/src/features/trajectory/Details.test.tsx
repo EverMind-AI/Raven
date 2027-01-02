@@ -863,7 +863,7 @@ describe('the way to a Sub-agent Scope from the head', () => {
     await draw()
     await pickDoor('door')
     expect(jump()?.textContent).toBe('gui.trajectory.scope.open')
-    expect(jump()?.title).toBe('gui.trajectory.scope.open')
+    expect(jump()?.dataset.tip).toBe('gui.trajectory.scope.open')
     /* It sits before the pin and the close button, and does not wait for the descriptor. */
     expect([...q('.trajectory-head')!.children].slice(1).map((c) => c.className)).toEqual([
       'trajectory-head-name', 'trajectory-scope-jump', 'trajectory-close',

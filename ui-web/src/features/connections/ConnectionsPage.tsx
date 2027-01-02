@@ -199,7 +199,7 @@ function ChanCard({ c, current }: { c: ConnChannel; current: boolean }): JSX.Ele
               e.stopPropagation()
               open()
             }}
-            title={t('gui.conn.connect')}
+            data-tip={t('gui.conn.connect')}
             type="button"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
@@ -384,7 +384,7 @@ function ConnForm({ c }: { c: ConnChannel }): JSX.Element {
        of English prose, which is the standing grey this page was cleared of. */
     const prose = said.length > 44
     return (
-      <Field key={f.key} label={prose ? f.key : said} title={prose ? said : f.key}>
+      <Field key={f.key} label={prose ? f.key : said} title={prose ? said : f.key} wrap={prose}>
         <input
           type={f.secret ? 'password' : 'text'}
           autoComplete="off"
