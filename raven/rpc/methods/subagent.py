@@ -389,7 +389,7 @@ async def subagent_context(
     if files is None:
         # An id from a stale panel, or a call whose record never landed. Empty
         # rather than not-found: the caller is drawing a transcript either way.
-        return {"id": call_id, "messages": [], "status": None}
+        return {"id": call_id, "messages": [], "status": ""}
 
     meta = _read_meta(files)
     answer, finished = _outcome(files)
@@ -454,7 +454,7 @@ async def subagent_context(
         "messages": _map_to_wire(stored, f"subagent:{call_id}"),
         "status": _WIRE_STATUS.get(str(meta.get("status") or "")) or ("ok" if finished else "run"),
         "label": str(meta.get("task_summary") or meta.get("label") or "") or _label_from_prompt(files),
-        "agent": meta.get("agent"),
+        "agent": str(meta.get("agent") or ""),
         "started_at": _iso(meta.get("started_at_ms")),
         "ended_at": _iso(meta.get("ended_at_ms")),
         # What it did on the way, which is the half of a run the transcript could

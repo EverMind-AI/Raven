@@ -226,7 +226,16 @@ class TestContext:
         out = await subagent_context({"id": "20260101T000000Z-nope", "session_id": SESSION})
 
         assert out["messages"] == []
-        assert out["status"] is None
+        assert out["status"] == ""
+
+    async def test_a_record_without_an_agent_answers_an_empty_string(self, workspace: Path) -> None:
+        await _spawn(workspace, "count the files")
+        row = (await subagent_list({"session_id": SESSION}))["items"][0]
+        _node_file_on_disk(workspace, row["id"], "meta.json").write_text(json.dumps({}))
+
+        out = await subagent_context({"id": row["id"], "session_id": SESSION})
+
+        assert out["agent"] == ""
 
     async def test_a_missing_id_or_session_is_an_error_not_an_empty_transcript(self, workspace: Path) -> None:
         """A caller that forgets one would otherwise get the same silent answer as

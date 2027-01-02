@@ -986,6 +986,10 @@ fn clarify_batch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ClarifyQu
     })
 }
 
+fn null_as_empty_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 pub struct ClarifyClosed {
     pub conversation_id: String,
@@ -1955,11 +1959,11 @@ pub struct SubagentToolCall {
 #[derive(Clone, Deserialize)]
 pub struct SubagentContext {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub label: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub agent: String,
     #[serde(default)]
     pub tokens: Option<u64>,
@@ -5016,6 +5020,23 @@ mod trajectory_protocol_tests {
         .expect("the context parses");
         assert_eq!(context.messages[0].reasoning_content, "thinking");
         assert_eq!(context.messages[0].tool_calls[0].name, "read");
+
+        let gone: SubagentContext = serde_json::from_value(json!({
+            "id": "gone",
+            "messages": [],
+            "status": null,
+            "agent": null,
+            "label": null
+        }))
+        .expect("null string fields parse as empty");
+        assert_eq!(
+            (
+                gone.status.as_str(),
+                gone.agent.as_str(),
+                gone.label.as_str()
+            ),
+            ("", "", "")
+        );
 
         let detail: TrajectoryDetail = serde_json::from_value(json!({
             "session_key": "s1",
