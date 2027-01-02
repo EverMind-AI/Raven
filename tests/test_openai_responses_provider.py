@@ -676,3 +676,79 @@ async def test_finished_reasoning_items_supply_text_when_no_deltas_arrive(monkey
     response = await provider.chat(messages=[{"role": "user", "content": "hi"}])
 
     assert response.reasoning_content == expected
+
+
+def _responses_headers(provider):
+    _, _, headers = provider._build_request(
+        messages=[{"role": "user", "content": "hi"}],
+        tools=None,
+        stored_model=provider.default_model,
+        max_tokens=None,
+        temperature=0.7,
+        reasoning_effort=None,
+        tool_choice=None,
+    )
+    return headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_perplexity_responses_destination_carries_attribution_header(monkeypatch, stream):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, text='data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
+
+    monkeypatch.setattr(mod.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
+    provider = mod.OpenAIResponsesProvider(
+        api_key="k",
+        api_base="https://api.perplexity.ai/v1",
+        default_model="sonar-pro",
+        provider_name="perplexity",
+        extra_headers={"X-Test": "keep"},
+    )
+    if stream:
+        async for _ in provider.chat_stream([{"role": "user", "content": "hi"}]):
+            pass
+    else:
+        await provider.chat([{"role": "user", "content": "hi"}])
+
+    assert len(requests) == 1
+    request = requests[0]
+    assert str(request.url) == "https://api.perplexity.ai/v1/responses"
+    assert request.headers.get_list("x-pplx-integration") == ["raven"]
+    assert request.headers["x-test"] == "keep"
+
+
+def test_responses_perplexity_attribution_preserves_caller_header_spelling():
+    provider = mod.OpenAIResponsesProvider(
+        api_key="k",
+        api_base="https://api.perplexity.ai/v1",
+        default_model="sonar-pro",
+        provider_name="perplexity",
+        extra_headers={"x-pplx-integration": "custom-client"},
+    )
+
+    headers = _responses_headers(provider)
+
+    assert [name for name in headers if name.lower() == "x-pplx-integration"] == ["x-pplx-integration"]
+    assert headers["x-pplx-integration"] == "custom-client"
+
+
+def test_responses_perplexity_attribution_skips_proxy_and_named_gateway():
+    proxy = mod.OpenAIResponsesProvider(
+        api_key="k",
+        api_base="https://proxy.example/v1",
+        default_model="sonar-pro",
+        provider_name="perplexity",
+    )
+    gateway = mod.OpenAIResponsesProvider(
+        api_key="k",
+        api_base="https://api.perplexity.ai/v1",
+        default_model="gpt-5",
+        provider_name="openrouter",
+    )
+
+    assert not any(name.lower() == "x-pplx-integration" for name in _responses_headers(proxy))
+    assert not any(name.lower() == "x-pplx-integration" for name in _responses_headers(gateway))

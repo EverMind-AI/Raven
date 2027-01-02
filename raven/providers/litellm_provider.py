@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import secrets
 import string
 import warnings
@@ -38,12 +39,16 @@ from raven.providers.litellm_shape import (  # noqa: F401 - re-exported for call
     _ANTHROPIC_EXTRA_KEYS,
     _OPENROUTER_ATTRIBUTION,
     LiteLLMShape,
+    merge_header_maps,
+    perplexity_attribution_headers,
     session_affinity_headers,
 )
 from raven.providers.reasoning import split_orphan_think
 from raven.providers.registry import (
     find_by_keywords,
     find_by_model,
+    find_by_name,
+    split_model_id,
 )
 from raven.providers.replay import BLOCKS, TEXT, reasoning_carrier, replayed_reasoning
 from raven.providers.tool_arguments import object_arguments
@@ -161,6 +166,25 @@ def _merge_extra_body(kwargs: dict[str, Any], wire_extra_body: dict[str, Any]) -
         kwargs["extra_body"] = wire_extra_body
 
 
+def _effective_request_api_base(model: str, kwargs: dict[str, Any]) -> str | None:
+    """The base address LiteLLM resolves for this request, for destination checks."""
+    base_url = kwargs.get("base_url")
+    candidate = base_url if base_url is not None else kwargs.get("api_base")
+    if isinstance(candidate, str) and candidate:
+        return candidate
+    driver = kwargs.get("custom_llm_provider")
+    if not isinstance(driver, str) or not driver:
+        driver = split_model_id(model)[0]
+    driver = driver.lower()
+    if not driver:
+        return None
+    env_base = os.environ.get(f"{driver.upper()}_API_BASE")
+    if env_base:
+        return env_base
+    spec = find_by_name(driver)
+    return spec.default_api_base if spec and spec.default_api_base else None
+
+
 def _usage_field(value: Any, key: str) -> Any:
     return value.get(key) if isinstance(value, dict) else getattr(value, key, None)
 
@@ -260,6 +284,20 @@ class LiteLLMProvider(LiteLLMShape):
         # which entry is in effect.
         if winner := winning_model_override(self.model_overrides, model):
             kwargs.update(winner[1])
+
+    def _apply_request_headers(self, model: str, kwargs: dict[str, Any]) -> None:
+        """Merge configured headers and add Perplexity attribution for its own destination.
+
+        Provider ``extra_headers`` come first, then a model override's ``headers``
+        and ``extra_headers`` (later sources win by name), matching how LiteLLM
+        itself folds ``headers`` under ``extra_headers``.
+        """
+        override_headers = kwargs.pop("headers", None)
+        headers = merge_header_maps(self.extra_headers, override_headers, kwargs.get("extra_headers"))
+        api_base = _effective_request_api_base(model, kwargs)
+        headers = perplexity_attribution_headers(api_base, self._gateway, headers)
+        if headers:
+            kwargs["extra_headers"] = headers
 
     @staticmethod
     def _normalize_tool_call_id(tool_call_id: str) -> str:
@@ -468,9 +506,7 @@ class LiteLLMProvider(LiteLLMShape):
         if self.api_base:
             kwargs["api_base"] = self.api_base
 
-        # Pass extra headers (e.g. APP-Code for AiHubMix)
-        if self.extra_headers:
-            kwargs["extra_headers"] = self.extra_headers
+        self._apply_request_headers(model, kwargs)
 
         # Pass provider-specific body extras (e.g. OpenRouter routing pin)
         if self.extra_body:
@@ -598,8 +634,7 @@ class LiteLLMProvider(LiteLLMShape):
         # client too, so a `tls_verify=False` section streams through it.
         if not self.tls_verify:
             kwargs["client"] = self._verify_off_client_for_route()
-        if self.extra_headers:
-            kwargs["extra_headers"] = self.extra_headers
+        self._apply_request_headers(model, kwargs)
         if self.extra_body:
             _merge_extra_body(kwargs, self.extra_body)
         if reasoning_effort:

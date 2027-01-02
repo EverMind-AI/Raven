@@ -23,6 +23,7 @@ from raven.providers.base import (
 )
 from raven.providers.call_timeout import call_timeout
 from raven.providers.first_byte import httpx_timeout, stream_first_byte_budget
+from raven.providers.litellm_shape import perplexity_attribution_headers
 from raven.providers.openai_codex_provider import (
     _consume_sse_state,
     _convert_messages,
@@ -176,7 +177,9 @@ class OpenAIResponsesProvider(LLMProvider):
             body["parallel_tool_calls"] = True
 
         url = f"{(self.api_base or _DEFAULT_BASE).rstrip('/')}/responses"
-        headers = {"Accept": "text/event-stream", **self.extra_headers}
+        headers = perplexity_attribution_headers(
+            self.api_base, self._gateway, {"Accept": "text/event-stream", **self.extra_headers}
+        )
         return url, body, headers
 
     def _failure(self, exc: Exception, *, relaxed: bool) -> tuple[ErrorClassification, str]:

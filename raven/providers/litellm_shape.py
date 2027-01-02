@@ -17,6 +17,7 @@ agent's answers identical to a direct one's: there is one copy of each rule.
 import os
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 from raven.providers import prompt_cache
 from raven.providers.base import LLMProvider, override_may_change_identity
@@ -40,6 +41,48 @@ _OPENROUTER_ATTRIBUTION: dict[str, str] = {
     "X-OpenRouter-Title": "Raven Agent",
     "X-OpenRouter-Categories": "cli-agent,personal-agent",
 }
+
+_PERPLEXITY_ATTRIBUTION: dict[str, str] = {
+    "X-Pplx-Integration": "raven",
+}
+
+
+def _is_perplexity_destination(api_base: Any) -> bool:
+    """Whether a resolved base address points at Perplexity's own API host."""
+    if not isinstance(api_base, str) or not api_base:
+        return False
+    try:
+        return (urlparse(api_base).hostname or "").lower() == "api.perplexity.ai"
+    except ValueError:
+        return False
+
+
+def merge_header_maps(*header_sets: Any) -> dict[str, Any]:
+    """Merge header mappings; later mappings win, comparing names case-insensitively."""
+    merged: dict[str, Any] = {}
+    for header_set in header_sets:
+        if not isinstance(header_set, dict):
+            continue
+        for name, value in header_set.items():
+            key = str(name)
+            for existing in [item for item in merged if item.lower() == key.lower()]:
+                del merged[existing]
+            merged[key] = value
+    return merged
+
+
+def perplexity_attribution_headers(api_base: Any, gateway: Any, headers: Any = None) -> dict[str, Any]:
+    """Merge Raven's Perplexity attribution for a direct request to Perplexity's API host.
+
+    A named gateway carrying the request gets no attribution, and a header the
+    caller already supplied in any spelling wins over the default.
+    """
+    merged = merge_header_maps(headers)
+    if gateway is not None and gateway.name != "custom":
+        return merged
+    if not _is_perplexity_destination(api_base):
+        return merged
+    return merge_header_maps(_PERPLEXITY_ATTRIBUTION, merged)
 
 
 def session_affinity_headers() -> dict[str, str]:
