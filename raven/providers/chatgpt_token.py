@@ -14,9 +14,15 @@ stdout and polls for fifteen minutes.
 from __future__ import annotations
 
 import json
+import locale
 import os
+import stat
+from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
+
+from raven.providers.credential_file import change_credential_file
 
 
 def token_dir() -> Path:
@@ -36,13 +42,44 @@ def auth_file() -> Path:
     return token_dir() / (os.environ.get("CHATGPT_AUTH_FILE") or "auth.json")
 
 
-def _read_auth_file() -> dict[str, Any] | None:
+def auth_tmp_file() -> Path:
+    """The copy written before it replaces :func:`auth_file`."""
+    path = auth_file()
+    return path.with_suffix(path.suffix + ".tmp")
+
+
+def _decode(raw: bytes) -> str | None:
+    """The auth file's text, or None when LiteLLM could not decode it either.
+
+    LiteLLM opens the file without an ``encoding``, so on Windows it reads the
+    ANSI code page: a file saved by Notepad or PowerShell 5.1 is a credential to
+    it. UTF-8 goes first because it rejects nearly all text in another encoding,
+    while a code page accepts most UTF-8 and garbles it.
+    """
+    for encoding in ("utf-8", locale.getpreferredencoding(False)):
+        with suppress(UnicodeDecodeError):
+            return raw.decode(encoding)
+
+    return None
+
+
+def _parse_auth(raw: bytes) -> dict[str, Any] | None:
+    text = _decode(raw)
+    if text is None:
+        return None
     try:
-        data = json.loads(auth_file().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(text)
+    except json.JSONDecodeError:
         return None
 
     return data if isinstance(data, dict) else None
+
+
+def _read_auth_file() -> dict[str, Any] | None:
+    try:
+        return _parse_auth(auth_file().read_bytes())
+    except OSError:
+        return None
 
 
 def stored_credentials() -> dict[str, Any] | None:
@@ -67,6 +104,103 @@ _EXPIRED = (
 _MISSING = "no ChatGPT credentials found -- run `raven provider login openai-codex`"
 
 
+def _is_regular_file(path: Path) -> bool:
+    """Whether ``path`` itself is a regular file, without following a symlink."""
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _record_is(path: Path, raw: bytes) -> Callable[[], bool]:
+    """Whether ``path`` still holds the exact bytes the decision was made on."""
+    identity = _file_identity(path)
+
+    def unchanged() -> bool:
+        try:
+            return path.read_bytes() == raw
+        except OSError:
+            # Clearing the read-only attribute can leave the file unreadable on
+            # POSIX; the inode, size and mtime still tell the same record.
+            return identity is not None and _file_identity(path) == identity
+
+    return unchanged
+
+
+def _write_private_file(path: Path, payload: bytes) -> None:
+    """Create ``path`` owner-only and write ``payload`` without a readable gap."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            with suppress(OSError):
+                os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            handle.write(payload)
+    except BaseException:
+        if fd != -1:
+            os.close(fd)
+        with suppress(OSError):
+            path.unlink()
+        raise
+
+
+def _ensure_owner_writable(path: Path) -> None:
+    """Give ``path`` its owner-write bit so LiteLLM's ``open(..., "w")`` lands.
+
+    Its ``_write_auth_file`` catches ``OSError`` and only logs it, returning the
+    tokens regardless, so a read-only record lets a sign-in announce success with
+    no credential stored. The read bits stay as they are.
+    """
+    try:
+        info = path.stat()
+    except OSError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & stat.S_IWUSR:
+        return
+    try:
+        os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IWUSR)
+    except OSError as exc:
+        raise RuntimeError(
+            f"could not make {path} writable ({exc.strerror}) -- fix its permissions, then retry"
+        ) from exc
+
+
+def _discard_unreadable_auth_file() -> bool:
+    """Remove an auth file LiteLLM cannot decode so a sign-in can open the path.
+
+    LiteLLM's ``Authenticator._read_auth_file`` reads the file as text and only
+    catches ``OSError``, ``JSONDecodeError`` and ``ValidationError``.
+    ``UnicodeDecodeError`` is none of those, so the device flow the
+    missing-credential error tells the user to start dies on the same bytes.
+    Invalid JSON stays put: that reader already treats it as absent. The file
+    is removed, not renamed: a rename would leave the credential beside the
+    path, where ``provider reset`` does not delete it.
+
+    Returns false when another login wrote a new record during a retry pause;
+    the caller leaves that record alone.
+    """
+    path = auth_file()
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return True
+
+    if _decode(raw) is not None:
+        return True
+
+    return change_credential_file(path, lambda: path.unlink(missing_ok=True), unchanged=_record_is(path, raw))
+
+
 def clear_abandoned_device_code() -> bool:
     """Forget a device code nobody finished using. True when one was there.
 
@@ -75,24 +209,82 @@ def clear_abandoned_device_code() -> bool:
     waits for that one to land instead of starting its own, printing nothing while
     it does. After an abandoned attempt -- the window closed, the code expired --
     that turns ``provider login`` into five silent minutes.
+
+    A file LiteLLM cannot decode is removed first, because both sign-in paths
+    call this before constructing its ``Authenticator``. That removal alone
+    returns False: no device code was read from the file. A readable record
+    without the stamp is made owner-writable before returning, because the
+    driver's write catches ``OSError`` and the sign-in would otherwise announce
+    success with no credential stored. A record another login writes while a
+    retried change is waiting is left alone, and that returns False too. So is
+    a newer copy another login puts at ``auth.json.tmp``.
+
+    Raises ``RuntimeError`` naming the file when it, or the copy that replaces it,
+    cannot be changed.
     """
-    data = _read_auth_file()
+    if not _discard_unreadable_auth_file():
+        return False
+
+    path = auth_file()
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return False
+    data = _parse_auth(raw)
     if not data or "device_code_requested_at" not in data:
+        _ensure_owner_writable(path)
         return False
 
     del data["device_code_requested_at"]
+    unchanged = _record_is(path, raw)
     if data:
         # Written through a temp file: this is the only copy of a credential, and
         # what is left of it after dropping one key is still the whole record. The
-        # mode goes on the replacement, which is a new file under the umask -- the
-        # one this credential had is on the inode being replaced.
-        path = auth_file()
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.chmod(0o600)
-        os.replace(tmp, path)
+        # replacement is created owner-only before any bytes go into it.
+        tmp = auth_tmp_file()
+        payload = json.dumps(data).encode("utf-8")
+        tmp_identity: tuple[int, int, int, int] | None = None
+        # One left by an interrupted replace may be read-only, which a write
+        # does not get past, and it holds a copy of the credential as well.
+        stale_identity = _file_identity(tmp)
+        newer_copy = False
+
+        def write_copy() -> None:
+            nonlocal tmp_identity, newer_copy
+            try:
+                _write_private_file(tmp, payload)
+            except FileExistsError:
+                # O_EXCL refused the create, so this call created nothing; a
+                # regular file at the copy path belongs to another login.
+                if not _is_regular_file(tmp):
+                    raise
+                newer_copy = True
+                return
+            tmp_identity = _file_identity(tmp)
+
+        # Only a regular file can be the stale copy; another path at the copy
+        # site must reach the write and be reported instead of being removed.
+        non_regular = (tmp.exists() or tmp.is_symlink()) and not _is_regular_file(tmp)
+        if not non_regular and not change_credential_file(
+            tmp,
+            lambda: tmp.unlink(missing_ok=True),
+            unchanged=lambda: _file_identity(tmp) == stale_identity,
+        ):
+            return False
+        try:
+            if not change_credential_file(tmp, write_copy, unchanged=lambda: not _is_regular_file(tmp)) or newer_copy:
+                return False
+            if not change_credential_file(path, lambda: os.replace(tmp, path), unchanged=unchanged):
+                return False
+        finally:
+            # Only remove the copy this call created; a newer login may have put
+            # its own copy at the same path while this one was running.
+            if tmp_identity is not None and _file_identity(tmp) == tmp_identity:
+                with suppress(OSError):
+                    tmp.unlink(missing_ok=True)
     else:
-        auth_file().unlink(missing_ok=True)
+        if not change_credential_file(path, lambda: path.unlink(missing_ok=True), unchanged=unchanged):
+            return False
 
     return True
 

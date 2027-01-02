@@ -988,6 +988,8 @@ async def model_disconnect(params: dict, *, agent_loop_factory: "AgentLoopFactor
         await asyncio.to_thread(reset_provider, parsed.slug)
     except KeyError as exc:
         raise ConfigValidationError(str(exc), data={"slug": parsed.slug}) from exc
+    except RuntimeError as exc:
+        raise ConfigValidationError(str(exc), data={"slug": parsed.slug}) from exc
     _everos_follows(parsed.slug, agent_loop_factory)
     from raven.providers.served_models import forget
 

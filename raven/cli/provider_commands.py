@@ -158,7 +158,13 @@ def _login_openai_codex() -> None:
 
     # Otherwise the driver would wait for the earlier attempt to land rather than
     # start this one, silently, for as long as five minutes.
-    if clear_abandoned_device_code():
+    try:
+        abandoned = clear_abandoned_device_code()
+    except RuntimeError as exc:
+        console.print(f"[red]Authentication error: {exc}[/red]")
+        raise typer.Exit(1)
+
+    if abandoned:
         console.print("[dim]Discarded an unfinished sign-in from an earlier attempt.[/dim]")
 
     console.print("[cyan]Starting ChatGPT device flow...[/cyan]\n")
@@ -380,6 +386,16 @@ def _ineffective_because(provider: str, model: str) -> list[str]:
             f"deployment regardless of the model id."
         )
     return notes
+
+
+def _reset_provider_or_exit(name: str) -> None:
+    from raven.config.update_providers import reset_provider
+
+    try:
+        reset_provider(name)
+    except RuntimeError as exc:
+        console.print(f"[red]✗[/red] {exc}")
+        raise typer.Exit(1)
 
 
 def _register_config_commands(app: typer.Typer) -> None:
@@ -650,10 +666,7 @@ def _register_config_commands(app: typer.Typer) -> None:
         deleted too, so the user is effectively logged out and must re-run
         ``provider login`` to use it.
         """
-        from raven.config.update_providers import (
-            get_provider_config,
-            reset_provider,
-        )
+        from raven.config.update_providers import get_provider_config
 
         try:
             current = get_provider_config(name, redact_secrets=False)
@@ -689,7 +702,7 @@ def _register_config_commands(app: typer.Typer) -> None:
                 console.print("[yellow]Aborted.[/yellow]")
                 raise typer.Exit(0)
 
-        reset_provider(name)
+        _reset_provider_or_exit(name)
         console.print(f"[green]✓[/green] {name} reset to defaults (key preserved, values cleared)")
         if serves_default:
             # By credential kind, because each kind is set up by a different

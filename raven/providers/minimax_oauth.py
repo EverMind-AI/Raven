@@ -358,5 +358,8 @@ def login(
 
 
 def delete_token(region: str) -> None:
+    from raven.providers.credential_file import change_credential_file
+
+    path = token_path(region)
     with _token_lock(region):
-        token_path(region).unlink(missing_ok=True)
+        change_credential_file(path, lambda: path.unlink(missing_ok=True))

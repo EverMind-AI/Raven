@@ -533,11 +533,13 @@ def oauth_credentials_present(provider_name: str) -> bool:
         return stored_credentials() is not None
 
     if provider_name == "github_copilot":
-        # LiteLLM stores the device token as bare text, so "parses" is only
-        # "holds something".
+        # LiteLLM decodes the device token with json.detect_encoding, so a
+        # UTF-16 file is a credential. Only bytes that encoding cannot decode
+        # are absent. UnicodeDecodeError is a ValueError, not an OSError.
         try:
-            return bool(_oauth_token_path(provider_name).read_text(encoding="utf-8").strip())
-        except OSError:
+            raw = _oauth_token_path(provider_name).read_bytes()
+            return bool(raw.decode(json.detect_encoding(raw)).strip())
+        except (OSError, ValueError):
             return False
 
     return _oauth_token_path(provider_name).exists()
@@ -886,10 +888,15 @@ def reset_provider(
        ``api_key_list=[]`` for Gemini, etc.). For OAuth providers those are
        already at defaults, so the write is a no-op for them but harmless.
 
-    2. **OAuth credential files** (``is_oauth=True``) — unlinked from disk so the
+    2. **OAuth credential files** (``is_oauth=True``) — removed from disk so the
        user is effectively logged out. Every file a sign-in can leave behind
-       goes, Copilot's API key included. Idempotent: ``missing_ok`` so reset can
-       run multiple times without raising.
+       goes, Copilot's API key and the ChatGPT replacement copy (``auth.json.tmp``)
+       a failed replace can leave beside it included. A read-only file is cleared
+       with the same short retry a sign-in uses, so a Windows attribute does not
+       leave the credential behind. Each owned file is attempted independently; if
+       one cannot be removed the rest still are, and ``RuntimeError`` names the
+       ones left behind so callers report the incomplete sign-out. Idempotent:
+       ``missing_ok`` treats an already-absent file as removed.
 
     Callers don't need to know which case applies — one mental model covers
     both API-key and OAuth providers.
@@ -908,20 +915,32 @@ def reset_provider(
     atomic_update(path, _apply)
 
     if spec and spec.is_oauth:
-        try:
-            if name in {"minimax_global", "minimax_cn"}:
-                from raven.providers.minimax_oauth import delete_token
+        failures: list[str] = []
+        if name in {"minimax_global", "minimax_cn"}:
+            from portalocker.exceptions import LockException
 
-                delete_token("global" if name == "minimax_global" else "cn")
+            from raven.providers.minimax_oauth import delete_token, token_path
 
-            for stale in oauth_credential_files(name):
-                stale.unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning(
-                "update_providers: failed to unlink OAuth token for {}: {}",
-                name,
-                exc,
-            )
+            region = "global" if name == "minimax_global" else "cn"
+            try:
+                delete_token(region)
+            except (OSError, RuntimeError, LockException) as exc:
+                failures.append(f"{token_path(region)} ({exc})")
+        else:
+            from raven.providers.chatgpt_token import auth_tmp_file
+            from raven.providers.credential_file import change_credential_file
+
+            owned = list(oauth_credential_files(name))
+            if name == "openai_codex":
+                owned.append(auth_tmp_file())
+            for stale in owned:
+                try:
+                    change_credential_file(stale, lambda path=stale: path.unlink(missing_ok=True))
+                except (OSError, RuntimeError) as exc:
+                    failures.append(str(exc))
+
+        if failures:
+            raise RuntimeError(f"could not clear OAuth credentials for {name}: {'; '.join(failures)}")
 
     logger.info("update_providers: {} reset to defaults", name)
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import stat
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -396,6 +398,241 @@ def test_reset_clears_oauth_token_file(
     assert not token_file.exists()
 
 
+@pytest.mark.parametrize(
+    "leftovers",
+    [
+        pytest.param(("auth.json", "auth.json.tmp"), id="beside-the-credential"),
+        pytest.param(("auth.json.tmp",), id="on-its-own"),
+    ],
+)
+def test_reset_clears_a_leftover_replacement_copy(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    leftovers: tuple[str, ...],
+) -> None:
+    """A replace that failed on a held copy leaves the credential beside
+    ``auth.json``; reset has to remove that copy too."""
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    for name in leftovers:
+        (token_dir / name).write_text('{"access_token":"X","refresh_token":"R"}')
+
+    reset_provider("openai_codex", config_path=cfg_path)
+
+    assert list(token_dir.iterdir()) == []
+
+
+def test_reset_clears_the_actual_replacement_copy_for_a_custom_auth_file(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    monkeypatch.setenv("CHATGPT_AUTH_FILE", "account.json")
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    for name in ("account.json", "account.json.tmp"):
+        (token_dir / name).write_text('{"access_token":"X","refresh_token":"R"}')
+
+    reset_provider("openai_codex", config_path=cfg_path)
+
+    assert list(token_dir.iterdir()) == []
+
+
+def test_reset_leaves_unrelated_copilot_files_alone(cfg_path: Path, oauth_home: Path) -> None:
+    """Only the files raven knows a provider writes are removed. A stray
+    ``access-token.tmp`` is not one of them."""
+    token_dir = copilot_token_dir()
+    token_dir.mkdir(parents=True, exist_ok=True)
+    (token_dir / "access-token").write_text("ghu_abc")
+    (token_dir / "api-key.json").write_text('{"token":"k","expires_at":9999999999}')
+    unrelated = token_dir / "access-token.tmp"
+    unrelated.write_text("not a credential")
+    also_unrelated = token_dir / "api-key.json.tmp"
+    also_unrelated.write_text("also not a credential")
+
+    reset_provider("github_copilot", config_path=cfg_path)
+
+    assert not (token_dir / "access-token").exists()
+    assert not (token_dir / "api-key.json").exists()
+    assert unrelated.read_text() == "not a credential"
+    assert also_unrelated.read_text() == "also not a credential"
+
+
+def test_reset_attempts_each_credential_file_and_reports_failures(
+    cfg_path: Path,
+    oauth_home: Path,
+) -> None:
+    """A failure on the first file must not leave the API key behind, and an
+    incomplete sign-out must reach the caller instead of returning success."""
+    token_dir = copilot_token_dir()
+    token_dir.mkdir(parents=True, exist_ok=True)
+    blocked = token_dir / "access-token"
+    blocked.mkdir()
+    (blocked / "keep").write_text("x")
+    api_key = token_dir / "api-key.json"
+    api_key.write_text('{"token":"k","expires_at":9999999999}')
+
+    with pytest.raises(RuntimeError, match="access-token"):
+        reset_provider("github_copilot", config_path=cfg_path)
+
+    assert blocked.is_dir()
+    assert not api_key.exists(), "the API key outlived a failure on the first credential file"
+
+
+def test_reset_reports_a_minimax_lock_timeout_as_incomplete_cleanup(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lock timeout is not an OSError or RuntimeError; it must still reach the
+    failure summary instead of escaping past the caller's RuntimeError handler."""
+    from contextlib import contextmanager
+
+    import portalocker
+
+    from raven.providers import minimax_oauth
+
+    monkeypatch.setenv("MINIMAX_OAUTH_TOKEN_DIR", str(tmp_path))
+    minimax_oauth.save_token(
+        "global",
+        minimax_oauth.MiniMaxOAuthToken(
+            "access",
+            "refresh",
+            4_000_000_000_000,
+            "https://api.minimax.io/anthropic/v1",
+        ),
+    )
+    token_file = tmp_path / "minimax_global.json"
+
+    @contextmanager
+    def locked(_region: str):
+        raise portalocker.exceptions.LockException("timed out waiting for lock")
+        yield
+
+    monkeypatch.setattr(minimax_oauth, "_token_lock", locked)
+
+    with pytest.raises(RuntimeError) as caught:
+        reset_provider("minimax_global", config_path=cfg_path)
+
+    assert "could not clear OAuth credentials" in str(caught.value)
+    assert str(token_file) in str(caught.value)
+    assert token_file.exists()
+
+
+def test_reset_clears_a_read_only_minimax_token(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from raven.providers import minimax_oauth
+
+    monkeypatch.setenv("MINIMAX_OAUTH_TOKEN_DIR", str(tmp_path))
+    minimax_oauth.save_token(
+        "global",
+        minimax_oauth.MiniMaxOAuthToken(
+            "access",
+            "refresh",
+            4_000_000_000_000,
+            "https://api.minimax.io/anthropic/v1",
+        ),
+    )
+    token_file = tmp_path / "minimax_global.json"
+    token_file.chmod(stat.S_IREAD)
+
+    real_unlink = Path.unlink
+
+    def refused_while_read_only(self: Path, *args, **kwargs) -> None:
+        if self == token_file and self.exists() and not self.stat().st_mode & stat.S_IWRITE:
+            error = PermissionError(13, "Access is denied", str(self))
+            error.winerror = 5
+            raise error
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused_while_read_only)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    reset_provider("minimax_global", config_path=cfg_path)
+
+    assert not token_file.exists()
+
+
+@pytest.mark.parametrize(
+    "leftovers",
+    [
+        pytest.param(("auth.json",), id="credential"),
+        pytest.param(("auth.json.tmp",), id="replacement-copy"),
+        pytest.param(("auth.json", "auth.json.tmp"), id="both"),
+    ],
+)
+def test_reset_clears_read_only_credential_files(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    leftovers: tuple[str, ...],
+) -> None:
+    """Windows refuses to unlink a read-only credential or replacement copy;
+    reset clears the attribute and retries the same way a sign-in does."""
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    for name in leftovers:
+        path = token_dir / name
+        path.write_text('{"access_token":"X","refresh_token":"R"}')
+        path.chmod(stat.S_IREAD)
+
+    real_unlink = Path.unlink
+
+    def refused_while_read_only(self: Path, *args, **kwargs) -> None:
+        if self.parent == token_dir and self.exists() and not self.stat().st_mode & stat.S_IWRITE:
+            error = PermissionError(13, "Access is denied", str(self))
+            error.winerror = 5
+            raise error
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused_while_read_only)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    reset_provider("openai_codex", config_path=cfg_path)
+
+    assert list(token_dir.iterdir()) == []
+
+
+def test_reset_reports_a_credential_file_it_cannot_unlink(
+    cfg_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    auth = token_dir / "auth.json"
+    auth.write_text('{"access_token":"X","refresh_token":"R"}')
+
+    real_unlink = Path.unlink
+
+    def refused(self: Path, *args, **kwargs) -> None:
+        if self == auth:
+            error = PermissionError(13, "Access is denied", str(self))
+            error.winerror = 32
+            raise error
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    with pytest.raises(RuntimeError) as caught:
+        reset_provider("openai_codex", config_path=cfg_path)
+
+    assert "could not clear OAuth credentials" in str(caught.value)
+    assert str(auth) in str(caught.value)
+    assert "Access is denied" in str(caught.value)
+    assert "sign in" not in str(caught.value)
+    assert auth.exists()
+
+
 def test_reset_oauth_idempotent_when_no_token_file(
     cfg_path: Path,
     tmp_path: Path,
@@ -492,6 +729,51 @@ def test_a_file_that_is_not_a_credential_is_not_reported_as_one(
     _write_credential(path, slug)
 
     assert _configured(cfg_path, slug) is True
+
+
+def test_a_non_utf8_copilot_token_is_not_a_credential(
+    cfg_path: Path,
+    oauth_home: Path,
+) -> None:
+    """Bytes ``json.detect_encoding`` still calls UTF-8, and that UTF-8 cannot
+    decode, are not a device token. ``UnicodeDecodeError`` is a ``ValueError``,
+    not an ``OSError``. The credential check reports the provider as signed out;
+    letting the error out crashes every gate that asks."""
+    from raven.config.update_providers import oauth_credentials_present
+
+    path = _oauth_token_path("github_copilot")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x80\x81\xff")
+
+    assert oauth_credentials_present("github_copilot") is False
+    assert _configured(cfg_path, "github_copilot") is False
+
+
+def test_a_utf16_copilot_token_is_a_credential(
+    cfg_path: Path,
+    oauth_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LiteLLM decodes the device token with ``json.detect_encoding``, so a
+    UTF-16 access token is a session. Reporting it absent sends ``provider test``
+    to login for a file that the same login reads and accepts."""
+    from litellm.llms.github_copilot.authenticator import Authenticator
+
+    from raven.config.update_providers import oauth_credentials_present
+
+    path = _oauth_token_path("github_copilot")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # The suite fixture drops the variable, and LiteLLM only sees a directory
+    # named by it. Point both readers at the file this test just chose.
+    monkeypatch.setenv("GITHUB_COPILOT_TOKEN_DIR", str(path.parent))
+    path.write_bytes("gho_dummytoken\n".encode("utf-16"))
+
+    assert oauth_credentials_present("github_copilot") is True
+    assert _configured(cfg_path, "github_copilot") is True
+    authenticator = Authenticator()
+    assert authenticator._stored_access_token() == "gho_dummytoken"
+    # The public reader returns that token and does not start device login.
+    assert authenticator.get_access_token() == "gho_dummytoken"
 
 
 def test_reset_clears_copilots_api_key_too(cfg_path: Path, oauth_home: Path) -> None:

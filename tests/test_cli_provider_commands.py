@@ -8,6 +8,7 @@ The ``provider login <name>`` command dispatches to registered OAuth handlers
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -420,6 +421,23 @@ def test_reset_clears_oauth_token_file(
     assert not token_file.exists()
 
 
+def test_reset_clears_a_leftover_replacement_copy(
+    tmp_config: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path / "chatgpt"))
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    token = token_dir / "auth.json"
+    for path in (token, token.with_suffix(token.suffix + ".tmp")):
+        path.write_text('{"access_token":"X","refresh_token":"R"}')
+
+    r = runner.invoke(app, ["provider", "reset", "openai_codex", "--yes"])
+    assert r.exit_code == 0, r.stdout
+    assert list(token_dir.iterdir()) == []
+
+
 def test_reset_oauth_idempotent_when_no_token_file(
     tmp_config: Path,
     tmp_path: Path,
@@ -453,6 +471,62 @@ def test_reset_clears_minimax_oauth_token(
 
     assert r.exit_code == 0, r.stdout
     assert not token_file.exists()
+
+
+def test_reset_reports_a_minimax_lock_timeout_without_a_traceback(
+    tmp_config: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    import portalocker
+
+    from raven.providers import minimax_oauth
+
+    token_file = tmp_path / "minimax_global.json"
+    monkeypatch.setenv("MINIMAX_OAUTH_TOKEN_DIR", str(tmp_path))
+    minimax_oauth.save_token(
+        "global",
+        minimax_oauth.MiniMaxOAuthToken(
+            "access",
+            "refresh",
+            4_000_000_000_000,
+            "https://api.minimax.io/anthropic/v1",
+        ),
+    )
+
+    @contextmanager
+    def locked(_region: str):
+        raise portalocker.exceptions.LockException("timed out waiting for lock")
+        yield
+
+    monkeypatch.setattr(minimax_oauth, "_token_lock", locked)
+
+    r = runner.invoke(app, ["provider", "reset", "minimax_global", "--yes"])
+
+    assert r.exit_code == 1
+    assert isinstance(r.exception, SystemExit)
+    flat = "".join(r.stdout.split())
+    assert "couldnotclearOAuthcredentials" in flat
+    assert "".join(str(token_file).split()) in flat
+    assert token_file.exists()
+
+
+def test_reset_reports_incomplete_credential_cleanup(tmp_config: Path) -> None:
+    from raven.config.update_providers import copilot_token_dir
+
+    token_dir = copilot_token_dir()
+    token_dir.mkdir(parents=True, exist_ok=True)
+    (token_dir / "access-token").mkdir()
+    api_key = token_dir / "api-key.json"
+    api_key.write_text('{"token":"k","expires_at":9999999999}')
+
+    r = runner.invoke(app, ["provider", "reset", "github_copilot", "--yes"])
+
+    assert r.exit_code == 1
+    assert "could not clear OAuth credentials" in r.stdout
+    assert not api_key.exists(), "the API key outlived a failure on the first credential file"
 
 
 def test_get_unknown_provider_exits_1(tmp_config: Path) -> None:
@@ -660,6 +734,99 @@ def test_provider_login_openai_codex_says_so_when_it_would_do_nothing(
     assert opened_urls == [], "a browser tab was opened for a sign-in that did not happen"
 
 
+def test_provider_login_openai_codex_removes_a_non_utf8_auth_file_before_litellm_reads_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """The missing-credential error sends the user here. LiteLLM's
+    ``Authenticator._read_auth_file`` only catches ``OSError``,
+    ``JSONDecodeError`` and ``ValidationError``, so the same non-UTF-8 bytes
+    abort the device flow unless they are no longer at ``auth.json`` when the
+    driver opens it.
+    """
+    from litellm.llms.chatgpt.authenticator import Authenticator
+
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    auth = token_dir / "auth.json"
+    raw = b"\x80\x81\xff"
+    auth.write_bytes(raw)
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(token_dir))
+
+    seen: list[object] = []
+    real_read = Authenticator._read_auth_file
+
+    def get_access_token(self) -> str:
+        seen.append(real_read(self))
+        return "fresh-token"
+
+    monkeypatch.setattr(Authenticator, "get_access_token", get_access_token)
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 0, result.stdout
+    assert seen == [None], "LiteLLM still opened the non-UTF-8 auth file"
+    assert list(token_dir.iterdir()) == []
+    assert "Authenticated with OpenAI Codex" in result.stdout
+    assert opened_urls == ["https://auth.openai.com/codex/device"]
+
+
+def test_provider_login_openai_codex_names_an_auth_file_it_cannot_remove(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """A locked file on Windows ends the command with a message, not a traceback."""
+    auth = tmp_path / "auth.json"
+    auth.write_bytes(b"\x80\x81\xff")
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path))
+
+    def locked(*_args, **_kwargs) -> None:
+        raise PermissionError(13, "in use by another process")
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    output = "".join(result.stdout.split())
+    assert "Authenticationerror:" in output
+    assert "".join(str(auth).split()) in output
+    assert opened_urls == []
+
+
+def test_provider_login_openai_codex_names_a_credential_copy_it_cannot_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """The copy written beside ``auth.json`` fails the same way: a message, not a traceback."""
+    from raven.providers import chatgpt_token
+
+    auth = tmp_path / "auth.json"
+    auth.write_text('{"device_code_requested_at": 1.0, "account_id": "acct"}', encoding="utf-8")
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path))
+
+    def denied(path: Path, payload: bytes) -> None:
+        if path.name == "auth.json.tmp":
+            raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(chatgpt_token, "_write_private_file", denied)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    output = "".join(result.stdout.split())
+    assert "Authenticationerror:" in output
+    assert "".join(f"{auth}.tmp".split()) in output
+    assert opened_urls == []
+
+
 def test_provider_login_openai_codex_signs_in_over_a_credential_that_stopped_working(
     monkeypatch: pytest.MonkeyPatch,
     opened_urls: list[str],
@@ -678,6 +845,40 @@ def test_provider_login_openai_codex_signs_in_over_a_credential_that_stopped_wor
     assert r.exit_code == 0
     assert "Already signed in" not in r.stdout
     assert calls == ["get_access_token"], "the sign-in the user asked for never started"
+
+
+def test_provider_login_openai_codex_makes_a_read_only_auth_file_writable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """LiteLLM's write catches OSError and returns the tokens regardless, so a
+    read-only record without a stamp would otherwise become a sign-in that reports
+    success with no credential stored."""
+    import stat
+
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    auth = token_dir / "auth.json"
+    auth.write_bytes(b"not json at all")
+    auth.chmod(stat.S_IREAD)
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(token_dir))
+    monkeypatch.setattr(
+        "raven.providers.chatgpt_token.access_token_and_account",
+        lambda: (_ for _ in ()).throw(RuntimeError("no longer valid")),
+    )
+    writable_when_driver_ran: list[bool] = []
+    _fake_chatgpt_authenticator(
+        monkeypatch,
+        "fresh-token",
+        on_login=lambda: writable_when_driver_ran.append(bool(auth.stat().st_mode & stat.S_IWUSR)),
+    )
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 0, result.stdout
+    assert writable_when_driver_ran == [True]
+    assert auth.read_bytes() == b"not json at all"
 
 
 def test_resetting_the_provider_behind_the_default_model_says_so(
