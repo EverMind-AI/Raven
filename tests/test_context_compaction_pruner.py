@@ -191,6 +191,18 @@ class TestTheReplacement:
 
 
 class TestWhatItLeavesAlone:
+    def test_idless_siblings_stay_together_without_borrowing_each_others_arguments(self) -> None:
+        first, one = _exchange("", "read_file", BIG, {"path": "first.txt"})
+        second, two = _exchange("", "read_file", BIG, {"path": "second.txt"})
+        first["tool_calls"].extend(second["tool_calls"])
+        messages = [first, one, two]
+
+        assert _prune(messages, keep_recent_pairs=1).pruned_count == 0
+        older = _prune(messages)
+        assert older.pruned_count == 2
+        assert "second.txt" not in older.messages[1]["content"]
+        assert "first.txt" not in older.messages[2]["content"]
+
     def test_a_result_under_the_threshold_is_untouched(self) -> None:
         small = "ok, 12 lines written"
         out = _prune(_session(("c1", "write_file", small)))
