@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from raven.agent.subagent.node_runtime import (
     NodeTooOld,
@@ -120,8 +121,11 @@ def test_what_cannot_be_read_names_nothing(tmp_path: Path) -> None:
     unreadable = tmp_path / "unreadable"
     unreadable.mkdir()
     path = _installed(unreadable, "18.20.8")
-    (unreadable / "lib" / "node_modules" / "@qwen-code" / "qwen-code" / "cli-entry.js").chmod(0o111)
-    assert node_too_old("qwen", path) is None, "a script it may run but not read"
+
+    # A privileged test runner can still read a chmod 0111 file.
+    with patch("raven.agent.subagent.node_runtime.open", side_effect=PermissionError, create=True) as denied:
+        assert node_too_old("qwen", path) is None, "a script it may run but not read"
+        denied.assert_called_once_with(str((unreadable / "bin" / "qwen").resolve()), "rb")
 
     native = tmp_path / "native"
     native.mkdir()

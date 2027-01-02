@@ -3937,6 +3937,24 @@ textarea:focus, textarea:focus-visible,
    "MiniMax Global (OAuth)") ellipsizes, with the whole name on the row's title,
    rather than taking a second line or the model column's room. */
 .model-picker-body {display:grid; grid-template-columns:200px 1fr; min-height:0; flex:1}
+.model-picker[data-fit-content="true"] {height:auto; max-height:min(78vh, 400px)}
+.model-picker[data-fit-content="true"] .model-picker-body {max-height:min(65vh, 344px)}
+.model-picker[data-grouped="true"] { max-height: min(400px, calc(100dvh - 32px)); }
+.model-picker[data-grouped="true"] .model-picker-title { display: none; }
+.model-picker[data-grouped="true"] .model-picker-search { flex: none; }
+.model-picker[data-grouped="true"] .model-picker-search input { min-width: 0; }
+.model-picker-sections { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px 8px; }
+.model-picker-section + .model-picker-section { margin-top: 4px; }
+.model-picker-section h3 { margin: 0; padding: 6px 10px; font: 400 12px/1.5 var(--sans); color: var(--muted); }
+.model-picker-option { min-height: 34px; font-size: 13px; }
+.model-picker-option[aria-pressed="true"] { background: var(--raised); font-weight: 600; }
+.model-picker-option-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-picker-detail { max-width: 34%; color: var(--muted); font-size: 12px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-picker-check { width: 14px; flex: 0 0 14px; color: var(--warm); text-align: center; }
+.model-picker-mark { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: 0 0 20px; }
+.model-picker-mark .agent-mark { width: 20px; height: 20px; }
+.model-picker-mark .provider-icon { width: 18px; height: 18px; }
+.model-picker-footer { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-top: 1px solid var(--line-soft); }
 @media(max-width:560px) {
   .model-picker-body {grid-template-columns:140px 1fr}
 }
@@ -5642,6 +5660,7 @@ details[open] summary { margin-bottom: 8px; }
 }
 .detail[data-open="true"] { visibility: visible; opacity: 1; pointer-events: auto;
   transition: opacity .22s ease, visibility 0s; }
+.detail[data-owner="extAgents"]:has(.model-picker[data-grouped="true"]) { z-index: var(--z-veil); }
 .detail .dpanel {
   width: min(600px, 94vw); max-height: min(78vh, 740px); min-height: 0;
   display: flex; flex-direction: column; overflow: hidden; position: relative;

@@ -75,14 +75,14 @@ const SHALLOW = 0.65
  * changes and the panel still animates from its first frame. The dialog's own
  * transform is deliberately left in: while the dialog's entrance runs it is
  * what makes a fixed box resolve against the card rather than the window. */
-function parkedAt(pop: HTMLElement): { top: number; left: number } {
+function parkedAt(pop: HTMLElement): { top: number; left: number; height: number } {
   pop.style.setProperty('transform', 'none', 'important')
   const rect = pop.getBoundingClientRect()
   pop.style.removeProperty('transform')
-  return { top: rect.top, left: rect.left }
+  return { top: rect.top, left: rect.left, height: rect.height }
 }
 
-export function anchorRow(pop: HTMLElement, anchor: HTMLElement): void {
+export function anchorRow(pop: HTMLElement, anchor: HTMLElement, fitContent = false, matchWidth = false): void {
   const at = anchor.getBoundingClientRect()
   const box = bounds(anchor)
   const vw = document.documentElement.clientWidth
@@ -92,12 +92,15 @@ export function anchorRow(pop: HTMLElement, anchor: HTMLElement): void {
   pop.style.bottom = 'auto'
   pop.style.top = '0'
   pop.style.left = '0'
+  const w = matchWidth ? Math.min(Math.max(240, at.width), vw - 32) : Math.max(320, Math.min(560, box.right - 20 - at.left))
+  pop.style.width = `${w}px`
+  pop.style.height = 'auto'
   const origin = parkedAt(pop)
-  const w = Math.max(320, Math.min(560, box.right - 20 - at.left))
+  const wanted = fitContent ? Math.min(TALL, origin.height || TALL) : TALL
   const below = vh - at.bottom - 14
   const above = at.top - 14
-  const down = below >= TALL * SHALLOW || below >= above
-  const h = Math.min(TALL, Math.max(160, down ? below : above))
+  const down = below >= wanted * SHALLOW || below >= above
+  const h = Math.min(wanted, Math.max(160, down ? below : above))
   pop.style.width = `${w}px`
   pop.style.height = `${h}px`
   pop.style.left = `${Math.max(8, Math.min(at.left, vw - w - 12)) - origin.left}px`

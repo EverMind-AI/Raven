@@ -66,6 +66,13 @@ export function extAgentRowOf(r: ExtAgentRowWire): ExtAgentRow {
     test_running: !!r.test_running,
     own: !!r.own,
     model: r.model ?? null,
+    raven_model: r.raven_model ?? null,
+    raven_model_transport: r.raven_model_transport,
+    gateway_choices: r.gateway_choices,
+    gateway_status: r.gateway_status,
+    gateway_unavailable: r.gateway_unavailable,
+    raven_model_choices: r.raven_model_choices || [],
+    raven_model_unavailable: r.raven_model_unavailable || '',
     model_choices: (r.model_choices || [])
       .filter((c) => c && c.value)
       .map((c) => ({ value: c.value, name: c.name || '', group: c.group || '' })),
@@ -105,7 +112,7 @@ export function stageOf(row: ExtAgentRow): Stage {
      for a row not on the roster: a connected agent keeps Disconnect whatever
      its credential has since done. The way back is the card's Test, which
      re-measures. */
-  if (!row.enabled && (row.kind === 'cli' || row.kind === 'acp') && row.needs_auth) return 'unauthorized'
+  if (!row.enabled && (row.kind === 'cli' || row.kind === 'acp') && row.needs_auth && !row.raven_model) return 'unauthorized'
   /* Out of service and its preset has moved to another transport. Connecting it
      is a remove plus an add, not a flag, so it is its own stage rather than a
      variant of `off` -- the flag left `upgrade_to` standing and the old command
@@ -270,7 +277,7 @@ export async function extAgentsFetch(probe: boolean, rescan = false): Promise<Ex
   const rows = (res.rows || []).map((r) => {
     const row = extAgentRowOf(r)
     const prev = extAgentsSeen.get(row.name)
-    if (!probe && row.probe_status === 'unknown' && prev && prev.probe_status !== 'unknown') {
+    if (!probe && prev?.machine === row.machine && prev?.preset === row.preset && row.probe_status === 'unknown' && prev && prev.probe_status !== 'unknown') {
       row.probe_status = prev.probe_status
       row.probe_detail = prev.probe_detail
       if (prev.probe_missing) row.probe_missing = prev.probe_missing
@@ -355,6 +362,9 @@ export const extAgentsSource: ExtAgentsSource = {
         machine: a.machine || undefined,
         remote_cwd: a.machine && a.remote_cwd ? a.remote_cwd : undefined,
         model: a.model || undefined,
+        raven_model: a.raven_model,
+        raven_model_transport: a.raven_model_transport,
+        gateway_binding_id: a.gateway_binding_id,
       })
     } else if (op === 'update') {
       await gateway().call('subagents.update', {
@@ -370,7 +380,7 @@ export const extAgentsSource: ExtAgentsSource = {
          stored id; an acp row's value is the agent's own and goes verbatim. */
       await gateway().call(
         'subagents.update',
-        a.clear_model ? { name: row.name, clear_model: true } : { name: row.name, model: a.model, provider: a.provider || undefined },
+        a.clear_model ? { name: row.name, clear_model: true } : a.raven_model ? { name: row.name, raven_model: a.raven_model, raven_model_transport: a.raven_model_transport, gateway_binding_id: a.gateway_binding_id } : { name: row.name, model: a.model, provider: a.provider || undefined },
       )
     } else if (op === 'effort') {
       /* The row's reasoning effort, set or cleared. Like the model, the value
@@ -435,6 +445,7 @@ export const extAgentsSource: ExtAgentsSource = {
       name: p.name,
       kind: p.kind === 'cli' ? 'cli' : 'acp',
       description: p.description || '',
+      gateway_menu: p.gateway_menu,
       connected_here: !!p.connected_here,
       on_machines: Array.isArray(p.on_machines) ? p.on_machines.map(String) : [],
       off_on_machines: Array.isArray(p.off_on_machines)
@@ -449,12 +460,17 @@ export const extAgentsSource: ExtAgentsSource = {
      a preset this computer also runs lands as a second row of its own name.
      The server starts it on the machine once first, and a refusal is its own
      sentence -- the agent's words when it did not answer. */
-  connectOnMachine: async (choice, machine, remoteCwd) => {
+  connectOnMachine: async (choice, machine, remoteCwd, model) => {
     try {
       const got = await gateway().call('subagents.add', {
         preset: choice.preset,
         machine,
         remote_cwd: remoteCwd || undefined,
+        ...(model ? {
+          raven_model: { provider: model.provider, model: model.model },
+          raven_model_transport: 'gateway' as const,
+          gateway_binding_id: model.gateway_binding_id,
+        } : {}),
       })
       return { name: got.name || `${choice.preset}@${machine}` }
     } catch (e) {
@@ -475,6 +491,17 @@ export const extAgentsSource: ExtAgentsSource = {
      A failed read keeps the recorded menu, which is why the answer's `models`
      is drawable beside `ok: false`. The source is the row's provenance, the
      same one a test sends. */
+  gatewayMenu: async (name, configured, machine) => {
+    const result = await gateway().call('subagents.refresh_models', {
+      name, source: configured ? 'config' : 'preset', gateway_only: true,
+      ...(!configured && machine ? { machine } : {}),
+    })
+    return {
+      gateway_choices: result.gateway_choices ?? [],
+      gateway_status: result.gateway_status,
+      gateway_unavailable: result.gateway_unavailable || result.detail,
+    }
+  },
   refreshMenus: async (row, force = false) => {
     const got = await gateway().call('subagents.refresh_models', {
       name: row.name,
@@ -484,6 +511,8 @@ export const extAgentsSource: ExtAgentsSource = {
     return {
       ok: !!got.ok,
       detail: got.detail || '',
+      ...(row.raven_model ? { ravenUnavailable: got.ok ? '' : got.detail || '' } : {}),
+      ...(got.raven_model_choices ? { ravenModels: got.raven_model_choices } : {}),
       models: (got.models || [])
         .filter((c) => c && c.value)
         .map((c) => ({ value: c.value, name: c.name || '', group: c.group || '' })),

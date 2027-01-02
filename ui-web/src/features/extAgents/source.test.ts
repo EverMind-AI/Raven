@@ -298,6 +298,24 @@ const card = (over: Partial<ExtAgentRow> = {}): ExtAgentRow =>
   ({ name: 'codex', preset: 'codex-cli', description: 'the cli one', configured: true, ...over } as ExtAgentRow)
 
 describe('the seven writes a card can make', () => {
+  it('sends a Raven model as a reference, without adding a provider key', async () => {
+    const { asked } = writes()
+    await extAgentsSource.act('model', card(), { raven_model: { provider: 'custom', model: 'custom/gpt-4.1' } })
+    expect(asked[0]).toEqual(['subagents.update', { name: 'codex', raven_model: { provider: 'custom', model: 'custom/gpt-4.1' } }])
+  })
+
+  it('sends only the reference and verified route for a managed remote connection', async () => {
+    const { asked } = writes()
+    await extAgentsSource.connectOnMachine({ preset: 'opencode', kind: 'acp', name: 'OpenCode', description: '',
+      connected_here: false, on_machines: [], off_on_machines: [] }, 'lab', '', {
+      provider: 'custom', model: 'custom/sample', gateway_binding_id: 'verified',
+    })
+    expect(asked[0]).toEqual(['subagents.add', {
+      preset: 'opencode', machine: 'lab', gateway_binding_id: 'verified', raven_model_transport: 'gateway',
+      raven_model: { provider: 'custom', model: 'custom/sample' },
+    }])
+  })
+
   it('connects with the preset and the three fields a person can type', async () => {
     /* Only name / description / key travel: every execution field comes from
        the preset server-side, because a page that could post a command line

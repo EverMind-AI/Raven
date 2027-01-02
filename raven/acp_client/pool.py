@@ -42,7 +42,7 @@ import posixpath
 import threading
 import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 
 from loguru import logger
@@ -120,7 +120,7 @@ class AcpPoolFullError(RuntimeError):
 # hold the two in step: a parameter added to `acquire` and not to the key would
 # be silently discarded for the life of the process, which is the exact bug this
 # key exists to prevent.
-LAUNCH_PARAMS = ("command", "cwd", "env", "binding", "machine")
+LAUNCH_PARAMS = ("command", "cwd", "env", "binding", "machine", "launch_command", "launch_env")
 
 
 def _names_parent(path: str) -> bool:
@@ -196,6 +196,8 @@ def launch_key(
     env: dict[str, str] | None,
     binding: dict[str, str] | None = None,
     machine: str | None = None,
+    launch_command: str | None = None,
+    launch_env: dict[str, str] | None = None,
 ) -> str:
     """A digest of what a connection was launched from.
 
@@ -215,7 +217,12 @@ def launch_key(
     key of a local agent changes.
     """
     norm_cwd = _cwd_key(cwd, machine=machine) or None
-    params: dict[str, Any] = {"command": command, "cwd": norm_cwd, "env": env or {}, "binding": binding or {}}
+    params: dict[str, Any] = {
+        "command": launch_command or command,
+        "cwd": norm_cwd,
+        "env": {**(env or {}), **(launch_env or {})},
+        "binding": binding or {},
+    }
     if machine:
         params["machine"] = machine
     raw = json.dumps(params, sort_keys=True, default=str)
@@ -681,7 +688,9 @@ class _Connection:
         Kept because it is the authoritative capability report for the process
         actually serving requests, where a stored snapshot only describes the one
         that was verified."""
-        self._session_locks: dict[str, asyncio.Lock] = {}
+        self._session_locks: weakref.WeakValueDictionary[str | tuple[str, ...], asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
         self.loop = _running_loop()
         """The loop this connection was made on. Its client's pipes are that loop's,
         so only that loop's idle check may close it."""
@@ -700,11 +709,11 @@ class _Connection:
         """How long nothing has happened here: no frame from the agent and no lease, as of ``now``."""
         return min(self.client.idle_seconds, now - self.leased_at)
 
-    def holds_a_session(self) -> bool:
+    def holds_a_session(self, *, excluding: str | None = None, opening: tuple[str, ...] | None = None) -> bool:
         """Whether a run holds one of this connection's sessions right now."""
-        return any(lock.locked() for lock in self._session_locks.values())
+        return any(lock.locked() for sid, lock in self._session_locks.items() if sid != excluding and sid != opening)
 
-    def session_lock(self, session_id: str) -> asyncio.Lock:
+    def session_lock(self, session_id: str | tuple[str, ...]) -> asyncio.Lock:
         """Serialises turns on one session id.
 
         Necessary, not defensive. ACP's ``session/update`` notifications carry a
@@ -716,8 +725,8 @@ class _Connection:
         -- puts no ordering on that.
 
         Sequential turns are also what a conversation means, so waiting is the
-        correct behaviour rather than a limitation. Locks are kept per connection
-        and die with it.
+        correct behaviour rather than a limitation. Tuple keys hold a logical
+        handle across session creation and its deferred first commit.
         """
         lock = self._session_locks.get(session_id)
         if lock is None:
@@ -730,6 +739,7 @@ class AcpConnectionPool:
     """Process-wide registry of live ACP connections, one per agent name, binding, cwd and loop."""
 
     def __init__(self) -> None:
+        self.model_gateways: dict[tuple, Any] = {}
         self._connections: dict[str, dict[tuple[str, str, str], _Connection]] = {}
         self._loop_slots: dict[str, set[tuple[str, str, str]]] = {}
         """The slots registered under each loop token, so their records can be
@@ -836,6 +846,12 @@ class AcpConnectionPool:
         identity = getattr(connection.client, "session_identity", None)
         if not identity or len(identity) != 4:
             return
+        if hasattr(getattr(connection.client, "endpoint", None), "gateway_sessions"):
+            # The gateway's private home dies with its process, even on a reusable pool slot.
+            with self._registry_lock:
+                name, *slot = identity
+                if self._connections.get(name, {}).get(tuple(slot)) is None:
+                    _forget_identity(identity)
         self._prune_retired_identity(identity)
 
     def _prune_retired_identity(self, identity: tuple[str, ...]) -> None:
@@ -883,6 +899,33 @@ class AcpConnectionPool:
         """
         return [conn for conn in self.connections(name) if conn.alive]
 
+    async def model_gateway(self, key: tuple, create: Callable[[], Any]) -> Any:
+        """Share a gateway only within the event loop that owns its listener."""
+        self._reap_gone_loops()
+        with self._registry_lock:
+            if existing := self.model_gateways.get(key):
+                return existing[0]
+
+        # asyncio.run closes async generators before destroying a temporary RPC loop.
+        async def lifetime(gateway: Any) -> AsyncGenerator[None]:
+            try:
+                yield
+            finally:
+                with self._registry_lock:
+                    current = self.model_gateways.get(key)
+                    owned = current is not None and current[0] is gateway
+                    if owned:
+                        self.model_gateways.pop(key)
+                if owned:
+                    await gateway.close()
+
+        gateway = create()
+        scope = lifetime(gateway)
+        await anext(scope)
+        with self._registry_lock:
+            self.model_gateways[key] = gateway, scope
+        return gateway
+
     def _reap_gone_loops(self) -> None:
         """End the agents of loops that have gone, and forget them.
 
@@ -906,6 +949,9 @@ class AcpConnectionPool:
                         continue
                     held.pop(slot, None)
                     gone.append((name, connection))
+            abandoned = [self.model_gateways.pop(key)[0] for key in list(self.model_gateways) if key[0].is_closed()]
+        for gateway in abandoned:
+            gateway.abort()
         for name, connection in gone:
             logger.info("acp agent {!r}: the loop that owned it is gone, ending its process", name)
             connection.client.abort()
@@ -946,6 +992,8 @@ class AcpConnectionPool:
         cwd_pinned: bool = False,
         env: dict[str, str] | None = None,
         binding: dict[str, str] | None = None,
+        launch_command: str | None = None,
+        launch_env: dict[str, str] | None = None,
         on_request: Any = None,
         ready_timeout_s: float | None = None,
         machine: str | None = None,
@@ -990,7 +1038,9 @@ class AcpConnectionPool:
         local one's; ``machine`` says where.
         """
         config = launch_key(command=command, cwd=cwd if cwd_pinned else None, env=env, machine=machine)
-        key = launch_key(command=command, cwd=cwd, env=env, binding=binding, machine=machine)
+        effective_command = launch_command or command
+        private_env = {**(env or {}), **(launch_env or {})}
+        key = launch_key(command=effective_command, cwd=cwd, env=private_env, binding=binding, machine=machine)
         bkey = _binding_key(binding)
         ckey = _cwd_key(cwd, machine=machine)
         loop = asyncio.get_running_loop()
@@ -1000,14 +1050,14 @@ class AcpConnectionPool:
         # edit that `config` retires. A per-dispatch `machine` would put two
         # machines of one name in a single slot to evict each other.
         slot = (bkey, ckey, token)
-        launch_env = {**(env or {}), **binding} if binding else env
+        launch_env = {**private_env, **binding} if binding else private_env
         # Before the lock: a loop that has gone leaves an agent running with
         # nobody on the other end, and this is where that is noticed.
         self._reap_gone_loops()
         if launcher is None:
             # Ahead of the lock, which `drop` waits on too: a first fetch can run for
             # minutes. Launches that overlap still share the one fetch (`npx_fetch`).
-            await npx_fetch.ensure_fetched(name, command, env=launch_env, cwd=cwd)
+            await npx_fetch.ensure_fetched(name, effective_command, env=env, cwd=cwd)
         async with self._lock_for(name):
             with self._registry_lock:
                 held = self._connections.setdefault(name, {})
@@ -1087,9 +1137,10 @@ class AcpConnectionPool:
                 else:
                     client = await AcpClient.launch(
                         name=name,
-                        command=command,
+                        command=effective_command,
                         cwd=cwd,
                         env=launch_env,
+                        package_env=env or {},
                         on_request=answering,
                         on_notification=notifying,
                         journal=journal,
@@ -1106,6 +1157,8 @@ class AcpConnectionPool:
                         protocol.initialize_params(),
                         timeout=ready_timeout_s or _HANDSHAKE_TIMEOUT_S,
                     )
+                    if launcher is not None and (verify := getattr(endpoint, "verify_gateway_build", None)):
+                        verify(initialize)
                 except BaseException:
                     # A connection that never handshook is unusable, and leaving the
                     # process running would leak it behind a failed acquire. Catching
@@ -1309,9 +1362,14 @@ class AcpConnectionPool:
             journal = open_journal(name)
             answering = request_dispatcher(name, router.dispatch, elicitors=elicitors)
             notifying = notification_dispatcher(name, router.dispatch, responders=responders)
-            client = AcpClient.over(
-                endpoint, name=name, on_request=answering, on_notification=notifying, journal=journal
-            )
+            managed = getattr(endpoint, "grant", None) is not None
+            if managed:
+                # Register the pending prompt before reading even a fully buffered terminal replay.
+                client = AcpClient(endpoint=endpoint, name=name, on_notification=notifying, journal=journal)
+            else:
+                client = AcpClient.over(
+                    endpoint, name=name, on_request=answering, on_notification=notifying, journal=journal
+                )
             client.continue_ids_from(next_id)
             connection = _Connection(
                 client,
@@ -1323,6 +1381,8 @@ class AcpConnectionPool:
                 handshake_bytes=journal.offset if journal is not None else 0,
                 config=config,
             )
+            if managed:
+                return connection, False
             slot = (bkey, ckey, token)
             # The slot this connection fills, as a launched one records it: the
             # next dispatch of a machine's agent acquires with no binding, so it
@@ -1384,7 +1444,7 @@ class AcpConnectionPool:
         if owner is None or owner is asyncio.get_running_loop():
             await connection.client.close()
             return
-        if owner.is_closed():
+        if not owner.is_running():
             connection.client.abort()
             _forget_session_state(connection)
             return
@@ -1602,9 +1662,28 @@ class AcpConnectionPool:
                 # Another thread's loop: its task is cancelled from that loop.
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(task.cancel)
-        if not names:
-            return
         await asyncio.gather(*(self._drop_bounded(name) for name in names))
+        self._reap_gone_loops()
+        with self._registry_lock:
+            gateways = list(self.model_gateways.items())
+        for key, (gateway, scope) in gateways:
+            owner = key[0]
+            if owner is running:
+                await scope.aclose()
+                continue
+            if owner.is_running():
+                try:
+                    closing = asyncio.run_coroutine_threadsafe(scope.aclose(), owner)
+                    await asyncio.wait_for(asyncio.wrap_future(closing), timeout=_CLOSE_TIMEOUT_S)
+                    continue
+                except (TimeoutError, RuntimeError):
+                    logger.warning("Closing a gateway on another loop failed; releasing its listener")
+            # A stopped loop can be resumed, so retire this scope before a new one takes its key.
+            with self._registry_lock:
+                if self.model_gateways.get(key) != (gateway, scope):
+                    continue
+                self.model_gateways.pop(key)
+            gateway.abort()
 
     async def _drop_bounded(self, name: str) -> None:
         """`drop` that gives up rather than raising or waiting out a stuck close."""

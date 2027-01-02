@@ -93,6 +93,16 @@ def _on_windows() -> bool:
     return sys.platform == "win32"
 
 
+def env_name(name: str) -> str:
+    """Match the host's environment-name comparison rules."""
+    return name.upper() if _on_windows() else name
+
+
+def merge_env(*sources: Mapping[str, str]) -> dict[str, str]:
+    """Merge overrides without duplicate Windows environment names."""
+    return {env_name(name): value for source in sources for name, value in source.items()}
+
+
 def resolve_program(
     argv: list[str], env: Mapping[str, str], *, batch_files: bool = False, cwd: str | None = None
 ) -> list[str]:

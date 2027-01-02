@@ -39,6 +39,66 @@ afterEach(() => {
 })
 
 describe('model picker', () => {
+  const grouped: PickerProvider[] = [
+    { id: 'agent', name: 'Qwen', section: 'Agent models', models: ['shared'], labels: { shared: { label: 'Native model' } }, mark: <span>Q</span> },
+    { id: 'raven-a', name: 'Provider A', section: 'Raven models', detail: 'Provider A', models: ['shared'], labels: { shared: { label: 'Configured model' } } },
+    { id: 'raven-b', name: 'Provider B', section: 'Raven models', detail: 'Provider B', models: ['shared'], labels: { shared: { label: 'Configured model' } } },
+  ]
+
+  it('groups native and Raven choices and keeps identical model ids distinct', () => {
+    const { picks } = draw({ grouped: true, providers: grouped, current: { model: 'shared', provider: 'raven-b' } })
+    expect(screen.getByRole('region', { name: 'Agent models' })).toBeTruthy()
+    const raven = screen.getByRole('region', { name: 'Raven models' })
+    const rows = raven.querySelectorAll('button')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.getAttribute('aria-pressed')).toBe('false')
+    expect(rows[1]!.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(rows[0]!)
+    fireEvent.click(rows[1]!)
+    fireEvent.click(screen.getByText('Native model'))
+    expect(picks).toEqual([['shared', 'raven-a', false], ['shared', 'raven-b', false], ['shared', 'agent', false]])
+  })
+
+  it('searches names and providers across groups and never submits an unlisted model', () => {
+    const { picks } = draw({ grouped: true, providers: grouped, allowTyped: false })
+    const field = screen.getByRole('textbox')
+    fireEvent.change(field, { target: { value: 'provider b' } })
+    expect(document.querySelectorAll('.model-picker-option')).toHaveLength(1)
+    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.change(field, { target: { value: 'native model' } })
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true })
+    expect(picks).toHaveLength(1)
+    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.change(field, { target: { value: 'unknown' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(picks).toEqual([['shared', 'raven-b', false], ['shared', 'agent', false]])
+  })
+
+  it('navigates grouped choices with arrows while preserving search editing and footer actions', () => {
+    const anchor = document.createElement('span')
+    const trigger = document.createElement('button')
+    anchor.appendChild(trigger)
+    document.body.appendChild(anchor)
+    const { picks, closes } = draw({ grouped: true, providers: grouped, anchor: trigger, footer: <button>Use agent settings</button> })
+    const field = screen.getByRole('textbox')
+    const rows = document.querySelectorAll('.model-picker-option')
+    fireEvent.keyDown(field, { key: 'Home' })
+    expect(document.activeElement).toBe(field)
+    fireEvent.keyDown(field, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(rows[0])
+    fireEvent.keyDown(rows[0]!, { key: 'End' })
+    expect(document.activeElement).toBe(rows[2])
+    fireEvent.keyDown(rows[2]!, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(rows[1])
+    fireEvent.keyDown(rows[1]!, { key: 'Escape' })
+    expect(closes).toEqual([1])
+    expect(document.activeElement).toBe(trigger)
+    fireEvent.change(field, { target: { value: 'unknown' } })
+    expect(document.querySelectorAll('.model-picker-section')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Use agent settings' })).toBeTruthy()
+    expect(picks).toEqual([])
+  })
+
   it('marks every provider row with its own mark, not just its name', () => {
     /* The icons were dropped on the grounds that the table lived across a
        forbidden import edge. It does not: `ProviderMark` is in this same
@@ -202,6 +262,58 @@ function sized(): void {
 }
 
 describe('the picker floats against the row that opened it', () => {
+  it('matches a grouped picker to its trigger width', () => {
+    sized()
+    windowed()
+    const anchor = anchored(200)
+    const rect = anchor.getBoundingClientRect()
+    anchor.getBoundingClientRect = () => ({ ...rect, width: 360, right: rect.left + 360 }) as DOMRect
+    draw({ anchor, grouped: true, fitContent: true })
+    expect((screen.getByRole('dialog') as HTMLElement).style.width).toBe('360px')
+  })
+
+  it('keeps grouped search and footer readable at a narrow trigger, within the viewport', () => {
+    sized()
+    windowed()
+    draw({ anchor: anchored(200), grouped: true, fitContent: true })
+    const pop = screen.getByRole('dialog') as HTMLElement
+    expect(pop.style.width).toBe('240px')
+    windowed(240)
+    fireEvent(window, new Event('resize'))
+    expect(pop.style.width).toBe('208px')
+    expect(parseFloat(pop.style.left) + parseFloat(pop.style.width)).toBeLessThanOrEqual(228)
+  })
+
+  it('shrinks grouped search results without changing the selected provider', () => {
+    sized()
+    const measure = HTMLDivElement.prototype.getBoundingClientRect
+    HTMLDivElement.prototype.getBoundingClientRect = function () {
+      const rect = measure.call(this)
+      if (!this.classList.contains('model-picker')) return rect
+      const height = this.querySelectorAll('.model-picker-option').length > 1 ? 300 : 150
+      return { ...rect, height, bottom: rect.top + height } as DOMRect
+    }
+    windowed()
+    draw({ anchor: anchored(200), grouped: true, fitContent: true })
+    const pop = screen.getByRole('dialog') as HTMLElement
+    expect(pop.style.height).toBe('300px')
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'gpt-4o' } })
+    expect(pop.style.height).toBe('150px')
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '' } })
+    expect(pop.style.height).toBe('300px')
+  })
+
+  it('uses the measured content height for a short list', () => {
+    sized()
+    const measure = HTMLDivElement.prototype.getBoundingClientRect
+    HTMLDivElement.prototype.getBoundingClientRect = function () {
+      const rect = measure.call(this)
+      return this.classList.contains('model-picker') ? { ...rect, height: 150, bottom: rect.top + 150 } as DOMRect : rect
+    }
+    windowed()
+    draw({ anchor: anchored(200), fitContent: true })
+    expect((screen.getByRole('dialog') as HTMLElement).style.height).toBe('150px')
+  })
   it('hangs below a row with room under it', () => {
     sized()
     windowed()

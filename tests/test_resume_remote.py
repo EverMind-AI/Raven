@@ -366,12 +366,139 @@ async def test_a_run_with_no_conversation_to_report_to_is_closed_quietly(tmp_pat
     assert manager.announced == [] and "has no conversation to report to" in "\n".join(logs)
 
 
+@pytest.mark.parametrize("state", ["pending", "revoked"])
+async def test_startup_schedules_controls_even_without_a_run_or_result(tmp_path, monkeypatch, state):
+    from unittest.mock import Mock
+
+    from raven.providers.gateway_keys import GatewayKeys
+    from tests.test_provider_gateway_keys import DEVICE, PLAN, POLICY, config
+
+    keys = GatewayKeys(tmp_path / "home" / "model-gateway" / "keys.sqlite3", authority_id=DEVICE.authority_id)
+    keys.add(POLICY)
+    grant = keys.issue(
+        PLAN,
+        config=config(apiKey="synthetic"),
+        subject=POLICY.subject,
+        device=DEVICE,
+        task="task",
+        dispatch_id="dispatch",
+        grant_id="grant",
+        workspace="/work",
+        track_install=True,
+    ).grant
+    if state == "revoked":
+        keys.finish_install(grant)
+        keys.request_revoke(grant.target)
+    assert not remote_runs.pending() and not keys.pending_results(DEVICE)
+    pool = Mock()
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    await resume_remote.schedule_remote_resume(_Manager(_backend(), tmp_path), delay_s=0)
+    pool.schedule_gateway_sync.assert_called_once()
+    device, reopened = pool.schedule_gateway_sync.call_args.args
+    assert device == DEVICE and reopened.has_pending_sync(device)
+
+
+async def test_reported_turn_retries_ledger_write_without_another_announcement(tmp_path, managed_grant, monkeypatch):
+    import sqlite3
+    from unittest.mock import AsyncMock, Mock
+
+    grant, keys = managed_grant
+    _run(grant=grant, result_reported=True)
+    keys.note_result(grant, counts=(4, 2))
+    pool = Mock()
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    monkeypatch.setattr(resume_remote, "_RETRY_DELAYS_S", (0,))
+    pick = AsyncMock()
+    monkeypatch.setattr(remote_resume, "pick_up", pick)
+    original = type(keys).note_result
+
+    def once(self, *args, **kwargs):
+        monkeypatch.setattr(type(keys), "note_result", original)
+        raise sqlite3.OperationalError("busy")
+
+    monkeypatch.setattr(type(keys), "note_result", once)
+    manager = _Manager(_backend(), tmp_path)
+    await resume_remote.schedule_remote_resume(manager, delay_s=0)
+    await asyncio.wait_for(asyncio.gather(*resume_remote._TASKS), 3)
+    assert keys.pending_results(grant.plan.device) == ((grant, 4, 2),)
+    assert not remote_runs.pending() and not manager.announced
+    pick.assert_not_awaited()
+    pool.schedule_gateway_sync.assert_called_once()
+
+
+async def test_live_result_retries_only_the_ledger_write(managed_grant, monkeypatch):
+    import sqlite3
+    from unittest.mock import Mock
+
+    grant, keys = managed_grant
+    run = _run(grant=grant)
+    pool = Mock()
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    monkeypatch.setattr(remote_runs, "_RECEIPT_RETRY_S", 0)
+    original = type(keys).note_result
+    failures = [True, True]
+
+    def busy(self, *args, **kwargs):
+        if failures:
+            failures.pop()
+            raise sqlite3.OperationalError("busy")
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(keys), "note_result", busy)
+    assert not remote_runs.conclude(run)
+    assert remote_runs.pending()[0].result_reported
+    await asyncio.wait_for(asyncio.gather(*remote_runs._DELIVERY_RETRIES), 3)
+    assert keys.result_delivered(grant) and not remote_runs.pending()
+    assert not remote_runs.claim_path(run.task).exists()
+    pool.schedule_gateway_sync.assert_called_once()
+
+
+async def test_locked_ack_queue_retries_without_blocking_run_recovery(tmp_path, monkeypatch):
+    import sqlite3
+    from unittest.mock import AsyncMock, Mock
+
+    read = Mock(side_effect=[sqlite3.OperationalError("locked"), []])
+    recover = AsyncMock()
+    monkeypatch.setattr(remote_runs, "pending_gateway_syncs", read)
+    monkeypatch.setattr(resume_remote, "resume_remote_runs", recover)
+    monkeypatch.setattr(resume_remote, "_RETRY_DELAYS_S", (0,))
+    manager = _Manager(_backend(), tmp_path)
+    await resume_remote.schedule_remote_resume(manager, delay_s=0)
+    await asyncio.wait_for(asyncio.gather(*resume_remote._TASKS), 3)
+    assert read.call_count == 2
+    recover.assert_awaited_once_with(manager, retry_managed=True)
+
+
+async def test_startup_resends_unacknowledged_results_without_replaying_turns(tmp_path, managed_grant, monkeypatch):
+    from unittest.mock import Mock
+
+    grant, keys = managed_grant
+    keys.note_result(grant, counts=(4, 2))
+    pool = Mock()
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    remote_runs.conclude(_run(grant=grant))
+    pool.schedule_gateway_sync.assert_called_once()
+    assert not remote_runs.pending()
+
+    pool.reset_mock()
+    manager = _Manager(_backend(), tmp_path)
+    await resume_remote.schedule_remote_resume(manager, delay_s=0)
+    pool.schedule_gateway_sync.assert_called_once()
+    device, reopened = pool.schedule_gateway_sync.call_args.args
+    assert device == grant.plan.device
+    assert reopened.pending_results(device) == ((grant, 4, 2),)
+    assert not manager.announced
+    reopened.note_result(grant, acked=True)
+    assert not remote_runs.pending_gateway_syncs()
+
+
 async def test_the_pick_up_is_scheduled_once_per_process_after_a_delay_and_not_for_a_stand_in_manager(
     tmp_path, monkeypatch
 ):
     ran: list[Any] = []
 
-    async def fake(manager):
+    async def fake(manager, *, retry_managed):
+        assert retry_managed
         ran.append(manager)
         return 0
 
@@ -389,7 +516,7 @@ async def test_the_pick_up_is_scheduled_once_per_process_after_a_delay_and_not_f
 
 
 async def test_a_pick_up_that_raises_in_the_background_is_logged_not_raised(tmp_path, monkeypatch, logs):
-    async def fail(manager):
+    async def fail(manager, *, retry_managed):
         raise RuntimeError("no machines today")
 
     monkeypatch.setattr(resume_remote, "resume_remote_runs", fail)
@@ -756,3 +883,953 @@ async def test_a_cancelled_pick_up_releases_its_claim(tmp_path, monkeypatch):
     assert manager.announced == []
     assert remote_runs.claim(run.task), "a cancelled pick-up must release its claim"
     remote_runs.release(run.task)
+
+
+@pytest.fixture
+def managed_grant():
+    from dataclasses import replace
+
+    from raven.node.model_gateway import Grant
+    from tests.test_provider_gateway_keys import DEVICE, PLAN, POLICY, config
+
+    device = replace(DEVICE, machine="box")
+    plan = replace(PLAN, device=device)
+    grant = Grant(plan, "dispatch", "stub@box-1a2b3c4d", "grant", POLICY.key_id, 1)
+    keys = remote_runs.gateway_keys(grant)
+    keys.add(replace(POLICY, devices=(device,)))
+    delivery = keys.issue(
+        plan,
+        device=device,
+        subject=POLICY.subject,
+        dispatch_id=grant.dispatch_id,
+        task=grant.task,
+        config=config(apiKey="synthetic-recovery-key"),
+        grant_id=grant.grant_id,
+        workspace="/workspace",
+    )
+    assert delivery.grant == grant
+    keys.rotate(POLICY.key_id)
+    return grant, keys
+
+
+@pytest.mark.parametrize("prompt_received", [True, False])
+async def test_managed_pickup_after_terminal_exit_and_lost_result_ack_announces_once(
+    tmp_path, monkeypatch, prompt_received, managed_grant
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.node.client import ChannelEndpoint
+
+    grant, keys = managed_grant
+    device = grant.plan.device
+    run = _run(grant=grant, received=2, stderr_received=1, stateful=True)
+    assert "synthetic-recovery-key" not in remote_runs.path_of(run.task).read_text()
+    assert remote_runs.pending() == [run]
+    manager = _Manager(_backend(), tmp_path / "s1")
+    registry = _Registry()
+    monkeypatch.setattr(resume_remote, "get_registry", lambda: registry)
+    target = remote.Machine("box", "box", {"user": "test", "host": "example.test"})
+    monkeypatch.setattr(remote, "machine", lambda machine: target)
+    _open_record(tmp_path / "s1")
+    pool = Mock()
+    pool.tasks = AsyncMock(return_value=[{"task": grant.task}])
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    client = Mock()
+
+    async def attach(machine, task, **kwargs):
+        assert kwargs["grant"] == grant
+        assert (kwargs["after"], kwargs["stderr_after"]) == (2, 1)
+        endpoint = ChannelEndpoint(client, 1, target=target, agent=run.agent, task=grant.task)
+        endpoint.received, endpoint.stderr_received = 2, 1
+        endpoint.grant = grant
+        if not prompt_received:
+            endpoint.exited(1)
+            return endpoint, {"rc": 1, "prompt_received": False}
+        update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Recovered."}}
+        params = {"sessionId": run.session_id, "update": update}
+        endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}), 3)
+        endpoint.feed_frame(
+            json.dumps({"jsonrpc": "2.0", "id": run.prompt_id, "result": {"stopReason": "end_turn"}}), 4
+        )
+        endpoint.feed_stderr("line", 2)
+        endpoint.exited(0)
+        keys.note_result(grant, counts=(endpoint.received, endpoint.stderr_received))
+        return endpoint, {"rc": 0}
+
+    pool.attach = AsyncMock(side_effect=attach)
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    remote_runs.record(run)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    assert len(manager.announced) == 1
+    if prompt_received:
+        assert manager.announced[0]["result"].startswith("Recovered.")
+        assert keys.pending_results(device) == ((grant, 4, 2),)
+    else:
+        assert "ended before receiving its prompt" in manager.announced[0]["result"]
+        assert keys.pending_results(device) == ((grant, None, None),)
+    pool.attach.assert_awaited_once()
+    assert pool.schedule_gateway_sync.call_count == 2
+    client.request.assert_not_called()
+    client.notify.assert_not_called()
+    assert not registry.committed and not remote_runs.pending()
+
+
+async def test_live_managed_dispatch_owns_record_through_caller_announcement(tmp_path, managed_grant):
+    grant, keys = managed_grant
+    manager = _Manager(_backend(), tmp_path)
+    run = _run(grant=grant, prompt_id=0)
+    remote_runs.forget(run.task)
+    tracker = remote_runs.Tracker(run)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    with pytest.raises(OSError, match="Another Host"):
+        remote_runs.Tracker(run)
+    tracker.prompt_sent(4)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    tracker.close(keep=True, reported_by_caller=True)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    assert not manager.announced and not keys.result_delivered(grant)
+    assert remote_runs.annotate(run.task_id, task_summary="deferred")
+    assert remote_runs.claim(run.task)
+    remote_runs.release(run.task)
+
+
+def test_managed_tracker_releases_claim_on_initial_write_failure(managed_grant, monkeypatch):
+    from unittest.mock import Mock
+
+    grant, _ = managed_grant
+    run = _run(grant=grant)
+    monkeypatch.setattr(remote_runs, "record", Mock(side_effect=OSError("disk unavailable")))
+    with pytest.raises(OSError, match="disk unavailable"):
+        remote_runs.Tracker(run)
+    assert remote_runs.claim(run.task)
+
+
+@pytest.mark.parametrize("removed", [False, True])
+async def test_managed_pickup_rechecks_record_after_claim(tmp_path, managed_grant, monkeypatch, removed):
+    from unittest.mock import AsyncMock
+
+    grant, _ = managed_grant
+    run = _run(grant=grant, prompt_id=0)
+    tracker = remote_runs.Tracker(run)
+    stale = remote_runs.pending()
+    tracker.prompt_sent(4)
+    tracker.close(keep=True)
+    if removed:
+        remote_runs.forget(run.task)
+    monkeypatch.setattr(remote_runs, "pending", lambda: stale)
+    pick = AsyncMock(side_effect=remote_resume.UnreachableError("offline"))
+    monkeypatch.setattr(remote_resume, "pick_up", pick)
+    assert await resume_remote.resume_remote_runs(_Manager(_backend(), tmp_path)) == 0
+    assert not remote_runs.claim_path(run.task).exists()
+    if removed:
+        pick.assert_not_awaited()
+    else:
+        assert pick.await_args.args[0].prompt_id == 4
+
+
+@pytest.mark.parametrize("unavailable", ["row", "machine", "reader"])
+async def test_unread_managed_result_is_never_acknowledged(tmp_path, managed_grant, monkeypatch, unavailable):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+
+    grant, keys = managed_grant
+    run = _run(grant=grant)
+    keys.note_result(grant, counts=(4, 1))
+    pool = Mock()
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    manager = _Manager(None if unavailable == "row" else _backend(), tmp_path)
+    if unavailable == "machine":
+        monkeypatch.setattr(remote, "machine", Mock(side_effect=remote.RemoteMachineError("removed")))
+    elif unavailable == "reader":
+        monkeypatch.setattr(remote_resume, "pick_up", AsyncMock(side_effect=ValueError("unreadable")))
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    assert not manager.announced and remote_runs.pending() == [run]
+    assert not keys.result_delivered(grant)
+    assert not keys.pending_results(grant.plan.device)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    pick = AsyncMock(return_value=remote_resume.PickedUp("ok", "original result"))
+    monkeypatch.setattr(remote_resume, "pick_up", pick)
+    recovered = _Manager(_backend(), tmp_path)
+    assert await resume_remote.resume_remote_runs(recovered) == 1
+    assert [entry["result"] for entry in recovered.announced] == ["original result"]
+    assert keys.pending_results(grant.plan.device) == ((grant, 4, 1),)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_delivery_recovers_from_locked_ledger_without_redisplay(tmp_path, managed_grant, monkeypatch, restart):
+    import sqlite3
+    from unittest.mock import AsyncMock, Mock
+
+    grant, keys = managed_grant
+    device = grant.plan.device
+    run = _run(grant=grant)
+    keys.note_result(grant, counts=(5, 2))
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    pick = AsyncMock(return_value=remote_resume.PickedUp("ok", "once"))
+    monkeypatch.setattr(remote_resume, "pick_up", pick)
+    manager = _Manager(_backend(), tmp_path)
+    with monkeypatch.context() as locked:
+        locked.setattr(type(keys), "note_result", Mock(side_effect=sqlite3.OperationalError("database is locked")))
+        assert await resume_remote.resume_remote_runs(manager) == 1
+        assert remote_runs.pending()[0].result_reported
+        assert not keys.result_delivered(grant)
+        assert not remote_runs.claim_path(run.task).exists()
+    reopened = remote_runs.gateway_keys(grant)
+    if restart:
+        assert await resume_remote.resume_remote_runs(manager) == 0
+    else:
+        assert remote_runs.claim(run.task)
+        remote_runs.retry_deliveries(device, reopened)
+        assert not keys.result_delivered(grant)
+        remote_runs.release(run.task)
+        remote_runs.retry_deliveries(device, reopened)
+    assert reopened.pending_results(device) == ((grant, 5, 2),)
+    assert not remote_runs.pending() and not remote_runs.claim_path(run.task).exists()
+    assert [entry["result"] for entry in manager.announced] == ["once"]
+    pick.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure", ["registry", "binding", "link", "startup", "transport", "storage"])
+async def test_managed_pickup_waits_for_original_grant_and_node(tmp_path, managed_grant, monkeypatch, failure):
+    import sqlite3
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.ops import remote_path
+
+    grant, keys = managed_grant
+    run = _run(grant=grant, prompt_id=0 if failure == "startup" else 3)
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(remote, "machine", lambda _: remote.Machine("box", "box", {}))
+    link = Mock()
+    offline = remote_path.NodeCallError("offline")
+    link.attach = AsyncMock(side_effect=OSError("busy") if failure == "storage" else offline)
+    link.revoke_model_grant = AsyncMock(side_effect=offline)
+    monkeypatch.setattr(
+        remote_path, "gateway_nodes", Mock(side_effect=offline if failure == "link" else None, return_value=link)
+    )
+    if failure == "registry":
+        monkeypatch.setattr(remote_runs, "gateway_keys", Mock(side_effect=sqlite3.OperationalError("busy")))
+    if failure == "binding":
+        monkeypatch.setattr(type(keys), "issued", Mock(return_value=None))
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    assert link.attach.await_count == int(failure in ("transport", "storage"))
+    assert link.revoke_model_grant.await_count == int(failure == "startup")
+    assert not manager.announced and remote_runs.pending() == [run]
+    assert not remote_runs.claim_path(run.task).exists() and not keys.result_delivered(grant)
+
+
+def test_unreadable_managed_marker_never_counts_as_delivered(managed_grant):
+    grant, _ = managed_grant
+    run = _run(grant=grant)
+    for field, value in (("result_reported", "false"), ("task", "other"), ("machine", "other")):
+        edited = {**run.as_json(), field: value}
+        remote_runs.path_of(run.task).write_text(json.dumps(edited))
+        assert remote_runs.refresh(run) is None
+
+
+def test_managed_prompt_identity_must_persist_before_send(managed_grant, monkeypatch):
+    from unittest.mock import Mock
+
+    grant, _ = managed_grant
+    run = _run(grant=grant, prompt_id=0)
+    tracker = remote_runs.Tracker(run)
+    monkeypatch.setattr(remote_runs, "record", Mock(side_effect=OSError("disk unavailable")))
+    with pytest.raises(OSError, match="managed prompt identity"):
+        tracker.prompt_sent(5)
+    tracker.close(keep=True)
+    assert remote_runs.pending()[0].prompt_id == 0
+    assert not remote_runs.claim_path(run.task).exists()
+
+
+def test_managed_delivery_survives_marker_write_failure_if_ledger_is_writable(managed_grant, monkeypatch):
+    from unittest.mock import Mock
+
+    grant, keys = managed_grant
+    tracker = remote_runs.Tracker(_run(grant=grant))
+    keys.note_result(grant, counts=(2, 1))
+    monkeypatch.setattr(remote_runs, "record", Mock(side_effect=OSError("disk unavailable")))
+    tracker.close(keep=False)
+    assert not remote_runs.pending()
+    assert keys.pending_results(grant.plan.device) == ((grant, 2, 1),)
+
+
+async def test_startup_retries_offline_managed_dispatch_until_delivery(tmp_path, managed_grant, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    grant, keys = managed_grant
+    run = _run(grant=grant)
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    monkeypatch.setattr(resume_remote, "_RETRY_DELAYS_S", (0, 0))
+    reader = AsyncMock(
+        side_effect=[remote_resume.UnreachableError("offline")] * 3 + [remote_resume.PickedUp("ok", "done")]
+    )
+    monkeypatch.setattr(remote_resume, "pick_up", reader)
+    scheduled = resume_remote.schedule_remote_resume(manager, delay_s=0)
+    await asyncio.wait_for(scheduled, 2)
+    await asyncio.wait_for(asyncio.gather(*resume_remote._TASKS), 2)
+    assert resume_remote.schedule_remote_resume(manager, delay_s=0) is None
+    assert reader.await_count == 4
+    assert [r["result"] for r in manager.announced] == ["done"]
+    assert not remote_runs.pending() and not remote_runs.claim_path(run.task).exists()
+    assert keys.result_delivered(grant)
+
+
+@pytest.mark.parametrize("session_key", ["default", "tui:s1"])
+@pytest.mark.parametrize("later", [True, False])
+async def test_managed_dag_recovery_waits_for_both_outputs(tmp_path, managed_grant, monkeypatch, session_key, later):
+    from unittest.mock import Mock
+
+    grant, keys = managed_grant
+    root = nodes_root(tmp_path)
+    root.mkdir(parents=True)
+    (root / "t1.attempt-2.prompt.md").write_text("again")
+    latest = root / "t1.out.md"
+    archive = root / "t1.attempt-2.out.md"
+    if later:
+        (root / "t1.attempt-3.prompt.md").write_text("continue")
+        latest.write_text("newer")
+    run = _run(grant=grant, session_key=session_key, dag_nodes_root=str(root), dag_attempt=2)
+    assert not remote_runs.forget_dispatch(run.task_id)
+    assert not remote_runs.annotate(run.task_id, task_summary="unrelated spawn")
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+
+    async def recover(*args):
+        from raven.agent.subagent import activity
+
+        activity.note_output_truncation("recovered", returned=3, reason="max_output_chars")
+        return remote_resume.PickedUp("ok", "rec")
+
+    monkeypatch.setattr(remote_resume, "pick_up", recover)
+    save = resume_remote.atomic_replace
+    writes = []
+
+    def write(path, *args, **kwargs):
+        assert not keys.result_delivered(grant)
+        writes.append(path)
+        if path == (archive if later else latest):
+            raise OSError("disk full")
+        save(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(resume_remote, "atomic_replace", write)
+        assert await resume_remote.resume_remote_runs(manager) == 0
+    assert writes == ([archive] if later else [archive, latest])
+    assert not manager.announced and remote_runs.pending() == [run] and not keys.result_delivered(grant)
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    assert archive.read_text() == "recovered"
+    assert latest.read_text() == ("newer" if later else "recovered")
+    assert keys.result_delivered(grant) and not remote_runs.pending()
+    if session_key == "default":
+        assert not manager.announced
+    else:
+        assert [item["record"] for item in manager.announced] == [str(archive)]
+
+
+@pytest.mark.parametrize(
+    "attempt,root,managed", [(True, "nodes", True), (-1, "nodes", True), (1, "", True), (1, "nodes", False)]
+)
+def test_invalid_dag_recovery_metadata_is_rejected(managed_grant, attempt, root, managed):
+    grant, _ = managed_grant
+    run = _run(grant=grant if managed else None, dag_attempt=attempt, dag_nodes_root=root)
+    assert remote_runs.RemoteRun.from_json(run.as_json()) is None
+
+
+@pytest.mark.parametrize("issue", ["missing_prompt", "different_root", "invalid_id", "no_destination"])
+async def test_managed_result_without_verified_destination_stays_pending(tmp_path, managed_grant, monkeypatch, issue):
+    from unittest.mock import AsyncMock, Mock
+
+    grant, keys = managed_grant
+    root = nodes_root(tmp_path)
+    root.mkdir(parents=True)
+    if issue != "missing_prompt":
+        (root / "t1.attempt-1.prompt.md").write_text("question")
+    destination = str(tmp_path if issue == "different_root" else root)
+    run = _run(
+        grant=grant,
+        session_key="default",
+        task_id="../t1" if issue == "invalid_id" else "t1",
+        dag_nodes_root="" if issue == "no_destination" else destination,
+        dag_attempt=0 if issue == "no_destination" else 1,
+    )
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    monkeypatch.setattr(remote_resume, "pick_up", AsyncMock(return_value=remote_resume.PickedUp("ok", "recovered")))
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    assert not manager.announced and remote_runs.pending() == [run] and not keys.result_delivered(grant)
+    assert not list(tmp_path.rglob("*.out.md"))
+
+
+async def test_managed_delivery_retries_after_transient_announcement_error(tmp_path, managed_grant, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    grant, keys = managed_grant
+    _run(grant=grant)
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    monkeypatch.setattr(resume_remote, "_RETRY_DELAYS_S", (0,))
+    done = remote_resume.PickedUp("ok", "done")
+    reader = AsyncMock(side_effect=[remote_resume.UnreachableError("offline"), done, done])
+    monkeypatch.setattr(remote_resume, "pick_up", reader)
+    announce = AsyncMock(side_effect=[OSError("temporary"), True])
+    monkeypatch.setattr(manager, "_announce_result", announce)
+    await resume_remote.resume_remote_runs(manager, retry_managed=True)
+    await asyncio.wait_for(asyncio.gather(*resume_remote._TASKS), 2)
+    assert announce.await_count == 2
+    assert keys.result_delivered(grant) and not remote_runs.pending()
+
+
+@pytest.mark.parametrize("stop", ["shutdown", "taken", "claimed"])
+async def test_retry_respects_shutdown_and_other_owners(tmp_path, managed_grant, monkeypatch, stop):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+
+    grant, _ = managed_grant
+    run = _run(grant=grant)
+    manager = _Manager(_backend(), tmp_path)
+    reader = AsyncMock(side_effect=remote_resume.UnreachableError("offline"))
+    monkeypatch.setattr(remote_resume, "pick_up", reader)
+    proceed = asyncio.Event()
+
+    async def backoff(delay):
+        assert delay == resume_remote._RETRY_DELAYS_S[0]
+        await proceed.wait()
+
+    monkeypatch.setattr(asyncio, "sleep", backoff)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    await resume_remote.resume_remote_runs(manager, retry_managed=True)
+    if stop == "shutdown":
+        monkeypatch.setattr(remote, "leaving", lambda: True)
+    elif stop == "taken":
+        remote_runs.forget(run.task)
+    else:
+        assert remote_runs.claim(run.task)
+    proceed.set()
+    await asyncio.wait_for(asyncio.gather(*resume_remote._TASKS), 2)
+    assert not manager.announced
+    reader.assert_awaited_once()
+    assert remote_runs.claim_path(run.task).exists() == (stop == "claimed")
+
+
+async def test_ready_managed_turn_is_delivered_while_another_is_still_running(tmp_path, monkeypatch, managed_grant):
+    from unittest.mock import Mock
+
+    from tests.test_provider_gateway_keys import POLICY, config
+
+    grant, keys = managed_grant
+    slow = _run(grant=grant, started=1)
+    next_grant = keys.issue(
+        grant.plan,
+        device=grant.plan.device,
+        subject=POLICY.subject,
+        dispatch_id="next",
+        task="next",
+        config=config(apiKey="synthetic-recovery-key"),
+        grant_id="next",
+        workspace="/workspace",
+    ).grant
+    ready = _run(grant=next_grant, task="next", task_id="next", handle="other", started=2)
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    delivered = asyncio.Event()
+
+    async def pick(run, backend):
+        if run == slow:
+            await delivered.wait()
+        return remote_resume.PickedUp("ok", run.task)
+
+    announce = manager._announce_result
+
+    async def on_answer(*args, **kwargs):
+        await announce(*args, **kwargs)
+        delivered.set()
+
+    monkeypatch.setattr(manager, "_announce_result", on_answer)
+    monkeypatch.setattr(remote_resume, "pick_up", pick)
+    assert await asyncio.wait_for(resume_remote.resume_remote_runs(manager), 2) == 2
+    assert [r["result"] for r in manager.announced] == [ready.task, slow.task]
+    assert not remote_runs.pending()
+
+
+async def test_managed_prompt_error_is_reported_once_and_acked(tmp_path, monkeypatch, managed_grant):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.node.client import ChannelEndpoint
+
+    grant, keys = managed_grant
+    run = _run(grant=grant, received=2, stderr_received=1)
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    target = remote.Machine("box", "box", {"user": "test", "host": "example.test"})
+    monkeypatch.setattr(remote, "machine", lambda machine: target)
+    pool = Mock()
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    client = Mock()
+
+    async def attach(machine, task, **kwargs):
+        endpoint = ChannelEndpoint(client, 1, target=target, agent=run.agent, task=grant.task)
+        endpoint.received, endpoint.stderr_received = 2, 1
+        endpoint.grant = grant
+        failure = {"code": -32603, "message": "private provider detail", "data": {"payload": "hidden"}}
+        endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "id": run.prompt_id, "error": failure}), 3)
+        endpoint.exited(1)
+        keys.note_result(grant, counts=(endpoint.received, endpoint.stderr_received))
+        return endpoint, {"rc": 1}
+
+    pool.attach = AsyncMock(side_effect=attach)
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    pool.attach.assert_awaited_once()
+    client.request.assert_not_called()
+    (notice,) = manager.announced
+    assert notice["status"] == "error" and "-32603" in notice["result"]
+    assert "private provider detail" not in notice["result"] and "hidden" not in notice["result"]
+    assert not remote_runs.pending()
+    assert keys.pending_results(grant.plan.device) == ((grant, 3, 1),)
+
+
+@pytest.mark.parametrize("outcome", ["exited", "restarted", "missing_stdout", "missing_stderr", "link_lost"])
+async def test_managed_exit_without_prompt_reply_requires_complete_streams(
+    tmp_path, monkeypatch, managed_grant, outcome
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.node import protocol
+    from raven.node.client import ChannelEndpoint, NodePool
+
+    grant, keys = managed_grant
+    run = _run(grant=grant, received=2, stderr_received=1)
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    target = remote.Machine("box", "box", {})
+    monkeypatch.setattr(remote, "machine", lambda _: target)
+    pool = NodePool(strict_host_key=True)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    monkeypatch.setattr(pool, "sync_model_gateway", AsyncMock())
+
+    async def attach(machine, task, **kwargs):
+        endpoint = ChannelEndpoint(Mock(), 1, target=target, agent=run.agent, task=task)
+        endpoint.received, endpoint.stderr_received = 2, 1
+        endpoint.grant, endpoint.keys = grant, keys
+        if outcome == "link_lost":
+            endpoint.lost("transport closed")
+            return endpoint, {"rc": None}
+        params = {"channel": 1, "rc": 137, "frames": 2, "stderr_lines": 1}
+        if outcome == "restarted":
+            params.update(rc=-1, reason="Node restarted")
+        if outcome == "missing_stdout":
+            params["frames"] = 3
+        if outcome == "missing_stderr":
+            params["stderr_lines"] = 2
+        await pool._notified({1: endpoint}, machine, protocol.AGENT_EXIT, params)
+        return endpoint, {"rc": params["rc"]}
+
+    monkeypatch.setattr(pool, "attach", AsyncMock(side_effect=attach))
+    terminal = outcome in ("exited", "restarted")
+    assert await resume_remote.resume_remote_runs(manager) == int(terminal)
+    await asyncio.gather(*pool._sync_tasks)
+    assert await resume_remote.resume_remote_runs(manager) == 0
+    if terminal:
+        pool.attach.assert_awaited_once()
+        (notice,) = manager.announced
+        assert notice["status"] == "error"
+        assert ("exit 137" if outcome == "exited" else "exit -1") in notice["result"]
+        assert keys.pending_results(grant.plan.device) == ((grant, 2, 1),)
+        assert not remote_runs.pending()
+    else:
+        assert pool.attach.await_count == 2
+        assert not manager.announced and not keys.pending_results(grant.plan.device)
+        assert remote_runs.pending() == [run]
+
+
+async def test_recovery_timeout_change_cannot_cancel_an_accepted_prompt(tmp_path, monkeypatch, managed_grant):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.node.client import ChannelEndpoint
+
+    grant, keys = managed_grant
+    run = _run(grant=grant, received=2, stderr_received=1)
+    backend = _backend()
+    backend.timeout = 1
+    manager = _Manager(backend, tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    target = remote.Machine("box", "box", {})
+    monkeypatch.setattr(remote, "machine", lambda _: target)
+    link = Mock(alive=True, notify=AsyncMock(), request=AsyncMock())
+    endpoint = ChannelEndpoint(link, 1, target=target, agent=run.agent, task=run.task)
+    endpoint.grant, endpoint.keys = grant, keys
+    endpoint.received, endpoint.stderr_received = 2, 1
+    pool = Mock(attach=AsyncMock(return_value=(endpoint, {"rc": None})))
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: pool)
+    deadline = Mock(return_value=0)
+    monkeypatch.setattr(remote_resume, "_prompt_deadline", deadline)
+    waiting = asyncio.Event()
+    read = endpoint.readline
+
+    async def reading():
+        waiting.set()
+        return await read()
+
+    monkeypatch.setattr(endpoint, "readline", reading)
+    task = asyncio.create_task(resume_remote.resume_remote_runs(manager))
+    await asyncio.wait_for(waiting.wait(), timeout=3)
+    endpoint.detach("offline")
+    await asyncio.sleep(0)
+    await endpoint.reattach(link, 2)
+    update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Returned."}}
+    params = {"sessionId": run.session_id, "update": update}
+    endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}), 3)
+    endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "id": run.prompt_id, "result": {"stopReason": "end_turn"}}), 4)
+    endpoint.exited(0)
+    assert await asyncio.wait_for(task, timeout=3) == 1
+    deadline.assert_not_called()
+    link.notify.assert_not_called()
+    link.request.assert_not_called()
+    assert manager.announced[0]["result"].startswith("Returned.")
+
+
+@pytest.mark.parametrize("named", [False, True])
+async def test_managed_announcement_retry_never_finishes_a_newer_spawn(tmp_path, monkeypatch, managed_grant, named):
+    from unittest.mock import AsyncMock, Mock
+
+    grant, keys = managed_grant
+    _run(grant=grant, origin={"node_id": "old"} if named else None)
+    old = _open_record(tmp_path, node_id="old")
+    manager = _Manager(_backend(), tmp_path)
+    registry = _Registry()
+    monkeypatch.setattr(resume_remote, "get_registry", lambda: registry)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    monkeypatch.setattr(remote_resume, "pick_up", AsyncMock(return_value=remote_resume.PickedUp("ok", "old answer")))
+    monkeypatch.setattr(manager, "_announce_result", AsyncMock(side_effect=[OSError("temporary"), True]))
+
+    assert not await resume_remote.resume_remote_runs(manager)
+    assert old.file("out.md").read_text() == "old answer"
+    assert not keys.result_delivered(grant)
+    assert remote_runs.pending()[0].origin["node_id"] == "old"
+    new = _open_record(tmp_path, node_id="new")
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    assert not new.file("out.md").exists()
+    assert new.read_meta()["status"] == "running"
+    assert manager.finalized == ["old"]
+    assert manager._announce_result.await_args.kwargs["record_path"] == str(old.file("out.md"))
+    assert len(registry.statuses) == 1
+    assert keys.result_delivered(grant)
+
+
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("status", ["ok", "error"])
+async def test_managed_record_write_failure_keeps_result_pending(tmp_path, monkeypatch, managed_grant, direct, status):
+    from unittest.mock import AsyncMock, Mock
+
+    grant, keys = managed_grant
+    run = _run(grant=grant, session_key="default")
+    suffix = "out.md" if status == "ok" else "error.md"
+    if direct:
+        record = DirectChatRecord.open(tmp_path, agent=run.agent, handle=run.handle, task_id=run.task_id, task="hi")
+        output = record.dir / suffix
+    else:
+        output = _open_record(tmp_path).file(suffix)
+    manager = _Manager(_backend(), tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    monkeypatch.setattr(remote_resume, "pick_up", AsyncMock(return_value=remote_resume.PickedUp(status, "answer")))
+    write = Path.write_text
+
+    def blocked(path, *args, **kwargs):
+        if path == output:
+            raise OSError("disk full")
+        return write(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "write_text", blocked)
+        assert not await resume_remote.resume_remote_runs(manager)
+    assert not output.exists() and not keys.result_delivered(grant) and remote_runs.pending()
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    assert output.read_text() == ("answer" if status == "ok" else "Error: answer")
+    assert not manager.announced and keys.result_delivered(grant)
+
+
+@pytest.mark.parametrize("direct", [True, False])
+async def test_managed_recovery_saves_uncapped_output_and_announces_short_reply(
+    tmp_path, managed_grant, monkeypatch, direct
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.acp_client import remote
+    from raven.node.client import ChannelEndpoint
+
+    grant, keys = managed_grant
+    run = _run(grant=grant)
+    if direct:
+        record = DirectChatRecord.open(tmp_path, agent=run.agent, handle=run.handle, task_id=run.task_id, task="hi")
+        output = record.dir / "out.md"
+    else:
+        output = _open_record(tmp_path).file("out.md")
+    backend = _backend()
+    backend.max_output_chars = 256
+    manager = _Manager(backend, tmp_path)
+    monkeypatch.setattr(resume_remote, "get_registry", _Registry)
+    target = remote.Machine("box", "box", {})
+    monkeypatch.setattr(remote, "machine", lambda _: target)
+    endpoint = ChannelEndpoint(Mock(), 1, target=target, agent=run.agent, task=run.task)
+    endpoint.grant = grant
+    reply = "a" * 5000 + "TAIL"
+    update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}
+    params = {"sessionId": run.session_id, "update": update}
+    endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}), 1)
+    endpoint.feed_frame(json.dumps({"jsonrpc": "2.0", "id": run.prompt_id, "result": {"stopReason": "end_turn"}}), 2)
+    endpoint.exited(0)
+    keys.note_result(grant, counts=(2, 0))
+    link = Mock(attach=AsyncMock(return_value=(endpoint, {"rc": 0})))
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", lambda: link)
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    assert output.read_text() == reply
+    assert "Output truncated" in manager.announced[0]["result"]
+    assert "TAIL" not in manager.announced[0]["result"]
+    assert keys.result_delivered(grant)
+
+
+@pytest.mark.parametrize("scenario", ["success", "failure", "new_attempt", "new_owner", "unreadable", "retry"])
+async def test_managed_dag_recovery_publishes_the_current_attempt_before_ack(
+    tmp_path, managed_grant, monkeypatch, scenario
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.agent.subagent.dag_store import REGISTRY_FILENAME, DagRunStore, index_guard, read_session_nodes
+    from raven.agent.subagent.history import session_history_root
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.agent.subagent.prompt_backend import LocalFileBackend
+
+    grant, keys = managed_grant
+    root = nodes_root(tmp_path)
+    history = str(session_history_root(tmp_path))
+    backend = LocalFileBackend()
+    store = DagRunStore(backend, history + "/mas_dag", "owner", str(root), history)
+    async with index_guard(history):
+        await store.record_nodes(["t1", "t2"])
+    await store.write_text(store.attempt_prompt_path("t1", 1), "question")
+    if scenario == "new_attempt":
+        await store.write_text(store.attempt_prompt_path("t1", 2), "again")
+    if scenario == "unreadable":
+        (Path(history) / REGISTRY_FILENAME).write_text("broken")
+    owner = "original" if scenario == "new_owner" else "owner"
+    run = _run(grant=grant, dag_nodes_root=str(root), dag_attempt=1, dag_run_id=owner)
+    manager = _Manager(_backend(), tmp_path)
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.upsert_dag_node(run.session_key, "owner", "t1", run.agent, "running", attempt_agents=[run.agent])
+    monkeypatch.setattr(resume_remote, "get_registry", lambda: registry)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    status = "error" if scenario == "failure" else "ok"
+    monkeypatch.setattr(remote_resume, "pick_up", AsyncMock(return_value=remote_resume.PickedUp(status, "answer")))
+    if scenario in {"new_owner", "unreadable"}:
+        assert not await resume_remote.resume_remote_runs(manager)
+        assert not keys.result_delivered(grant) and not manager.announced and remote_runs.pending()
+        assert not list(root.glob("*.out.md"))
+        return
+    if scenario == "retry":
+        with monkeypatch.context() as mp:
+            mp.setattr(registry, "upsert_dag_nodes", AsyncMock(return_value=False))
+            assert not await resume_remote.resume_remote_runs(manager)
+        assert not keys.result_delivered(grant) and not manager.announced
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    nodes = await read_session_nodes(backend, history)
+    expected = {"new_attempt": "running", "failure": "failed"}.get(scenario, "completed")
+    assert nodes.state == {"t1": expected, "t2": "running"}
+    assert nodes.is_readable("t1") == (expected == "completed")
+    (row,) = registry.list_instances(run.session_key)
+    assert row["status"] == expected and row["attemptAgents"] == [run.agent]
+    assert keys.result_delivered(grant)
+
+
+@pytest.mark.parametrize("dag", [False, True])
+def test_managed_tracker_persists_identity_before_prompt(tmp_path, managed_grant, dag):
+    from raven.agent.subagent import activity
+    from raven.agent.subagent.live_control import LiveDelegation, controlling
+
+    grant, keys = managed_grant
+    endpoint = SimpleNamespace(task=grant.task, watchers=[], grant=grant, keys=keys)
+    client = SimpleNamespace(endpoint=endpoint, next_request_id=2)
+    connection = SimpleNamespace(initialize={}, launch_key="k", config_key="c")
+    backend = _backend()
+    with activity.collecting() as did, controlling(did, LiveDelegation("original", backend.name, "h", lambda: None)):
+        if dag:
+            did.managed_result = activity.DeferredResult("tui:s1", "t1", str(nodes_root(tmp_path)), 2, "the-run")
+        tracker = backend._track_on_machine(
+            client, connection, session_id="s", skey="tui:s1", handle="h", task_id="t1", session_cwd="/work"
+        )
+        assert tracker is not None
+        backend._untrack(client, tracker, keep=True)
+    (run,) = remote_runs.pending()
+    assert run.prompt_id == 0
+    if dag:
+        assert (run.dag_run_id, run.dag_attempt) == ("the-run", 2)
+        assert run.origin is None
+    else:
+        assert run.origin == {"agent": backend.name, "node_id": "original"}
+        assert run.dag_run_id == ""
+
+
+@pytest.mark.parametrize("failure", ["archive", "index"])
+async def test_managed_spawn_repairs_failed_persistence_without_repeating_its_announcement(
+    tmp_path, managed_grant, monkeypatch, failure
+):
+    from unittest.mock import Mock
+
+    from raven.agent.subagent import manager as manager_mod
+    from raven.agent.subagent.backends.base import clamp_output
+    from raven.agent.subagent.dag_store import read_session_nodes
+    from raven.agent.subagent.history import session_history_root
+    from raven.agent.subagent.prompt_backend import LocalFileBackend
+
+    grant, keys = managed_grant
+    manager = manager_mod.SubagentManager(provider=SimpleNamespace(), workspace=tmp_path, model="test")
+    output = "A" * 5000 + "TAIL"
+    origin = {"channel": "tui", "chat_id": "s1", "session_key": "tui:s1", "agent": "stub@box"}
+    session_dir = manager.session_dir_for("tui:s1")
+    saved = nodes_root(session_dir) / "t1.out.md"
+    submitted = []
+    manager.set_submit(submitted.append)
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+
+    class Managed:
+        streams = False
+
+        async def run(self, task, *, task_id, reported_by_caller=False, **kwargs):
+            assert reported_by_caller
+            _run(grant=grant, task_id=task_id, origin={"node_id": task_id})
+            keys.note_result(grant, counts=(4, 2))
+            return await clamp_output(output, 256, agent="stub@box")
+
+    monkeypatch.setattr(manager, "_resolve_backend", lambda agent: Managed())
+    write = Path.write_text
+
+    def disk(path, *args, **kwargs):
+        if path == saved:
+            raise OSError("disk full")
+        return write(path, *args, **kwargs)
+
+    with monkeypatch.context() as blocked:
+        if failure == "archive":
+            blocked.setattr(Path, "write_text", disk)
+        else:
+            blocked.setattr(manager_mod, "publish_spawn_outcome", Mock(side_effect=OSError("disk full")))
+        await manager._run_subagent_inner("t1", "find", "find", origin, object(), manager.provider, manager.model)
+    assert len(submitted) == 1 and "Output truncated" in submitted[0].text
+    assert not keys.result_delivered(grant) and remote_runs.pending()[0].announcement_sent
+
+    async def recover(*args):
+        return remote_resume.PickedUp("ok", await clamp_output(output, 256, agent="stub@box"))
+
+    recovered = _Manager(_backend(), session_dir)
+    recovered._finalize_node_claim = manager._finalize_node_claim
+    monkeypatch.setattr(remote_resume, "pick_up", recover)
+    assert await resume_remote.resume_remote_runs(recovered) == 1
+    assert not recovered.announced and keys.result_delivered(grant)
+    assert saved.read_text() == output
+    nodes = await read_session_nodes(LocalFileBackend(), str(session_history_root(session_dir)))
+    assert nodes.is_readable("t1")
+
+
+@pytest.mark.parametrize("fault", ["manifest", "index", "none"])
+async def test_managed_dag_ack_waits_for_the_node_index(tmp_path, managed_grant, monkeypatch, fault):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.agent.subagent import activity, dag_runner
+    from raven.agent.subagent.dag_graph import parse_dag_spec
+    from raven.agent.subagent.dag_store import DagRunStore, read_session_nodes
+    from raven.agent.subagent.history import session_history_root
+    from raven.agent.subagent.prompt_backend import LocalFileBackend
+
+    grant, keys = managed_grant
+    root = nodes_root(tmp_path)
+    history = str(session_history_root(tmp_path))
+    backend = LocalFileBackend()
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+
+    class Managed:
+        async def run(self, prompt, **kwargs):
+            owner = activity.current().managed_result
+            run = _run(grant=grant, dag_nodes_root=str(root), dag_attempt=owner.attempt, dag_run_id=owner.run_id)
+            assert remote_runs.claim(run.task)
+            with remote_runs.report_on_return(owner) as hold:
+                assert hold(run)
+                return "saved"
+
+    graph = parse_dag_spec(
+        {
+            "task_summary": "test",
+            "nodes": [{"id": "t1", "subagent": "agent", "node_summary": "test", "prompt_template": "go"}],
+        }
+    )
+    run = dag_runner.run_dag(
+        graph,
+        resolve=lambda node: Managed(),
+        backend=backend,
+        workdir=str(tmp_path),
+        run_root=history + "/mas_dag",
+        nodes_root=str(root),
+        history_root=history,
+        session_key="tui:s1",
+    )
+    if fault == "none":
+        await run
+    else:
+        method = "write_manifest" if fault == "manifest" else "record_outcome"
+        monkeypatch.setattr(DagRunStore, method, AsyncMock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            await run
+        assert not keys.result_delivered(grant) and remote_runs.pending()
+        assert not remote_runs.claim_path(grant.task).exists()
+        monkeypatch.setattr(remote_resume, "pick_up", AsyncMock(return_value=remote_resume.PickedUp("ok", "saved")))
+        assert await resume_remote.resume_remote_runs(_Manager(_backend(), tmp_path)) == 1
+    nodes = await read_session_nodes(backend, history)
+    assert nodes.is_readable("t1")
+    assert keys.result_delivered(grant) and not remote_runs.pending()
+
+
+@pytest.mark.parametrize("missing", [True, False])
+async def test_managed_routed_direct_turn_waits_for_its_entry(tmp_path, managed_grant, monkeypatch, missing):
+    from unittest.mock import AsyncMock, Mock
+
+    from raven.agent.subagent import activity
+
+    grant, keys = managed_grant
+    runtime = _backend()
+    endpoint = SimpleNamespace(task=grant.task, watchers=[], grant=grant, keys=keys)
+    client = SimpleNamespace(endpoint=endpoint, next_request_id=3)
+    connection = SimpleNamespace(initialize={}, launch_key="k", config_key="c")
+    with activity.collecting(live_key="direct", instance=("tui:s1", "Design", "h"), prompt="hello") as did:
+        did.managed_result = activity.DeferredResult("tui:s1", "t1")
+        tracker = runtime._track_on_machine(
+            client, connection, session_id="s", skey="tui:s1", handle="h", task_id="t1", session_cwd="/work"
+        )
+        tracker.prompt_sent(3)
+        runtime._untrack(client, tracker, keep=True)
+    (run,) = remote_runs.pending()
+    assert run.direct_agent == "Design" and run.agent == runtime.name
+    manager = _Manager(runtime, tmp_path)
+    wrong = DirectChatRecord.open(tmp_path, agent=runtime.name, handle="h", task_id="t1", task="other")
+    monkeypatch.setattr(resume_remote, "_pick_up", AsyncMock(return_value=remote_resume.PickedUp("ok", "result")))
+    monkeypatch.setattr("raven.ops.remote_path.gateway_nodes", Mock())
+    if missing:
+        assert not await resume_remote.resume_remote_runs(manager)
+        assert not keys.result_delivered(grant) and not manager.announced
+    right = DirectChatRecord.open(tmp_path, agent="Design", handle="h", task_id="t1", task="hello")
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    assert keys.result_delivered(grant) and not remote_runs.pending()
+    assert right.meta().status == "completed" and (right.dir / "out.md").read_text() == "result"
+    assert wrong.meta().status == "running" and not (wrong.dir / "out.md").exists()
+    assert manager.announced[0]["origin"]["agent"] == "Design"

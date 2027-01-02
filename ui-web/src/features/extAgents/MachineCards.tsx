@@ -22,13 +22,14 @@ import { Glyph } from '../../components/Ico'
 import { t } from '../../i18n/t'
 import { ask as confirmAsk } from '../../state/confirm'
 import { show as toast } from '../../state/toast'
+import { GatewayField } from './GatewayField'
 import * as machines from './machines'
 import { Spin, WaitGrid } from './Rows'
 import * as store from './store'
 
 import type { MachinesState } from './machines'
 import type { ExtAgentsState } from './store'
-import type { MachineLink, MachineRow, PresetChoice, RegisterForm, RegisterReason } from './types'
+import type { MachineLink, MachineRow, PresetChoice, RavenModelPick, RegisterForm, RegisterReason } from './types'
 import type { JSX } from 'react'
 
 const MACHINE = 'M4 5.5h16v9.5H4zM9.5 19h5M12 15.5V19'
@@ -385,6 +386,7 @@ export function MachineConnectSheet({ row, s }: { row: MachineRow; s: ExtAgentsS
   const dHost = store.detailHost()
   const cwdRef = useRef<HTMLInputElement>(null)
   const [picked, setPicked] = useState('')
+  const [gateway, setGateway] = useState<RavenModelPick>()
   /* `taken`: the machine has it (the server would refuse a second). `pending`:
      an add of it on this machine is still running, from this opening or one
      the reader closed -- the server has not written it yet, so `on_machines`
@@ -421,6 +423,7 @@ export function MachineConnectSheet({ row, s }: { row: MachineRow; s: ExtAgentsS
   })
   const pickable = choices.filter(c => !c.taken && !c.pending)
   const chosen: Choice | undefined = pickable.find(c => c.key === picked) ?? pickable[0]
+  const managed = chosen?.preset.gateway_menu && !chosen.off
   const busy = s.mconnectBusy !== null && s.mconnectBusy === s.mconnectGen
   /* The wait, counted on the form: a line that does not move for a minute
      reads as a page that stopped, and the server's own wait can be minutes
@@ -443,10 +446,10 @@ export function MachineConnectSheet({ row, s }: { row: MachineRow; s: ExtAgentsS
   const headClass = 'extAgents-by' + ((s.mconnectFailed || unsure) && !busy ? ' extAgents-by-bad' : '')
   const stoppedClass = unsure ? 'extAgents-note extAgents-note-warn' : 'extAgents-note extAgents-note-next'
   const submit = async (): Promise<void> => {
-    if (!chosen) return
+    if (!chosen || (gateway && !managed)) return
     const { landed, current, name } = chosen.off
       ? await store.reconnectOnMachine(chosen.off, row.id)
-      : await store.connectOnMachine(chosen.preset, row.id, cwdRef.current?.value.trim() || '')
+      : await store.connectOnMachine(chosen.preset, row.id, cwdRef.current?.value.trim() || '', managed ? gateway : undefined)
     if (landed) {
       toast(t(chosen.off ? 'gui.machine.reconnected_said' : 'gui.machine.connected_said', { name }))
       /* The card's own line changes with it; back to the sheet that says so --
@@ -521,7 +524,7 @@ export function MachineConnectSheet({ row, s }: { row: MachineRow; s: ExtAgentsS
               <select
                 aria-label={t('gui.machine.f_preset')}
                 className="extAgents-in"
-                onChange={e => setPicked(e.target.value)}
+                onChange={e => { setGateway(undefined); setPicked(e.target.value) }}
                 value={chosen?.key ?? ''}
               >
                 {choices.map(c => (
@@ -532,6 +535,7 @@ export function MachineConnectSheet({ row, s }: { row: MachineRow; s: ExtAgentsS
               </select>
             </label>
             {chosen?.preset.description ? <div className="extAgents-about">{chosen.preset.description}</div> : null}
+            {managed && <GatewayField key={row.id} name={chosen.preset.preset} machine={row.id} disabled={busy} selection={gateway} onPick={setGateway} />}
             {/* A switched-off entry keeps the directory it was connected with;
                 only a new entry takes one here. */}
             {chosen?.off ? null : (
@@ -572,7 +576,7 @@ export function MachineConnectSheet({ row, s }: { row: MachineRow; s: ExtAgentsS
             {t(s.mconnectCancelling ? 'gui.machine.cancelling' : 'gui.cancel')}
           </button>
         ) : null}
-        <button className="mini go" disabled={busy || !chosen} onClick={() => void submit()} type="button">
+        <button className="mini go" disabled={busy || !chosen || (!!gateway && !managed)} onClick={() => void submit()} type="button">
           {busy ? <Spin /> : null}
           {t(busy ? 'gui.machine.connecting' : chosen?.off ? 'gui.machine.reconnect_do' : 'gui.machine.connect_do')}
         </button>
@@ -770,20 +774,22 @@ export function RegisterSheet({ ms }: { ms: MachinesState }): JSX.Element {
    machine; an openai row reaches its endpoint from the machine and has none. */
 export function WhereField({ row, ms }: { row: { name: string; kind: string }; ms: MachinesState }): JSX.Element {
   const where = store.whereOf(row.name)
-  const pick = (machine: string): void => store.setWhere(row.name, machine, where.remote_cwd)
+  const pick = (machine: string): void => store.setWhere(row.name, machine, '')
   const pickable = ms.rows.filter((m) => m.transport === 'ssh')
   return (
     <>
       <label className="extAgents-fld">
         <span className="extAgents-k">{t('gui.machine.where')}</span>
-        <select aria-label={t('gui.machine.where')} className="extAgents-in" onChange={(e) => pick(e.target.value)} value={where.machine}>
-          <option value="">{t('gui.machine.where_here')}</option>
-          {pickable.map((m) => (
-            <option disabled={!m.node_current} key={m.id} value={m.id}>
-              {m.name} ({m.id}){m.node_current ? '' : ` - ${t(m.node_version ? 'gui.machine.needs_update' : 'gui.machine.needs_node')}`}
-            </option>
-          ))}
-        </select>
+        <span className="selw extAgents-select">
+          <select aria-label={t('gui.machine.where')} className="extAgents-in" onChange={(e) => pick(e.target.value)} value={where.machine}>
+            <option value="">{t('gui.machine.where_here')}</option>
+            {pickable.map((m) => (
+              <option disabled={!m.node_current} key={m.id} value={m.id}>
+                {m.name} ({m.id}){m.node_current ? '' : ` - ${t(m.node_version ? 'gui.machine.needs_update' : 'gui.machine.needs_node')}`}
+              </option>
+            ))}
+          </select>
+        </span>
         {ms.loaded && pickable.length === 0 ? <div className="extAgents-about">{t('gui.machine.where_none')}</div> : null}
       </label>
       {where.machine && row.kind !== 'openai' ? (
@@ -792,6 +798,7 @@ export function WhereField({ row, ms }: { row: { name: string; kind: string }; m
           <input
             aria-label={t('gui.machine.remote_cwd')}
             className="extAgents-in extAgents-in-mono"
+            key={where.machine}
             defaultValue={where.remote_cwd}
             onChange={(e) => store.setWhere(row.name, where.machine, e.target.value.trim())}
             placeholder="~/raven-work"

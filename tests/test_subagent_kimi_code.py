@@ -633,3 +633,27 @@ async def test_on_windows_the_kimi_ask_never_starts_a_batch_file(
 
     cfg = ThirdPartyAcpSubagentConfig(name="Kimi Code", command="kimi acp")
     assert await kimi_code._run(cfg, "-p", "a & b") == (None, "")
+
+
+@pytest.mark.parametrize("failure", ["empty", "auth"])
+async def test_bound_kimi_ping_never_asks_the_native_account(monkeypatch, failure):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.acp_agent import AcpAgentBackend, AcpEmptyTurnError
+    from raven.acp_client.protocol import AcpRemoteError
+    from raven.agent.subagent.probe import ping_agent
+    from raven.config.schema import RavenModelRef
+
+    cfg = _cfg(raven_model=RavenModelRef(provider="custom", model="custom/gpt-4.1"))
+    error = (
+        AcpEmptyTurnError("empty turn")
+        if failure == "empty"
+        else AcpRemoteError("session/new", -32000, "Authentication required")
+    )
+    monkeypatch.setattr(AcpAgentBackend, "run", AsyncMock(side_effect=error))
+    native = AsyncMock(return_value=(0, "PONG"))
+    monkeypatch.setattr(kimi_code, "_run", native)
+    result = await ping_agent(cfg)
+    assert not result.ok
+    native.assert_not_awaited()
+    assert "kimi login" not in result.detail

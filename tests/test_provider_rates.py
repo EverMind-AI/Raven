@@ -3588,3 +3588,32 @@ def test_a_routing_hit_on_a_gateway_does_not_read_that_models_daemon_window(monk
     assert "_context_window" not in hit_binding.__dict__, "a gateway is not that daemon"
     assert rates._endpoint_memo(model) == (8192, None), "the answer is still on hand and still unused"
     assert hits == ["/api/show"], "neither read asked a daemon"
+
+
+@pytest.mark.parametrize(
+    "tool_support,context,output,expected",
+    [
+        (True, 32768, 4096, (32768, 4096)),
+        (True, 8192, 64000, (8192, 4096)),
+        (False, 32768, 4096, None),
+        (True, None, 4096, None),
+        (True, 32768, None, None),
+    ],
+)
+def test_tool_model_limits_require_runtime_tools_and_declared_budgets(
+    monkeypatch, tool_support, context, output, expected
+):
+    monkeypatch.setattr(rates, "_candidates", lambda model: [model])
+    monkeypatch.setattr(rates, "_table_entry", lambda model: {"supports_function_calling": tool_support})
+
+    def window(model, *, allow_fetch):
+        assert allow_fetch is False
+        return context
+
+    def limit(model, *, allow_fetch):
+        assert allow_fetch is False
+        return output
+
+    monkeypatch.setattr(rates, "resolve_context_window", window)
+    monkeypatch.setattr(rates, "declared_max_output_tokens", limit)
+    assert rates.tool_model_limits("runtime-model") == expected

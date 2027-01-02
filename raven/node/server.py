@@ -70,7 +70,25 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from raven.node import bundle, protocol
+from raven.node.gateway_config import GatewayConfig
+from raven.node.gateway_dispatch import Dispatch
+from raven.node.gateway_process import GatewayProcess, GatewayUnavailableError
+from raven.node.model_gateway import (
+    ContractError,
+    Device,
+    DispatchStatus,
+    Grant,
+    GrantInstall,
+    GrantReceipt,
+    GrantTarget,
+    Refusal,
+    UsageAck,
+    UsagePull,
+    public_params,
+)
 from raven.utils import mirrors
+from raven.utils.acp_redaction import GatewayFrames
+from raven.utils.gateway_opencode import AUTH_VARIABLE, private_env, settings
 
 _PARSE_ERROR = -32700
 _INVALID_REQUEST = -32600
@@ -722,6 +740,35 @@ def _positionals_in(line: str, arguments: list[str]) -> bool:
     return True
 
 
+def _owner_alive(record: Path, info: dict[str, Any]) -> bool:
+    """A different Node version can still own this directory's running task."""
+    if info.get("owner_lock"):
+        try:
+            with (record / "frames.jsonl").open("rb") as frames:
+                fcntl.flock(frames, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        return False
+
+    # Older daemons recorded their PID beside the socket but not on the task.
+    pid = info.get("pid")
+    if type(pid) is int:
+        candidates = set()
+        for path in (record.parent.parent / RUN_DIR).glob("*.pid"):
+            with contextlib.suppress(OSError, ValueError):
+                candidates.add(int(path.read_text(encoding="ascii")))
+        candidates.discard(os.getpid())
+        if candidates:
+            parents = _process_table()
+            return not parents or parents.get(pid) in candidates
+    return False
+
+
+def _orphaned(record: Path, info: dict[str, Any]) -> bool:
+    # A live sibling can publish its final record and exit while we check its identity.
+    return not _owner_alive(record, info) and _read_record(record) == info
+
+
 def _lose_record(record: Path, info: dict[str, Any]) -> dict[str, Any]:
     """``info``, a record left at ``running`` by a daemon that is gone, brought to ``lost``: written, with why.
 
@@ -898,9 +945,22 @@ class _Task:
     """
 
     def __init__(
-        self, task_id: str, proc: asyncio.subprocess.Process, daemon: Daemon, record: Path, *, command: str, cwd: str
+        self,
+        task_id: str,
+        proc: asyncio.subprocess.Process,
+        daemon: Daemon,
+        record: Path,
+        *,
+        command: str,
+        cwd: str,
+        dispatch: Dispatch | None = None,
     ) -> None:
         self.id = task_id
+        self.dispatch = dispatch
+        self.target = dispatch.grant.target if dispatch else None
+        self._dispatch_lock = asyncio.Lock()
+        self._changed = asyncio.Event()
+        self._publisher: asyncio.Task[None] | None = None
         self.proc = proc
         self.daemon = daemon
         self.record = record
@@ -918,13 +978,18 @@ class _Task:
         self.subscriber: tuple[Node, int] | None = None
         self.streams: dict[int, _Stream] = {}
         self._send_lock = asyncio.Lock()
-        self._frames_file = own_file(record / "frames.jsonl")
-        self._stderr_file = own_file(record / "stderr.log")
-        self.write_record("running")
+        with contextlib.ExitStack() as opening:
+            self._frames_file = opening.enter_context(own_file(record / "frames.jsonl"))
+            # The lock spans the running record and is released even if the daemon exits unreaped.
+            fcntl.flock(self._frames_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._stderr_file = opening.enter_context(own_file(record / "stderr.log"))
+            self.write_record("running")
+            opening.pop_all()
         self._forwarders = [
             asyncio.create_task(self._forward(proc.stdout, frames=True)),
             asyncio.create_task(self._forward(proc.stderr, frames=False)),
         ]
+        self._watcher = asyncio.create_task(self._watch_worker()) if dispatch else None
         self._exit_task = asyncio.create_task(self._exit())
 
     @property
@@ -938,13 +1003,18 @@ class _Task:
             "cwd": self.cwd,
             "pid": self.proc.pid,
             "born": self.born,
+            "owner_lock": True,
             "state": state,
             "rc": self.rc,
             "started": self.started,
             "ended": self.ended,
             "frames": self.frames,
         }
-        _write_json(self.record / "task.json", data)
+        if self.target is not None:
+            data.update(target=self.target.to_wire(), result_ack=False, stderr_lines=self.stderr_lines)
+        if self.dispatch:
+            data.update(self.dispatch.record())
+        _write_json(self.record / "task.json", data, durable=self.dispatch is not None)
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -969,30 +1039,123 @@ class _Task:
                 self.subscriber = None
             node.channels.pop(params.get("channel"), None)
 
+    def unsubscribe(self) -> None:
+        if self._publisher:
+            self._publisher.cancel()
+            self._publisher = None
+        if self.subscriber is not None:
+            node, channel = self.subscriber
+            node.channels.pop(channel, None)
+            self.subscriber = None
+
+    def subscribe(self, node: Node, channel: int) -> None:
+        self.unsubscribe()
+        self.subscriber = (node, channel)
+        if self.target:
+            self._publisher = asyncio.create_task(
+                self._publish(
+                    node, channel, self.frames, self._frames_file.tell(), self.stderr_lines, self._stderr_file.tell()
+                )
+            )
+
+    async def _publish(
+        self, node: Node, channel: int, frames: int, offset: int, errors: int, stderr_offset: int
+    ) -> None:
+        # A stalled SSH reader may fall behind the journal, but never the local ACP permission handler.
+        with (self.record / "frames.jsonl").open("rb") as output, (self.record / "stderr.log").open("rb") as stderr:
+            output.seek(offset)
+            stderr.seek(stderr_offset)
+            while self.subscriber == (node, channel):
+                await self._changed.wait()
+                self._changed.clear()
+                while frames < self.frames and self.subscriber:
+                    frames += 1
+                    line = output.readline().decode().rstrip("\n")
+                    await self._tell(node, protocol.AGENT_FRAME, {"channel": channel, "line": line, "n": frames})
+                while errors < self.stderr_lines and self.subscriber:
+                    errors += 1
+                    text = stderr.readline().decode().rstrip("\n")
+                    await self._tell(node, protocol.AGENT_STDERR, {"channel": channel, "text": text, "n": errors})
+                if self.rc is not None and frames == self.frames and errors == self.stderr_lines and self.subscriber:
+                    self.subscriber = None
+                    node.channels.pop(channel, None)
+                    await self._tell(node, protocol.AGENT_EXIT, self._exit_info(channel))
+                    return
+
+    def _exit_info(self, channel: int) -> dict[str, Any]:
+        result = {"channel": channel, "rc": self.rc}
+        if self.target:
+            result.update(frames=self.frames, stderr_lines=self.stderr_lines)
+        return result
+
+    async def _watch_worker(self) -> None:
+        await self.daemon.gateway.wait_stopped()
+        self.end()
+
+    async def _local(self, line: str) -> bool:
+        dispatch = self.dispatch
+        if dispatch is None:
+            return False
+        try:
+            async with self._dispatch_lock:
+                reply = dispatch.output(line)
+                if reply is not None:
+                    self.write_record("running")
+                    await self._write(reply)
+                    return True
+        except (ValueError, TypeError, RecursionError, OSError):
+            dispatch.terminal = "failed"
+            self.end()
+            return True
+        return False
+
+    async def _finish(self, status: str) -> None:
+        dispatch = self.dispatch
+        if dispatch is not None:
+            dispatch.terminal = dispatch.terminal or status
+            with contextlib.suppress(ContractError, GatewayUnavailableError):
+                await self.daemon.gateway.finish(dispatch.grant.target, dispatch.terminal)
+
     async def _forward(self, stream: asyncio.StreamReader | None, *, frames: bool) -> None:
         if stream is None:  # pragma: no cover - PIPE is always requested
             return
+        mask = (
+            GatewayFrames(self.dispatch.token.agent_token(), single_session=True) if frames and self.dispatch else None
+        )
         while True:
             try:
-                raw = await stream.readline()
+                raw = await mask.readline(stream.readline) if mask else await stream.readline()
             except ValueError:
                 # Past the reader's limit; the reader has dropped it and goes on.
                 continue
             if not raw:
                 return
             text = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if self.dispatch:
+                if not frames:
+                    text = text.replace(self.dispatch.token.agent_token(), "<redacted>")
+                text = text.replace(self.dispatch.url, "<gateway>")
+                if frames and await self._local(text):
+                    continue
             # Every line, a blank one included: a CLI agent's answer is its
             # lines as it printed them, and a line numbered here is one an
             # attach replays, so the two counts agree.
-            async with self._send_lock:
+            async with contextlib.nullcontext() if self.dispatch else self._send_lock:
                 handle = self._frames_file if frames else self._stderr_file
                 handle.write(text.encode("utf-8") + b"\n")
                 handle.flush()
                 if frames:
                     self.frames += 1
+                    if self.dispatch and self.dispatch.terminal:
+                        os.fsync(handle.fileno())
+                        await self._finish(self.dispatch.terminal)
+                        if self.proc.stdin:
+                            self.proc.stdin.close()
                 else:
                     self.stderr_lines += 1
-                if self.subscriber is not None:
+                if self.dispatch:
+                    self._changed.set()
+                elif self.subscriber is not None:
                     node, channel = self.subscriber
                     if frames:
                         await self._tell(
@@ -1011,13 +1174,23 @@ class _Task:
         _done, pending = await asyncio.wait(self._forwarders, timeout=_ANSWER_DRAIN_S)
         for task in pending:
             task.cancel()
+        if self._watcher:
+            self._watcher.cancel()
+        if self.dispatch:
+            await self._finish("interrupted" if self.dispatch.prompt is not None else "failed")
+            await asyncio.to_thread(shutil.rmtree, self.dispatch.home, ignore_errors=True)
         async with self._send_lock:
             self.rc = rc
             self.ended = time.time()
-            self._frames_file.close()
-            self._stderr_file.close()
-            self.write_record("exited")
-            if self.subscriber is not None:
+            try:
+                self.write_record("exited")
+            finally:
+                self._frames_file.close()
+                self._stderr_file.close()
+            self.dispatch = None
+            if self._publisher:
+                self._changed.set()
+            elif self.subscriber is not None:
                 node, channel = self.subscriber
                 self.subscriber = None
                 node.channels.pop(channel, None)
@@ -1035,29 +1208,61 @@ class _Task:
         async with self._send_lock:
             replayed = await _replay(self.record, node, channel, after)
             if stderr_after is not None:
-                await _replay_stderr(self.record, node, channel, stderr_after)
+                stderr_after += await _replay_stderr(self.record, node, channel, stderr_after)
             if self.rc is None:
-                old = self.subscriber
-                if old is not None and old[0] is not node:
-                    old[0].channels.pop(old[1], None)
-                self.subscriber = (node, channel)
+                if self.target:
+                    while after + replayed < self.frames or (
+                        stderr_after is not None and stderr_after < self.stderr_lines
+                    ):
+                        before = replayed, stderr_after
+                        replayed += await _replay(self.record, node, channel, after + replayed)
+                        if stderr_after is not None:
+                            stderr_after += await _replay_stderr(self.record, node, channel, stderr_after)
+                        if (replayed, stderr_after) == before:
+                            raise _RefusedError(protocol.BUSY, "Managed replay is incomplete")
+                self.subscribe(node, channel)
             else:
-                await node.notify(protocol.AGENT_EXIT, {"channel": channel, "rc": self.rc})
+                await node.notify(protocol.AGENT_EXIT, self._exit_info(channel))
             return {"pid": self.proc.pid, "frames": self.frames, "replayed": replayed, "rc": self.rc}
 
-    async def write(self, line: str) -> None:
+    async def write(self, line: str) -> dict | None:
+        dispatch = self.dispatch
+        if dispatch is None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                await self._write(line)
+            return None
+        async with self._dispatch_lock:
+            try:
+                frame = dispatch.request(line)
+                self.write_record("running")
+                await self._write(frame)
+                if dispatch.terminal:
+                    await self._finish(dispatch.terminal)
+                    self.end()
+                elif dispatch.prompt is not None:
+                    status = await self.daemon.gateway.accept(dispatch.grant)
+                    dispatch.accepted = True
+                    self.write_record("running")
+                    return status.to_wire()
+            except (ValueError, RecursionError, OSError, GatewayUnavailableError) as exc:
+                if not dispatch.accepted:
+                    self.end()
+                code = exc.code if isinstance(exc, ContractError) else Refusal.GATEWAY_UNAVAILABLE
+                raise _RefusedError(_INVALID_PARAMS, code.value) from None
+        return None
+
+    async def _write(self, line: str) -> None:
         if self.proc.stdin is None or self.proc.stdin.is_closing():
-            return
+            raise BrokenPipeError
         self.proc.stdin.write(line.encode("utf-8") + b"\n")
-        try:
-            await self.proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        await self.proc.stdin.drain()
 
     async def feed(self, data: str, *, eof: bool) -> None:
         """``data`` to the agent's stdin as it is, then the end of it when ``eof``: how a CLI agent's prompt arrives."""
         if self.proc.stdin is None or self.proc.stdin.is_closing():
             return
+        if self.target is not None:
+            raise _RefusedError(_INVALID_PARAMS, Refusal.OPERATION_DENIED.value)
         if data:
             self.proc.stdin.write(data.encode("utf-8"))
             try:
@@ -1088,11 +1293,20 @@ class _Task:
             return await self.proc.wait()
 
 
-def _write_json(path: Path, data: dict[str, Any]) -> None:
+def _write_json(path: Path, data: dict[str, Any], *, durable: bool = False) -> None:
     tmp = path.with_suffix(".json.tmp")
     with own_file(tmp, "w") as handle:
         handle.write(json.dumps(data))
+        if durable:
+            handle.flush()
+            os.fsync(handle.fileno())
     os.replace(tmp, path)
+    if durable:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
 
 async def _replay(record: Path, node: Node, channel: int, after: int) -> int:
@@ -1134,6 +1348,9 @@ class Daemon:
     def __init__(self, root: Path, *, ephemeral: bool = False) -> None:
         self.root = root
         self.ephemeral = ephemeral
+        self.gateway = GatewayProcess(root=root)
+        self.gateway_config = GatewayConfig(root)
+        self._grant_lock = asyncio.Lock()
         self.tasks: dict[str, _Task] = {}
         self._starting: set[str] = set()
         """The task ids whose launch is under way: they take a place before their task is registered."""
@@ -1207,6 +1424,8 @@ class Daemon:
             raise _RefusedError(
                 protocol.STREAM_REFUSED, f"the connection is a process of task {owner.id!r}, not {task_id!r}"
             )
+        if task.target is not None:
+            raise _RefusedError(protocol.STREAM_REFUSED, Refusal.OPERATION_DENIED.value)
         if task.subscriber is None:
             raise _RefusedError(protocol.STREAM_REFUSED, f"no host holds task {task_id!r} right now")
         if len(task.streams) >= protocol.MAX_STREAMS:
@@ -1241,8 +1460,90 @@ class Daemon:
         for stream in list(task.streams.values()):
             await self.close_stream(stream, reason, by=None)
 
+    async def _managed_launch(self, params: dict, grant: Grant, tools: tuple[str, ...]) -> _Task:
+        workspace = Path(params["cwd"])
+        home = None
+        created = None
+        proc = None
+        try:
+            if len(self.running()) + len(self._starting) > protocol.MAX_AGENTS:
+                raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
+            executable = await self.gateway_config.preflight(grant.plan, str(workspace), self.gateway, self.env)
+            url = await self.gateway.start()
+            home = Path(tempfile.mkdtemp(prefix="opencode-", dir=self.gateway_config.directory))
+            token = await self.gateway.issue(grant)
+            self.gateway_config.verify(grant.plan)
+            self.gateway_config.tools(list(tools))
+            if workspace.resolve(strict=True) != workspace:
+                raise ContractError(Refusal.OPERATION_DENIED)
+            dispatch = Dispatch(grant, workspace, tools, home, token, url)
+            env = private_env(home)
+            env[AUTH_VARIABLE] = token.agent_token()
+            env["OPENCODE_CONFIG_CONTENT"] = settings(grant.plan, dispatch.model, url, local_tools=tools)
+            record = self.record_dir(grant.task)
+            record.mkdir(mode=0o700, parents=True)
+            created = record.stat()
+            proc = await asyncio.create_subprocess_exec(
+                executable,
+                "acp",
+                cwd=workspace,
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+                limit=_AGENT_LINE_LIMIT,
+                **_death_pact(),
+            )
+            self.gateway.installed(grant.target, grant.task, str(workspace), tools)
+            if not os.path.samestat(created, record.lstat()):
+                raise ContractError(Refusal.DISPATCH_CONFLICT)
+            return _Task(grant.task, proc, self, record, command="opencode acp", cwd=str(workspace), dispatch=dispatch)
+        except BaseException as exc:
+            if created is not None:
+                # Only this unpublished attempt's logs and initial metadata can be discarded.
+                with contextlib.suppress(OSError):
+                    if os.path.samestat(created, record.lstat()):
+                        for name in ("frames.jsonl", "stderr.log", "task.json.tmp", "task.json"):
+                            (record / name).unlink(missing_ok=True)
+                        record.rmdir()
+            if proc is not None and proc.returncode is None:
+                _end_tree(proc.pid)
+                await proc.wait()
+            if home:
+                shutil.rmtree(home, ignore_errors=True)
+            with contextlib.suppress(ContractError, GatewayUnavailableError):
+                await self.gateway.finish(
+                    grant.target, "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+                )
+            raise
+
     async def launch(self, node: Node, channel: int, params: dict[str, Any]) -> _Task:
         task_id = _task_id(params)
+        if "target" in params:
+            try:
+                target = node.managed_target(params)
+                if params.keys() != {"task", "channel", "target", "cwd", "local_tools"}:
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                tools = self.gateway_config.tools(params["local_tools"])
+                async with self._grant_lock:
+                    grant = self.gateway.installed(target, task_id, params["cwd"], tools)
+                    node._check_task(task_id)
+                    self._starting.add(task_id)
+                try:
+                    task = await self._managed_launch(params, grant, tools)
+                    task.subscribe(node, channel)
+                    self.tasks[task_id] = task
+                    self.touch()
+                    return task
+                finally:
+                    self._starting.discard(task_id)
+            except ContractError as exc:
+                raise _RefusedError(_INVALID_PARAMS, exc.code.value) from None
+            except Exception:
+                raise _RefusedError(_INTERNAL_ERROR, Refusal.GATEWAY_UNAVAILABLE.value) from None
+        if "local_tools" in params or self.gateway.reserves(task_id) is True:
+            raise _RefusedError(_INVALID_PARAMS, Refusal.DISPATCH_CONFLICT.value)
         known = self.tasks.get(task_id)
         if (known is not None and known.rc is None) or task_id in self._starting:
             raise _RefusedError(_INVALID_PARAMS, f"task {task_id!r} is already running; attach to it")
@@ -1278,6 +1579,10 @@ class Daemon:
             try:
                 cwd.mkdir(parents=True, exist_ok=True)
                 if record.exists():
+                    if (record / "task.json").exists():
+                        info = _read_record(record)
+                        if info is None or _pending_result(info) or info.get("state") == "running":
+                            raise _RefusedError(_INVALID_PARAMS, "task record unavailable for reuse")
                     shutil.rmtree(record)
                 record.mkdir(mode=0o700, parents=True)
             except OSError as exc:
@@ -1297,7 +1602,14 @@ class Daemon:
                 )
             except OSError as exc:
                 raise _RefusedError(_INTERNAL_ERROR, f"could not start {argv[0]!r}: {exc.strerror or exc}") from None
-            task = _Task(task_id, proc, self, record, command=shlex.join(argv), cwd=str(cwd))
+            task = _Task(
+                task_id,
+                proc,
+                self,
+                record,
+                command=shlex.join(argv),
+                cwd=str(cwd),
+            )
             task.subscriber = (node, channel)
             self.tasks[task_id] = task
         finally:
@@ -1321,15 +1633,16 @@ class Daemon:
         if info is None:
             raise _RefusedError(protocol.UNKNOWN_TASK, f"no task {task_id!r} is running or recorded on this machine")
         if info.get("state") == "running":
-            # The daemon that ran it is gone: the agent, if it is still alive
-            # as that daemon's orphan, is ended, and the record says so from
-            # now on, so no host reads a run that ended as one still going.
+            if not _orphaned(record, info):
+                raise _RefusedError(protocol.BUSY, "another Raven node still owns this task")
             info = _lose_record(record, info)
         replayed = await _replay(record, node, channel, after)
         if stderr_after is not None:
             await _replay_stderr(record, node, channel, stderr_after)
         rc = info.get("rc") if isinstance(info.get("rc"), int) else LOST_RC
         ended: dict[str, Any] = {"channel": channel, "rc": rc}
+        if "target" in info and info.get("state") == "exited":
+            ended.update(frames=info.get("frames"), stderr_lines=info.get("stderr_lines"))
         answer: dict[str, Any] = {"pid": info.get("pid"), "frames": info.get("frames"), "replayed": replayed, "rc": rc}
         if isinstance(info.get("reason"), str) and info["reason"]:
             # The node's own sentence for an end it did not watch; the host
@@ -1351,7 +1664,7 @@ class Daemon:
             if record.name in self.tasks or not record.is_dir():
                 continue
             info = _read_record(record)
-            if info is not None and info.get("state") == "running":
+            if info is not None and info.get("state") == "running" and _orphaned(record, info):
                 _lose_record(record, info)
                 found += 1
         if found:
@@ -1384,8 +1697,69 @@ class Daemon:
                 }
         return sorted(out.values(), key=lambda row: row.get("started") or 0)
 
+    async def reconcile(self, target: GrantTarget) -> DispatchStatus:
+        """Release abandoned startups, serializing with prompt writes before deciding."""
+        for connection in self.connections:
+            if connection._preflight and connection._preflight[0].target == target:
+                connection._preflight = None
+        status = await self.gateway.status(target)
+        if status.status != "pending" or status.task is None:
+            return status
+        if status.task in self._starting:
+            raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
+        task = self.tasks.get(status.task)
+        if task is None:
+            await self.gateway.revoke(target)
+        elif task.target != target:
+            raise ContractError(Refusal.DISPATCH_CONFLICT)
+        else:
+            async with task._dispatch_lock:
+                dispatch = task.dispatch
+                if dispatch is not None and dispatch.prompt is None:
+                    dispatch.terminal = "cancelled"
+                    task.end()
+                    await self.gateway.revoke(target)
+        return await self.gateway.status(target)
+
+    def terminal_record(self, grant: Grant) -> dict[str, Any]:
+        """Both cursors must come from the terminal record of the same grant."""
+        record = self.record_dir(grant.task)
+        info = _read_record(record)
+        if info is None or info.get("target") != grant.target.to_wire() or info.get("task") != grant.task:
+            raise ContractError(Refusal.DISPATCH_CONFLICT)
+        if info.get("state") not in ("exited", "lost"):
+            raise ContractError()
+        if info["state"] == "lost":
+            # A killed daemon only wrote the initial counts. Use the same line numbering as attach.
+            for name, key in (("frames.jsonl", "frames"), ("stderr.log", "stderr_lines")):
+                with (record / name).open("rb") as handle:
+                    info[key] = sum(1 for _ in handle)
+        for field in ("frames", "stderr_lines"):
+            if type(info.get(field)) is not int or info[field] < 0:
+                raise ContractError()
+        return info
+
+    def ack_result(self, grant: Grant, *, after: int, stderr_after: int) -> None:
+        """Confirm a terminal result only after the Host has committed both output streams and exit."""
+        info = self.terminal_record(grant)
+        if type(after) is not int or type(stderr_after) is not int:
+            raise ContractError()
+        if after != info["frames"] or stderr_after != info["stderr_lines"]:
+            raise ContractError()
+        info["result_ack"] = True
+        _write_json(self.record_dir(grant.task) / "task.json", info, durable=True)
+
+    def unconfirmed_results(self) -> bool:
+        """Treat unreadable records as unsafe to discard during a downgrade."""
+        for record in (self.root / TASKS_DIR).iterdir():
+            if record.is_dir():
+                info = _read_record(record)
+                if info is None or _pending_result(info):
+                    return True
+        return False
+
     def sweep(self) -> int:
-        """Remove the records of tasks that ended longer ago than :data:`protocol.TASK_KEEP_S`; how many."""
+        """Remove expired task records except for managed results awaiting Host confirmation."""
         gone = 0
         tasks_dir = self.root / TASKS_DIR
         for record in list(tasks_dir.iterdir()) if tasks_dir.is_dir() else []:
@@ -1393,7 +1767,7 @@ class Daemon:
                 continue
             info = _read_record(record)
             ended = info.get("ended") if info else None
-            if info is None or info.get("state") == "running":
+            if info is None or info.get("state") == "running" or _pending_result(info):
                 continue
             if isinstance(ended, (int, float)) and time.time() - ended > protocol.TASK_KEEP_S:
                 shutil.rmtree(record, ignore_errors=True)
@@ -1405,7 +1779,21 @@ class Daemon:
             task.end()
         for task in self.running():
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(task.proc.wait(), timeout=_END_WAIT_S)
+                await asyncio.wait_for(
+                    asyncio.shield(task._exit_task) if task.target else task.proc.wait(), timeout=_END_WAIT_S
+                )
+        await self.gateway.close()
+
+
+def _unsubmitted(info: dict[str, Any]) -> bool:
+    return "prompt_id" in info and info["prompt_id"] is None and info.get("accepted") is False
+
+
+def _pending_result(info: dict[str, Any]) -> bool:
+    # A startup that never received a prompt has no turn result to deliver.
+    if info.get("state") in ("exited", "lost") and _unsubmitted(info):
+        return False
+    return "target" in info and info.get("result_ack") is not True
 
 
 def _read_record(record: Path) -> dict[str, Any] | None:
@@ -1427,8 +1815,12 @@ class Node:
         self, out: BinaryIO | asyncio.StreamWriter, daemon: Daemon | None = None, *, peer: int | None = None
     ) -> None:
         self._out = _StreamOut(out)
+        self._base_hello = False
+        self._gateway_config: tuple[Device, dict[str, Any]] | None = None
+        self._preflight: tuple[Grant, str, tuple[str, ...]] | None = None
         self.daemon = daemon or Daemon(Path(tempfile.mkdtemp(prefix="raven-node-")), ephemeral=True)
         self.channels: dict[int, _Task] = {}
+        self._opening: set[int] = set()
         self.peer = peer
         """The pid of the process at the other end, as the system reported it at the socket (:func:`_peer_pid`): what
         says which task a bridge is. ``None`` over stdio, and where the system does not say."""
@@ -1472,8 +1864,11 @@ class Node:
         """
         for channel, task in list(self.channels.items()):
             if task.subscriber is not None and task.subscriber[0] is self:
-                task.subscriber = None
+                task.unsubscribe()
         self.channels.clear()
+        self._gateway_config = None
+        self._preflight = None
+        self._base_hello = False
         for stream in [s for s in self.daemon.streams.values() if s.host is self]:
             await self.daemon.close_stream(stream, "the host's link ended", by=self)
         if self.stream is not None and self.stream.id in self.daemon.streams:
@@ -1531,7 +1926,7 @@ class Node:
         channel = _number(params, "channel")
         if channel is None:
             raise _RefusedError(_INVALID_PARAMS, "channel must be a whole number")
-        if free and channel in self.channels:
+        if free and (channel in self.channels or channel in self._opening):
             raise _RefusedError(_INVALID_PARAMS, f"channel {channel} is in use")
         if not free and channel not in self.channels:
             raise _RefusedError(_INVALID_PARAMS, f"no agent on channel {channel}")
@@ -1541,7 +1936,47 @@ class Node:
         return self.channels[self._channel(params, free=False)]
 
     async def hello(self, params: dict[str, Any]) -> dict[str, Any]:
+        previous = self._gateway_config
+        if params.get("protocol") == protocol.MODEL_GATEWAY_PROTOCOL:
+            if (
+                self.daemon.ephemeral
+                or type(params.get("protocol")) is not int
+                or params.get("capabilities") != [protocol.MODEL_GATEWAY_CAPABILITY]
+                or params.get("digest") != bundle.digest()
+            ):
+                self._gateway_config = None
+                self._preflight = None
+                raise _RefusedError(_INVALID_REQUEST, "gateway handshake mismatch; upgrade the Raven node")
+            try:
+                identity = await self.daemon.gateway.probe()
+            except GatewayUnavailableError:
+                self._gateway_config = None
+                self._preflight = None
+                raise _RefusedError(protocol.BUSY, "check or upgrade the model gateway component") from None
+            # An overlapping usage handshake must not clear a verified dispatch during the probe.
+            self._gateway_config = None
+            if self._base_hello and identity and params.get("component") == identity:
+                try:
+                    self._gateway_config = self.daemon.gateway_config.device(), identity
+                except ContractError as exc:
+                    if exc.code == Refusal.GATEWAY_UNAVAILABLE:
+                        self._preflight = None
+                        raise _RefusedError(protocol.BUSY, exc.code.value) from None
+            if self._gateway_config != previous:
+                self._preflight = None
+            return {
+                "protocol": protocol.MODEL_GATEWAY_PROTOCOL,
+                **({"device": self._gateway_config[0].to_wire()} if self._gateway_config else {}),
+                "digest": bundle.digest(),
+                "capabilities": {protocol.MODEL_GATEWAY_CAPABILITY: identity} if identity else {},
+                "managed_launch": self._gateway_config is not None,
+                "grant_install": self._gateway_config is not None,
+            }
+        self._base_hello = False
+        self._preflight = None
+        self._gateway_config = None
         answer = await _hello(params)
+        self._base_hello = type(params.get("protocol")) is int and params["protocol"] == protocol.PROTOCOL
         answer["mode"] = "stdio" if self.daemon.ephemeral else "daemon"
         answer["tasks"] = len(self.daemon.running())
         if not self.daemon.ephemeral:
@@ -1552,10 +1987,119 @@ class Node:
             answer["bridge"] = [sys.executable, "-I", "-m", "raven.node", "--mcp", "--dir", str(self.daemon.root)]
         return answer
 
+    async def gateway_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method in (protocol.MODEL_GRANT_INSTALL, protocol.DISPATCH_RECONCILE):
+            async with self.daemon._grant_lock:
+                return await self._gateway_request(method, params)
+        return await self._gateway_request(method, params)
+
+    async def _gateway_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if self.daemon.ephemeral or self._gateway_config is None or self.stream is not None:
+                raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
+            device, identity = self._gateway_config
+            gateway = self.daemon.gateway
+            config = self.daemon.gateway_config
+            if await gateway.probe() != identity:
+                raise ContractError(Refusal.GATEWAY_UNAVAILABLE)
+            if config.device() != device:
+                raise ContractError(Refusal.DEVICE_MISMATCH)
+            if method == protocol.MODEL_CONFIG_APPLY:
+                return (await config.apply(params, device, gateway, self.env)).to_wire()
+            if method == protocol.MODEL_GRANT_PREFLIGHT:
+                if params.keys() - {"local_tools"} != {"grant", "workspace"}:
+                    raise ContractError()
+                grant = Grant.from_wire(params["grant"])
+                if grant.plan.device != device:
+                    raise ContractError(Refusal.DEVICE_MISMATCH)
+                self._preflight = None
+                tools = config.tools(params.get("local_tools", []))
+                await config.preflight(grant.plan, params["workspace"], gateway, self.env)
+                self._check_task(grant.task)
+                self._preflight = grant, str(Path(params["workspace"]).resolve(strict=True)), tools
+                return grant.to_wire()
+            if method == protocol.MODEL_GRANT_INSTALL:
+                delivery = GrantInstall.from_sensitive_params(params, device=device)
+                grant = delivery.grant
+                checked = self._preflight
+                if checked is None or checked[0] != grant:
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                await config.preflight(grant.plan, checked[1], gateway, self.env)
+                if self._preflight is not checked or self._gateway_config != (device, identity):
+                    raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
+                self._check_task(grant.task)
+                tools = config.tools(list(checked[2]))
+                receipt = await gateway.install(delivery, workspace=checked[1], local_tools=tools)
+                if receipt != GrantReceipt(grant.task, grant.grant_id, grant.key_version, "installed"):
+                    raise ContractError()
+                return receipt.to_wire()
+            if method == protocol.MODEL_DRAIN_CHECK:
+                cursor = UsagePull.from_wire(params)
+                if cursor.device != device:
+                    raise ContractError(Refusal.DEVICE_MISMATCH)
+                if gateway.has_grants or self.daemon.running() or self.daemon._starting:
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                if await asyncio.to_thread(self.daemon.unconfirmed_results):
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                batch = await gateway.pull(cursor)
+                if batch.events or gateway.usage_degraded or gateway.has_grants:
+                    raise ContractError(Refusal.OPERATION_DENIED)
+                return cursor.to_wire()
+            if method in (protocol.RESULT_ACK, protocol.RESULT_STATUS):
+                fields = {"grant"} if method == protocol.RESULT_STATUS else {"grant", "after", "stderr_after"}
+                if params.keys() != fields:
+                    raise ContractError()
+                grant = Grant.from_wire(params["grant"])
+                if grant.plan.device != device:
+                    raise ContractError(Refusal.DEVICE_MISMATCH)
+                if method == protocol.RESULT_STATUS:
+                    info = await asyncio.to_thread(self.daemon.terminal_record, grant)
+                    return {"grant": grant.to_wire(), "after": info["frames"], "stderr_after": info["stderr_lines"]}
+                self.daemon.ack_result(grant, after=params["after"], stderr_after=params["stderr_after"])
+                return params
+            target = public_params(method, params, device=device)
+            if isinstance(target, UsagePull):
+                return (await gateway.pull(target)).to_wire()
+            if isinstance(target, UsageAck):
+                return (await gateway.ack(target)).to_wire()
+            if not isinstance(target, GrantTarget):
+                raise ContractError()
+            if method == protocol.DISPATCH_RECONCILE:
+                return (await self.daemon.reconcile(target)).to_wire()
+            if method == protocol.MODEL_GRANT_REVOKE:
+                if self._preflight and self._preflight[0].target == target:
+                    self._preflight = None
+                receipt = await gateway.revoke(target)
+                task = self.daemon.tasks.get(receipt.task)
+                if task is not None and task.target == target:
+                    task.end()
+                return receipt.to_wire()
+            return (await gateway.status(target)).to_wire()
+        except ContractError as exc:
+            raise _RefusedError(_INVALID_PARAMS, exc.code.value) from None
+        except Exception:
+            raise _RefusedError(_INTERNAL_ERROR, Refusal.GATEWAY_UNAVAILABLE.value) from None
+
+    def managed_target(self, params: dict) -> GrantTarget:
+        if self.daemon.ephemeral or not self._gateway_config or self.stream is not None:
+            raise ContractError(Refusal.DEVICE_UNAUTHORIZED)
+        target = GrantTarget.from_wire(params.get("target"))
+        if target.device != self._gateway_config[0] or target.device != self.daemon.gateway_config.device():
+            raise ContractError(Refusal.DEVICE_MISMATCH)
+        return target
+
+    def _check_task(self, task: str) -> None:
+        if task in self.daemon.tasks or task in self.daemon._starting or self.daemon.record_dir(task).exists():
+            raise ContractError(Refusal.DISPATCH_CONFLICT)
+
     async def launch(self, params: dict[str, Any]) -> dict[str, Any]:
         channel = self._channel(params, free=True)
-        task = await self.daemon.launch(self, channel, params)
-        self.channels[channel] = task
+        self._opening.add(channel)
+        try:
+            task = await self.daemon.launch(self, channel, params)
+            self.channels[channel] = task
+        finally:
+            self._opening.discard(channel)
         return {"pid": task.proc.pid, "task": task.id}
 
     async def attach(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1568,18 +2112,42 @@ class Node:
         stderr_after = _number(params, "stderr_after")
         if stderr_after is not None and stderr_after < 0:
             raise _RefusedError(_INVALID_PARAMS, "stderr_after must be a whole number")
-        answer = await self.daemon.attach(self, channel, task_id, after, stderr_after)
+        info = _read_record(self.daemon.record_dir(task_id))
+        live = self.daemon.tasks.get(task_id)
+        if "target" in params or (info and "target" in info) or (live and live.target):
+            try:
+                target = self.managed_target(params)
+                if info is None or info.get("target") != target.to_wire() or (live and live.target != target):
+                    raise ContractError(Refusal.DISPATCH_CONFLICT)
+            except ContractError as exc:
+                raise _RefusedError(_INVALID_PARAMS, exc.code.value) from None
+        self._opening.add(channel)
+        try:
+            answer = await self.daemon.attach(self, channel, task_id, after, stderr_after)
+        finally:
+            self._opening.discard(channel)
         task = self.daemon.tasks.get(task_id)
         if task is not None and task.rc is None:
             self.channels[channel] = task
+        if info and "target" in info and _unsubmitted(info):
+            answer["prompt_received"] = False
         return answer
 
-    async def frame(self, params: dict[str, Any]) -> None:
+    async def frame(self, params: dict[str, Any]) -> dict | None:
         line = params.get("line")
         channel = params.get("channel")
         task = self.channels.get(channel) if isinstance(channel, int) else None
         if task is not None and isinstance(line, str):
-            await task.write(line)
+            if task.target is not None:
+                delivery = asyncio.create_task(task.write(line))
+                try:
+                    return await asyncio.shield(delivery)
+                except asyncio.CancelledError:
+                    with contextlib.suppress(_RefusedError):
+                        await delivery
+                    raise
+            return await task.write(line)
+        return None
 
     async def stdin(self, params: dict[str, Any]) -> None:
         """A CLI agent's input: ``data`` written as it is, and its stdin closed after it when ``eof``."""
@@ -1590,11 +2158,15 @@ class Node:
             await task.feed(data, eof=bool(params.get("eof")))
 
     async def cancel(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._task(params).end()
+        task = self._task(params)
+        await task._finish("cancelled")
+        task.end()
         return {}
 
     async def close(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"rc": await self._task(params).close()}
+        task = self._task(params)
+        await task._finish("cancelled")
+        return {"rc": await task.close()}
 
     async def tasks(self, params: dict[str, Any]) -> dict[str, Any]:
         return {"tasks": self.daemon.list_tasks()}
@@ -1676,10 +2248,18 @@ _FILES = _FileGate()
 
 
 def _apart(
-    handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]], params: dict[str, Any], *, writes: bool
+    handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+    params: dict[str, Any],
+    *,
+    writes: bool,
+    protected: Path | None = None,
 ) -> dict[str, Any]:
     """``handler`` run to completion in this worker thread, on a loop of its own, through the file gate."""
     with _FILES.writing() if writes else _FILES.reading():
+        if writes and protected is not None:
+            path = (Path.home() / Path(_text(params, "path")).expanduser()).resolve()
+            if path.is_relative_to(protected.resolve()):
+                raise _RefusedError(_INVALID_PARAMS, Refusal.OPERATION_DENIED.value)
         return asyncio.run(handler(params))
 
 
@@ -1701,6 +2281,7 @@ _HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {
 def _node_handlers(node: Node) -> dict[str, Callable[[dict[str, Any]], Awaitable[Any]]]:
     return {
         protocol.HELLO: node.hello,
+        **{method: partial(node.gateway_request, method) for method in protocol.MODEL_CONTROL},
         protocol.AGENT_LAUNCH: node.launch,
         protocol.AGENT_ATTACH: node.attach,
         protocol.AGENT_FRAME: node.frame,
@@ -1733,6 +2314,12 @@ async def handle(frame: Any, node: Node | None = None) -> dict[str, Any] | None:
         handler = _hello
     if request_id is None:
         # A notification: answered by doing, never by a frame.
+        if (
+            method in protocol.MODEL_CONTROL
+            or method == protocol.HELLO
+            or (method == protocol.AGENT_LAUNCH and isinstance(params, dict) and "target" in params)
+        ):
+            return None
         if handler is not None and isinstance(params, dict):
             with contextlib.suppress(Exception):
                 await handler(params)
@@ -1740,11 +2327,14 @@ async def handle(frame: Any, node: Node | None = None) -> dict[str, Any] | None:
     try:
         if handler is None:
             raise _RefusedError(_METHOD_NOT_FOUND, f"unknown method {method!r}")
+        if method in protocol.MODEL_CONTROL and type(request_id) is not int:
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": _INVALID_REQUEST, "message": "invalid_message"}}
         params = params or {}
         if not isinstance(params, dict):
             raise _RefusedError(_INVALID_PARAMS, "params must be an object")
         if method in _WHOLE_FILE:
-            result = await asyncio.to_thread(_apart, handler, params, writes=method in _WRITERS)
+            protected = node.daemon.gateway_config.directory if node is not None else None
+            result = await asyncio.to_thread(_apart, handler, params, writes=method in _WRITERS, protected=protected)
         else:
             result = await handler(params)
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
@@ -1759,7 +2349,7 @@ async def _serve_one(node: Node, text: bytes) -> None:
     """Answer one line, on a task of its own, so a slow call holds nothing behind it."""
     try:
         frame = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         answer: dict[str, Any] | None = {
             "jsonrpc": "2.0",
             "id": None,
@@ -1805,6 +2395,7 @@ async def serve(
             if not text:
                 continue
             task = asyncio.create_task(_serve_one(node, text))
+            del text, line, reading, done
             answering.add(task)
             task.add_done_callback(answering.discard)
     finally:
@@ -1885,7 +2476,7 @@ async def run_daemon_async(root: Path, *, idle_s: float = IDLE_EXIT_S) -> int:
     async def _idle_watch() -> None:
         while not stop.is_set():
             await asyncio.sleep(min(_IDLE_CHECK_S, max(0.1, idle_s / 2)))
-            quiet = not daemon.connections and not daemon.running()
+            quiet = not daemon.connections and not daemon.running() and not daemon.gateway.has_grants
             if quiet and time.monotonic() - daemon.last_activity > idle_s:
                 stop.set()
 

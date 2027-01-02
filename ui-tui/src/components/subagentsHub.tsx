@@ -4,10 +4,16 @@
 // See NOTICES.md and LICENSES/MIT-hermes-agent.txt.
 
 import { Box, Text, useInput, useStdout } from '@hermes/ink'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { GatewayClient } from '../gatewayClientStub.js'
-import type { SubagentRow, SubagentsListResult, SubagentsProbeResult, SubagentsTestResult } from '../rpc/generated.js'
+import type {
+  SubagentRow,
+  SubagentsListResult,
+  SubagentsProbeResult,
+  SubagentsRefreshModelsResult,
+  SubagentsTestResult
+} from '../rpc/generated.js'
 import type { Theme } from '../theme.js'
 
 import { fmtDuration } from '../domain/messages.js'
@@ -446,6 +452,85 @@ type Stage = 'confirm-delete' | 'form' | 'list'
 type FormMode = 'add' | 'edit'
 type FormField = 'description' | 'key' | 'name'
 
+function sameFormTarget(row: SubagentRow, opened: SubagentRow): boolean {
+  return (
+    row.name === opened.name &&
+    row.kind === opened.kind &&
+    row.preset === opened.preset &&
+    row.configured === opened.configured &&
+    row.vendored === opened.vendored &&
+    row.machine === opened.machine &&
+    row.model === opened.model &&
+    row.raven_model_transport === opened.raven_model_transport &&
+    row.raven_model?.provider === opened.raven_model?.provider &&
+    row.raven_model?.model === opened.raven_model?.model
+  )
+}
+
+export function gatewayOptions(row: SubagentRow, current: boolean, refreshed?: SubagentsRefreshModelsResult) {
+  const menu = refreshed ?? row
+  const status = menu.gateway_status
+  const choices = [
+    {
+      id: 'current',
+      label: [
+        row.raven_model
+          ? uiText(row.raven_model_transport === 'gateway' ? 'gui.agent.model_gateway' : 'gui.agent.model_direct')
+          : uiText('gui.agent.model_native'),
+        row.raven_model?.provider,
+        row.raven_model?.model ?? row.model,
+        row.raven_model_transport === 'gateway' &&
+          status?.key_id &&
+          uiText('gui.agent.model_host_key', '', { alias: status.key_id, version: status.key_version ?? '?' })
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      args: {}
+    },
+    ...(row.configured && (row.raven_model || row.model)
+      ? [{ id: 'native', label: uiText('gui.agent.model_restore_native'), args: { clear_model: true } }]
+      : []),
+    ...(menu.gateway_choices ?? []).map(c => ({
+      id: c.binding_id,
+      label: [
+        uiText('gui.agent.model_gateway'),
+        c.provider,
+        c.model,
+        uiText('gui.agent.model_host_key', '', { alias: c.key_id, version: c.key_version }),
+        c.agent_protocol + ' → ' + c.upstream_protocol,
+        ...c.capabilities
+      ].join(' · '),
+      args: {
+        raven_model_transport: 'gateway',
+        gateway_binding_id: c.binding_id,
+        raven_model: { provider: c.provider, model: c.model }
+      }
+    })),
+    ...(row.machine ? [] : (row.raven_model_choices ?? [])).map(c => ({
+      id: JSON.stringify([c.provider, c.model]),
+      label: [c.provider, c.model, uiText('gui.agent.model_direct')].join(' · '),
+      args: { raven_model_transport: 'direct', raven_model: { provider: c.provider, model: c.model } }
+    }))
+  ]
+  const binding = current ? status : undefined
+  const summary = [
+    row.machine || 'local',
+    status?.last_sync_ms
+      ? uiText('gui.agent.model_last_sync', '', { time: new Date(status.last_sync_ms).toLocaleString() })
+      : uiText('gui.agent.model_never'),
+    binding && uiText('gui.agent.model_' + binding.revocation),
+    binding?.shared_key && uiText('gui.agent.model_shared'),
+    binding?.issuance_stopped && uiText('gui.agent.model_stopped'),
+    binding?.provider_disabled && uiText('gui.agent.model_disabled'),
+    status?.connection === 'disconnected' && uiText('gui.agent.model_disconnected'),
+    binding?.upstream === 'unreachable' && uiText('gui.agent.model_unreachable'),
+    menu.gateway_unavailable
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return { choices, summary }
+}
+
 /** One labeled input line for the form stage. Marker/color/masking mirror
  *  the key-entry stage in modelPicker.tsx exactly (`▸ `/`  `, accent/muted,
  *  caret only when not saving) so a secret typed here is never rendered
@@ -516,6 +601,11 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
   const [field, setField] = useState<FormField>('name')
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const [gatewayId, setGatewayId] = useState('current')
+  const [gatewayMenu, setGatewayMenu] = useState<SubagentsRefreshModelsResult>()
+  const [syncing, setSyncing] = useState(false)
+  const gatewayRequest = useRef(0)
+  const [formRow, setFormRow] = useState<SubagentRow>()
 
   const { stdout } = useStdout()
   const width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, (stdout?.columns ?? 80) - 6))
@@ -591,7 +681,15 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
   const drilldown = useMemo(() => buildSubagentView(rows, 'uninstalled'), [rows])
   const { items, lines } = view === 'main' ? main : drilldown
   const selectedItem = items[idx]
-  const selected = selectedItem?.kind === 'row' ? selectedItem.row : undefined
+  const cursorRow = selectedItem?.kind === 'row' ? selectedItem.row : undefined
+  // A probe can replace or reorder the roster while the user edits a draft.
+  const editing = stage === 'form' && formRow ? rows.find(row => sameFormTarget(row, formRow)) : undefined
+  const selected = stage === 'form' ? (editing ?? formRow) : cursorRow
+  const gateway =
+    selected?.preset === 'opencode' && selected.kind === 'acp' && !selected.vendored && selected.gateway_choices
+      ? gatewayOptions(selected, gatewayId === 'current', gatewayMenu)
+      : undefined
+  const model = gateway?.choices.find(choice => choice.id === gatewayId)
   const runningNames = useMemo(() => runningTestNames(rows, testing), [rows, testing])
 
   useEffect(() => {
@@ -646,7 +744,7 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
     // the gate's whole timeout to fail. Switching OFF is not gated and stays
     // available, or a row that expired its token could not be taken off the
     // roster. The way back is the test key, which re-measures.
-    if (!row.enabled && row.needs_auth) {
+    if (!row.enabled && row.needs_auth && !row.raven_model) {
       setErr(`${row.name} asked to be signed in - sign in, then press t to re-test it`)
 
       return
@@ -707,6 +805,11 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
   }
 
   const openForm = (row: SubagentRow) => {
+    gatewayRequest.current++
+    setGatewayId('current')
+    setGatewayMenu(undefined)
+    setSyncing(false)
+    setFormRow(row)
     setFormMode(row.configured || row.vendored ? 'edit' : 'add')
     setNameInput(row.name)
     setDescInput(row.description)
@@ -720,6 +823,11 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
 
   const submitForm = () => {
     if (!selected) {
+      return
+    }
+
+    if (!editing || (gatewayId !== 'current' && !model)) {
+      setFormError(uiText(editing ? 'gui.agent.model_failed' : 'gui.agent.bad_save'))
       return
     }
 
@@ -755,10 +863,10 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
 
     const renamedFrom = formMode === 'edit' && selected.name !== trimmedName ? selected.name : undefined
 
-    gw.request(formMode === 'add' ? 'subagents.add' : 'subagents.update', params)
+    gw.request(formMode === 'add' ? 'subagents.add' : 'subagents.update', { ...params, ...model?.args })
       .then(() =>
         refresh({
-          probe: formMode === 'add' || Boolean(trimmedKey),
+          probe: formMode === 'add' || Boolean(trimmedKey) || gatewayId !== 'current',
           renamed: renamedFrom ? { from: renamedFrom, to: trimmedName } : undefined
         })
       )
@@ -803,6 +911,7 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
     // the whole overlay -- still an exit, never a dead end.
     if (key.escape) {
       if (stage === 'form' || stage === 'confirm-delete') {
+        gatewayRequest.current++
         setStage('list')
         setFormError('')
         setKeyInput('')
@@ -850,6 +959,46 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
 
     if (stage === 'form') {
       if (!selected || saving) {
+        return
+      }
+
+      if (syncing) {
+        return
+      }
+      if (gateway && (key.leftArrow || key.rightArrow)) {
+        const index = gateway.choices.findIndex(c => c.id === gatewayId)
+        const count = gateway.choices.length
+        setGatewayId(gateway.choices[(index + (key.rightArrow ? 1 : -1) + count) % count]!.id)
+        return
+      }
+      if (gateway && key.ctrl && ch === 'r') {
+        if (!editing) {
+          setFormError(uiText('gui.agent.bad_save'))
+          return
+        }
+        const id = ++gatewayRequest.current
+        setSyncing(true)
+        setFormError('')
+        gw.request<SubagentsRefreshModelsResult>('subagents.refresh_models', {
+          name: selected.name,
+          source: selected.configured ? 'config' : 'preset',
+          gateway_only: true
+        })
+          .then(result => {
+            if (gatewayRequest.current === id) {
+              setGatewayMenu(result)
+            }
+          })
+          .catch(() => {
+            if (gatewayRequest.current === id) {
+              setGatewayMenu({ ok: false, models: [], gateway_unavailable: uiText('gui.agent.model_failed') })
+            }
+          })
+          .finally(() => {
+            if (gatewayRequest.current === id) {
+              setSyncing(false)
+            }
+          })
         return
       }
 
@@ -1046,6 +1195,13 @@ export function SubagentsHub({ gw, onClose, t }: SubagentsHubProps) {
           t={t}
           value={descInput}
         />
+        {gateway && (
+          <>
+            <Text color={t.color.accent}>{model?.label ?? uiText('gui.agent.model_failed')}</Text>
+            <Text color={t.color.muted}>{gateway.summary}</Text>
+            <Text color={t.color.muted}>{uiText(syncing ? 'gui.agent.checking' : 'gui.agent.model_hint')}</Text>
+          </>
+        )}
         {isOpenAI ? (
           <FormFieldLine
             display={masked}

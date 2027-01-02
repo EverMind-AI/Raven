@@ -16,6 +16,7 @@ and a cli entry's run is read by the entry itself (``CliAgentBackend.pick_up``).
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from loguru import logger
@@ -24,10 +25,11 @@ from raven.acp_client import remote
 from raven.acp_client.acp_agent import AcpAgentBackend, _prompt_deadline, _TurnCollector
 from raven.acp_client.acp_dialects import dialect_for
 from raven.acp_client.pool import get_pool
-from raven.acp_client.protocol import AcpConnectionError, AcpTimeoutError
+from raven.acp_client.protocol import AcpConnectionError, AcpRemoteError, AcpTimeoutError
 from raven.acp_client.remote_pickup import PICKED_UP_NOTE, PickedUp, UnreachableError
-from raven.acp_client.remote_runs import RemoteRun
+from raven.acp_client.remote_runs import RemoteRun, gateway_keys
 from raven.ops import remote_path
+from raven.utils.model_gateway import ContractError
 
 
 class _Span:
@@ -47,7 +49,23 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
     later start; every other outcome is a :class:`PickedUp`, and the record is
     the caller's to remove.
     """
-    link = pool if pool is not None else remote_path.nodes()
+    binding: dict[str, Any] = {}
+    if run.grant is not None:
+        from raven.ops.remote_path import gateway_nodes
+
+        try:
+            keys = gateway_keys(run.grant)
+            if keys.issued(run.grant.plan.device, run.grant.dispatch_id) != run.grant:
+                raise ContractError()
+        except (ContractError, sqlite3.Error, OSError):
+            raise UnreachableError("Managed dispatch awaits verification of the original grant.") from None
+        binding = {"grant": run.grant, "keys": keys}
+        try:
+            link = pool if pool is not None else gateway_nodes()
+        except remote_path.NodeCallError:
+            raise UnreachableError("Managed Node transport is unavailable.") from None
+    else:
+        link = pool if pool is not None else remote_path.nodes()
     if link is None:
         raise UnreachableError(
             f"this process does not reach registered machines, so the run on machine {run.machine} waits"
@@ -55,27 +73,47 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
     try:
         target = remote.machine(run.machine)
     except remote.RemoteMachineError as exc:
+        if run.grant is not None:
+            raise UnreachableError("Managed dispatch awaits the original machine.") from None
         return PickedUp("error", f"the run of {run.agent!r} cannot be picked up: {exc}")
-    try:
-        rows = await link.tasks(run.machine)
-    except remote_path.NodeCallError as exc:
-        raise UnreachableError(str(exc)) from None
-    if not any(row.get("task") == run.task for row in rows):
-        return PickedUp(
-            "error",
-            f"machine {target.label} no longer has the run of {run.agent!r} (task {run.task}); "
-            "its record there was removed, or the machine's node directory was",
-        )
+    if run.grant is None:
+        try:
+            rows = await link.tasks(run.machine)
+        except remote_path.NodeCallError as exc:
+            raise UnreachableError(str(exc)) from None
+        if not any(row.get("task") == run.task for row in rows):
+            return PickedUp(
+                "error",
+                f"machine {target.label} no longer has the run of {run.agent!r} (task {run.task}); "
+                "its record there was removed, or the machine's node directory was",
+            )
+    elif run.prompt_id <= 0:
+        try:
+            await link.revoke_model_grant(
+                run.machine, run.grant.target, device=run.grant.plan.device, keys=binding["keys"]
+            )
+        except (remote_path.NodeCallError, ContractError, sqlite3.Error, OSError):
+            raise UnreachableError("Managed startup cleanup awaits reconciliation.") from None
     if run.prompt_id <= 0:
         return PickedUp("error", f"the run of {run.agent!r} on machine {target.label} ended before its prompt was sent")
     try:
         endpoint, attached = await link.attach(
-            run.machine, run.task, name=run.agent, after=run.received, stderr_after=run.stderr_received
+            run.machine, run.task, name=run.agent, after=run.received, stderr_after=run.stderr_received, **binding
         )
+    except (ContractError, sqlite3.Error, OSError):
+        raise UnreachableError("Managed dispatch recovery awaits reconciliation.") from None
     except remote_path.NodeCallError as exc:
+        if run.grant is not None:
+            raise UnreachableError(str(exc)) from None
         if exc.reason in ("unknown_task", None) and "no longer runs" in str(exc):
             return PickedUp("error", str(exc))
         raise UnreachableError(str(exc)) from None
+    if run.grant is not None and endpoint.incomplete_replay:
+        raise UnreachableError("Managed output replay is incomplete.")
+    if run.grant is not None and attached.get("prompt_received") is False:
+        return PickedUp(
+            "error", f"the run of {run.agent!r} on machine {target.label} ended before receiving its prompt"
+        )
     connection, held = await get_pool().adopt(
         name=run.agent,
         endpoint=endpoint,
@@ -100,8 +138,17 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
                     run.prompt_id,
                     method="session/prompt",
                     session=run.session_id,
-                    timeout=_prompt_deadline(backend.timeout),
+                    # A restarted Host must not impose its current timeout on an already accepted task.
+                    timeout=None if run.grant is not None else _prompt_deadline(backend.timeout),
                     cancel_session=run.session_id,
+                )
+            except AcpRemoteError as exc:
+                if run.grant is None:
+                    raise
+                if endpoint.incomplete_replay:
+                    raise UnreachableError("Managed output replay is incomplete.") from None
+                return PickedUp(
+                    "error", f"the run of {run.agent!r} on machine {target.label} returned ACP error {exc.code}"
                 )
             except AcpConnectionError as exc:
                 unsettled = client.take_unsettled_cancel(run.session_id)
@@ -112,6 +159,14 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
                         f"this computer stopped while the run of {run.agent!r} on machine {target.label} was being "
                         "picked up; it waits for the next start"
                     ) from None
+                if run.grant is not None:
+                    if endpoint.confirmed_exit is None:
+                        raise UnreachableError("Managed dispatch awaits a confirmed exit.") from None
+                    return PickedUp(
+                        "error",
+                        f"the run of {run.agent!r} on machine {target.label} exited before answering its ACP prompt "
+                        f"(exit {endpoint.confirmed_exit})",
+                    )
                 if unsettled:
                     raise UnreachableError(
                         f"the connection for the run of {run.agent!r} on machine {target.label} failed before its "
@@ -133,12 +188,23 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
                 return PickedUp("error", f"the run of {run.agent!r} on machine {target.label} was waited out: {exc}")
             finally:
                 connection.router.detach(run.session_id, collector)
+        if run.grant is not None and endpoint.incomplete_replay:
+            raise UnreachableError("Managed output replay is incomplete.")
         stop_reason = result.get("stopReason") if isinstance(result, dict) else None
         if not collector.text:
             return PickedUp(
                 "error",
                 f"acp agent {run.agent!r} ended its turn with no content (stopReason={stop_reason!r}); "
                 f"its frames are on machine {target.label}, task {run.task}",
+                stop_reason,
+            )
+        if failed := collector.failed_call_without_answer:
+            label, detail = failed
+            return PickedUp(
+                "error",
+                f"acp agent {run.agent!r} ended its turn on a failed {label} and answered "
+                f"nothing after it (stopReason={stop_reason!r}); the call reported: "
+                f"{detail.strip() or '<no detail>'}",
                 stop_reason,
             )
         if (refused := backend._provider_refusal(collector.reply)) is not None:
@@ -152,7 +218,7 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
         return PickedUp("ok", reply, stop_reason)
     finally:
         try:
-            if client.take_unsettled_cancel(run.session_id) or unsettled:
+            if client.take_unsettled_cancel(run.session_id) or unsettled or run.grant is not None:
                 if held:
                     await get_pool().drop(run.agent, client=client)
                 else:

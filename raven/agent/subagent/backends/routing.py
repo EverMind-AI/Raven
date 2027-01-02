@@ -58,6 +58,7 @@ from loguru import logger
 from raven.agent.subagent import activity
 from raven.agent.subagent.attachments import turn_attachments_in_force
 from raven.agent.subagent.backends.base import optional_keyword
+from raven.agent.subagent.instances import instance_generation
 from raven.agent.subagent.mode_tiers import turn_tier_in_force
 from raven.config.schema import TIER_LADDER
 from raven.contracts.subagent_backend import SubagentBackend
@@ -75,6 +76,7 @@ Router = Callable[[list[tuple[str, str]], str, str], Awaitable[str | None]]
 #: host loop -- and ``needs`` is the route's own declaration of what to ask for.
 #: A route declaring nothing is never probed.
 TargetReady = Callable[[str, Sequence[str]], bool]
+SessionSetting = Callable[[str | None, str, str | None], str | None]
 
 #: Marks a route's note as the host speaking rather than the dispatching model.
 #:
@@ -199,6 +201,12 @@ class RoutingBackend(SubagentBackend):
         self._instances = instances
         self._target_ready = target_ready
         self._router: Router | None = None
+        self._model_for: SessionSetting | None = None
+        self._effort_for: SessionSetting | None = None
+
+    def bind_session_settings(self, model_for: SessionSetting, effort_for: SessionSetting) -> None:
+        self._model_for = model_for
+        self._effort_for = effort_for
 
     @property
     def streams(self) -> bool:  # type: ignore[override]
@@ -310,13 +318,14 @@ class RoutingBackend(SubagentBackend):
         instance: str | None,
         mode: str | None = None,
         handed: Sequence[str] = (),
+        route_entry: str | None = None,
     ) -> Picked:
         """What runs this task; see the module docstring for the order.
 
         ``handed`` is what the dispatch carries by file name (see
         :func:`handed_files`); a route declaring ``needs_file`` opens on it.
         """
-        if instance and (bound := await self._bound(session_key, instance)) is not None:
+        if instance and (bound := await self._bound(session_key, instance, route_entry)) is not None:
             return bound
         if self._router is not None and self._targets:
             menu = [(target.name, target.description) for target in self._targets]
@@ -344,25 +353,46 @@ class RoutingBackend(SubagentBackend):
                 )
         return Picked(self.name, self._primary)
 
-    async def _bound(self, session_key: str | None, instance: str) -> Picked | None:
-        """The implementation whose transport already holds this handle, if any.
-
-        Read off the instance registry rows the transports write when a session
-        is bound (``agentId`` set). The manager's own status row for the handle
-        is written under this row's name before the first run and carries no
-        session, so it is not evidence; a bound session under this row's name is.
-        """
+    async def _bound(self, session_key: str | None, instance: str, route_entry: str | None = None) -> Picked | None:
+        """Follow a session held by the original entry through any intermediate routes."""
         try:
             records = self._instances.list_instances(session_key or "default")
         except Exception as exc:  # noqa: BLE001 - the registry is best-effort storage
             logger.warning("{!r}: could not read the instance registry: {}", self.name, exc)
             return None
-        bound = {r.get("agent") for r in records if r.get("handle") == instance and r.get("agentId")}
+        rows = {r.get("agent"): r for r in records if r.get("handle") == instance}
+        owner = route_entry or self.name
+        entry = rows.get(owner, {})
+        skey = session_key or "default"
+        generation = instance_generation(entry)
+
+        def live(backend: Any) -> bool:
+            active = getattr(backend, "has_gateway_session", None)
+            return callable(active) and active(skey, instance, owner, generation) is True
+
+        routed = entry.get("routedSessions") or {}
+
+        def holds(name: str, backend: Any) -> bool:
+            if routed.get(name) or live(backend):
+                return True
+            return isinstance(backend, RoutingBackend) and any(
+                holds(child.name, child.backend) for child in backend._targets
+            )
+
         for target in self._targets:
-            if target.name in bound:
+            if holds(target.name, target.backend):
                 return Picked(target.name, target.backend)
-        if self.name in bound:
+        if live(self._primary) or (
+            routed.get(self.name) if route_entry else entry.get("agentId") or entry.get("directSessions")
+        ):
             return Picked(self.name, self._primary)
+        for target in self._targets:
+            row = rows.get(target.name, {})
+            # An older ACP target-only ID could belong to another entry using the same handle.
+            if row.get("agentId") and row.get("kind") != "acp":
+                return Picked(target.name, target.backend)
+            if generation and row.get("directSessions") and row.get("entryGeneration") == generation:
+                return Picked(target.name, target.backend)
         return None
 
     async def run(
@@ -375,6 +405,7 @@ class RoutingBackend(SubagentBackend):
         session_key: str | None = None,
         instance: str | None = None,
         authored_task: str | None = None,
+        route_entry: str | None = None,
         **kwargs: Any,
     ) -> str:
         # Classification is execution: a route decision that wedges must be
@@ -389,6 +420,7 @@ class RoutingBackend(SubagentBackend):
             session_key=session_key,
             instance=instance,
             mode=kwargs.get("mode"),
+            route_entry=route_entry,
             handed=handed_files(task, authored_task, media=kwargs.get("media") or ()),
         )
         if picked.note:
@@ -398,6 +430,21 @@ class RoutingBackend(SubagentBackend):
             task = f"{task}{picked.note}"
             if authored_task is not None:
                 authored_task = f"{authored_task}{picked.note}"
+        if (
+            instance
+            and (route_entry or picked.name != self.name)
+            and (
+                isinstance(picked.backend, RoutingBackend)
+                or callable(getattr(picked.backend, "has_gateway_session", None))
+            )
+        ):
+            kwargs.update(optional_keyword(picked.backend, "route_entry", route_entry or self.name))
+        if picked.name != self.name:
+            # A native selection belongs to one Agent. Carrying it to the target would bypass its gateway.
+            for key, resolve in (("session_model", self._model_for), ("session_effort", self._effort_for)):
+                kwargs.pop(key, None)
+                if resolve is not None:
+                    kwargs.update(optional_keyword(picked.backend, key, resolve(session_key, picked.name, instance)))
         return await picked.backend.run(
             task,
             task_id=task_id,

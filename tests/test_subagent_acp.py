@@ -2352,6 +2352,94 @@ class _NamedClient:
     """A connection's client stand-in for the effort record, which is held per connection."""
 
 
+@pytest.mark.parametrize("channel", ["option", "modes"])
+async def test_bound_effort_rejection_is_fatal_and_native_behavior_is_preserved(channel):
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch
+
+    snapshot = CapabilitySnapshot(
+        agent="a",
+        fingerprint="fp",
+        status="ready",
+        detail="",
+        measured_at_ms=1,
+        effort_choices=(AcpEffortChoice("high", "High"),) if channel == "option" else (),
+        effort_option="effort" if channel == "option" else "",
+        available_modes=(AcpMode(id="high", name="High"),) if channel == "modes" else (),
+    )
+
+    class Client:
+        raven_model_launch = ModelLaunch("unused", {}, ("model",), "model", "1", ("high",))
+
+        async def request(self, *args, **kwargs):
+            raise AcpError("Synthetic effort refusal")
+
+    backend = AcpAgentBackend(name="a", command="unused", snapshot=snapshot)
+    client = Client()
+    with pytest.raises(AcpError, match="Synthetic effort refusal"):
+        await backend._set_effort(client, "bound", "high", budget=1)
+    client.raven_model_launch = None
+    await backend._set_effort(client, "native", "high", budget=1)
+
+
+async def test_bound_effort_is_filtered_per_connection_and_invalid_picks_are_refused():
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch, ModelReuseError
+
+    backend = AcpAgentBackend(name="a", command="unused")
+    thinking = _NamedClient()
+    thinking.raven_model_launch = ModelLaunch("unused", {}, ("thinking",), "thinking", "1", ("low", "high"))
+    plain = _NamedClient()
+    plain.raven_model_launch = ModelLaunch("unused", {}, ("plain",), "plain", "1", ())
+    reply = _menu_reply(efforts=[{"value": word} for word in ("low", "high", "ultra")])
+    backend._note_session_effort(thinking, "same-id", reply)
+    backend._note_session_effort(plain, "same-id", reply)
+    assert _session_state(thinking, "same-id").efforts == ("low", "high")
+    assert _session_state(plain, "same-id").efforts == ()
+    with pytest.raises(ModelReuseError, match="does not support"):
+        await backend._set_effort(plain, "same-id", "high", budget=1)
+
+
+async def test_clearing_effort_restores_an_explicit_empty_provider_default():
+    sent = []
+
+    class Client:
+        async def request(self, method, params, **kwargs):
+            sent.append(params)
+            return {}
+
+    client = Client()
+    backend = AcpAgentBackend(name="a", command="unused")
+    reply = _menu_reply(efforts=[{"value": "high"}, {"value": ""}])
+    reply["configOptions"][-1]["currentValue"] = ""
+    backend._note_session_effort(client, "session", reply)
+    await backend._set_effort(client, "session", "high", budget=1)
+    reply["configOptions"][-1]["currentValue"] = "high"
+    backend._note_session_effort(client, "session", reply)
+    await backend._set_effort(client, "session", None, budget=1)
+    assert [params["value"] for params in sent] == ["high", ""]
+
+
+async def test_bound_qwen_restores_provider_default_instead_of_its_inferred_display_tier():
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch
+
+    sent = []
+
+    class Client:
+        raven_model_launch = ModelLaunch("unused", {}, ("model",), "model", "1", ("low", "medium", "high"))
+
+        async def request(self, method, params, **kwargs):
+            sent.append(params)
+            return {}
+
+    backend = AcpAgentBackend(name="Qwen Code", preset="qwen_code", command="unused")
+    client = Client()
+    reply = _menu_reply(efforts=[{"value": "medium"}, {"value": "high"}])
+    reply["configOptions"][-1]["currentValue"] = "medium"
+    backend._note_session_effort(client, "session", reply)
+    await backend._set_effort(client, "session", "high", budget=1)
+    await backend._set_effort(client, "session", None, budget=1)
+    assert [params["value"] for params in sent] == ["high", "default"]
+
+
 async def test_two_connections_holding_one_session_id_keep_separate_model_records() -> None:
     """Sessions are numbered per agent process, so two pooled connections can
     both hold ``s1``. A record shared between them let clearing on the second
@@ -5308,6 +5396,58 @@ async def test_two_tasks_on_one_handle_take_turns(tmp_path: Path) -> None:
     assert await registry.lookup("s", "shared", "work", kind="acp") == "stub-session-1"
 
 
+async def test_session_load_waits_for_the_previous_prompt(tmp_path: Path, monkeypatch) -> None:
+    from raven.acp_client.client import AcpClient
+    from raven.acp_client.pool import _Connection
+
+    cfg = stub_config("shared")
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s", "shared", "work", "stub-session-1", kind="acp")
+    backend = AcpAgentBackend(
+        name="shared",
+        command=cfg.command,
+        env=dict(cfg.env),
+        snapshot=_snapshot("shared", cfg, can_resume=True, can_load=True),
+        registry=registry,
+    )
+    prompting = asyncio.Event()
+    contended = asyncio.Event()
+    events = []
+    original_lock = _Connection.session_lock
+    request = AcpClient.request
+
+    def session_lock(connection, session_id):
+        lock = original_lock(connection, session_id)
+        if lock.locked():
+            contended.set()
+        return lock
+
+    async def observe(client, method, *args, **kwargs):
+        if method == "session/load":
+            events.append("load")
+        if method == "session/prompt" and not prompting.is_set():
+            prompting.set()
+            await contended.wait()
+        result = await request(client, method, *args, **kwargs)
+        if method == "session/prompt":
+            events.append("reply")
+        return result
+
+    monkeypatch.setattr(_Connection, "session_lock", session_lock)
+    monkeypatch.setattr(AcpClient, "request", observe)
+
+    async def turn(task_id):
+        if task_id == "second":
+            await prompting.wait()
+        return await backend.run(
+            "go", task_id=task_id, workspace=tmp_path, session_key="s", instance="work", executor=None
+        )
+
+    async with asyncio.timeout(15):
+        assert await asyncio.gather(turn("first"), turn("second")) == ["pong", "pong"]
+    assert events == ["load", "reply", "load", "reply"]
+
+
 def _only_connection(name: str):
     held = get_pool().connections(name)
     assert len(held) == 1, f"{name!r} holds {len(held)} connections"
@@ -5375,6 +5515,8 @@ def test_the_launch_key_covers_every_launch_parameter() -> None:
         ("cwd", "/other"),
         ("env", {"A": "2"}),
         ("machine", "box"),
+        ("launch_command", "agent acp --selected-model m"),
+        ("launch_env", {"MODEL_KEY": "synthetic"}),
     ):
         assert launch_key(**base) != launch_key(**{**base, field: other}), field
     assert launch_key(**base) == launch_key(**base)
@@ -11708,3 +11850,73 @@ def test_the_configured_cwd_only_moves_a_relative_launcher(tmp_path: Path) -> No
     assert absolute is not None
     assert bare == _executable_identity(bare_there)
     assert absolute == _executable_identity(absolute_there)
+
+
+async def test_qoder_registered_byok_model_ids_are_forwarded_as_native_choices():
+    """Protocol shape only; this does not impersonate an authenticated Qoder account."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    model = "registered-provider/registered-model"
+    response = {
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": model,
+                "options": [{"value": model, "name": "Registered BYOK"}],
+            }
+        ]
+    }
+    client = SimpleNamespace(request=AsyncMock(return_value=response), session_identity=("qoder-byok-contract",))
+    backend = AcpAgentBackend(name="Qoder", command="qodercli --acp", preset="qoder")
+    await backend._set_model(client, "session", model, budget=1)
+    client.request.assert_awaited_once_with(
+        "session/set_config_option", {"sessionId": "session", "configId": "model", "value": model}, timeout=1
+    )
+
+
+@pytest.mark.parametrize("reopen", ["session/load", "session/resume"])
+@pytest.mark.parametrize("refused", ["session/set_config_option", "session/set_mode", "session/set_title"])
+async def test_bound_session_settings_refusal_preserves_reopened_session(tmp_path, reopen, refused):
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch
+
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s", "a", "work", "held", kind="acp")
+    modes = refused == "session/set_mode"
+    snapshot = CapabilitySnapshot(
+        "a",
+        "fp",
+        "ready",
+        "ok",
+        1,
+        can_load=reopen == "session/load",
+        can_resume=reopen == "session/resume",
+        available_modes=(AcpMode("high"),) if modes else (),
+    )
+    backend = AcpAgentBackend(
+        name="a",
+        command="unused",
+        registry=registry,
+        snapshot=snapshot,
+        preset="codex" if refused == "session/set_title" else "opencode",
+    )
+    calls = []
+
+    async def request(method, params, **kwargs):
+        calls.append(method)
+        if method == refused:
+            raise AcpRemoteError(method, -32602, "setting refused")
+        return _menu_reply(models=[{"value": "x"}], efforts=None if modes else [{"value": "high"}])
+
+    client = _NamedClient()
+    client.request = request
+    client.raven_model_ids = ("x",)
+    client.raven_model_launch = ModelLaunch("unused", {}, ("x",), "x", "1", ("high",))
+    with pytest.raises(AcpRemoteError, match="setting refused"):
+        await backend._open_session(
+            client, cwd=str(tmp_path), skey="s", handle="work", budget=1, mcp_servers=[], session_effort="high"
+        )
+    assert calls == [reopen, refused]
+    assert await registry.lookup("s", "a", "work", kind="acp") == "held"

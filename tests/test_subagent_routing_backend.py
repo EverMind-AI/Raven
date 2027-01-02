@@ -14,6 +14,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from raven.agent.subagent.attachments import turn_attachments
 from raven.agent.subagent.backends.routing import HOST_PREFIX, RouteTarget, RoutingBackend, handed_files
 from raven.agent.subagent.mode_tiers import turn_tier, turn_tier_in_force
@@ -991,3 +993,199 @@ class TestOnlyARouteThatDeclaresTheRequirementIsGated:
             entry, _, _ = _entry(_Router("Deck"), needs=(), min_tier="high")
             with turn_tier(tier):
                 assert await _run(entry, "a deck") == expected, tier
+
+
+async def test_direct_profile_keeps_the_target_until_its_last_session_is_removed(tmp_path) -> None:
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    registry = InstanceRegistry(tmp_path / "instances.json")
+    design, deck = _Backend("Design"), _Backend("Deck")
+    entry = RoutingBackend("Design", design, [("Deck", "slides", deck)], instances=registry)
+    router = _Router("Design")
+    entry.set_router(router)
+    await registry.upsert_spawn("s", "Design", "work", "running")
+    await registry.bind_direct("s", "Deck", "work", "profile", "private-session", None)
+    assert await _run(entry, "continue", session_key="s", instance="work") == "Deck did it"
+    assert not router.asked
+    await registry.bind_direct("s", "Deck", "work", "profile", None, None)
+    assert await _run(entry, "new task", session_key="s", instance="work") == "Design did it"
+    assert len(router.asked) == 1
+
+
+async def test_routing_resolves_model_and_effort_on_the_selected_agent(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from raven.agent.subagent.manager import SubagentManager
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    target = ThirdPartyAcpSubagentConfig.model_validate(
+        {
+            **third_party_subagent_preset("opencode"),
+            "ravenModelTransport": "gateway",
+            "ravenModel": {"provider": "custom", "model": "custom/demo"},
+        }
+    )
+    source = ThirdPartyAcpSubagentConfig(
+        name="Dispatch", command="dispatch-agent", model="source-native", effort="high", routes=[{"to": target.name}]
+    )
+    manager = SubagentManager(provider=SimpleNamespace(), workspace=tmp_path, model="parent", agents=[source, target])
+    manager.registry.set_router(_Router(target.name))
+    entry = manager.registry.backend(source.name)
+    run = AsyncMock(return_value="done")
+    monkeypatch.setattr(manager.registry.backend(target.name), "run", run)
+
+    async def dispatch():
+        await _run(
+            entry,
+            "task",
+            session_key="s",
+            instance="work",
+            session_model=manager.session_model_for("s", source.name, "work"),
+            session_effort=manager.session_effort_for("s", source.name, "work"),
+        )
+        return run.await_args.kwargs
+
+    first = await dispatch()
+    assert "session_model" not in first and "session_effort" not in first
+    manager.set_instance_model("s", target.name, "work", "target-native", offered=["target-native"])
+    assert (await dispatch())["session_model"] == "target-native"
+
+
+async def test_routed_acp_sessions_belong_to_the_entry_that_opened_them(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.acp_agent import AcpAgentBackend
+    from raven.acp_client.capabilities import CapabilitySnapshot
+    from raven.agent.subagent.backends.model_reuse import ModelLaunch
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.rpc.methods import instances
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(instances, "get_registry", lambda: registry)
+    delete = AsyncMock()
+    monkeypatch.setattr(instances, "_delete_acp_session", delete)
+    caps = CapabilitySnapshot("Deck", "fingerprint", "ready", "tested", 1, can_load=True)
+    target = AcpAgentBackend(name="Deck", command="unused", registry=registry, raven_model=object(), snapshot=caps)
+    entry = RoutingBackend("Design", _Backend("Design"), [("Deck", "slides", target)], instances=registry)
+    entry.set_router(_Router("Design"))
+    client = SimpleNamespace(
+        session_identity=("route-test",),
+        raven_model_launch=ModelLaunch("launch", {}, ("model",), "model", "1"),
+        request=AsyncMock(return_value={"sessionId": "fresh"}),
+    )
+    await registry.upsert_spawn("s", "Design", "h", "running")
+    await target._bind_session(client, "s", "h", "private", route_entry="Design")
+    await registry.upsert_spawn("s", "Design", "h", "completed")
+    assert (await entry.pick("continue", session_key="s", instance="h")).name == "Deck"
+    assert "private" not in str(instances._without_internal_tokens(registry.list_instances("s")))
+    options = dict(cwd=str(tmp_path), skey="s", handle="h", budget=1, mcp_servers=[])
+    assert await target._open_session(client, **options, route_entry="Design") == ("private", True)
+    assert await target._open_session(client, **options, route_entry="Other") == ("fresh", False)
+    await target._bind_session(client, "s", "h", "fresh", route_entry="Other")
+    assert await instances.instances_forget(dict(session_key="s", agent="Design", handle="h")) == {"removed": True}
+    delete.assert_awaited_once_with("Deck", "private", "s")
+    await registry.upsert_spawn("s", "Design", "h", "running")
+    await target._bind_session(client, "s", "h", "private", route_entry="Design")
+    assert (await entry.pick("restart", session_key="s", instance="h")).name == "Design"
+    assert await target._open_session(client, **options, route_entry="Other") == ("fresh", True)
+    for name in ("private", "fresh"):
+        target._forget_session_and_spend(client, name)
+
+
+async def test_target_only_direct_hint_is_scoped_to_one_existing_generation(tmp_path, monkeypatch):
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.rpc.methods import instances
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(instances, "get_registry", lambda: registry)
+    entry, _, _ = _entry(_Router("Design"), registry)
+
+    async def pick():
+        return (await entry.pick("continue", session_key="s", instance="h")).name
+
+    await registry.upsert_spawn("s", "Design", "h", "running")
+    await registry.bind_direct("s", "Deck", "h", "profile", "private", None)
+    assert await pick() == "Deck"
+    visible = await instances.instances_list({"session_key": "s"})
+    assert "entryGeneration" not in str(visible) and "private" not in str(visible)
+    assert await instances.instances_forget(dict(session_key="s", agent="Design", handle="h")) == {"removed": True}
+    assert await pick() == "Design"
+    await registry.upsert_spawn("s", "Design", "h", "running")
+    assert await pick() == "Design"
+    assert await registry.forget("s", "Deck", "h")
+    await registry.upsert_spawn("s", "Other", "h", "running")
+    await registry.bind_direct("s", "Deck", "h", "profile", "another", None)
+    assert await pick() == "Design"
+
+
+async def test_legacy_native_target_without_a_proven_owner_reclassifies(tmp_path):
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    await registry.commit("s", "Deck", "h", "existing", kind="acp")
+    router = _Router("Design")
+    entry, _, _ = _entry(router, registry)
+    for status in ("running", "completed"):
+        await registry.upsert_spawn("s", "Design", "h", status)
+        assert (await entry.pick("continue", session_key="s", instance="h")).name == "Design"
+    assert len(router.asked) == 2
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_nested_routes_keep_the_original_entry_and_find_its_leaf(tmp_path, monkeypatch, reverse):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.capabilities import CapabilitySnapshot
+    from raven.agent.subagent.instances import InstanceRegistry
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    reg = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr("raven.agent.subagent.registry.get_registry", lambda: reg)
+    monkeypatch.setattr("raven.agent.subagent.registry.discover_product_rows", lambda: [])
+    configs = [
+        ThirdPartyAcpSubagentConfig(name=name, command="unused", routes=[{"to": target}] if target else [])
+        for name, target in [("One", "Middle"), ("Two", "Middle"), ("Middle", "Leaf"), ("Leaf", None)]
+    ]
+    table = AgentRegistry()
+    table.apply(configs[::-1] if reverse else configs)
+
+    async def choose(menu, task, name):
+        return menu[0][0]
+
+    table.set_router(choose)
+    leaf = table.backend("Leaf")
+    leaf._registry = reg
+    leaf._snapshot = CapabilitySnapshot("Leaf", "fp", "ready", "tested", 1, can_load=True)
+    client = SimpleNamespace(
+        session_identity=("nested", str(reverse)),
+        request=AsyncMock(side_effect=[{"sessionId": "first"}, {"sessionId": "second"}, {}]),
+    )
+
+    async def run(task, *, route_entry, **kwargs):
+        options = dict(cwd=str(tmp_path), skey="s", handle="h", budget=1, mcp_servers=[], route_entry=route_entry)
+        sid, resumed = await leaf._open_session(client, **options)
+        if not resumed:
+            await leaf._bind_session(client, "s", "h", sid, route_entry=route_entry)
+        return sid, resumed
+
+    monkeypatch.setattr(leaf, "run", run)
+
+    async def go(name):
+        await reg.upsert_spawn("s", name, "h", "running")
+        return await table.backend(name).run(
+            "task", task_id=name, workspace=tmp_path, executor=None, session_key="s", instance="h"
+        )
+
+    assert await go("One") == ("first", False)
+    assert await go("Two") == ("second", False)
+    router = AsyncMock(return_value="One")
+    table.set_router(router)
+    assert await go("One") == ("first", True)
+    router.assert_not_called()
+    assert not reg.spawn_entry("s", "Middle", "h")
+    for sid in ("first", "second"):
+        leaf._forget_session_and_spend(client, sid)

@@ -2297,6 +2297,15 @@ class SubagentRouteConfig(Base):
         return self
 
 
+class RavenModelRef(Base):
+    """An ACP agent's explicit reference to an existing Raven provider and model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+
+
 class ThirdPartyAcpSubagentConfig(Base):
     """A third-party agent reached over ACP (Agent Client Protocol), e.g. ``hermes acp``.
 
@@ -2490,6 +2499,11 @@ class ThirdPartyAcpSubagentConfig(Base):
     reads nothing from this field."""
     model: str | None = None
     """The ``model`` sent with every ``session/new``, or ``None`` to let the agent pick its own default."""
+    raven_model: RavenModelRef | None = None
+    raven_model_transport: Literal["direct", "gateway"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """Legacy local rows use direct. Remote Raven models require an explicit gateway."""
     effort: str | None = None
     """The reasoning effort sent with every session, or ``None`` for the agent's own.
 
@@ -2499,6 +2513,13 @@ class ThirdPartyAcpSubagentConfig(Base):
     with the option's own id, separately from ``model``. An agent that packs
     effort into model ids instead (OpenCode 1.14.31's ``.../low``) advertises no
     such option and this field stays unset."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unambiguous_transport(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "ravenModelTransport" in data and "raven_model_transport" in data:
+            raise ValueError("specify ravenModelTransport only once")
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -2546,6 +2567,15 @@ class ThirdPartyAcpSubagentConfig(Base):
         (``update_subagents.reject_unsupported_acp_fields``).
         """
         self.machine = _settle_machine(self)
+        if self.raven_model_transport is not None and self.raven_model is None:
+            raise ValueError("ravenModelTransport requires ravenModel")
+        if self.raven_model is not None and self.model:
+            raise ValueError("ravenModel requires an agent without a native model override")
+        if self.raven_model_transport == "gateway":
+            if self.lend_keys:
+                raise ValueError("gateway cannot be combined with lendKeys")
+        elif self.raven_model is not None and self.machine:
+            raise ValueError("direct ravenModel requires a local agent. Remote agents require gateway")
         if self.machine and self.lend_keys:
             logger.warning(
                 "sub-agent {!r} runs on machine {!r}, so Raven's keys {} are not lent to it; "

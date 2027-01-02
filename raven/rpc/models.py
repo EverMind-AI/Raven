@@ -133,6 +133,45 @@ class SubagentInstallation(_Strict):
     operation: SubagentInstallOperation | None
 
 
+class SubagentRavenModel(_Strict):
+    """An explicit selection of a model configured under a Raven provider."""
+
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+
+
+class SubagentRavenModelChoice(SubagentRavenModel):
+    """A compatible Raven model, without connection credentials."""
+
+    name: str
+
+
+class SubagentGatewayChoice(SubagentRavenModel):
+    """A verified device route with a public selection identifier and Host key alias."""
+
+    binding_id: str
+    key_id: str
+    key_version: int
+    revision: int
+    agent_protocol: str
+    upstream_protocol: str
+    capabilities: list[str]
+
+
+class SubagentGatewayStatus(_Strict):
+    """Last reported device state. Loss of contact does not imply an upstream failure."""
+
+    last_sync_ms: int | None
+    connection: Literal["connected", "disconnected", "unknown"]
+    upstream: Literal["reachable", "unreachable", "unknown"]
+    revocation: Literal["none", "pending", "revoked"]
+    key_id: str
+    key_version: int | None
+    shared_key: bool
+    issuance_stopped: bool
+    provider_disabled: bool
+
+
 class SubagentRow(_Strict):
     """One row of the /subagents overlay.
 
@@ -255,6 +294,13 @@ class SubagentRow(_Strict):
     model: str | None = Field(
         default=None, description="The model this row sends, or null to use the agent's own default."
     )
+    raven_model: SubagentRavenModel | None = None
+    raven_model_transport: Literal["direct", "gateway"] | None = None
+    gateway_choices: list[SubagentGatewayChoice] = Field(default_factory=list)
+    gateway_status: SubagentGatewayStatus | None = None
+    gateway_unavailable: str = ""
+    raven_model_choices: list[SubagentRavenModelChoice] = Field(default_factory=list)
+    raven_model_unavailable: str = ""
     model_choices: list["SubagentModelChoice"] = Field(
         default_factory=list, description="The models this row's agent advertised, empty when it advertised none."
     )
@@ -3519,6 +3565,7 @@ class PresetChoice(_Strict):
     name: str
     kind: Literal["acp", "cli"]
     description: str
+    gateway_menu: bool = False
     connected_here: bool
     """Whether an entry of this preset runs on this computer; one on a machine is a second entry, not a conflict."""
     on_machines: list[str]
@@ -3537,6 +3584,7 @@ class SubagentsPresetsResult(_Strict):
 
 
 class SubagentsAddParams(_Strict):
+    gateway_binding_id: str | None = Field(default=None, description="Required when selecting a gateway route.")
     preset: str
     name: str | None = Field(
         default=None,
@@ -3547,6 +3595,8 @@ class SubagentsAddParams(_Strict):
         ),
     )
     description: str | None = None
+    raven_model: SubagentRavenModel | None = None
+    raven_model_transport: Literal["direct", "gateway"] | None = None
     model: str | None = Field(
         default=None,
         description="A model the agent itself lists, used for the readiness ping and stored on the row.",
@@ -3590,6 +3640,7 @@ class SubagentsAddResult(_Strict):
 
 
 class SubagentsUpdateParams(_Strict):
+    gateway_binding_id: str | None = Field(default=None, description="Required when selecting a gateway route.")
     name: str
     new_name: str | None = None
     description: str | None = None
@@ -3600,6 +3651,8 @@ class SubagentsUpdateParams(_Strict):
         default=None,
         description="The Raven providers whose key an acp agent is started with; [] lends none.",
     )
+    raven_model: SubagentRavenModel | None = None
+    raven_model_transport: Literal["direct", "gateway"] | None = None
     model: str | None = Field(
         default=None,
         description=(
@@ -3701,6 +3754,8 @@ class SubagentsTestCancelResult(_Strict):
 
 
 class SubagentsRefreshModelsParams(_Strict):
+    gateway_only: bool = False
+    machine: str | None = Field(default=None, description="Execution device for a gateway preset draft.")
     name: str
     source: Literal["config", "preset", "vendored"] = "config"
     force: bool = Field(
@@ -3719,6 +3774,10 @@ class SubagentsRefreshModelsResult(_Strict):
         description="Whether the handshake answered and reported the menu. False leaves the recorded menu in place.",
     )
     detail: str = Field("", description="Why the menu could not be read, when it could not.")
+    gateway_choices: list[SubagentGatewayChoice] = Field(default_factory=list)
+    gateway_status: SubagentGatewayStatus | None = None
+    gateway_unavailable: str = ""
+    raven_model_choices: list[SubagentRavenModelChoice] = Field(default_factory=list)
     models: list["SubagentModelChoice"] = Field(
         ...,
         description=(

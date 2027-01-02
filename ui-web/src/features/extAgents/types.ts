@@ -8,7 +8,7 @@
  * reads as broken, or a missing binary reads as switched off.
  */
 
-import type { SubagentInstallation, SubagentsInstallResult } from '../../rpc/generated'
+import type { SubagentGatewayChoice, SubagentGatewayStatus, SubagentInstallation, SubagentsInstallResult } from '../../rpc/generated'
 
 export type ExtAgentKind = 'builtin' | 'cli' | 'acp' | 'openai'
 
@@ -25,6 +25,23 @@ export interface ExtAgentModelChoice {
 /* One reasoning effort an acp agent offers, from its thought_level option or
    from a mode menu that is its effort menu: the value the agent takes back,
    and what to show for it. */
+export interface RavenModelRef {
+  provider: string
+  model: string
+}
+
+export interface GatewayMenu {
+  gateway_choices?: SubagentGatewayChoice[]
+  gateway_status?: SubagentGatewayStatus | null
+  gateway_unavailable?: string
+}
+
+export type RavenModelPick = RavenModelRef & { gateway_binding_id?: string }
+
+export interface RavenModelChoice extends RavenModelRef {
+  name: string
+}
+
 export interface ExtAgentEffortChoice {
   value: string
   name: string
@@ -37,6 +54,8 @@ export interface ExtAgentMenuRefresh {
   ok: boolean
   detail: string
   models: ExtAgentModelChoice[]
+  ravenModels?: RavenModelChoice[]
+  ravenUnavailable?: string
   effortChoices: ExtAgentEffortChoice[]
 }
 
@@ -54,7 +73,7 @@ export interface ExtAgentRoute {
   image_search_ready: boolean | null
 }
 
-export interface ExtAgentRow {
+export interface ExtAgentRow extends GatewayMenu {
   name: string
   preset?: string
   kind: ExtAgentKind | string
@@ -112,6 +131,10 @@ export interface ExtAgentRow {
   own?: boolean
   /* The model this row sends, or null for the agent's own default. */
   model?: string | null
+  raven_model?: RavenModelRef | null
+  raven_model_transport?: "direct" | "gateway" | null
+  raven_model_choices?: RavenModelChoice[]
+  raven_model_unavailable?: string
   model_choices?: ExtAgentModelChoice[]
   /* Absent from a server that predates the model field, which is a server
      with no model write -- so the sheet draws no pill at all. */
@@ -151,6 +174,9 @@ export interface ExtAgentActArgs {
   api_key?: string
   enabled?: boolean
   model?: string
+  raven_model?: RavenModelRef
+  raven_model_transport?: "direct" | "gateway"
+  gateway_binding_id?: string
   /* Whose credential serves `model`, for the built-in row: the server spells
      it into the stored id. An acp row's values are the agent's own. */
   provider?: string
@@ -174,6 +200,7 @@ export interface PresetChoice {
   name: string
   kind: 'acp' | 'cli'
   description: string
+  gateway_menu?: boolean
   connected_here: boolean
   /* Machines (ids) a connected entry of it runs on: the form greys these. */
   on_machines: string[]
@@ -203,7 +230,8 @@ export interface ExtAgentsSource {
   connectOnMachine(
     choice: PresetChoice,
     machine: string,
-    remoteCwd: string
+    remoteCwd: string,
+    model?: RavenModelPick
   ): Promise<{ name: string } | { refused: string; cancelled?: boolean }>
   /* Stop the run in flight under `name` -- the proof prompt of a connect
      pressed from the machine form, by the name the entry has or lands under;
@@ -216,6 +244,7 @@ export interface ExtAgentsSource {
      refresh means it moved, while the automatic read on opening a picker does
      not. The menu now recorded, and whether the handshake answered -- a failed
      read keeps the previous menu rather than emptying it. */
+  gatewayMenu?(name: string, configured: boolean, machine: string): Promise<GatewayMenu>
   refreshMenus(row: ExtAgentRow, force?: boolean): Promise<ExtAgentMenuRefresh>
 }
 

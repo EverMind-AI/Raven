@@ -32,9 +32,13 @@ import { t } from '../i18n/t'
 import { anchorRow } from '../lib/popover'
 import { ProviderIcon } from './ProviderMark'
 
-import type { JSX } from 'react'
+import type { JSX, ReactNode } from 'react'
 
 export interface PickerProvider {
+  icon?: string
+  mark?: ReactNode
+  section?: string
+  detail?: string
   id: string
   name: string
   models: string[]
@@ -53,6 +57,9 @@ export interface ModelPickerProps {
      nothing lists does nothing. For a caller whose write takes exact values
      and could not add a typed one to anything. */
   allowTyped?: boolean
+  fitContent?: boolean
+  grouped?: boolean
+  footer?: ReactNode
   onClose(): void
   /* What the right column says when there is no provider to pick from. */
   emptyNote: string
@@ -61,14 +68,16 @@ export interface ModelPickerProps {
   anchor?: HTMLElement | null
 }
 
-export function ModelPicker({ title, providers, current, onPick, onClose, emptyNote, anchor, allowTyped = true }: ModelPickerProps): JSX.Element {
+export function ModelPicker({ title, providers, current, onPick, onClose, emptyNote, anchor, allowTyped = true, fitContent = false, grouped = false, footer }: ModelPickerProps): JSX.Element {
   const box = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLInputElement>(null)
+  const optionRefs = useRef(new Map<string, HTMLButtonElement>())
   const [q, setQ] = useState('')
   const want = current ? current.provider : ''
   const [prov, setProv] = useState(() => (providers.some((p) => p.id === want) ? want : (providers[0]?.id ?? '')))
   const ql = q.trim().toLowerCase()
-  const hits = (p: PickerProvider): string[] => (ql ? p.models.filter((m) => m.toLowerCase().includes(ql)) : p.models)
+  const hits = (p: PickerProvider): string[] => (ql ? p.models.filter((m) =>
+    (grouped ? `${m} ${p.labels?.[m]?.label || ''} ${p.detail || p.name} ${p.section || ''}` : m).toLowerCase().includes(ql)) : p.models)
   const withHits = providers.filter((p) => hits(p).length)
   const shown = ql && withHits.length ? withHits : providers
   const selId = shown.some((p) => p.id === prov) ? prov : (shown[0]?.id ?? '')
@@ -76,10 +85,19 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
   const exact = !!sel && sel.models.some((m) => m.toLowerCase() === ql)
   const rows = sel ? hits(sel) : []
   const first = rows[0] ?? (allowTyped && q.trim() && !exact ? q.trim() : null)
-  /* Placed once per opening, off the size the first paint gives it: the list
-     below is filtered, not resized, so a search term never moves the panel. */
+  const sections = new Map<string, PickerProvider[]>()
+  if (grouped) for (const p of providers) {
+    if (!hits(p).length) continue
+    const label = p.section || p.name
+    sections.set(label, [...(sections.get(label) || []), p])
+  }
+  const firstGrouped = grouped ? providers.flatMap(p => hits(p).map(model => ({ model, provider: p.id })))[0] : undefined
+  const modelCount = grouped ? providers.reduce((n, p) => n + p.models.length, 0) : sel?.models.length
+  const groupedQuery = grouped ? ql : undefined
   useLayoutEffect(() => {
-    if (anchor && box.current) anchorRow(box.current, anchor)
+    if (anchor && box.current) anchorRow(box.current, anchor, fitContent, grouped)
+  }, [anchor, selId, modelCount, providers.length, fitContent, grouped, groupedQuery])
+  useLayoutEffect(() => {
     /* Focused here, after the picker is placed, and without scrolling -- not by
        `autoFocus`. React runs autoFocus before this effect, while the picker is
        still in the flow, so a scroller holding it scrolled to show the field:
@@ -120,7 +138,7 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
        document in capture phase, so choosing a model reaches it. */
     const again = (): void => {
       if (!box.current) return
-      anchorRow(box.current, anchor)
+      anchorRow(box.current, anchor, fitContent, grouped)
       was = anchor.getBoundingClientRect().top
     }
     document.addEventListener('scroll', off, true)
@@ -129,7 +147,7 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
       document.removeEventListener('scroll', off, true)
       window.removeEventListener('resize', again)
     }
-  }, [anchor, onClose])
+  }, [anchor, onClose, fitContent, grouped])
   /* Clicking off the panel closes it, which is what a menu does and what the
      prototype's own veil did. `pointerdown` rather than `click`, so the press
      that lands outside dismisses before it can also activate whatever it hit;
@@ -149,16 +167,32 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
   return (
     <div
       className="model-picker"
+      data-fit-content={fitContent || undefined}
+      data-grouped={grouped || undefined}
       role="dialog"
       aria-label={title}
       ref={box}
       onKeyDown={(e) => {
+        if (grouped && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+          const options = [...optionRefs.current.values()]
+          const index = options.indexOf(e.target as HTMLButtonElement)
+          if (options.length && (index >= 0 || (e.target === field.current && e.key.startsWith('Arrow')))) {
+            e.preventDefault()
+            e.stopPropagation()
+            const next = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1 :
+              index < 0 ? (e.key === 'ArrowDown' ? 0 : options.length - 1) :
+                (index + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
+            options[next]?.focus()
+            options[next]?.scrollIntoView?.({ block: 'nearest' })
+          }
+        }
         /* The picker keeps the Escape it answers, from the field or from a row the
            reader moved to: the document owns Escape too, and its escape table
            would also close the drawer this picker hangs in -- one key, one layer. */
         if (e.key !== 'Escape') return
         e.stopPropagation()
         onClose()
+        if (grouped) anchor?.focus({ preventScroll: true })
       }}
     >
       <div className="model-picker-search">
@@ -167,6 +201,7 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
         <input
           value={q}
           placeholder={t('gui.model.pick_search')}
+          aria-label={t('gui.model.pick_search')}
           autoComplete="off"
           spellCheck={false}
           ref={field}
@@ -180,15 +215,32 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
             if (nl && hit.length && !hit.some((p) => p.id === prov)) setProv(hit[0]!.id)
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && sel && first) onPick(first, sel.id, !sel.models.includes(first))
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+            if (grouped && firstGrouped) onPick(firstGrouped.model, firstGrouped.provider, false)
+            else if (!grouped && sel && first) onPick(first, sel.id, !sel.models.includes(first))
           }}
         />
       </div>
-      <div className="model-picker-body">
+      {grouped ? <div className="model-picker-sections">
+        {[...sections].map(([label, entries]) => <section aria-label={label} className="model-picker-section" key={label}>
+          <h3>{label}</h3>
+          {entries.flatMap(p => hits(p).map(model => {
+            const selected = current?.provider === p.id && current.model === model
+            const key = JSON.stringify([p.id, model])
+            return <button aria-pressed={selected} className="model-picker-model model-picker-opt model-picker-option" key={key} onClick={() => onPick(model, p.id, false)} ref={node => { if (node) optionRefs.current.set(key, node); else optionRefs.current.delete(key) }} title={`${p.labels?.[model]?.label || model} · ${p.detail || p.name} (${model})`} type="button">
+              <span className="model-picker-mark" aria-hidden="true">{p.mark || <ProviderIcon id={p.icon || p.id} name={p.name} />}</span>
+              <span className="model-picker-option-name">{p.labels?.[model]?.label || model}</span>
+              {p.detail ? <span className="model-picker-detail">{p.detail}</span> : null}
+              <span className="model-picker-check" aria-hidden="true">{selected ? '✓' : ''}</span>
+            </button>
+          }))}
+        </section>)}
+        {!sections.size && <div className="model-picker-empty">{ql ? t('gui.model.pick_none') : emptyNote}</div>}
+      </div> : <div className="model-picker-body">
         <div className="model-picker-left">
           {shown.map((p) => (
             <button key={p.id} type="button" className="model-picker-prov" aria-current={p.id === selId} onClick={() => setProv(p.id)} title={p.name}>
-              <ProviderIcon id={p.id} name={p.name} />
+              <ProviderIcon id={p.icon || p.id} name={p.name} />
               <span className="model-picker-name">{p.name}</span><span className="model-picker-count">{hits(p).length}</span>
               {current && current.provider === p.id && <span className="model-picker-dot" />}
             </button>
@@ -219,7 +271,8 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
           )}
           {sel && !rows.length && (!q.trim() || !allowTyped) && <div className="model-picker-empty">{t('gui.model.pick_none')}</div>}
         </div>
-      </div>
+      </div>}
+      {grouped && footer ? <div className="model-picker-footer">{footer}</div> : null}
     </div>
   )
 }

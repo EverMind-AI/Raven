@@ -29,6 +29,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from raven.utils.acp_redaction import content_texts
+
 _FALLBACK_TOOL = "tool_call"
 
 # The kind an adapter sends for a call none of the other nine describe. It is
@@ -122,25 +124,6 @@ class DialectResult:
 
 def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
-
-
-def content_texts(content: Any) -> list[str]:
-    """Every text string in an ACP content value, whatever shape it arrived in.
-
-    A tool call's content nests one level deeper than a message's --
-    ``{"type": "content", "content": <block>}`` -- so a dict carrying no text of
-    its own is followed into whatever it wraps.
-    """
-    if isinstance(content, str):
-        return [content]
-    if isinstance(content, dict):
-        text = content.get("text")
-        if isinstance(text, str):
-            return [text]
-        return content_texts(content.get("content"))
-    if isinstance(content, list):
-        return [t for item in content for t in content_texts(item)]
-    return []
 
 
 def _named_by_title(update: dict[str, Any]) -> str | None:

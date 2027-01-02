@@ -291,6 +291,9 @@ async def _ask(cfg: Any, shown: str, prompt: str, *, unread: Remedy | None) -> t
     not know: a bare "Authentication required" still reads as a sign-in, as it
     did before it was asked about, while an empty turn has no such default.
     """
+    if getattr(cfg, "raven_model", None) is not None:
+        # Print mode uses the native account, outside the private ACP profile.
+        return shown, None
     code, said = await ask(cfg, prompt)
     if code is None:
         return None

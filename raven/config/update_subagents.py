@@ -142,6 +142,11 @@ def reject_unsupported_acp_fields(entries: list[dict]) -> None:
                 "placeholder would be passed through literally and the handshake would fail"
             )
         machine = entry.get("machine")
+        transport = entry.get("ravenModelTransport") or entry.get("raven_model_transport")
+        if transport == "gateway" and (
+            entry.get("mcps") or entry.get("allowMcpSecrets") or entry.get("allow_mcp_secrets")
+        ):
+            raise ValueError(f"Gateway sub-agent {name!r} cannot use Host MCP servers or secrets")
         lent = entry.get("lendKeys") or entry.get("lend_keys")
         if isinstance(machine, str) and machine.strip() and lent:
             raise ValueError(

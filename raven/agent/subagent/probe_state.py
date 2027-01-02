@@ -193,6 +193,13 @@ def fingerprint(cfg: Any) -> str:
         # verdict on upgrade, and the per-kind field names already differ enough
         # that two kinds cannot collide.
         payload = {name: getattr(cfg, name, None) for name in fields}
+        if kind == "acp":
+            if reference := getattr(cfg, "raven_model", None):
+                payload["raven_model"] = reference.model_dump()
+                if getattr(cfg, "raven_model_transport", None) == "gateway":
+                    payload["raven_model_transport"] = "gateway"
+            elif model := getattr(cfg, "model", None):
+                payload["model"] = model
         # A key lent or withdrawn changes what the agent can reach; only when
         # set, so every verdict recorded before the field existed holds.
         if getattr(cfg, "lend_keys", None):

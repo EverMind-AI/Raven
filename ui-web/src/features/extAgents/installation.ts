@@ -14,7 +14,7 @@ const presets = new Set([
 ])
 
 export const localInstallation = (row: ExtAgentRow): boolean =>
-  !!row.preset && presets.has(row.preset) && !row.machine &&
+  !!row.preset && presets.has(row.preset) && !row.machine && row.raven_model_transport !== 'gateway' &&
   !row.builtin && !row.vendored && !isOwnRow(row) && !familyOf(row) &&
   (row.kind === 'cli' || row.kind === 'acp') &&
   !!row.installation && row.installation.availability !== 'excluded'

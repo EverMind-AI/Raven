@@ -60,6 +60,7 @@ export const PARAMS = {
   'agent_plugins.set_mcp': { name: 'sql-tools', enabled: true },
   'skills.manage': { action: 'list' },
   'subagents.list': { probe: false },
+  'subagents.refresh_models': { name: 'opencode', source: 'config', gateway_only: true },
   'subagents.add': { preset: 'codex', name: 'codex' },
   'subagents.update': { name: 'claude_code', description: 'x' },
   'subagents.toggle': { name: 'codex', enabled: true },

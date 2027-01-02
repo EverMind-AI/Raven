@@ -1520,3 +1520,64 @@ def test_a_real_install_makes_a_node_that_reports_this_raven_s_code(registry, tm
     assert install.prune(p, run=run) == ("0.0.1-old",)
     # uv's cache stays beside the install, for the next one; nothing else does.
     assert sorted(path.name for path in nodes.iterdir()) == [".uv-cache", bundle.install_name()]
+
+
+def test_gateway_installs_separately_and_keeps_the_index_private():
+    index = "https://example:synthetic@mirror.invalid/simple"
+    p = _plan(present=True, index=index)
+    sent = []
+
+    def push(target, command, data):
+        sent.append((command, data))
+        return 1, f"index error: {index}"
+
+    with pytest.raises(install.InstallError, match="gateway") as error:
+        install.install_gateway(p, push=push)
+    [(command, data)] = sent
+    assert data == (index + "\n").encode()
+    assert "gateway_install" in command and "aiohttp==" in command and "httpx==" in command
+    assert "synthetic" not in str(error.value) + command
+    assert "litellm" not in command
+    assert not set(protocol.MODEL_GATEWAY_REQUIREMENTS).intersection(protocol.REQUIREMENTS)
+    assert "aiohttp" not in dict(install.steps(p))["packages"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("fetch", ["curl", "wget"])
+def test_existing_node_bootstraps_uv_only_for_a_missing_gateway(shell, fetch):
+    home, tools = shell
+    p = _plan(present=True, uv="", fetch=str(tools / fetch))
+    node = home / ".raven-node" / p.install_name
+    for tool in ("sh", "mkdir", "chmod"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    _script(
+        tools / fetch,
+        """echo fetch >> "$HOME/actions"
+echo 'echo ready > "$UV_UNMANAGED_INSTALL/uv" && chmod +x "$UV_UNMANAGED_INSTALL/uv"'
+""",
+    )
+    _script(node / "bin/python", 'test -x "$4" && echo verify >> "$HOME/actions"\n')
+
+    def run(target, command):
+        return 0, _sh(command, home, str(tools))
+
+    install.install_gateway(p, run=run)
+    (node / "gateway").mkdir()
+    install.install_gateway(p, run=run)
+    assert (home / "actions").read_text().splitlines() == ["fetch", "verify", "verify"]
+
+
+def test_gateway_bootstrap_failure_preserves_base_and_does_not_send_index():
+    p = _plan(present=True, uv="", index="https://user:synthetic@example.test/simple")
+    calls = []
+
+    def fail(target, command):
+        calls.append(command)
+        return 1, "installer unavailable"
+
+    with pytest.raises(InstallError, match="uv step"):
+        install.install_gateway(p, run=fail, push=lambda *_: pytest.fail("unexpected index delivery"))
+    (command,) = calls
+    assert install.UV_PINNED_INSTALLER in command and "synthetic" not in command and "rm -rf" not in command
+    with pytest.raises(InstallError, match="has no uv"):
+        install.install_gateway(_plan(present=True, uv="", fetch=""), run=fail)

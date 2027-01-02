@@ -545,6 +545,12 @@ def test_only_the_auth_module_decides_configuredness_from_a_key() -> None:
         # Forwards the key the agent's provider was built with to the host that
         # sends the request with it (the LLM relay); rules on nothing.
         "raven/providers/relay_provider.py",
+        # The Host copies the selected endpoint key into GrantInstall only
+        # after credential_status and the dispatch policy have approved it.
+        "raven/providers/gateway_keys.py",
+        # The dedicated decoder reads the sensitive install message. It has
+        # no access to Host provider configuration.
+        "raven/utils/model_gateway.py",
         "raven/providers/factory.py",
         # The router reads the OpenRouter key in order to call OpenRouter with it;
         # the read moved here from the assembly root with the vendor knowledge,

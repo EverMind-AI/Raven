@@ -104,16 +104,24 @@ def default_registry_path() -> Path:
     return get_config_path().parent / _FILENAME
 
 
-def _dag_origin(existing: dict[str, Any]) -> dict[str, Any]:
-    """The DAG node this handle belongs to, carried forward across a rewrite.
+def _instance_metadata(existing: dict[str, Any]) -> dict[str, Any]:
+    """The private sessions, instance generation and DAG origin carried forward across a rewrite.
 
     Every writer below rebuilds its record wholesale, so a status write or a
     re-``commit`` would drop the link ``link_dag_node`` stamped -- and the link
     is the only thing that can pair a minted handle back to its node:
     ``mint_handle`` says outright that nothing keys on the slug it derives.
     """
-    origin = {k: existing[k] for k in ("runId", "nodeId") if existing.get(k)}
-    return origin
+    return {
+        k: existing[k]
+        for k in ("runId", "nodeId", "instanceGeneration", "directSessions", "routedSessions")
+        if existing.get(k)
+    }
+
+
+def instance_generation(row: dict[str, Any] | None) -> str:
+    """An instance keeps the same identity across status changes, including legacy registry rows."""
+    return str(row.get("instanceGeneration") or row.get("createdAtMs")) if row else ""
 
 
 def _attempt_history(attempt_agents: list[str] | None, instance: str | None, instance_auto: bool) -> dict[str, Any]:
@@ -186,7 +194,7 @@ def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
     if "status" not in current and current.get("kind") in ("cli", "acp"):
         if "agentId" not in current:
             return False
-        for field in ("sessionKey", "agent", "handle", "createdAtMs", "runId", "nodeId"):
+        for field in ("sessionKey", "agent", "handle", "createdAtMs", "runId", "nodeId", "instanceGeneration"):
             if current.get(field) != owned.get(field):
                 return False
         allowed = {
@@ -200,8 +208,16 @@ def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
             "runId",
             "nodeId",
             "spawnOwner",
+            "instanceGeneration",
+            "directSessions",
+            "routedSessions",
         }
         return set(current) <= allowed
+    if current.get("status") == "running" and current.get("routedSessions") != owned.get("routedSessions"):
+        changed = {"routedSessions", "updatedAtMs"}
+        return {k: v for k, v in current.items() if k not in changed} == {
+            k: v for k, v in owned.items() if k not in changed
+        }
     if current.get("status") == "running" and current.get("agentId") is None and owned.get("agentId") is not None:
         stripped_current = {key: value for key, value in current.items() if key != "updatedAtMs"}
         stripped_owned = {key: value for key, value in owned.items() if key != "updatedAtMs"}
@@ -381,6 +397,20 @@ class InstanceRegistry:
                 continue
             if "kind" not in rec:
                 rec["kind"] = "cli"
+            if "directSessions" in rec:
+                bindings = rec["directSessions"]
+                if not isinstance(bindings, dict) or not all(isinstance(v, str) and v for v in bindings.values()):
+                    rec.pop("directSessions")
+            if "routedSessions" in rec:
+                routed = rec["routedSessions"]
+                if not isinstance(routed, dict) or not all(
+                    target
+                    and isinstance(sessions, dict)
+                    and sessions
+                    and all(isinstance(v, str) and v for v in sessions.values())
+                    for target, sessions in routed.items()
+                ):
+                    rec.pop("routedSessions")
             held = records.get(key)
             if held is not None and (held.get("updatedAtMs") or 0) > (rec.get("updatedAtMs") or 0):
                 continue
@@ -527,6 +557,75 @@ class InstanceRegistry:
         owner = _SPAWN_OWNER.get()
         await self._run_write(lambda: self._bind(self._load(), key, agent_id, kind, owner=owner))
 
+    async def bind_direct(
+        self,
+        session_key: str,
+        agent: str,
+        handle: str,
+        profile: str,
+        session_id: str | None,
+        generation: str | None,
+        retiring: str | None = None,
+        *,
+        target: str | None = None,
+    ) -> None:
+        """Keep a routed profile on its entry so forgetting that entry retires the binding."""
+        key = (session_key, canonical_agent_name(agent), handle)
+        owner = _SPAWN_OWNER.get()
+
+        def _apply() -> None:
+            records = self._load(reread=True)
+            row = records.get(key) or {}
+            if generation is not None and generation != instance_generation(row):
+                return
+            routed = dict(row.get("routedSessions") or {})
+            sessions = dict((routed.get(target) if target else row.get("directSessions")) or {})
+            if session_id is None:
+                if profile not in sessions or (retiring is not None and sessions[profile] != retiring):
+                    return
+                sessions.pop(profile)
+            else:
+                sessions[profile] = session_id
+            if target:
+                if sessions:
+                    routed[target] = sessions
+                else:
+                    routed.pop(target, None)
+                now = int(time.time() * 1000)
+                records[key] = {
+                    "kind": "acp",
+                    "agent": agent,
+                    "handle": handle,
+                    "sessionKey": session_key,
+                    "createdAtMs": now,
+                    "agentId": None,
+                    **({"instanceGeneration": uuid.uuid4().hex} if not row else {}),
+                    **row,
+                    "routedSessions": routed,
+                    "updatedAtMs": now,
+                }
+                self._commit()
+                return
+            if session_id is None:
+                records[key] = {**row, "directSessions": sessions, "updatedAtMs": int(time.time() * 1000)}
+                self._commit()
+                return
+            native = row.get("agentId") if row.get("kind") == "acp" else None
+            hint = row.get("entryGeneration")
+            if not row and generation is None:
+                # Older dispatchers wrote a target-only binding. An unambiguous running
+                # entry can be a routing hint but cannot own a session by handle alone.
+                entries = [
+                    instance_generation(r)
+                    for (sk, _, h), r in records.items()
+                    if (sk, h) == (session_key, handle) and r.get("status") == "running"
+                ]
+                if len(entries) == 1:
+                    hint = entries[0]
+            self._bind(records, key, native, "acp", owner=owner, direct=sessions, entry_generation=hint)
+
+        await self._run_write(_apply)
+
     async def bind_if_absent(
         self, session_key: str, agent: str, handle: str, agent_id: str, *, kind: str = "cli"
     ) -> str:
@@ -566,11 +665,13 @@ class InstanceRegistry:
         self,
         records: dict[_Key, dict[str, Any]],
         key: _Key,
-        agent_id: str,
+        agent_id: str | None,
         kind: str,
         *,
         strict: bool = False,
         owner: str | None = None,
+        direct: dict[str, str] | None = None,
+        entry_generation: str | None = None,
     ) -> None:
         """Write ``key``'s binding into ``records`` and to disk; the caller holds the transaction and the state lock.
 
@@ -599,7 +700,10 @@ class InstanceRegistry:
             "createdAtMs": existing.get("createdAtMs", now),
             "updatedAtMs": now,
             **({"spawnOwner": owner} if owner is not None else {}),
-            **_dag_origin(existing),
+            **_instance_metadata(existing),
+            **({"directSessions": direct} if direct is not None else {}),
+            **({"entryGeneration": entry_generation} if entry_generation else {}),
+            **({"instanceGeneration": uuid.uuid4().hex} if direct is not None and not existing else {}),
         }
         try:
             self._commit()
@@ -631,6 +735,11 @@ class InstanceRegistry:
             if row.get("agent") == agent and row.get("handle") == handle:
                 return row
         return None
+
+    def read_binding(self, session_key: str, agent: str, handle: str) -> dict[str, Any] | None:
+        """Read one owner without copying every registry row for a background stream."""
+        with self._state_lock:
+            return copy.deepcopy(self._load().get((session_key, canonical_agent_name(agent), handle)))
 
     def read_records(self) -> dict[_Key, dict[str, Any]]:
         """A locked deep copy of the live records, including failed-flush mappings."""
@@ -701,7 +810,7 @@ class InstanceRegistry:
                 "agentId": current.get("agentId"),
                 "createdAtMs": current.get("createdAtMs", now),
                 "updatedAtMs": now,
-                **_dag_origin(current),
+                **_instance_metadata(current),
             }
             self._commit()
 
@@ -716,6 +825,7 @@ class InstanceRegistry:
         agent_id: str | None = None,
         *,
         receipt: list[dict[str, Any]] | None = None,
+        expected_generation: str | None = None,
     ) -> None:
         """Record or update one third-party CLI spawn's status.
 
@@ -746,10 +856,12 @@ class InstanceRegistry:
         agent = canonical_agent_name(agent)
 
         def _apply() -> None:
-            records = self._load()
+            records = self._load(reread=True) if expected_generation is not None else self._load()
             key = (session_key, agent, handle)
             now = int(time.time() * 1000)
             existing = records.get(key) or {}
+            if expected_generation is not None and instance_generation(existing) != expected_generation:
+                return
             owner = _SPAWN_OWNER.get() if status in ("pending", "running") else None
             records[key] = {
                 # Carried forward, not hardcoded: a status write shares this key
@@ -764,7 +876,8 @@ class InstanceRegistry:
                 "createdAtMs": existing.get("createdAtMs", now),
                 "updatedAtMs": now,
                 **({"spawnOwner": owner} if owner is not None else {}),
-                **_dag_origin(existing),
+                **_instance_metadata(existing),
+                **({"instanceGeneration": uuid.uuid4().hex} if not existing else {}),
             }
             try:
                 self._commit()
@@ -1066,6 +1179,7 @@ class InstanceRegistry:
                 # backend has committed its binding, and typing the row here
                 # would make `lookup` refuse the acp id that arrives later.
                 **copy.deepcopy(existing),
+                **({"instanceGeneration": uuid.uuid4().hex} if not existing else {}),
                 "kind": existing.get("kind") or "cli",
                 "sessionKey": session_key,
                 "agent": agent,

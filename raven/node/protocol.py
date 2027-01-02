@@ -39,9 +39,41 @@ daemon relays and keeps nothing.
 
 from __future__ import annotations
 
+from raven.utils.model_gateway import MODEL_GRANT_INSTALL
+
 #: Bumped when a method or a field changes meaning. A daemon and a host that
 #: disagree refuse each other at ``node/hello`` instead of misreading a reply.
 PROTOCOL = 6
+
+# Only an explicit component handshake uses v7. The ordinary protocol stays unchanged.
+MODEL_GATEWAY_PROTOCOL = 7
+MODEL_GATEWAY_REQUIREMENTS = ("aiohttp", "httpx")
+MODEL_GATEWAY_CAPABILITY = "modelGatewayV1"
+MODEL_CONFIG_APPLY = "model/config.apply"
+MODEL_DRAIN_CHECK = "model/drain.check"
+MODEL_GRANT_PREFLIGHT = "model/grant.preflight"
+MODEL_GRANT_REVOKE = "model/grant.revoke"
+DISPATCH_STATUS = "dispatch/status"
+DISPATCH_RECONCILE = "dispatch/reconcile"
+USAGE_PULL = "usage/pull"
+USAGE_ACK = "usage/ack"
+RESULT_ACK = "agent/result.ack"
+RESULT_STATUS = "agent/result.status"
+MODEL_CONTROL = frozenset(
+    {
+        MODEL_CONFIG_APPLY,
+        MODEL_DRAIN_CHECK,
+        MODEL_GRANT_PREFLIGHT,
+        MODEL_GRANT_INSTALL,
+        MODEL_GRANT_REVOKE,
+        DISPATCH_STATUS,
+        DISPATCH_RECONCILE,
+        USAGE_PULL,
+        USAGE_ACK,
+        RESULT_ACK,
+        RESULT_STATUS,
+    }
+)
 
 HELLO = "node/hello"
 PING = "node/ping"
@@ -152,12 +184,23 @@ __all__ = [
     "BUSY",
     "CHANGED",
     "CHUNK",
+    "DISPATCH_RECONCILE",
+    "DISPATCH_STATUS",
     "EDIT",
     "FIND",
     "GREP",
     "HELLO",
     "LIST",
     "MAX_AGENTS",
+    "MODEL_CONFIG_APPLY",
+    "MODEL_CONTROL",
+    "MODEL_DRAIN_CHECK",
+    "MODEL_GATEWAY_CAPABILITY",
+    "MODEL_GATEWAY_PROTOCOL",
+    "MODEL_GATEWAY_REQUIREMENTS",
+    "MODEL_GRANT_INSTALL",
+    "MODEL_GRANT_PREFLIGHT",
+    "MODEL_GRANT_REVOKE",
     "NOT_FOUND",
     "PING",
     "PROBE_AGENT",
@@ -167,6 +210,8 @@ __all__ = [
     "PULL",
     "READ",
     "REQUIREMENTS",
+    "RESULT_ACK",
+    "RESULT_STATUS",
     "SEARCH_REQUIREMENT",
     "SESSION_DIR",
     "SHUTDOWN",
@@ -174,6 +219,8 @@ __all__ = [
     "TASK_KEEP_S",
     "TASK_LIST",
     "UNKNOWN_TASK",
+    "USAGE_ACK",
+    "USAGE_PULL",
     "WRITE",
 ]
 

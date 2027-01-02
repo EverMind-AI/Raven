@@ -46,6 +46,7 @@ from typing import Any, TextIO
 from loguru import logger
 
 from raven.mcp.transport import endpoint_label
+from raven.utils.acp_redaction import ConnectorRedactor as ConnectorRedactor
 
 _OFF = {"0", "false", "off", "no"}
 

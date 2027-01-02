@@ -263,6 +263,20 @@ describe('installation lifecycle', () => {
     expect(f.act).not.toHaveBeenCalled()
   })
 
+  it('keeps a Raven model draft through installation and sends it only on Connect', async () => {
+    const initial = row()
+    const f = fixture(initial)
+    const reference = { provider: 'custom', model: 'custom/gpt-4.1' }
+    store.pickRavenModel(initial, reference)
+    await store.installAgent(initial)
+    expect(f.act).not.toHaveBeenCalled()
+    f.rows([row({ installation: installation(operation('succeeded')), probe_status: 'ready' })])
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(store.get().pickedRaven[initial.name]).toEqual(reference)
+    await store.connectRow(store.get().rows[0]!)
+    expect(f.act).toHaveBeenCalledWith('connect', expect.objectContaining({ name: initial.name }), expect.objectContaining({ raven_model: reference }))
+  })
+
   it('shows failure and retries as a new operation without changing enable or connecting', async () => {
     const f = fixture(row({ configured: true, enabled: true }))
     await store.installAgent(store.get().rows[0]!)

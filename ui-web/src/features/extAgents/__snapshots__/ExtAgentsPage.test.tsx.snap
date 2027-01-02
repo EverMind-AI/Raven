@@ -104,5 +104,6 @@ exports[`the sheet > keeps its rendered shape, sheet 1`] = `
         textarea
         span#extAgents-hint-claude_code.extAgents-hint
       div.extAgents-grp
-      button.extAgents-out"
+      div.extAgents-disconnect
+        button.extAgents-out"
 `;

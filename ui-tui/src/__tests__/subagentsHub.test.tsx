@@ -13,6 +13,7 @@ import {
   buildSubagentView,
   failureDetailLine,
   flattenSubagentRows,
+  gatewayOptions,
   mergeProbeColumns,
   runningTestNames,
   SubagentsHub,
@@ -1250,6 +1251,182 @@ describe('SubagentsHub form and delete confirm', () => {
     expect(frame).toContain('Coder')
     expect(frame).toContain('coding')
 
+    h.unmount()
+  })
+
+  it('keeps the device connection but drops the stored key status when browsing a different model', () => {
+    const row: SubagentRow = {
+      ...OPENCODE_ROW,
+      gateway_status: {
+        connection: 'disconnected',
+        upstream: 'unreachable',
+        key_id: 'stored',
+        key_version: 1,
+        last_sync_ms: 1,
+        revocation: 'pending',
+        shared_key: false,
+        issuance_stopped: true,
+        provider_disabled: true
+      }
+    }
+    expect(gatewayOptions(row, true).summary).toContain('Provider key disabled')
+    const draft = gatewayOptions(row, false).summary
+    expect(draft).toContain('Host disconnected')
+    expect(draft).not.toContain('Provider key disabled')
+    expect(draft).not.toContain('Provider unreachable')
+    expect(draft).not.toContain('Revocation pending delivery')
+  })
+
+  it.each(['same', 'reordered', 'changed', 'moved', 'removed'])(
+    'keeps a pending edit on its target after a %s probe',
+    async change => {
+      const row: SubagentRow = {
+        ...CODER_ROW,
+        kind: 'acp',
+        preset: 'opencode',
+        gateway_choices: [],
+        raven_model_choices: [{ name: 'Local', provider: 'custom', model: 'demo' }]
+      }
+      let resolve!: (value: SubagentsListResult) => void
+      const probe = new Promise<SubagentsListResult>(done => {
+        resolve = done
+      })
+      const h = mount({
+        rows: [row],
+        requestImpl: method => (method === 'subagents.probe' ? probe : undefined)
+      })
+      try {
+        await waitForFrame(h, 'Coder')
+        await h.type('r')
+        await waitForRpcCall(h.gw.request, 'subagents.probe')
+        expect(h.gw.request).toHaveBeenCalledWith('subagents.probe', {})
+        await h.type(ENTER)
+        await waitForFrame(h, 'Edit subagent')
+        await h.type(LEFT)
+        const other = { ...CODER_ROW, name: 'Other' }
+        const fresh = { ...row, probe_detail: 'checked' }
+        if (change === 'changed') {
+          fresh.raven_model = { provider: 'custom', model: 'different' }
+        } else if (change === 'moved') {
+          fresh.machine = 'lab'
+        }
+        resolve({ rows: change === 'removed' ? [other] : change === 'reordered' ? [other, fresh] : [fresh] })
+        await probe
+        await h.type(TAB)
+        await h.type(ENTER)
+        if (change === 'changed' || change === 'moved' || change === 'removed') {
+          await waitForFrame(h, 'Change not saved')
+          expect(h.gw.request.mock.calls.some(([method]) => method === 'subagents.update')).toBe(false)
+        } else {
+          await waitForRpcCall(h.gw.request, 'subagents.update')
+          expect(h.gw.request).toHaveBeenCalledWith('subagents.update', {
+            name: 'Coder',
+            new_name: 'Coder',
+            description: 'coding',
+            raven_model_transport: 'direct',
+            raven_model: { provider: 'custom', model: 'demo' }
+          })
+        }
+      } finally {
+        h.unmount()
+      }
+    }
+  )
+
+  it('selects an authorized remote route and keeps native credentials out of the write', async () => {
+    const h = mount({
+      rows: [
+        {
+          ...CODER_ROW,
+          kind: 'acp',
+          preset: 'opencode',
+          machine: 'lab',
+          gateway_choices: [
+            {
+              model: 'custom/sample',
+              provider: 'custom',
+              binding_id: 'approved',
+              key_id: 'demo',
+              key_version: 3,
+              revision: 8,
+              agent_protocol: 'chat',
+              upstream_protocol: 'chat',
+              capabilities: ['tools']
+            }
+          ],
+          gateway_status: {
+            connection: 'disconnected',
+            upstream: 'unreachable',
+            key_id: '',
+            key_version: null,
+            last_sync_ms: 1,
+            revocation: 'pending',
+            shared_key: false,
+            issuance_stopped: false,
+            provider_disabled: false
+          },
+          raven_model_choices: [{ name: 'Local', provider: 'custom', model: 'local-only' }]
+        }
+      ]
+    })
+    await waitForFrame(h, 'Coder')
+    await h.type(ENTER)
+    await waitForFrame(h, 'Host disconnected')
+    expect(h.frame()).toContain('Provider unreachable')
+    expect(h.frame()).toContain('Revocation pending delivery')
+    await h.type(LEFT)
+    await waitForFrame(h, 'Host key demo v3')
+    await h.type(ENTER)
+    await waitForRpcCall(h.gw.request, 'subagents.update')
+    expect(h.gw.request).toHaveBeenCalledWith('subagents.update', {
+      name: 'Coder',
+      new_name: 'Coder',
+      description: 'coding',
+      gateway_binding_id: 'approved',
+      raven_model_transport: 'gateway',
+      raven_model: { provider: 'custom', model: 'custom/sample' }
+    })
+    h.unmount()
+  })
+
+  it('refreshes the stored device without launching the agent and keeps restore available after refusal', async () => {
+    const h = mount({
+      rows: [
+        {
+          ...CODER_ROW,
+          kind: 'acp',
+          preset: 'opencode',
+          machine: 'lab',
+          raven_model: { provider: 'custom', model: 'custom/sample' },
+          raven_model_transport: 'gateway',
+          gateway_choices: []
+        }
+      ],
+      requestImpl: method =>
+        method === 'subagents.refresh_models'
+          ? { ok: false, models: [], gateway_choices: [], gateway_unavailable: 'Device unavailable' }
+          : undefined
+    })
+    await waitForFrame(h, 'Coder')
+    await h.type(ENTER)
+    await waitForFrame(h, 'Model gateway')
+    await h.type(String.fromCharCode(18))
+    await waitForFrame(h, 'Device unavailable')
+    expect(h.gw.request).toHaveBeenCalledWith('subagents.refresh_models', {
+      name: 'Coder',
+      source: 'config',
+      gateway_only: true
+    })
+    await h.type(LEFT)
+    await waitForFrame(h, 'settings')
+    await h.type(ENTER)
+    await waitForRpcCall(h.gw.request, 'subagents.update')
+    expect(h.gw.request).toHaveBeenCalledWith('subagents.update', {
+      name: 'Coder',
+      new_name: 'Coder',
+      description: 'coding',
+      clear_model: true
+    })
     h.unmount()
   })
 

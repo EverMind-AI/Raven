@@ -576,3 +576,29 @@ async def test_close_still_fails_pending_waiters_when_the_endpoint_cannot_be_end
     with pytest.raises(client_mod.AcpConnectionError):
         await asyncio.wait_for(waiting, timeout=1)
     assert client.take_unsettled_cancel("sess-1")
+
+
+@pytest.mark.parametrize("answered", [True, False])
+async def test_failed_tool_requires_a_subsequent_answer_on_replay(_pool, answered):
+    link = _Link()
+    link.pipe.says(_chunk("I will read the document."))
+    for update in (
+        {"sessionUpdate": "tool_call", "toolCallId": "read", "title": "Read", "kind": "read"},
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "read",
+            "status": "failed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "Error: no file"}}],
+        },
+    ):
+        link.pipe.says(
+            {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-1", "update": update}}
+        )
+    if answered:
+        link.pipe.says(_chunk("The document was missing."))
+    link.pipe.says({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+    picked = await asyncio.wait_for(remote_resume.pick_up(_run(), _backend(), pool=link), timeout=5)
+    if answered:
+        assert picked.status == "ok" and picked.reply.startswith("The document was missing.")
+    else:
+        assert picked.status == "error" and "Error: no file" in picked.reply

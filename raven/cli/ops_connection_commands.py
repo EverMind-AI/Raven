@@ -446,6 +446,9 @@ def install_node(
         "", "--dir", help="Where on the machine to keep Raven nodes (default ~/.raven-node); kept in the registry."
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Install without asking first."),
+    model_gateway: bool = typer.Option(
+        False, "--model-gateway", help="Install the optional isolated model gateway without issuing credentials."
+    ),
     prune: bool = typer.Option(
         False, "--prune", help="Also remove the nodes of other Raven versions from that directory."
     ),
@@ -467,6 +470,12 @@ def install_node(
     except node_install.InstallError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
+    if model_gateway:
+        console.print("The optional model gateway installs aiohttp and httpx in an isolated environment.")
+        if plan.present and plan.uv_from == "fetched":
+            console.print(f"If needed, uv {node_install.UV_VERSION} will be downloaded under {plan.node_dir}/.uv.")
+        if plan.present and not yes and not typer.confirm("Install the optional gateway?", default=False):
+            raise typer.Exit(1)
     if plan.present:
         console.print(f"Machine {plan.target.label} already has the Raven node {plan.install_name} in {plan.node_dir}.")
     else:
@@ -517,10 +526,20 @@ def install_node(
                 "the Agent Hub lists the machine without a node until a link to it comes up.[/yellow]"
             )
 
+    if model_gateway:
+        try:
+            node_install.install_gateway(plan)
+        except node_install.InstallError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1) from None
+
     async def answer() -> dict:
         pool = NodePool()
         try:
-            return await pool.hello(conn_id)
+            result = await pool.hello(conn_id)
+            if model_gateway and not await pool.model_gateway_available(conn_id):
+                raise NodeError("The Raven node did not report a working model gateway. Check the installation.")
+            return result
         finally:
             await pool.close_all()
 
@@ -529,6 +548,8 @@ def install_node(
     except NodeError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
+    if model_gateway:
+        console.print("[green]The optional model gateway is ready. Managed launch remains disabled.[/green]")
     console.print(f"[green]The node answers: Python {hello.get('python')}, code {hello.get('digest')}.[/green]")
 
 

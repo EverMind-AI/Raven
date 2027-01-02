@@ -301,8 +301,8 @@ class SpawnRecord:
     what was asked. ``finish`` then records the outcome, including failures:
     the failure case is the one worth keeping.
 
-    Every method swallows its own I/O errors. History is an audit trail, and
-    losing it must never take down the run it is describing.
+    History writes are best-effort unless a managed recovery must verify
+    persistence before acknowledging the result.
     """
 
     def __init__(
@@ -324,6 +324,7 @@ class SpawnRecord:
         # it returns early -- there is nothing to prime with in that case either.
         self.turn: list[dict[str, Any]] = []
         self._finished = False
+        self.saved = False
 
     def file(self, name: str) -> Path:
         """This record's copy of ``name``, in the flat node namespace.
@@ -370,6 +371,7 @@ class SpawnRecord:
         error: str | None = None,
         activity: Any = None,
         ending: Any = None,
+        require_saved: bool = False,
     ) -> None:
         """Record the outcome. ``output`` and ``error`` are written as files.
 
@@ -395,6 +397,8 @@ class SpawnRecord:
         self._finished = True
         try:
             if not self.dir.is_dir():
+                if require_saved:
+                    raise FileNotFoundError(self.dir)
                 return
             # The whole answer, not the capped value the caller was handed: this
             # directory is what the spawn tool advertises as the record of the
@@ -404,6 +408,8 @@ class SpawnRecord:
             if error is not None:
                 self.file("error.md").write_text(error, encoding="utf-8")
             meta = self._read_meta()
+            if require_saved and not meta:
+                raise OSError("The original task metadata is unavailable.")
             meta.update(status=status, ended_at_ms=int(time.time() * 1000))
             if ending is not None:
                 meta["ending"] = ending.as_meta()
@@ -427,7 +433,10 @@ class SpawnRecord:
                 if output is not None and isinstance(closing, str) and closing.strip():
                     self.file("closing.md").write_text(closing, encoding="utf-8")
             self._write_meta(meta)
+            self.saved = True
         except OSError as exc:
+            if require_saved:
+                raise
             logger.warning("Subagent history at {} could not be finished: {}", self.dir, exc)
         self.turn = add_turn_to_instance_log(
             self.session_dir,

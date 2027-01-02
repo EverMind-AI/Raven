@@ -370,6 +370,14 @@ def section_route(
     return True, first
 
 
+def route_override_id(model: str, *, gateway: ProviderSpec | None, protocol: str) -> str:
+    """Match overrides before a connector strips the runtime driver's routing prefix."""
+    from raven.providers.base import override_match_id
+    from raven.providers.wire import wire_model
+
+    return override_match_id(model, wire_id=wire_model(model, gateway=gateway), protocol=protocol)
+
+
 def _stated_address(
     section: Any,
     provider_name: str | None,
@@ -419,21 +427,15 @@ def _stated_address(
     normalised spelling: it is what the request carries. No endpoint is
     contacted here.
     """
-    from raven.providers.base import (
-        every_matching_override_may_change_identity,
-        override_match_id,
-        override_may_change_identity,
-    )
+    from raven.providers.base import every_matching_override_may_change_identity, override_may_change_identity
     from raven.providers.endpoints import wire_address_identity
     from raven.providers.protocol import effective_protocol
-    from raven.providers.wire import wire_model
 
     if _built_as_fixed_client(provider_name):
         return None, True
     if protocol is None:
         protocol = effective_protocol(section, model, provider_name)
-    wire_id = wire_model(model, gateway=gateway)
-    match_id = override_match_id(model, wire_id=wire_id, protocol=protocol)
+    match_id = route_override_id(model, gateway=gateway, protocol=protocol)
     if protocol in ("responses", "anthropic"):
         identity_unconfirmed = every_matching_override_may_change_identity(overrides, match_id)
     else:

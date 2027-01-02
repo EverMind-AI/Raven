@@ -389,6 +389,11 @@ def test_resolve_node_dir_answers_each_case_it_exists_for(tmp_path: Path) -> Non
         sysbin, runtime = case / "sysbin", case / "runtime"
         sysbin.mkdir(parents=True)
         runtime.mkdir(parents=True)
+        # Keep the machine's own node and npm out of the simulated installation.
+        for tool in ("sh", "dirname", "mkdir", "chmod"):
+            executable = shutil.which(tool)
+            assert executable, tool
+            (sysbin / tool).symlink_to(executable)
         for name, wanted in (("node", system_node), ("npm", system_npm)):
             if wanted:
                 exe = sysbin / name
@@ -400,7 +405,7 @@ def test_resolve_node_dir_answers_each_case_it_exists_for(tmp_path: Path) -> Non
             text=True,
             check=True,
             env={
-                "PATH": f"{sysbin}:/usr/bin:/bin",
+                "PATH": str(sysbin),
                 "NODE_RUNTIME_DIR": str(runtime),
                 "PROVISION_OK": "1" if provision_ok else "0",
                 "HOME": str(case),

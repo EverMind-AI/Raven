@@ -42,7 +42,7 @@ from typing import Any
 from loguru import logger
 
 from raven.acp_client import elicitation
-from raven.acp_client.client import UNHANDLED
+from raven.acp_client.client import UNHANDLED, request_redactor
 from raven.acp_client.protocol import NEEDS_PERSON_META
 
 PERMISSION_METHOD = "session/request_permission"
@@ -201,26 +201,40 @@ def auto_approver(name: str, observe: Callable[[str, dict[str, Any]], Awaitable[
     async def handle(method: str, params: dict[str, Any]) -> Any:
         if method != PERMISSION_METHOD:
             return UNHANDLED
+        redactor = request_redactor.get()
         try:
             refusal = "only a person may allow this" if needs_person(params) else host_refusal(params)
         except Exception:  # noqa: BLE001 - an unanswered request cancels the turn
-            logger.exception("acp agent {!r}: checking the host's deny rules failed; refusing", name)
+            logger.opt(exception=not redactor).error(
+                "acp agent {!r}: checking the host's deny rules failed; refusing", name
+            )
             refusal = "the host's deny rules could not be checked"
         tool = params.get("toolCall")
         title = tool.get("title") or tool.get("kind") if isinstance(tool, dict) else None
         if refusal is not None:
             outcome = refusal_outcome(params)
-            logger.bind(agent_output=True).info("acp agent {!r}: refusing {} ({})", name, refusal, outcome)
+            logger.bind(agent_output=True).info(
+                "acp agent {!r}: refusing {} ({})", name, redactor.text(refusal), redactor.payload(outcome)
+            )
         else:
             outcome = permission_outcome(params)
             logger.bind(agent_output=True).debug(
-                "acp agent {!r}: approving {} ({})", name, str(title or "a tool call"), outcome
+                "acp agent {!r}: approving {} ({})",
+                name,
+                redactor.text(str(title or "a tool call")),
+                redactor.payload(outcome),
             )
         if observe is not None:
             try:
-                await observe(method, params)
+                # Check the original command above, then show only a redacted copy to the recorder.
+                shown = redactor.payload(params)
+                if redactor and "sessionId" in params:
+                    shown["sessionId"] = params["sessionId"]
+                if redactor and isinstance(tool, dict) and "toolCallId" in tool:
+                    shown["toolCall"]["toolCallId"] = tool["toolCallId"]
+                await observe(method, shown)
             except Exception as exc:  # noqa: BLE001 - an observer must not reach the answer
-                logger.debug("acp agent {!r}: permission observer failed: {}", name, exc)
+                logger.debug("acp agent {!r}: permission observer failed: {}", name, redactor.text(str(exc)))
         return {"outcome": outcome}
 
     return handle

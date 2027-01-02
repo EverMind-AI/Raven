@@ -536,6 +536,12 @@ def refusal(p: Plan) -> str | None:
     return None
 
 
+def _fetch_uv(p: Plan) -> str:
+    """Keep the pinned installer and its binary private to the Node directory."""
+    fetch = f"wget -qO- {UV_PINNED_INSTALLER}" if p.fetch.endswith("wget") else f"curl -LsSf {UV_PINNED_INSTALLER}"
+    return f'mkdir -p "$dir/.uv" && {fetch} | UV_UNMANAGED_INSTALL="$dir/.uv" sh >/dev/null && test -x "$dir/.uv/uv"'
+
+
 def steps(p: Plan) -> list[tuple[str, str]]:
     """``(name, command)`` for each ssh step after the code is sent, in order."""
     # uv's cache and the Python it keeps live inside node_dir: the machine's
@@ -549,18 +555,7 @@ def steps(p: Plan) -> list[tuple[str, str]]:
     made = '[ -d "$dir" ] || { mkdir -p "$dir" && chmod 700 "$dir"; }; '
     out: list[tuple[str, str]] = []
     if p.uv_from == "fetched":
-        # uv's installer for one version, as an unmanaged install: the one
-        # binary goes where UV_UNMANAGED_INSTALL says, with no receipt written
-        # under the home directory and no shell rc file changed; a wget
-        # machine reads the installer the same way.
-        fetch = f"wget -qO- {UV_PINNED_INSTALLER}" if p.fetch.endswith("wget") else f"curl -LsSf {UV_PINNED_INSTALLER}"
-        out.append(
-            (
-                "uv",
-                head + made + f'mkdir -p "$dir/.uv" && {fetch} | UV_UNMANAGED_INSTALL="$dir/.uv" sh >/dev/null '
-                '&& test -x "$dir/.uv/uv"',
-            )
-        )
+        out.append(("uv", head + made + _fetch_uv(p)))
     python = shlex.quote(p.python) if p.how == "python" else "3.12"
     # A plan whose look found no working Raven node here takes whatever is at
     # its path for a half-made one. A step given up on goes on running
@@ -681,6 +676,39 @@ def install(p: Plan, *, run: Runner = _run, push: Pusher = _push) -> Installed:
     return Installed(p.node_dir, p.install_name, int(size) if size.isdigit() else None, rg=rg)
 
 
+def install_gateway(p: Plan, *, run: Runner = _run, push: Pusher = _push) -> None:
+    """Add the optional gateway after the base install succeeds, including on existing nodes."""
+    identity = bundle.gateway_identity()
+    if p.install_name != bundle.install_name() or any("==" not in pin for pin in identity["requirements"]):
+        raise InstallError("Install the matching Raven node and Host gateway dependencies first.")
+    indexes = _indexes(p)
+    if any("\n" in url or "\r" in url for url in indexes):
+        raise InstallError("Invalid gateway package index.")
+    uv = shlex.quote(p.uv) if p.uv_from == "machine" else '"$dir/.uv/uv"'
+    head = _vars(p.node_dir, p.install_name)
+    if p.present and p.uv_from == "fetched":
+        rc, out = run(p.target, head + '[ -d "$node/gateway" ] || { ' + _fetch_uv(p) + "; }")
+        if rc:
+            raise InstallError(_failed(p, "uv", rc, out))
+    command = (
+        head
+        + 'UV_CACHE_DIR="$dir/.uv-cache" UV_PYTHON_INSTALL_DIR="$dir/.uv-python" '
+        + '"$node/bin/python" -I -m raven.node.gateway_install '
+        + f"{uv} {shlex.quote(json.dumps(identity))} {len(indexes)}"
+    )
+    if indexes:
+        rc, _ = push(p.target, command, "".join(f"{url}\n" for url in indexes).encode())
+    else:
+        rc, _ = run(p.target, command)
+    if rc:
+        if not p.uv_from and (why := refusal(p)):
+            raise InstallError(why)
+        raise InstallError(
+            f"Could not verify the optional model gateway on {p.target.label}. "
+            "Check uv, the package index and the node version. The base node is unchanged."
+        )
+
+
 def _shown_index(url: str) -> str:
     """``url`` as a sentence shows it: the host and the path, with any sign-in in it left out.
 
@@ -769,6 +797,7 @@ __all__ = [
     "Installed",
     "Plan",
     "install",
+    "install_gateway",
     "mirror_script",
     "plan",
     "probe_script",

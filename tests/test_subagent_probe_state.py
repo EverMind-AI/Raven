@@ -188,3 +188,19 @@ def test_fingerprint_ignores_identity_fields_and_tracks_execution_fields() -> No
     assert fingerprint(_cli()) != fingerprint(_cli(env={"A": "b"}))
     assert fingerprint(_openai()) != fingerprint(_openai(base_url="https://y/v1"))
     assert fingerprint(_openai()) != fingerprint(_openai(model="m2"))
+
+
+def test_acp_verdict_is_specific_to_the_model_and_provider(tmp_path):
+    from raven.config.schema import RavenModelRef, ThirdPartyAcpSubagentConfig
+
+    store = TestStateStore(tmp_path / "tests.json")
+    native = ThirdPartyAcpSubagentConfig(name="a", command="codex acp")
+    bound = native.model_copy(update={"raven_model": RavenModelRef(provider="first", model="m")})
+    store.record(native, "config", ok=False, detail="native failure", tested_at_ms=1)
+    assert not store.load([(bound, "config")])
+    store.record(bound, "config", ok=True, detail="ok", tested_at_ms=2)
+    assert store.load([(bound, "config")])["config:a"].ok
+    assert not store.load([(native, "config")])
+    for provider, model in [("second", "m"), ("first", "other")]:
+        changed = native.model_copy(update={"raven_model": RavenModelRef(provider=provider, model=model)})
+        assert not store.load([(changed, "config")])

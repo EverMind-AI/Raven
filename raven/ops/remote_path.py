@@ -103,6 +103,14 @@ def nodes() -> Any:
     return _NODES() if _NODES is not None else None
 
 
+def gateway_nodes() -> Any:
+    """Get a strict gateway link from the registered Node transport."""
+    pool = nodes()
+    if pool is None:
+        raise NodeCallError("The runtime has no registered Node transport.")
+    return pool.gateway_pool()
+
+
 @dataclass(frozen=True)
 class RemotePath:
     """A path on one registered machine."""

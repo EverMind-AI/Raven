@@ -30,12 +30,14 @@ import sys
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from functools import partial
 from typing import Any, Protocol
 
 from loguru import logger
 
 from raven.acp_client import leftovers, npx_fetch, protocol, windows
+from raven.acp_client.background_settle import RAW_MESSAGE_METHOD
 from raven.acp_client.journal import FrameJournal, redact_acp_frame
 from raven.acp_client.protocol import (
     CANCEL_REQUEST_METHOD,
@@ -46,7 +48,9 @@ from raven.acp_client.protocol import (
     AcpTimeoutError,
 )
 from raven.utils import mirrors
+from raven.utils.acp_redaction import STREAM_METHODS, ConnectorRedactor
 from raven.utils.commands import command_argv
+from raven.utils.model_gateway import MODEL_GRANT_INSTALL
 
 _STDERR_LINES = 200
 
@@ -418,6 +422,9 @@ def is_draining() -> bool:
     return _DRAINING
 
 
+request_redactor: ContextVar[ConnectorRedactor] = ContextVar("request_redactor", default=ConnectorRedactor())
+
+
 UNHANDLED: Any = object()
 """A request handler's way of saying "not mine", answered as ``method not found``.
 
@@ -487,6 +494,7 @@ class AcpClient:
         # here rather than in the pool because the frames are only visible from
         # inside the send path and the read loop.
         self._journal = journal
+        self._redactor = ConnectorRedactor()
         # Which session each outbound request belongs to, so the response -- which
         # carries an id and nothing else -- can be attributed in the journal.
         # Read by the read loop before the awaiting task clears the entry.
@@ -533,6 +541,7 @@ class AcpClient:
         command: str | Sequence[str],
         cwd: str | None = None,
         env: dict[str, str] | None = None,
+        package_env: dict[str, str] | None = None,
         on_request: RequestHandler | None = None,
         on_notification: NotificationHandler | None = None,
         journal: FrameJournal | None = None,
@@ -557,7 +566,7 @@ class AcpClient:
         # Imported here rather than at module level: backends/__init__ pulls in
         # the acp backend, which pulls in this module, so a module-level import
         # back into that package would close the cycle at init time.
-        from raven.agent.subagent.backends.env import host_identity_env, login_shell_env, resolve_program
+        from raven.agent.subagent.backends.env import host_identity_env, login_shell_env, merge_env, resolve_program
         from raven.agent.subagent.role import subagent_role_env
 
         if isinstance(command, str):
@@ -586,16 +595,19 @@ class AcpClient:
         # already running. Asked before the fetch below, for the npx case:
         # that fetch goes to the default registry, the very one this decides
         # about, and would fail before this could answer.
-        argv = await mirrors.package_launch_async(argv, {**base_env, **(env or {})}, cwd)
+        # Private model credentials belong to the ACP process alone. Even an
+        # empty package environment must stay separate from the launch map.
+        fetch_env = env if package_env is None else package_env
+        argv = await mirrors.package_launch_async(argv, merge_env(base_env, fetch_env or {}), cwd)
         # The fetch holds what npx would fetch, so that the handshake is not
         # cut off by a download. It is given the answer above: an npx launch
         # the mirror took over is started from what the mirror installed, and
         # there is nothing left for npx to fetch.
-        await npx_fetch.ensure_fetched(name, argv, env=env, cwd=cwd)
+        await npx_fetch.ensure_fetched(name, argv, env=fetch_env, cwd=cwd)
         # The role goes on before the caller's own map, so a config ``env`` entry
         # is the way to hand one agent back its full registry. The mark goes on
         # last, so no entry can make an agent pass for another host's.
-        child_env = {**base_env, **host_identity_env(), **subagent_role_env(), **(env or {}), **leftovers.launch_env()}
+        child_env = merge_env(base_env, host_identity_env(), subagent_role_env(), env or {}, leftovers.launch_env())
         # An acp server's argv is its configuration -- its turns travel over
         # stdio -- so a batch file may stand in for the program here.
         argv = resolve_program(argv, child_env, batch_files=True)
@@ -604,11 +616,12 @@ class AcpClient:
         program_argv = argv
         shared = await _share_with_raven_agent(name, argv, child_env, cwd, base_env, env or {})
         if isinstance(shared, dict):
-            child_env = shared
+            child_env = merge_env(shared)
         else:
             client = cls(
                 name=name, endpoint=shared, on_request=on_request, on_notification=on_notification, journal=journal
             )
+            client._redactor = ConnectorRedactor(env)
             client._start_loops()
             logger.info("acp agent {!r}: forked {} from the template (pid {})", name, program_argv[:2], shared.pid)
             return client
@@ -639,6 +652,7 @@ class AcpClient:
             on_notification=on_notification,
             journal=journal,
         )
+        client._redactor = ConnectorRedactor(env)
         client._start_loops()
         logger.info("acp agent {!r}: started {} (pid {})", name, program_argv[:1], proc.pid)
         return client
@@ -690,6 +704,9 @@ class AcpClient:
         every task in milliseconds while the process table says all is well.
         """
         if self._closed or self._endpoint.returncode is not None:
+            return False
+        active = getattr(self._endpoint, "gateway_active", None)
+        if active is not None and not active():
             return False
         return self._reader_task is None or not self._reader_task.done()
 
@@ -998,6 +1015,7 @@ class AcpClient:
             self._pending.pop(request_id, None)
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
+            self._redactor.finish(request_id)
             self._request_answered.pop(request_id, None)
 
     @property
@@ -1029,7 +1047,8 @@ class AcpClient:
         the process before this one sent, whose answer the agent still owes.
         Raises as :meth:`request` does.
         """
-        if not self.alive:
+        replay = not self._closed and self._reader_task is None and getattr(self._endpoint, "grant", None) is not None
+        if not replay and not self.alive:
             if self._closed:
                 raise AcpConnectionError(f"acp agent {self.name!r}: connection is not open")
             await self._settle_exit()
@@ -1038,6 +1057,8 @@ class AcpClient:
         self._pending[request_id] = future
         self._request_sessions[request_id] = session
         self._request_methods[request_id] = method
+        if replay:
+            self._start_loops()
         try:
             if timeout is None:
                 return await asyncio.shield(future)
@@ -1058,6 +1079,7 @@ class AcpClient:
             self._pending.pop(request_id, None)
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
+            self._redactor.finish(request_id)
 
     @property
     def prompting(self) -> bool:
@@ -1220,8 +1242,14 @@ class AcpClient:
         ``session`` names the session for a frame whose own shape cannot -- the
         response to an agent-initiated request carries only the id it answers.
         """
+        if frame.get("method") == MODEL_GRANT_INSTALL:
+            raise AcpProtocolError("reserved model gateway operation")
         if self._journal is not None:
-            self._journal.note("out", frame=redact_acp_frame(frame), session=session or self._frame_session(frame))
+            self._journal.note(
+                "out",
+                frame=self._redactor.payload(redact_acp_frame(frame)),
+                session=self._redactor.payload(session or self._frame_session(frame)),
+            )
         try:
             await self._endpoint.write(protocol.encode(frame))
         except (OSError, RuntimeError) as exc:
@@ -1234,6 +1262,9 @@ class AcpClient:
             while True:
                 raw = await self._endpoint.readline()
                 if not raw:
+                    for stream, tails in self._redactor.drain().items():
+                        session = self._request_sessions.get(stream) if isinstance(stream, int) else stream
+                        await self._emit_tails(session, tails)
                     break
                 line = raw.decode("utf-8", "replace").strip()
                 if not line:
@@ -1249,23 +1280,18 @@ class AcpClient:
                     # a turn went wrong should not have to guess that something
                     # unparseable came through.
                     if self._journal is not None:
-                        self._journal.note("in", text=line)
-                    logger.debug("acp agent {!r}: ignoring unparseable stdout line ({})", self.name, exc)
+                        self._journal.note("in", text=self._redactor.text(line))
+                    logger.debug(
+                        "acp agent {!r}: ignoring unparseable stdout line ({})",
+                        self.name,
+                        "private launch" if self._redactor else exc,
+                    )
                     continue
                 self._last_frame_at = time.monotonic()
-                session_of_frame = self._frame_session(frame)
-                # Before dispatch, so a notification the router has no sink for
-                # is recorded rather than dropped with only a debug line.
-                if self._journal is not None:
-                    self._journal.note("in", frame=frame, session=session_of_frame)
-                try:
-                    await self._dispatch(frame)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - one bad frame must not end the read loop
-                    logger.opt(exception=True).warning(
-                        "acp agent {!r}: dropped frame that failed dispatch: {}", self.name, exc
-                    )
+                session = self._frame_session(frame)
+                if self._redactor:
+                    await self._redact_incoming(frame, session)
+                await self._receive(frame, session)
                 # Told after the frame is dealt with, so what an endpoint
                 # records as read is what was read: a channel to a machine
                 # keeps the count a later attach goes on from.
@@ -1290,6 +1316,75 @@ class AcpClient:
                     task.cancel()
                 await self._settle_exit()
             self._fail_pending(self._ended_error())
+
+    async def _redact_incoming(self, frame: dict[str, Any], session: str | None) -> None:
+        if "error" in frame:
+            frame["error"] = self._redactor.payload(frame["error"])
+        if frame.get("method") == "session/update" and "id" not in frame:
+            params = frame.get("params")
+            update = params.get("update") if isinstance(params, dict) else None
+            if not isinstance(update, dict):
+                return
+            # A wake may already be streaming while the answered request awaits its finally block.
+            stream = next(
+                (
+                    i
+                    for i, method in self._request_methods.items()
+                    if method in STREAM_METHODS
+                    and self._request_sessions.get(i) == session
+                    and (pending := self._pending.get(i)) is not None
+                    and not pending.done()
+                ),
+                session,
+            )
+            if isinstance(stream, str) and update.get("sessionUpdate") == "usage_update":
+                await self.flush_background(stream)
+            tails = self._redactor.before_update(stream, update) if stream is not None else {}
+            self._redactor.update(update, stream)
+        elif frame.get("method") == RAW_MESSAGE_METHOD and "id" not in frame:
+            params = frame.get("params")
+            message = params.get("message") if isinstance(params, dict) else None
+            if not isinstance(message, dict):
+                return
+            subtype = message.get("subtype")
+            if subtype == "task_started":
+                description = message.get("description") or message.get("task_id")
+                if description:
+                    message["description"] = self._redactor.text(str(description))
+            if session is not None and (
+                message.get("type") == "result"
+                or (subtype == "session_state_changed" and message.get("state") == "idle")
+            ):
+                await self.flush_background(session)
+            return
+        elif "method" not in frame and isinstance(frame.get("id"), int):
+            tails = self._redactor.finish(frame["id"])
+        else:
+            return
+        await self._emit_tails(session, tails)
+
+    async def flush_background(self, session: str) -> None:
+        """Deliver any last safe text before a background turn loses its sink."""
+        await self._emit_tails(session, self._redactor.finish(session))
+
+    async def _emit_tails(self, session: str | None, tails: dict[str, str]) -> None:
+        for kind, tail in tails.items():
+            update = {"sessionUpdate": kind, "content": {"type": "text", "text": tail}}
+            await self._receive(
+                protocol.notification("session/update", {"sessionId": session, "update": update}), session
+            )
+
+    async def _receive(self, frame: dict[str, Any], session: str | None) -> None:
+        if self._journal is not None:
+            self._journal.note("in", frame=self._redactor.payload(frame), session=self._redactor.payload(session))
+        try:
+            await self._dispatch(frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one bad frame must not end the read loop
+            logger.opt(exception=not self._redactor).warning(
+                "acp agent {!r}: dropped frame that failed dispatch: {}", self.name, self._redactor.text(str(exc))
+            )
 
     async def _settle_exit(self) -> None:
         """Give a child that is ending on its own a beat to be reaped and to finish writing stderr.
@@ -1340,7 +1435,7 @@ class AcpClient:
                     continue
                 if not raw:
                     break
-                text = raw.decode("utf-8", "replace").rstrip()[:_STDERR_LINE_CAP]
+                text = self._redactor.text(raw.decode("utf-8", "replace")).rstrip()[:_STDERR_LINE_CAP]
                 self._stderr.append(text)
                 if self._journal is not None:
                     self._journal.note("err", text=text)
@@ -1381,8 +1476,11 @@ class AcpClient:
             try:
                 await self._on_notification(str(method), params)
             except Exception as exc:  # noqa: BLE001 - a bad handler must not kill the connection
-                logger.opt(exception=True).warning(
-                    "acp agent {!r}: notification handler for {} failed: {}", self.name, method, exc
+                logger.opt(exception=not self._redactor).warning(
+                    "acp agent {!r}: notification handler for {} failed: {}",
+                    self.name,
+                    method,
+                    self._redactor.text(str(exc)),
                 )
 
     def _retract(self, request_id: Any) -> None:
@@ -1426,15 +1524,20 @@ class AcpClient:
                 protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, method), session=asked_by
             )
             return
+        token = request_redactor.set(self._redactor)
         try:
             result = await self._on_request(method, params)
         except Exception as exc:  # noqa: BLE001 - the agent gets an error, raven keeps the connection
-            logger.opt(exception=True).warning("acp agent {!r}: handler for {} failed: {}", self.name, method, exc)
+            logger.opt(exception=not self._redactor).warning(
+                "acp agent {!r}: handler for {} failed: {}", self.name, method, self._redactor.text(str(exc))
+            )
             self._note_refusal(method, asked_by)
             await self._send_quietly(
                 protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, str(exc)), session=asked_by
             )
             return
+        finally:
+            request_redactor.reset(token)
         if result is UNHANDLED:
             self._note_refusal(method, asked_by)
             await self._send_quietly(

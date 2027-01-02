@@ -452,7 +452,7 @@ function CardControl({ row, s, shown, verdict }: { row: ExtAgentRow; s: ExtAgent
    always filled -- a quiet word on how the row is doing when nothing is
    wrong -- so a card is the same height before a press, during it and after a
    refusal. */
-function AgentCard({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Element {
+function AgentCard({ row, s, model }: { row: ExtAgentRow; s: ExtAgentsState; model?: string }): JSX.Element {
   const shown = shownOf(row, s)
   const health = healthOf(row, s)
   const verdict = shown === 'pending' ? busyVerdict(t(pendingLabel(row, s))) : verdictOf(row, s, shown, true) || quietOf(row, shown, health)
@@ -486,6 +486,7 @@ function AgentCard({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Ele
         <MachineTag row={row} />
         {oneLine(row)}
       </div>
+      {model ? <div className="extAgents-cmodel" title={model}>{model}</div> : null}
       <div className="extAgents-foot-slot">
         {installationView(row, s)?.label ? <InstallStatus row={row} s={s} compact /> : <Foot v={verdict} />}
       </div>
@@ -559,8 +560,8 @@ function FamilyCard({ entry, s }: { entry: Extract<GridEntry, { kind: 'family' }
 }
 
 export function CardGrid({
-  entries, s, empty,
-}: { entries: GridEntry[]; s: ExtAgentsState; empty: string }): JSX.Element {
+  entries, s, empty, modelOf,
+}: { entries: GridEntry[]; s: ExtAgentsState; empty: string; modelOf?: (row: ExtAgentRow) => string | undefined }): JSX.Element {
   if (!entries.length) return <div className="extAgents-empty">{empty}</div>
   return (
     <div className="extAgents-grid">
@@ -570,7 +571,7 @@ export function CardGrid({
              React keeps the first of two cards and silently drops the other. */
           <FamilyCard entry={entry} key={`${entry.family}:${entry.section}`} s={s} />
         ) : (
-          <AgentCard key={entry.row.name} row={entry.row} s={s} />
+          <AgentCard key={entry.row.name} row={entry.row} s={s} model={modelOf?.(entry.row)} />
         ),
       )}
     </div>

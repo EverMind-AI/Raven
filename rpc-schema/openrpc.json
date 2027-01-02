@@ -643,7 +643,7 @@
     {
       "name": "session.history",
       "summary": "Paginated message history for a session.",
-      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md §3 D7). Runtime routes through cli.dispatch(argv=['sessions', 'history', '<session_key>'], width=W).",
+      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md \u00a73 D7). Runtime routes through cli.dispatch(argv=['sessions', 'history', '<session_key>'], width=W).",
       "params": [
         {
           "name": "session_key",
@@ -940,7 +940,7 @@
     {
       "name": "mcp.list",
       "summary": "List MCP servers.",
-      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md §3 D7). Runtime routes through cli.dispatch(argv=['mcp', 'list'], width=W).",
+      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md \u00a73 D7). Runtime routes through cli.dispatch(argv=['mcp', 'list'], width=W).",
       "params": [],
       "result": {
         "name": "McpListResult",
@@ -965,7 +965,7 @@
     {
       "name": "mcp.test",
       "summary": "Test connectivity to a single MCP server (handshake probe).",
-      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md §3 D7). Runtime routes through cli.dispatch(argv=['mcp', 'test', '<server_name>'], width=W).",
+      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md \u00a73 D7). Runtime routes through cli.dispatch(argv=['mcp', 'test', '<server_name>'], width=W).",
       "params": [
         {
           "name": "server_name",
@@ -1006,7 +1006,7 @@
     {
       "name": "mcp.tools",
       "summary": "List tools exposed by an MCP server.",
-      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md §3 D7). Runtime routes through cli.dispatch(argv=['mcp', 'tools', '<server_name>'], width=W).",
+      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md \u00a73 D7). Runtime routes through cli.dispatch(argv=['mcp', 'tools', '<server_name>'], width=W).",
       "params": [
         {
           "name": "server_name",
@@ -1046,7 +1046,7 @@
     {
       "name": "skill.list",
       "summary": "List skills.",
-      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md §3 D7). Runtime routes through cli.dispatch(argv=['skill', 'list'], width=W).",
+      "description": "Routed via cli.dispatch at runtime in v0.1 (see design.md \u00a73 D7). Runtime routes through cli.dispatch(argv=['skill', 'list'], width=W).",
       "params": [
         {
           "name": "source",
@@ -2455,6 +2455,10 @@
                       }
                     },
                     "description": "The machines where an entry of this preset exists but is switched off, with that entry's name: it still holds the machine for the add, and is what the form offers to switch back on."
+                  },
+                  "gateway_menu": {
+                    "type": "boolean",
+                    "description": "This server supports gateway catalogue sync for this preset. The selected device must still verify its routes."
                   }
                 }
               }
@@ -2550,6 +2554,57 @@
           "required": false,
           "schema": {
             "type": "boolean"
+          }
+        },
+        {
+          "name": "raven_model",
+          "required": false,
+          "schema": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "model"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "raven_model_transport",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "direct",
+              "gateway",
+              null
+            ]
+          }
+        },
+        {
+          "name": "gateway_binding_id",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required when selecting a gateway route. Copy binding_id from a current choice on this device."
           }
         }
       ],
@@ -2682,6 +2737,57 @@
           "schema": {
             "type": "boolean",
             "description": "Drop the row's own effort, reverting to the agent's default. Wins over effort when both are sent."
+          }
+        },
+        {
+          "name": "raven_model",
+          "required": false,
+          "schema": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "model"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "raven_model_transport",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "direct",
+              "gateway",
+              null
+            ]
+          }
+        },
+        {
+          "name": "gateway_binding_id",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required when selecting a gateway route. Copy binding_id from a current choice on this device."
           }
         }
       ],
@@ -2966,7 +3072,7 @@
     },
     {
       "name": "subagents.refresh_models",
-      "summary": "Re-read an acp agent's model menu from its handshake, free of prompts. The menu can move while the agent's launch config stays identical (Mira adds the user's provider profiles to its catalog), which nothing marks stale: this opens the agent's session once, reads the choices it advertises, records them, and returns the menu now in force. A failed read keeps the recorded menu and answers ok: false with the reason, so a picker can show the old list rather than emptying. force reads even when the menu was just read; an automatic ask skips a handshake for a menu read moments ago.",
+      "summary": "Re-read an acp agent's model menu from its handshake, free of prompts. The menu can move while the agent's launch config stays identical (Mira adds the user's provider profiles to its catalog), which nothing marks stale: this opens the agent's session once, reads the choices it advertises, records them, and returns the menu now in force. A failed read keeps the recorded menu and answers ok: false with the reason, so a picker can show the old list rather than emptying. force reads even when the menu was just read; an automatic ask skips a handshake for a menu read moments ago. While a Raven model reference is selected, this refresh recomputes compatible Raven choices and retains the recorded native menu without launching the original Agent profile. Clear the Raven selection before re-reading native models.",
       "params": [
         {
           "name": "name",
@@ -2993,6 +3099,25 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "gateway_only",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "description": "Sync only the public gateway catalogue without starting the Agent."
+          }
+        },
+        {
+          "name": "machine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Execution device for a gateway preset draft."
+          }
         }
       ],
       "result": {
@@ -3007,7 +3132,7 @@
           "properties": {
             "ok": {
               "type": "boolean",
-              "description": "Whether the handshake answered and reported the menu. False leaves the recorded menu in place."
+              "description": "Whether the requested choices are available. Native choices remain cached while a Raven model is selected; false retains the recorded choices with a reason."
             },
             "detail": {
               "type": "string",
@@ -3058,6 +3183,31 @@
                   }
                 }
               }
+            },
+            "raven_model_choices": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/SubagentRavenModelChoice"
+              }
+            },
+            "gateway_choices": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/SubagentGatewayChoice"
+              }
+            },
+            "gateway_status": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SubagentGatewayStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "gateway_unavailable": {
+              "type": "string"
             }
           }
         }
@@ -4217,7 +4367,7 @@
     {
       "name": "cli.dispatch",
       "summary": "Dispatch an Raven CLI command in-process, capture rich-rendered output.",
-      "description": "D7 mixed-mode main channel: read-only CLI commands route through cli.dispatch and reuse the Typer CLI's Rich rendering. width is contract-required (client measures Ink container, server cannot guess). See design.md §3 D7.",
+      "description": "D7 mixed-mode main channel: read-only CLI commands route through cli.dispatch and reuse the Typer CLI's Rich rendering. width is contract-required (client measures Ink container, server cannot guess). See design.md \u00a73 D7.",
       "params": [
         {
           "name": "argv",
@@ -4270,7 +4420,7 @@
     {
       "name": "setup.status",
       "summary": "Report whether an LLM provider is configured (hermes startup hook).",
-      "description": "Called by hermes UI useSessionLifecycle.ts / setupHandoff.ts at startup. v0.1 reads ~/.raven/config.json; if read fails, returns provider_configured=true as fallback (see design.md §3a.1).",
+      "description": "Called by hermes UI useSessionLifecycle.ts / setupHandoff.ts at startup. v0.1 reads ~/.raven/config.json; if read fails, returns provider_configured=true as fallback (see design.md \u00a73a.1).",
       "params": [],
       "result": {
         "name": "SetupStatusResult",
@@ -4350,7 +4500,7 @@
     {
       "name": "commands.catalog",
       "summary": "Dynamic CLI command catalog reflected from the Typer app (replaces v0.0.2 -32012 stub).",
-      "description": "Reflects raven.cli.commands.app to build a slash-command catalog consumed by ui-tui's alias / prefix-1-match / multi-match-ambiguous logic in createSlashHandler.ts. Filters out _DISPATCH_BLACKLIST entries (gateway / provider login / channels login / sandbox shell / tui / onboard / upgrade / tracing compact) and agent-without-message. See harness-command-catalog-dynamic design.md §D1-D2.",
+      "description": "Reflects raven.cli.commands.app to build a slash-command catalog consumed by ui-tui's alias / prefix-1-match / multi-match-ambiguous logic in createSlashHandler.ts. Filters out _DISPATCH_BLACKLIST entries (gateway / provider login / channels login / sandbox shell / tui / onboard / upgrade / tracing compact) and agent-without-message. See harness-command-catalog-dynamic design.md \u00a7D1-D2.",
       "params": [],
       "result": {
         "name": "CommandsCatalogResult",
@@ -7169,8 +7319,19 @@
               "description": "Selectable memory backends in display order, excluding disabled plugins."
             },
             "everme_status": {
-              "type": ["string", "null"],
-              "enum": ["missing", "disabled", "unconfigured", "unauthorized", "unavailable", "ready", null],
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "missing",
+                "disabled",
+                "unconfigured",
+                "unauthorized",
+                "unavailable",
+                "ready",
+                null
+              ],
               "description": "Connection state when EverMe is selected. No credentials are returned."
             },
             "cloud_key_set": {
@@ -7268,7 +7429,10 @@
               "type": "integer"
             },
             "next_page": {
-              "type": ["integer", "null"],
+              "type": [
+                "integer",
+                "null"
+              ],
               "description": "Next EverMe conversation page, if more rows exist."
             },
             "note": {
@@ -13574,7 +13738,7 @@
       },
       "SessionUsage": {
         "additionalProperties": false,
-        "description": "``info.usage`` — the boot baseline, refreshed by each turn's completion.\n\nDistinct from :class:`TurnUsage`, which is the per-turn event payload:\nthis one carries the context-window fill a banner draws, and its counters\nare named for the session rather than for one LLM call.",
+        "description": "``info.usage`` \u2014 the boot baseline, refreshed by each turn's completion.\n\nDistinct from :class:`TurnUsage`, which is the per-turn event payload:\nthis one carries the context-window fill a banner draws, and its counters\nare named for the session rather than for one LLM call.",
         "properties": {
           "input": {
             "type": "integer"
@@ -15523,6 +15687,66 @@
               }
             ],
             "description": "Local installation capability and operation, independent of the probe. Absent on older servers."
+          },
+          "raven_model_choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubagentRavenModelChoice"
+            }
+          },
+          "raven_model": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "model"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "raven_model_unavailable": {
+            "type": "string"
+          },
+          "gateway_choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubagentGatewayChoice"
+            }
+          },
+          "gateway_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentGatewayStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gateway_unavailable": {
+            "type": "string"
+          },
+          "raven_model_transport": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "direct",
+              "gateway",
+              null
+            ]
           }
         }
       },
@@ -20947,6 +21171,190 @@
           "operation"
         ],
         "title": "SubagentInstallation",
+        "type": "object"
+      },
+      "SubagentRavenModel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider",
+          "model"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "minLength": 1
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "SubagentRavenModelChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider",
+          "model",
+          "name"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "minLength": 1
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "SubagentGatewayChoice": {
+        "additionalProperties": false,
+        "description": "A verified device route with a public selection identifier and Host key alias.",
+        "properties": {
+          "provider": {
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "binding_id": {
+            "title": "Binding Id",
+            "type": "string"
+          },
+          "key_id": {
+            "title": "Key Id",
+            "type": "string"
+          },
+          "key_version": {
+            "title": "Key Version",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "agent_protocol": {
+            "title": "Agent Protocol",
+            "type": "string"
+          },
+          "upstream_protocol": {
+            "title": "Upstream Protocol",
+            "type": "string"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "binding_id",
+          "key_id",
+          "key_version",
+          "revision",
+          "agent_protocol",
+          "upstream_protocol",
+          "capabilities"
+        ],
+        "title": "SubagentGatewayChoice",
+        "type": "object"
+      },
+      "SubagentGatewayStatus": {
+        "additionalProperties": false,
+        "description": "Last reported device state. Loss of contact does not imply an upstream failure.",
+        "properties": {
+          "last_sync_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync Ms"
+          },
+          "connection": {
+            "enum": [
+              "connected",
+              "disconnected",
+              "unknown"
+            ],
+            "title": "Connection",
+            "type": "string"
+          },
+          "upstream": {
+            "enum": [
+              "reachable",
+              "unreachable",
+              "unknown"
+            ],
+            "title": "Upstream",
+            "type": "string"
+          },
+          "revocation": {
+            "enum": [
+              "none",
+              "pending",
+              "revoked"
+            ],
+            "title": "Revocation",
+            "type": "string"
+          },
+          "key_id": {
+            "title": "Key Id",
+            "type": "string"
+          },
+          "key_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Version"
+          },
+          "shared_key": {
+            "title": "Shared Key",
+            "type": "boolean"
+          },
+          "issuance_stopped": {
+            "title": "Issuance Stopped",
+            "type": "boolean"
+          },
+          "provider_disabled": {
+            "title": "Provider Disabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "last_sync_ms",
+          "connection",
+          "upstream",
+          "revocation",
+          "key_id",
+          "key_version",
+          "shared_key",
+          "issuance_stopped",
+          "provider_disabled"
+        ],
+        "title": "SubagentGatewayStatus",
         "type": "object"
       }
     },

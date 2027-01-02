@@ -734,6 +734,24 @@ def _probe_acp(cfg: Any, *, source: Source, path: str | None) -> ProbeResult:
         resolve_directory_program(exe, base) if in_row_cwd else exe,
         path=cfg_path or path,
     )
+    managed = getattr(cfg, "raven_model_transport", None) == "gateway"
+    if managed or (source == "preset" and resolved is None and getattr(cfg, "preset", None) == "opencode"):
+        from raven.agent.subagent.backends.gateway_host import gateway_menu, host_policy
+        from raven.config.loader import load_config
+
+        try:
+            executable = host_policy(None).executable
+            choices = gateway_menu(cfg, load_config())["gateway_choices"]
+        except (ValueError, OSError):
+            executable, choices = None, []
+        if managed:
+            if not executable or not any(
+                (c["provider"], c["model"]) == (cfg.raven_model.provider, cfg.raven_model.model) for c in choices
+            ):
+                return done("attention", "Check the Host gateway route and executable.")
+            resolved = str(executable)
+        elif executable and choices:
+            return done("attention", "Choose a gateway model to use the Host installation.", str(executable))
     if resolved is None:
         if in_row_cwd:
             return replace(done("missing", f"{exe} is not in {base}", exe), absent=exe)
@@ -1166,6 +1184,14 @@ def _probe_remote(cfg: Any, machine_id: str, done: Any) -> ProbeResult:
         return done(
             "attention", f"{where}; nothing here can check it without reaching the machine -- run a test", machine_id
         )
+    if getattr(cfg, "raven_model_transport", None) == "gateway":
+        from raven.agent.subagent.backends.gateway_host import validate_gateway
+        from raven.config.loader import load_config
+
+        try:
+            validate_gateway(cfg, cfg.raven_model, load_config())
+        except (ValueError, OSError):
+            return done("attention", f"{where}; check the Host gateway route and key policy", machine_id)
     snapshot = acp_snapshot_for(cfg)
     if snapshot is None:
         return done("attention", f"{where}; its ACP capabilities have not been recorded yet -- run a test", machine_id)
@@ -1193,8 +1219,8 @@ async def ping_agent(cfg: Any) -> PingResult:
     on 2026-09-07 did exactly that.
 
     So this spends one call on the agent's own quota, which is why it is reached
-    only from an explicit switch-on and never from a listing. A Kimi Code ping
-    that fails without a reason is asked once more in print mode
+    only from an explicit switch-on and never from a listing. A native Kimi Code
+    ping that fails without a reason is asked once more in print mode
     (`kimi_code.explain`), which is a second call only when the failure has
     passed in between.
 
@@ -1350,6 +1376,8 @@ async def _test_acp(cfg: Any, *, source: Source, elapsed: Any) -> TestResult:
     # minute, while the menu and the statefulness it holds are launch facts.
     snapshot = await record_capabilities(cfg)
     reply = ", ".join(snapshot.available_models[:5]) or None
+    if not snapshot.usable and getattr(cfg, "raven_model", None) is not None:
+        return TestResult(cfg.name, source, "acp", False, snapshot.detail[:_DETAIL_CAP], reply, elapsed(), None)
     if not snapshot.usable and (machine := (getattr(cfg, "machine", None) or "").strip()):
         # The follow-ups below -- asking the agent again in print mode, a fix
         # command resolved on this computer's PATH, a crash read off this
@@ -1385,6 +1413,8 @@ async def _test_acp(cfg: Any, *, source: Source, elapsed: Any) -> TestResult:
             detail, remedy = read or (snapshot.detail, None)
         return TestResult(cfg.name, source, "acp", False, detail, reply, elapsed(), remedy)
     answered = await ping_agent(cfg)
+    if answered.ok and getattr(cfg, "raven_model_transport", None) == "gateway" and not cfg.machine:
+        snapshot = await record_capabilities(cfg)
     # Verdict first on a failure, the handshake after it: "it connected and then
     # said nothing" is what went wrong, and the half that succeeded is the
     # context that separates it from an agent that is not installed.
@@ -1403,7 +1433,21 @@ def _launch_kw(cfg: Any) -> dict[str, Any]:
     return {"env": {**lent, **(getattr(cfg, "env", None) or {})}} if lent else {}
 
 
+_CAPABILITY_READS: dict[str, object] = {}
+
+
 async def record_capabilities(cfg: Any) -> Any:
+    """Publish only the latest capability read for an Agent row."""
+    token = object()
+    _CAPABILITY_READS[cfg.name] = token
+    try:
+        return await _record_capabilities(cfg, token)
+    finally:
+        if _CAPABILITY_READS.get(cfg.name) is token:
+            _CAPABILITY_READS.pop(cfg.name)
+
+
+async def _record_capabilities(cfg: Any, token: object) -> Any:
     """Measure an acp entry's capabilities live and write them down; the snapshot.
 
     The one writer the manual test, the connect and the model-menu refresh
@@ -1415,13 +1459,112 @@ async def record_capabilities(cfg: Any) -> Any:
     that had just replied. The handshake this records costs no tokens, so the
     connect and the menu read can afford it.
     """
-    from raven.acp_client.capabilities import SnapshotStore, verify_agent
+    from raven.acp_client.capabilities import SnapshotStore
 
-    snapshot = await verify_agent(cfg, **_launch_kw(cfg))
+    snapshot = await measure_capabilities(cfg)
+    if _CAPABILITY_READS.get(cfg.name) is not token:
+        return replace(
+            snapshot, status="attention", stale=True, detail="A newer capability read superseded this result."
+        )
     _note_menu_re_measured(snapshot, getattr(cfg, "name", "") or "")
     store = SnapshotStore()
-    store.record(_test_record(snapshot, store.load([cfg], allow_stale=True).get(cfg.name)))
-    return snapshot
+    previous = store.load([cfg], allow_stale=True).get(cfg.name)
+    record = _capability_record(cfg, snapshot, previous)
+    store.record(record)
+    return record if getattr(cfg, "raven_model", None) is not None else snapshot
+
+
+async def measure_capabilities(cfg: Any) -> Any:
+    """Verify the effective native or private model launch without publishing a snapshot."""
+    from raven.acp_client.capabilities import (
+        CapabilitySnapshot,
+        mode_effort_choices,
+        snapshot_fingerprint,
+        verify_agent,
+    )
+
+    if getattr(cfg, "raven_model_transport", None) == "gateway":
+        from raven.agent.subagent.backends.gateway_host import measure_gateway
+
+        return await measure_gateway(cfg)
+    if getattr(cfg, "raven_model", None) is None:
+        return await verify_agent(cfg, **_launch_kw(cfg))
+    from raven.agent.subagent.backends.model_reuse import ModelReuseError, model_session_meta, prepare_launch
+    from raven.config.loader import load_config
+
+    started = time.monotonic()
+    fingerprint = snapshot_fingerprint(cfg)
+    launcher_fingerprint = snapshot_fingerprint(cfg, include_model=False)
+    try:
+        launch = prepare_launch(cfg, cfg.raven_model, load_config())
+        await launch.warm_catalog()
+    except ModelReuseError as exc:
+        return CapabilitySnapshot(
+            agent=cfg.name,
+            fingerprint=fingerprint,
+            launcher_fingerprint=launcher_fingerprint,
+            status="attention",
+            detail=f"{exc} Check the Raven model settings or use agent settings."[:_DETAIL_CAP],
+            measured_at_ms=int(time.time() * 1000),
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+            effort_measured=False,
+        )
+    measured_cfg = cfg.model_copy(update={"command": launch.command})
+    snapshot = await verify_agent(
+        measured_cfg,
+        env={**launch.env, **cfg.env},
+        expected_models=launch.models,
+        expected_version=launch.agent_version,
+        session_meta=model_session_meta(cfg.preset),
+    )
+    modes = snapshot.available_modes
+    if mode_efforts := mode_effort_choices(modes):
+        allowed = {choice.value for choice in launch.filter_efforts(mode_efforts)} if snapshot.usable else set()
+        modes = tuple(mode for mode in modes if mode.id in allowed)
+    efforts = launch.filter_efforts(snapshot.effort_choices) if snapshot.usable else ()
+    return replace(
+        snapshot,
+        fingerprint=fingerprint,
+        launcher_fingerprint=launcher_fingerprint,
+        effort_choices=efforts,
+        effort_option=snapshot.effort_option if efforts else "",
+        available_modes=modes,
+        effort_measured=snapshot.effort_measured and snapshot.usable,
+    )
+
+
+def _capability_record(cfg: Any, snapshot: Any, previous: Any) -> Any:
+    """Retain native choices and reuse transport capabilities only for the same private launch."""
+    if getattr(cfg, "raven_model", None) is not None:
+        if previous is not None and not snapshot.usable and not snapshot.agent_version:
+            if (previous.launcher_fingerprint or previous.fingerprint) == snapshot.launcher_fingerprint:
+                snapshot = replace(snapshot, agent_version=previous.agent_version)
+        if previous is not None and previous.fingerprint == snapshot.fingerprint and not snapshot.usable:
+            from raven.acp_client.capabilities import mode_effort_choices
+
+            measured = snapshot
+            modes = measured.available_modes or previous.available_modes
+            if mode_effort_choices(modes):
+                modes = measured.available_modes
+            snapshot = replace(
+                _test_record(measured, previous),
+                agent_name=measured.agent_name or previous.agent_name,
+                agent_version=measured.agent_version or previous.agent_version,
+                protocol_version=measured.protocol_version or previous.protocol_version,
+                effort_choices=measured.effort_choices,
+                effort_option=measured.effort_option,
+                effort_measured=measured.effort_measured,
+                available_modes=modes,
+            )
+        return replace(
+            snapshot,
+            model_choices=getattr(previous, "model_choices", ()),
+            available_models=getattr(previous, "available_models", ()),
+            model_menu_measured=snapshot.model_menu_measured or bool(getattr(previous, "model_menu_measured", False)),
+        )
+    if previous is None or (snapshot.status == "ready" and getattr(snapshot, "model_menu_measured", True)):
+        return snapshot
+    return _test_record(snapshot, previous)
 
 
 #: Raven's own rows this process has already re-measured for a menu and been
@@ -1505,6 +1648,8 @@ def capabilities_wanted(cfg: Any) -> bool:
     record keeps it -- a connect must not spend a handshake re-measuring what is
     already known.
     """
+    if getattr(cfg, "raven_model_transport", None) == "gateway" and not cfg.machine:
+        return True
     snapshot = acp_snapshot_for(cfg)
     if (
         snapshot is None
@@ -1555,6 +1700,13 @@ def _test_record(snapshot: Any, previous: Any) -> Any:
     return replace(
         previous,
         fingerprint=snapshot.fingerprint,
+        launcher_fingerprint=snapshot.launcher_fingerprint,
+        agent_version=snapshot.agent_version
+        or (
+            previous.agent_version
+            if (previous.launcher_fingerprint or previous.fingerprint) == snapshot.fingerprint
+            else ""
+        ),
         stale=False,
         status=snapshot.status,
         detail=snapshot.detail,
@@ -1777,7 +1929,7 @@ async def _verify_missing_snapshots(
     while its handshake was in flight -- a manual Test, a connect -- keeps that
     verdict, whatever the handshake returned.
     """
-    from raven.acp_client.capabilities import SnapshotStore, verify_agent
+    from raven.acp_client.capabilities import SnapshotStore
 
     # After the configured rows, never before: those are the ones a run can
     # dispatch to this minute, and a slow preset adapter ahead of them would hold
@@ -1842,7 +1994,7 @@ async def _verify_missing_snapshots(
                 if mirasim_has is not None and agent_id not in mirasim_has and not own_host:
                     logger.debug("acp agent {!r}: Mira lists no {} on its host; not handshaken", name, agent_id)
                     continue
-            result = await verify_agent(cfg, **_launch_kw(cfg))
+            result = await measure_capabilities(cfg)
             _note_menu_re_measured(result, name)
             # Read again with nothing awaited between here and the write: the
             # handshake held the row for up to the ready timeout. A measurement
@@ -1858,9 +2010,13 @@ async def _verify_missing_snapshots(
             # Replace an old failure with what this attempt actually measured.
             # Failed rows are retried next boot, so a timeout is not a permanent
             # verdict. A formerly working row still keeps its old capabilities.
-            if result.status == "ready" or getattr(result, "needs_auth", False) or failed_before:
-                kept = result.status != "ready" or not getattr(result, "model_menu_measured", True)
-                record = _test_record(result, current) if current is not None and kept else result
+            if (
+                getattr(cfg, "raven_model", None) is not None
+                or result.status == "ready"
+                or getattr(result, "needs_auth", False)
+                or failed_before
+            ):
+                record = _capability_record(cfg, result, current)
                 store.record(record)
                 recorded = True
             logger.info("acp agent {!r}: auto-verify {}", name, result.status)
@@ -1877,6 +2033,7 @@ async def _verify_missing_snapshots(
 
 __all__ = [
     "capabilities_wanted",
+    "measure_capabilities",
     "record_capabilities",
     "PROBE_PROMPT",
     "PingResult",

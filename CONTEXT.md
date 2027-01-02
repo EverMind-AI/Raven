@@ -369,6 +369,11 @@ from a record held per agent, parent binding and event loop (`_SESSION_STATE`) f
 instance can resume that session -- across the pool closing the idle agent and reloading
 the session in a new process, though not across a Raven restart.
 
+For a Raven model binding, the measured menu is restricted by the selected
+Provider model's declared reasoning levels. A refused or unavailable bound effort
+fails explicitly; native Agent behavior is unchanged. Clearing also preserves an
+explicit empty provider default rather than treating it as an unknown baseline.
+
 **Session Reasoning Effort** (`agent/session_effort.py`; `session.set_effort` over RPC, `/effort` in
 the TUI, the effort row of the WebUI's model picker):
 The reasoning effort one session picked for its own model calls, kept on the session's
@@ -762,6 +767,46 @@ _Avoid_: "node" alone (a DAG node is a `run_subagent_dag` step, and the Machine
 entry already rules the bare word out for a computer); "node id" for the install
 name (a **Node id** is a delegated task's address); "agent" or "server" (it
 answers only the Raven that reaches it, only over ssh).
+
+**Model gateway** (`raven/providers/model_gateway/`, `raven/node/model_gateway.py`):
+The execution machine's boundary between an Agent and a model provider. A
+**Route plan** (`RoutePlan`) fixes the Machine installation and Host authority,
+build, Model binding, endpoint, protocols, operations and revision without
+credentials. A **Model grant** (`Grant`) binds that plan and one Host key version
+to one dispatch (`dispatch_id`) and its exclusive Agent process (`task`).
+`GrantInstall` carries the upstream key only to the gateway. A **Local token**
+(`LocalToken`) is the separate credential for that process to call the gateway.
+A **Usage event** (`UsageEvent`) records one request attempt for later reporting.
+[The control contract](docs/specs/model-gateway.md) enables catalogue sync, grant delivery,
+managed dispatch and replay after a separate v7 handshake. The **Local model gateway**
+(`LocalModelGateway`, `acp_client/model_gateway.py`) owns the listener,
+transport, credentials and pooled OpenCode processes on one event loop.
+The **Credential store** (`CredentialStore`, `providers/model_gateway/credentials.py`)
+holds active task or connection keys in memory on the execution device.
+The **Grant journal** (`GrantJournal`, `providers/model_gateway/storage.py`)
+persists public grant metadata per authority and device installation. The
+**Usage log** (`UsageLog`, `providers/model_gateway/usage.py`) orders terminal
+attempt observations for replay with a cursor independent of Agent results.
+_Avoid_: the runtime gateway (`raven/gateway/`), which serves a different protocol.
+
+**Managed dispatch** (`GatewayDispatch`, `acp_client/gateway_dispatch.py`):
+One Host dispatch bound to a single remote Agent process, verified workspace
+and grant. Its prompt is accepted separately from launch. The Node retains
+the result until the Host confirms receipt of both streams and the exit.
+The **Host policy** (`HostPolicy`, `agent/subagent/backends/gateway_host.py`)
+binds an operator subject to a device catalogue and permitted local tools.
+
+**Route policy** (`RoutePolicy`, `agent/subagent/backends/model_routes.py`):
+The Host's authorization and verified capabilities for one Machine, revision
+and Agent build. A **Route binding** (`RouteBinding`, `providers/gateway_routes.py`)
+identifies the public upstream by provider, stored model, wire model, protocol
+and endpoint. The planner intersects the declared **Route capabilities**
+(`RouteCapabilities`) of the Agent, model, gateway and policy for that binding.
+
+**Provider key policy** (`ProviderKeyPolicy`, `providers/gateway_keys.py`):
+The Host's versioned alias for a provider credential source, scoped to one
+subject, specific device installations and stored models. Preparing a Model
+grant records an audit event. Only the receiving gateway can confirm delivery.
 
 **By address** (`remote.files_note`, `raven/ops/remote_path.py`):
 How a file crosses machines: it does not. A file that comes with a task is named to the
@@ -2631,6 +2676,13 @@ set and never carried through a call; the user types one on a credential card. A
 **lent key** is a Raven provider key a sub-agent is started with (`lendKeys` on its row):
 the row names the provider, and each start reads the key into the variable the preset
 reads it from (`presets.LENDABLE_KEYS`), so it never passes through the model.
+A third-party local ACP row can instead select one **Raven model reference**
+(`ravenModel`: provider plus Model Ref). It is exclusive with the row's native
+`model` choice. The host resolves the existing provider connection at launch and
+adapts it into private process settings; credentials are never part of the stored
+reference or the ACP pool's public session identity. An unsupported connection or
+an agent that does not acknowledge the selected model is refused before prompting.
+
 _Avoid_: "config tool" for the catalog (the tool is one reader of it; the permission
 gate is another); editing `config.json` with file tools as a way to configure Raven.
 

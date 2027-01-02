@@ -1573,3 +1573,30 @@ def reset_openrouter_cache() -> None:
     # And the windows a stand-in server reported: those are this process's
     # answer for a model the next test may point somewhere else entirely.
     _ENDPOINT_WINDOWS = {}
+
+
+def tool_route_limits(stored: str, wire: str) -> tuple[int, int] | None:
+    """Prefer provider-specific limits. Only an unlisted route may inherit a wire model's limits."""
+    limits = tool_model_limits(stored)
+    if limits is not None or stored == wire or any(_table_entry(name) is not None for name in _candidates(stored)):
+        return limits
+    return tool_model_limits(wire)
+
+
+def tool_model_limits(model: str) -> tuple[int, int] | None:
+    """Offline runtime limits for a model explicitly supporting function tools."""
+    from raven.providers.litellm_setup import import_litellm
+
+    try:
+        import_litellm()
+    except Exception:
+        return None
+    if not any(
+        (_table_entry(candidate) or {}).get("supports_function_calling") is True for candidate in _candidates(model)
+    ):
+        return None
+    context = resolve_context_window(model, allow_fetch=False)
+    output = declared_max_output_tokens(model, allow_fetch=False)
+    if not context or not output:
+        return None
+    return context, min(output, max(1, context // 2))

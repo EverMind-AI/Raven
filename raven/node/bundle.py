@@ -99,4 +99,15 @@ def pinned(names: tuple[str, ...]) -> list[str]:
     return out
 
 
-__all__ = ["digest", "files", "install_name", "package_dir", "pinned", "tarball", "tree_digest"]
+def gateway_identity() -> dict:
+    """The Host and the optional worker compare the same code and dependency pins."""
+    from raven.node import protocol
+
+    return {
+        "protocol": protocol.MODEL_GATEWAY_PROTOCOL,
+        "digest": digest(),
+        "requirements": pinned(protocol.MODEL_GATEWAY_REQUIREMENTS),
+    }
+
+
+__all__ = ["digest", "files", "gateway_identity", "install_name", "package_dir", "pinned", "tarball", "tree_digest"]

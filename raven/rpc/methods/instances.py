@@ -356,9 +356,10 @@ def _drop_nodes_that_never_ran(rows: list[dict[str, Any]]) -> list[dict[str, Any
     return [r for r in rows if not (r.get("kind") == "dag-node" and r.get("status") in ("skipped", "not_executed"))]
 
 
-def _without_spawn_owner(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop the registry's internal spawn-owner token before a row goes on the wire."""
-    return [{key: value for key, value in row.items() if key != "spawnOwner"} for row in rows]
+def _without_internal_tokens(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep ownership and generation tokens internal to the registry."""
+    private = {"spawnOwner", "instanceGeneration", "directSessions", "routedSessions", "entryGeneration"}
+    return [{key: value for key, value in row.items() if key not in private} for row in rows]
 
 
 async def instances_list(
@@ -384,7 +385,7 @@ async def instances_list(
     # not a second instance, and the entry's own row already shows the handle.
     table = getattr(manager, "registry", None)
     hidden = {row.name for row in table.rows() if getattr(row, "hidden", False)} if table is not None else set()
-    reconciled = _without_spawn_owner([row for row in reconciled if row.get("agent") not in hidden])
+    reconciled = _without_internal_tokens([row for row in reconciled if row.get("agent") not in hidden])
     session_dir = _session_dir(agent_loop_factory, session_key)
     return {
         "instances": _mark_turn_start(
@@ -489,7 +490,7 @@ async def instances_create(
     # its next `subagents.instances` refresh, and a row without `resumable`
     # falls off every surface that filters on it the moment it stops being the
     # active conversation.
-    return {"instance": _mark_resumable(_without_spawn_owner([row]), manager)[0]}
+    return {"instance": _mark_resumable(_without_internal_tokens([row]), manager)[0]}
 
 
 async def instances_history(
@@ -778,8 +779,16 @@ async def instances_forget(
             if paired is not None:
                 manager.set_instance_mode(session_key, agent, paired, None)
                 manager.set_instance_model(session_key, agent, paired, None)
-    if removed and row is not None and row.get("kind") == "acp" and row.get("agentId"):
-        await _delete_acp_session(agent, str(row["agentId"]), session_key)
+    if removed and row is not None:
+        for target, profiles in (row.get("routedSessions") or {}).items():
+            for session_id in set(profiles.values()):
+                await _delete_acp_session(target, session_id, session_key)
+    if removed and row is not None and row.get("kind") == "acp":
+        sessions = row.get("directSessions") or {}
+        ids = [row.get("agentId"), *sessions.values()]
+        for session_id in dict.fromkeys(ids):
+            if session_id:
+                await _delete_acp_session(agent, str(session_id), session_key)
     return {"removed": bool(removed)}
 
 

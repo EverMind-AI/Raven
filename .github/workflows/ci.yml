@@ -99,7 +99,7 @@ jobs:
           fetch-depth: 2
 
       # Compare the tested PR merge with its base parent. A push or a missing
-      # base keeps both suites enabled. Git pathspecs also catch deletions.
+      # base keeps all suites enabled. Git pathspecs also catch deletions.
       - &agent_checks
         name: Select local agent checks
         id: agent_checks
@@ -128,6 +128,10 @@ jobs:
             'tests/integration/test_acp*' 'tests/integration/test_subagent*'
           select_checks install raven/security raven/rpc/methods/subagents.py raven/rpc/transports/ws.py \
             'tests/integration/*install*' 'tests/test_*install*' tests/test_acp_npx_fetch.py
+          select_checks models raven/providers raven/rpc/methods/subagents.py \
+            tests/test_subagent_model_reuse.py tests/test_provider_rates.py tests/test_ci_agent_checks.py \
+            'tests/test_acp*' tests/integration/test_agent_model_reuse_real_process.py \
+            tests/integration/install_environment.py
 
       - name: Install uv
         uses: astral-sh/setup-uv@v8.2.0
@@ -165,7 +169,27 @@ jobs:
         # verdict is portable; the flag stays off addopts because the Windows
         # job runs pytest with --noconftest, where the option does not exist.
         # Let idle workers take pending cases from a long parametrized suite.
-        run: make coverage-shard COVERAGE_SHARD=${{ matrix.shard }} PYTEST_ARGS="--idle-ceiling-strict --dist=worksteal"
+        run: >-
+          make coverage-shard COVERAGE_SHARD=${{ matrix.shard }}
+          PYTEST_ARGS="--idle-ceiling-strict --dist=worksteal --junitxml=${{ runner.temp }}/unit.xml"
+
+      - name: Report failing unit cases
+        if: failure()
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          path = Path(os.environ["RUNNER_TEMP"]) / "unit.xml"
+          if path.exists():
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  failure = case.find("failure")
+                  if failure is None:
+                      failure = case.find("error")
+                  if failure is not None:
+                      detail = (failure.text or failure.attrib.get("message", ""))[-6000:]
+                      detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                      print(f"::error title=Unit regression::{case.attrib['classname']}::{case.attrib['name']}%0A{detail}")
 
       - name: Test the ACP workspace handshake against the shipped launcher
         if: matrix.shard == '1/6' && steps.agent_checks.outputs.launch == 'true'
@@ -459,6 +483,46 @@ jobs:
           tests/test_cli_agents_commands.py::test_register_pins_the_resolved_row_into_the_host_roster
           tests/test_acp_windows.py tests/test_agents_oncall_flow_windows_backend.py
           -q -n 0 --tb=short
+
+      - name: Test connector model profiles and Windows environment isolation
+        if: steps.agent_checks.outputs.models == 'true'
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/test_subagent_model_reuse.py tests/test_acp_openclaw.py tests/test_acp_client_launch.py
+          tests/test_ci_agent_checks.py
+          -q -n 0 --tb=short --junitxml=${{ runner.temp }}/connector-unit.xml -o junit_family=legacy
+
+      - name: Verify the pinned native Antigravity model route
+        if: steps.agent_checks.outputs.models == 'true'
+        env:
+          RAVEN_VERIFY_MANAGED_ANTIGRAVITY: "1"
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/integration/test_agent_model_reuse_real_process.py::test_managed_windows_antigravity_model_binding
+          -m integration -q -n 0 --tb=short --junitxml=${{ runner.temp }}/connector-native.xml -o junit_family=legacy
+
+      - name: Report Windows connector verification
+        if: always()
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for name in ("connector-unit.xml", "connector-native.xml"):
+              path = Path(os.environ["RUNNER_TEMP"]) / name
+              if not path.exists():
+                  continue
+              cases = list(ET.parse(path).getroot().iter("testcase"))
+              failures = [case for case in cases if case.find("failure") is not None or case.find("error") is not None]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write(f"{name}: {len(cases)} cases, {len(failures)} failures\n\n")
+              for case in failures:
+                  failure = case.find("failure")
+                  if failure is None:
+                      failure = case.find("error")
+                  detail = (failure.text or failure.attrib.get("message", ""))[-6000:]
+                  detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::error title=Windows connector regression::{case.attrib['name']}%0A{detail}")
 
       # The launcher digest is a Windows rule, and the ubuntu shards cannot
       # measure it: they fake os.name, which leaves os.path on posixpath,

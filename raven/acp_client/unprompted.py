@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -61,6 +62,7 @@ _TURN_SEQ = itertools.count(1)
 #: Emits one event to one conversation's subscribers, fire-and-forget.
 #: ``SubagentManager._emit_event`` is the production value.
 EventSink = Callable[[str, dict[str, Any]], None]
+Owner = tuple[str, str, str, str]
 
 
 @dataclass
@@ -128,7 +130,9 @@ class UnpromptedRecorder:
         registry: Any,
         session_dir_for: Any,
         emit: EventSink | None = None,
-        announce: Callable[[str, str, str], Any] | None = None,
+        announce: Callable[..., Any] | None = None,
+        locate: Callable[[str], Awaitable[Owner | None]] | None = None,
+        flush_background: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._agent = agent
         self._registry = registry
@@ -137,8 +141,7 @@ class UnpromptedRecorder:
         # copies of it drift.
         self._session_dir_for = session_dir_for
         self._emit_sink = emit
-        # ``(session_key, handle, text) -> awaitable | None``: wake the
-        # conversation that owns the instance with what it said. Only turns
+        # Routed turns name the original entry as a fourth argument. Only turns
         # that said words go through -- a wake round that just looked at a
         # ledger (five of eight turns in the measured campaign) is a heartbeat,
         # not a report, and each wake costs a full main-agent turn. Without
@@ -148,9 +151,10 @@ class UnpromptedRecorder:
         self._wake_cb = announce
         self._pending: dict[str, _Pending] = {}
         self._idle: dict[str, asyncio.Task] = {}
-        # session id -> (session_key, handle), resolved once per turn rather than
-        # per frame: the registry is a file, and a streaming turn is many frames.
-        self._placed: dict[str, tuple[str, str]] = {}
+        self._locate_owner = locate
+        self._flush_background = flush_background
+        self._placed: dict[str, Owner] = {}
+        self._flushing: set[str] = set()
 
     async def __call__(self, method: str, params: dict[str, Any]) -> None:
         if method != "session/update":
@@ -167,7 +171,7 @@ class UnpromptedRecorder:
             text = _text_of(update)
             if text:
                 buf.said.append(text)
-                self._send(session_id, "token.delta", {"text": text})
+                await self._send(session_id, "token.delta", {"text": text})
         elif kind == _THINK:
             buf.thought.append(_text_of(update))
         elif kind in ("tool_call", "tool_call_update"):
@@ -182,7 +186,8 @@ class UnpromptedRecorder:
             self._pending.pop(session_id, None)
             await self._finish(session_id, buf)
             return
-        self._restart_idle(session_id)
+        if session_id not in self._flushing:
+            self._restart_idle(session_id)
 
     async def flush(self, session_id: str) -> None:
         """Write whatever is buffered for this session, now.
@@ -194,6 +199,12 @@ class UnpromptedRecorder:
         one between them.
         """
         self._cancel_idle(session_id)
+        if self._flush_background:
+            self._flushing.add(session_id)
+            try:
+                await self._flush_background(session_id)
+            finally:
+                self._flushing.discard(session_id)
         buf = self._pending.pop(session_id, None)
         if buf is not None:
             await self._finish(session_id, buf)
@@ -213,12 +224,12 @@ class UnpromptedRecorder:
         if placed is None:
             return
         self._placed[session_id] = placed
-        await self._mark_row(placed[0], placed[1], "running")
-        self._send(session_id, "message.start", {"turn_id": buf.turn_id})
+        await self._mark_row(placed, "running")
+        await self._send(session_id, "message.start", {"turn_id": buf.turn_id})
 
     async def _finish(self, session_id: str, buf: _Pending) -> None:
-        placed = self._placed.pop(session_id, None) or await self._locate(session_id)
-        if placed is None:
+        placed = self._placed.pop(session_id, None)
+        if placed is None or placed != await self._locate(session_id):
             if not buf.empty:
                 logger.info(
                     "acp agent {!r}: unprompted turn on session {!r} belongs to no instance this "
@@ -227,18 +238,18 @@ class UnpromptedRecorder:
                     session_id,
                 )
             return
-        session_key, handle = placed
+        session_key, agent, handle, _ = placed
         if not buf.empty:
-            self._write(session_key, handle, buf)
-            await self._wake(session_key, handle, buf)
-        await self._mark_row(session_key, handle, "completed")
+            self._write(session_key, agent, handle, buf)
+            await self._wake(session_key, agent, handle, buf)
+        await self._mark_row(placed, "completed")
         if buf.turn_id is not None:
             # The promise message.start made. Without it the pane keeps a
             # replying dot forever and never runs the settled re-read that
             # replaces the live snapshot with the record.
-            self._send_to(session_key, handle, "message.complete", {"turn_id": buf.turn_id})
+            self._send_to(placed, "message.complete", {"turn_id": buf.turn_id})
 
-    def rebind(self, *, emit: EventSink | None, announce: Callable[[str, str, str], Any] | None) -> None:
+    def rebind(self, *, emit: EventSink | None, announce: Callable[..., Any] | None) -> None:
         """Point this resident recorder at the backend that now owns the connection.
 
         The recorder lives as long as the pooled connection, which is the
@@ -251,7 +262,7 @@ class UnpromptedRecorder:
         self._emit_sink = emit
         self._wake_cb = announce
 
-    async def _wake(self, session_key: str, handle: str, buf: _Pending) -> None:
+    async def _wake(self, session_key: str, agent: str, handle: str, buf: _Pending) -> None:
         """Route a turn that said words back into its owning conversation.
 
         Gated on ``said`` rather than on ``empty``: a tool-only wake round is a
@@ -263,7 +274,11 @@ class UnpromptedRecorder:
         if self._wake_cb is None or not any(s.strip() for s in buf.said):
             return
         try:
-            ret = self._wake_cb(session_key, handle, buf.answer())
+            ret = (
+                self._wake_cb(session_key, handle, buf.answer())
+                if agent == self._agent
+                else self._wake_cb(session_key, handle, buf.answer(), agent)
+            )
             if ret is not None:
                 await ret
         except Exception as exc:  # noqa: BLE001 - a lost wake must not cost the record
@@ -271,7 +286,7 @@ class UnpromptedRecorder:
 
     # ---- the two outputs ----
 
-    def _write(self, session_key: str, handle: str, buf: _Pending) -> None:
+    def _write(self, session_key: str, agent: str, handle: str, buf: _Pending) -> None:
         """Append the finished turn, or say why it could not be placed.
 
         Failing silently here would be the same defect this whole module exists
@@ -284,8 +299,8 @@ class UnpromptedRecorder:
             logger.warning(
                 "acp agent {!r}: an unprompted turn on {}/{} was not recorded: no session "
                 "directory was bound (the dispatching manager did not hand one over)",
-                self._agent,
-                self._agent,
+                agent,
+                agent,
                 handle,
             )
             return
@@ -294,7 +309,7 @@ class UnpromptedRecorder:
 
             append_turn(
                 Path(self._session_dir_for(session_key)),
-                agent=self._agent,
+                agent=agent,
                 handle=handle,
                 session_key=session_key,
                 # Its own kind, beside `spawn` and `dag`: a reader has to be able
@@ -314,27 +329,32 @@ class UnpromptedRecorder:
                 messages=None,
                 answer=buf.answer(),
             )
-            logger.info("acp agent {!r}: recorded an unprompted turn on {}/{}", self._agent, self._agent, handle)
+            logger.info("acp agent {!r}: recorded an unprompted turn on {}/{}", agent, agent, handle)
         except Exception as exc:  # noqa: BLE001 - an audit trail must not take down the run it describes
-            logger.warning("acp agent {!r}: could not record unprompted turn: {}", self._agent, exc)
+            logger.warning("acp agent {!r}: could not record unprompted turn: {}", agent, exc)
 
-    def _send(self, session_id: str, kind: str, payload: dict[str, Any]) -> None:
+    async def _send(self, session_id: str, kind: str, payload: dict[str, Any]) -> None:
         placed = self._placed.get(session_id)
-        if placed is not None:
-            self._send_to(placed[0], placed[1], kind, payload)
+        if placed is None:
+            return
+        if self._locate_owner is not None and placed != await self._locate(session_id):
+            self._placed.pop(session_id, None)
+            return
+        self._send_to(placed, kind, payload)
 
-    def _send_to(self, session_key: str, handle: str, kind: str, payload: dict[str, Any]) -> None:
+    def _send_to(self, placed: Owner, kind: str, payload: dict[str, Any]) -> None:
         """One wire event, stamped the way ``turn.send`` stamps a direct turn's.
 
         The ``target`` is what routes it: the client demultiplexes these four
         event types on that field, into the pane of the instance it names.
         """
+        session_key, agent, handle, _ = placed
         if self._emit_sink is None:
             return
         try:
             self._emit_sink(
                 session_key,
-                {"type": kind, "payload": {**payload, "target": {"agent": self._agent, "handle": handle}}},
+                {"type": kind, "payload": {**payload, "target": {"agent": agent, "handle": handle}}},
             )
         except Exception as exc:  # noqa: BLE001 - a lost frame costs a render, never the turn
             logger.warning("acp agent {!r}: could not emit {}: {}", self._agent, kind, exc)
@@ -355,13 +375,11 @@ class UnpromptedRecorder:
             except asyncio.CancelledError:
                 return
             self._idle.pop(session_id, None)
-            buf = self._pending.pop(session_id, None)
-            if buf is not None:
-                await self._finish(session_id, buf)
+            await self.flush(session_id)
 
         self._idle[session_id] = asyncio.ensure_future(_later())
 
-    async def _mark_row(self, session_key: str, handle: str, status: str) -> None:
+    async def _mark_row(self, owner: Owner, status: str) -> None:
         """Best-effort, exactly as a spawn's own status write is.
 
         The registry row is what the instance strip and a freshly entered pane
@@ -369,30 +387,27 @@ class UnpromptedRecorder:
         because either alone leaves one of those two views stale.
         """
         try:
-            await self._registry.upsert_spawn(session_key, self._agent, handle, status)
+            session_key, agent, handle, generation = owner
+            options = {"expected_generation": generation} if generation else {}
+            await self._registry.upsert_spawn(session_key, agent, handle, status, **options)
         except Exception as exc:  # noqa: BLE001 - a status row must never fail a turn
             logger.warning("acp agent {!r}: status write failed ({}): {}", self._agent, status, exc)
 
-    async def _locate(self, session_id: str) -> tuple[str, str] | None:
-        """Which ``(session_key, handle)`` this ACP session id was bound to.
-
-        Read from the instance registry rather than kept alongside it: the
-        binding is written when a run first resolves a handle to a session, it
-        outlives every individual run, and a second copy here would be one more
-        thing to keep in step with an unbind.
-        """
+    async def _locate(self, session_id: str) -> Owner | None:
+        """Resolve a connection's session to its Raven session, entry, handle and generation."""
         try:
+            if self._locate_owner is not None:
+                return await self._locate_owner(session_id)
             records = await asyncio.to_thread(self._registry.read_records)
         except Exception as exc:  # noqa: BLE001 - a registry read must not kill the connection
             logger.warning("acp agent {!r}: could not place unprompted turn: {}", self._agent, exc)
             return None
-        for key, rec in records.items():
-            if not isinstance(rec, dict) or rec.get("agentId") != session_id:
-                continue
-            session_key, agent, handle = key
-            if agent == self._agent:
-                return session_key, handle
-        return None
+        matches = [
+            (*key, "")
+            for key, rec in records.items()
+            if isinstance(rec, dict) and rec.get("agentId") == session_id and key[1] == self._agent
+        ]
+        return matches[0] if len(matches) == 1 else None
 
 
 def _text_of(update: dict[str, Any]) -> str:

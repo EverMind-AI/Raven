@@ -225,7 +225,7 @@ def agent_meta(cfg: Any, *, snapshot: Any = None) -> AgentMeta:
     if kind == "acp":
         if snapshot is None:
             snapshot = acp_snapshot_for(cfg)
-        from raven.acp_client.capabilities import reopens_sessions
+        from raven.acp_client.capabilities import mode_effort_choices, reopens_sessions
 
         # The same reading ``AcpAgentBackend.is_stateful`` makes, so the roster
         # never offers a handle the backend would open fresh every turn.
@@ -237,6 +237,10 @@ def agent_meta(cfg: Any, *, snapshot: Any = None) -> AgentMeta:
         # offered has to be the one the agent serves, or a reader is handed a
         # value the agent then refuses.
         menus = acp_menus(snapshot)
+        if getattr(cfg, "raven_model", None) is not None and getattr(snapshot, "stale", False):
+            menus = AcpMenus(menus.models, (), False)
+            if mode_effort_choices(modes):
+                modes = ()
     elif kind == "openai":
         stateful = bool(getattr(cfg, "stateful", True))
     else:
@@ -481,9 +485,8 @@ def build_third_party_backend(
             name=cfg.name,
             command=cfg.command,
             cwd=cfg.cwd,
-            # Nothing lent to an agent on another machine: the schema drops such
-            # a key on load, and this keeps the two from disagreeing.
-            env={**({} if getattr(cfg, "machine", None) else lent_key_env(cfg)), **cfg.env},
+            env=dict(cfg.env),
+            lend_keys=tuple(getattr(cfg, "lend_keys", None) or ()),
             ready_timeout_ms=cfg.ready_timeout_ms if ready_timeout_ms is None else ready_timeout_ms,
             timeout=cfg.timeout if timeout is None else timeout,
             max_output_chars=cfg.max_output_chars,
@@ -497,6 +500,8 @@ def build_third_party_backend(
             machine=getattr(cfg, "machine", None),
             remote_cwd=getattr(cfg, "remote_cwd", None),
             preset=getattr(cfg, "preset", None),
+            raven_model=getattr(cfg, "raven_model", None),
+            gateway_config=cfg if getattr(cfg, "raven_model_transport", None) == "gateway" else None,
         )
     if kind == "openai":
         return OpenAIApiBackend(
