@@ -88,12 +88,12 @@ export function cronToRow(j: CronJobWire): CronJob {
      -- and re-saved -- an hour off. Same shape as the bug above it, one layer
      down: a value re-derived through a conversion that does not know which
      instant it is converting. */
-  const local = j.kind === 'at' && j.at_ms
+  const local = j.kind === 'at' && j.at_ms != null
     ? new Date(j.at_ms - new Date(j.at_ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
   const shape = j.kind === 'cron' ? exprShape(j.expr as string) : null
   return { id: j.id, name: j.name, on: j.enabled, what: j.message,
     freq: shape ? shape.freq : j.kind === 'every' ? 'hour' : 'once',
-    at: shape ? shape.at : '', at_local: local,
+    at: shape ? shape.at : '', at_local: local, original_at_local: local,
     ...(shape && shape.wd !== undefined ? { wd: shape.wd } : {}),
     ...(shape && shape.dom !== undefined ? { dom: shape.dom } : {}),
     when, next: j.enabled ? fmtStamp(j.next_run_at_ms) : t('gui.cron.paused'),
@@ -109,7 +109,10 @@ export function jobToSave(j: CronDraft): CronSaveParams {
   if (j.freq === 'cron') return { ...base, kind: 'cron', expr: j.at.trim() }
   if (j.freq === 'once') {
     if (!j.at_local) throw new Error('no instant')
-    return { ...base, kind: 'at', at_iso: j.at_local }
+    /* The displayed minute loses seconds and can occur twice at a DST fold.
+       Only interpret a new or edited value in the browser's time zone. */
+    const instant = !j.fresh && j.at_ms != null && j.at_local === j.original_at_local ? j.at_ms : j.at_local
+    return { ...base, kind: 'at', at_iso: new Date(instant).toISOString() }
   }
   /* A time the reader typed, and nothing else read back out of prose: the
      weekday is a number the control produced. */

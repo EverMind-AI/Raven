@@ -747,6 +747,10 @@ All notable changes to Raven are documented here.
   is refused with the rule it broke, and a hand-written row holding a preset's
   old name without a `preset` field now counts as that name already taken.
 
+- A one-time schedule set in the WebUI fires at the time picked in the browser
+  when the Raven server runs in another time zone. It was saved in the server's
+  zone, and every later save of the job moved it by the difference again.
+
 ## v0.2.7 - 2026-11-03
 
 Raven 0.2.7 is a patch release. Each conversation now keeps a Task Board of the matters it is pushing, with a Task Board page across conversations; the trajectory page is redrawn as an agent waterfall that shows an external agent's own steps and can replay a session from its first instant; a stuck DAG node can be handed to another sub-agent mid-run; Raven's own product agents share memory with their host, so five of them cost about half of what they did; and the trace store compresses what it writes. Also in this release: a conversation can ask for more or less reasoning than the configured default, DeepSeek joins the web search and fetch vendors, Skill Hub retrieval is on for onboarded installs with a switch, a self-signed model gateway can be reached with a per-section `tls_verify` opt-out, and an owner can name a registered machine by address, port or nickname.

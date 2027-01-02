@@ -11,6 +11,7 @@ import { _resetForTests as resetToasts } from '../../state/toast'
 import { domSnapshot } from '../../test/domSnapshot'
 import { mountPageRoot } from '../../test/pageRoot'
 import { CronApp } from './CronPage'
+import { cronToRow, jobToSave } from './source'
 import * as store from './store'
 
 import type { CronJob, CronSource } from './types'
@@ -228,6 +229,33 @@ describe('cron island', () => {
     expect([...document.querySelectorAll('.two-pane-main .two-pane-lab')].map((l) => l.textContent))
       .toEqual(['gui.job.name', 'gui.job.freq', 'gui.job.what', 'gui.cron.tab_runs'])
     expect(screen.queryByText('gui.cron.save')).toBeNull()
+  })
+
+  it('preserves seconds on rename but drops them once the minute has been edited', async () => {
+    const at_ms = new Date(2027, 6, 1, 12, 0, 37, 456).getTime()
+    const row = cronToRow({ id: 'j1', name: 'morning digest', message: 'read', kind: 'at', at_ms, enabled: true })
+    const saved: Array<string | undefined> = []
+    install([row], {
+      save: async (draft) => {
+        saved.push(jobToSave(draft).at_iso)
+        return { row, outcome: 'updated' }
+      },
+    })
+    await mount()
+    await act(async () => { rowText(row.name).click() })
+    await retype('renamed')
+    const input = document.querySelector<HTMLInputElement>('input[type="datetime-local"]')!
+    for (const value of ['2027-07-01T12:01', '2027-07-01T12:00']) {
+      await act(async () => {
+        fireEvent.input(input, { target: { value } })
+        fireEvent.blur(input)
+      })
+    }
+    expect(saved).toEqual([
+      new Date(at_ms).toISOString(),
+      new Date(2027, 6, 1, 12, 1).toISOString(),
+      new Date(2027, 6, 1, 12, 0).toISOString(),
+    ])
   })
 
   it('lands a refused save under the schedule control', async () => {

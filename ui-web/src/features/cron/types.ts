@@ -13,6 +13,7 @@ export interface CronJob {
   freq: 'hour' | 'day' | 'week' | 'month' | 'once' | 'cron'
   at: string
   at_local?: string
+  original_at_local?: string
   wd?: number
   /* Day of the month, for a monthly job. */
   dom?: number

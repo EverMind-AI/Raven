@@ -4,7 +4,7 @@
  * carry a rule that a reading of the code alone does not make obvious.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setTranslator } from '../../i18n/t'
 import * as confirmStore from '../../state/confirm'
@@ -33,6 +33,10 @@ const draft = (over: Partial<CronDraft>): CronDraft => ({
 } as CronDraft)
 
 beforeEach(() => {
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
 })
 
 describe('one job, contract shape to page shape', () => {
@@ -151,9 +155,47 @@ describe('one draft, page shape back to contract shape', () => {
     expect(jobToSave(draft({ freq: 'hour' }))).toMatchObject({ kind: 'every', every_seconds: 3600 })
   })
 
-  it('sends a one-shot as the instant the control produced', () => {
-    expect(jobToSave(draft({ freq: 'once', at_local: '2026-07-01T12:00' })))
-      .toMatchObject({ kind: 'at', at_iso: '2026-07-01T12:00' })
+  /* The control's value carries no zone, and the server reads a bare one in its
+     own. The reader's zone is pinned so the instant can be written out. */
+  it.each([
+    ['2026-07-01T12:00', '2026-07-01T10:00:00.000Z'],
+    ['2026-01-15T12:00', '2026-01-15T11:00:00.000Z'],
+  ])('sends a one-shot picked at %s in Madrid as %s', (at_local, at_iso) => {
+    vi.stubEnv('TZ', 'Europe/Madrid')
+    expect(jobToSave(draft({ freq: 'once', at_local }))).toMatchObject({ kind: 'at', at_iso })
+  })
+
+  it.each([
+    ['2026-07-01T10:00:00.000Z', '2026-07-01T12:00'],
+    ['2026-07-01T10:00:37.456Z', '2026-07-01T12:00'],
+    ['2026-10-25T00:30:00.000Z', '2026-10-25T02:30'],
+    ['2026-10-25T01:30:00.000Z', '2026-10-25T02:30'],
+  ])('keeps the exact instant %s when only the name changes', (at_iso, local) => {
+    vi.stubEnv('TZ', 'Europe/Madrid')
+    const row = cronToRow(job({ kind: 'at', expr: undefined, at_ms: Date.parse(at_iso) }))
+    expect(row.at_local).toBe(local)
+    expect(jobToSave({ ...row, name: 'renamed' })).toMatchObject({ kind: 'at', at_iso })
+  })
+
+  it('keeps an untouched instant if the browser changes zones while editing', () => {
+    vi.stubEnv('TZ', 'Europe/Madrid')
+    const at_iso = '2026-10-25T01:30:37.456Z'
+    const row = cronToRow(job({ kind: 'at', expr: undefined, at_ms: Date.parse(at_iso) }))
+    vi.stubEnv('TZ', 'America/New_York')
+    expect(jobToSave(row)).toMatchObject({ kind: 'at', at_iso })
+  })
+
+  it('converts an edited minute in the browser zone without reusing the stored instant', () => {
+    vi.stubEnv('TZ', 'Europe/Madrid')
+    const row = cronToRow(job({ kind: 'at', expr: undefined, at_ms: Date.parse('2026-10-25T01:30:37.456Z') }))
+    expect(jobToSave({ ...row, at_local: '2026-10-25T03:15' }))
+      .toMatchObject({ kind: 'at', at_iso: '2026-10-25T02:15:00.000Z' })
+  })
+
+  it('interprets a fresh copy of a repeated minute as a new local pick', () => {
+    vi.stubEnv('TZ', 'Europe/Madrid')
+    const row = cronToRow(job({ kind: 'at', expr: undefined, at_ms: Date.parse('2026-10-25T01:30:37.456Z') }))
+    expect(jobToSave({ ...row, fresh: true })).toMatchObject({ kind: 'at', at_iso: '2026-10-25T00:30:00.000Z' })
   })
 
   /* Refused by throwing, which is what the source turns into a rejection the
