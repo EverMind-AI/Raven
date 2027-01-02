@@ -27,6 +27,6 @@ describe('the portaled project picker', () => {
   })
 
   it('sits above the page and under the modal veil', () => {
-    expect(rule('.skillsTools-proj-pop {\n  position: fixed')).toContain('z-index: calc(var(--z-veil) - 1)')
+    expect(rule('.skillsTools-proj-pop {\n  position: absolute')).toContain('z-index: calc(var(--z-veil) - 1)')
   })
 })

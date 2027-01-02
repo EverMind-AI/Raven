@@ -410,7 +410,7 @@
 .skillsTools-proj-toggle-hint { font-size: 10px; color: var(--faint); }
 .skillsTools-proj-picker { position: relative; }
 .skillsTools-proj-pop {
-  position: fixed; top: 0; left: 0; width: 320px; max-width: calc(100vw - 32px);
+  position: absolute; top: calc(100% + 6px); right: 0; width: 320px; max-width: calc(100vw - 48px);
   z-index: calc(var(--z-veil) - 1); border-radius: 13px; border: 1px solid var(--line); background: var(--paper);
   box-shadow: var(--elev-up); padding: 6px; display: flex; flex-direction: column; gap: 2px;
 }
