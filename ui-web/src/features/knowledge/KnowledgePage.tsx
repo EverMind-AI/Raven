@@ -10,6 +10,7 @@ import * as lang from '../../state/lang'
 import * as menu from '../../state/menu'
 import { overlayRoom } from '../../state/room'
 import { show as toast } from '../../state/toast'
+import { inPillLayer } from '../../state/tooltip'
 import { FolderTree } from './FolderTree'
 import { MoveSheet } from './MoveSheet'
 import { DEFAULTS } from './source'
@@ -1463,7 +1464,7 @@ function DocView({ doc, s }: { doc: KbDoc; s: KnowledgeState }): JSX.Element {
      table, and this layer is above every row in it). */
   useEffect(() => {
     const esc = (e: globalThis.KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || inPillLayer(e.target)) return
       e.preventDefault()
       e.stopPropagation()
       /* Read now rather than closed over: this listener is registered once,

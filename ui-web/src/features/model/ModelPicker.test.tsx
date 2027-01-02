@@ -552,6 +552,28 @@ describe('the model picker, closing', () => {
     expect(pick()).toBeNull()
   })
 
+  it('keeps the picker open for a press on a clipped tooltip', () => {
+    install()
+    mount()
+    openIt()
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
+    const line = document.createElement('span')
+    tip.appendChild(line)
+    document.body.appendChild(tip)
+    act(() => {
+      line.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    })
+    expect(pick()).toBeTruthy()
+    act(() => {
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    })
+    expect(pick()).toBeNull()
+    tip.remove()
+  })
+
   it('keeps a reopened picker when an older exit settles late', async () => {
     install()
     mount()

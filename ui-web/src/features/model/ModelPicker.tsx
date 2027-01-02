@@ -29,6 +29,7 @@ import { t } from '../../i18n/t'
 import * as effort from '../../state/effort'
 import * as lang from '../../state/lang'
 import * as tier from '../../state/tier'
+import { inScrollableTip } from '../../state/tooltip'
 import { recent } from './recent'
 import * as store from './store'
 import { KIND_LABEL, sameModel } from './types'
@@ -343,7 +344,7 @@ function Pick({ at, open, onClosed }: { at: store.OpenAt; open: boolean; onClose
     const onDown = (e: PointerEvent): void => {
       const target = e.target as HTMLElement | null
       if (!target) return
-      if (target.closest('.mpick') || host.contains(target)) return
+      if (inScrollableTip(target) || target.closest('.mpick') || host.contains(target)) return
       store.close()
     }
     document.addEventListener('pointerdown', onDown, true)

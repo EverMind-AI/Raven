@@ -60,6 +60,7 @@ import { close as closeWorkdir } from './workdir'
    is the row's own doing and not this handler's. */
 function awayFromPopovers(event: PointerEvent): void {
   const target = event.target as Element
+  if (tip.inScrollableTip(target)) return
   if (!target.closest('#permPop') && !target.closest('#permChip')) closePermPopover()
   if (!target.closest('#plusPop') && !target.closest('#plusBtn')) closePlusMenu()
   if (!target.closest('#atPop') && !target.closest('#atBtn')) closeAtMenu()

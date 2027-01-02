@@ -161,7 +161,7 @@ export function MarkdownDocument({ text, menuSlot }: {
       close()
     }
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || inScrollableTip(event.target)) return
       event.preventDefault()
       event.stopPropagation()
       close(true)

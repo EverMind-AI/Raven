@@ -481,6 +481,24 @@ describe('provider detail', () => {
     expect(calls[calls.length - 1]).toEqual(['addModels', { slug: 'anthropic', models: ['gpt-5', 'o4'] }])
   })
 
+  it('keeps the add-model popover open for a press on a clipped tooltip', async () => {
+    await catalogue([
+      { id: 'gpt-5', label: 'gpt-5', kind: 'text', added: false },
+    ])
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
+    const line = document.createElement('span')
+    tip.appendChild(line)
+    document.body.appendChild(tip)
+    await act(async () => { fireEvent.pointerDown(line) })
+    expect(document.querySelector('.settings-apop')).not.toBeNull()
+    await act(async () => { fireEvent.pointerDown(document.body) })
+    expect(document.querySelector('.settings-apop')).toBeNull()
+    tip.remove()
+  })
+
   it('counts the kinds over the search result and narrows the rows to the tab', async () => {
     await catalogue([
       { id: 'gpt-5', label: 'gpt-5', kind: 'text', added: false },

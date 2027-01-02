@@ -30,6 +30,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { t } from '../i18n/t'
 import { anchorRow } from '../lib/popover'
+import { inScrollableTip } from '../state/tooltip'
 import { ProviderIcon } from './ProviderMark'
 
 import type { JSX } from 'react'
@@ -139,6 +140,7 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
     const off = (e: PointerEvent): void => {
       const t = e.target as Node | null
       if (!t) return
+      if (inScrollableTip(t)) return
       if (box.current?.contains(t)) return
       if (anchor?.contains(t)) return
       onClose()

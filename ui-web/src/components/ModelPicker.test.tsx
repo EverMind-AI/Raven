@@ -111,6 +111,22 @@ describe('model picker', () => {
     }
   })
 
+  it('keeps the picker open for a press on a clipped tooltip', () => {
+    const { closes } = draw()
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
+    const line = document.createElement('span')
+    tip.appendChild(line)
+    document.body.appendChild(tip)
+    fireEvent.pointerDown(line)
+    expect(closes).toEqual([])
+    fireEvent.pointerDown(document.body)
+    expect(closes).toEqual([1])
+    tip.remove()
+  })
+
   /* The field takes focus once the picker is placed, and without a scroll: an
      autoFocus fired while the picker was still in the flow, the drawer's scroller
      jumped to show it, and the row the picker was then placed under had moved. */

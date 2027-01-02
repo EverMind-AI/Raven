@@ -33,6 +33,7 @@ import * as selection from './selection'
 import * as shellWindow from './shellWindow'
 import * as tip from './tooltip'
 import * as visibility from './visibility'
+import * as wd from './workdir'
 
 /* happy-dom has no visual viewport. The page registers one listener on it, so
    the recorder below hooks that target as well. */
@@ -165,5 +166,30 @@ describe('the page\'s page-level listeners', () => {
         .filter((row) => row !== null)
     expect(shape(record())).toEqual(shape(ORDER))
     expect(shape(ORDER)).toHaveLength(7)
+  })
+
+  it('keeps the composer popovers open for a press on a clipped tooltip', () => {
+    const rows = record()
+    const handler = rows.filter(([, type, phase]) => type === 'pointerdown' && phase === 'capture')[1]![4] as
+      (event: PointerEvent) => void
+    wd.open()
+    expect(wd.isOpen()).toBe(true)
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
+    const line = document.createElement('span')
+    tip.appendChild(line)
+    document.body.appendChild(tip)
+    document.addEventListener('pointerdown', handler, true)
+    try {
+      line.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      expect(wd.isOpen()).toBe(true)
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      expect(wd.isOpen()).toBe(false)
+    } finally {
+      document.removeEventListener('pointerdown', handler, true)
+      wd._resetForTests()
+    }
   })
 })

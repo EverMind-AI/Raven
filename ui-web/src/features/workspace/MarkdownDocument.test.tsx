@@ -273,6 +273,36 @@ describe('a markdown document outline', () => {
     }
   })
 
+  it('leaves Escape aimed at a clipped tooltip to the tooltip while the outline menu stays open', () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      act(() => { details.open = true })
+      const tip = document.createElement('div')
+      tip.className = 'tipp'
+      tip.dataset.on = 'true'
+      tip.dataset.scroll = 'true'
+      tip.tabIndex = 0
+      const line = document.createElement('span')
+      tip.appendChild(line)
+      document.body.appendChild(tip)
+      tip.focus()
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      act(() => { tip.dispatchEvent(esc) })
+      expect(esc.defaultPrevented).toBe(false)
+      expect(details.open).toBe(true)
+      expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+      expect(document.activeElement).toBe(tip)
+      tip.remove()
+    } finally {
+      restore()
+      host.remove()
+    }
+  })
+
   it('takes the keyboard into the portal menu and returns it on Escape', () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
