@@ -29,7 +29,7 @@ make test-ui
 make test-tui
 make check-large-files
 make check-commits
-make check-pr-title
+make check-pr-title PR_TITLE='fix: handle empty session'
 make check-source-language
 make coverage-diff
 ```
@@ -45,7 +45,8 @@ Two PR gates are easy to miss, because neither runs inside `make lint` or `make 
   `COVERAGE_BASE_REF` (default `origin/main`). Run `make coverage` first, then this.
 - **English-only source.** `make check-source-language` rejects added lines that are not
   English outside the exempted zones, and `make check-commits` / `make check-pr-title`
-  hold commit subjects and the PR title to Conventional Commits.
+  (which reads the title from `PR_TITLE`) hold commit subjects and the PR title to
+  Conventional Commits.
 
 The repository uses:
 
