@@ -15,6 +15,7 @@ interface Row { id: string; title: string; naming?: boolean }
    than typed here: the case below is about a title written under one language and
    read under the other, and either one typed in would only agree with itself. */
 const NEW_TASK = (messages as { ui: Record<string, Record<string, string>> }).ui['gui.new_task']!
+const ATT_NOTE = (messages as { ui: Record<string, Record<string, string>> }).ui['gui.att.note']!
 
 /* The four naming verbs driven together: they only make sense that way, and
    each one on its own would only assert that it exists. */
@@ -39,7 +40,7 @@ async function harness({ rows, current, titleCall, words }: {
       },
       'src/i18n/t': {
         t: words ?? ((key: string) => key),
-        I18N: { ui: { 'gui.new_task': NEW_TASK } },
+        I18N: { ui: { 'gui.new_task': NEW_TASK, 'gui.att.note': ATT_NOTE } },
       },
       'src/lib/dom': {
         $: looseQuery(),
@@ -151,6 +152,43 @@ describe('the live naming block', () => {
       expect(rows[0]!.title).toBe('please cut a desktop release for the beta channel')
       expect(h.heading.textContent).toBe('please cut a desktop release for the beta channel')
       expect(h.heading.classList.contains('skel')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('falls back to the quoted body instead of the quote marker', async () => {
+    const { withQuote } = await import('../../lib/quote')
+    const rows: Row[] = [{ id: 's1', title: 'gui.new_task' }]
+    const h = await harness({ rows, current: 's1', titleCall: async () => ({ title: null }) })
+    vi.useFakeTimers()
+    try {
+      h.beginNaming(withQuote('follow up\nsecond line', { answer: 1, text: 'First answer' }))
+
+      await vi.advanceTimersByTimeAsync(12_000)
+      await vi.waitFor(() => expect(rows[0]!.naming).toBe(false))
+
+      expect(rows[0]!.title).toBe('follow up')
+      expect(h.heading.textContent).toBe('follow up')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a quoted message with no typed body from leaking its marker into the title', async () => {
+    const { withQuote } = await import('../../lib/quote')
+    const rows: Row[] = [{ id: 's1', title: 'gui.new_task' }]
+    const h = await harness({ rows, current: 's1', titleCall: async () => ({ title: null }) })
+    const note = `${(ATT_NOTE as Record<string, string>).en!}\n- uploads/shot.png`
+    vi.useFakeTimers()
+    try {
+      h.beginNaming(`${withQuote('', { answer: 1, text: 'First answer' })}\n\n${note}`)
+
+      await vi.advanceTimersByTimeAsync(12_000)
+      await vi.waitFor(() => expect(rows[0]!.naming).toBe(false))
+
+      expect(rows[0]!.title).toBe('gui.new_task')
+      expect(h.heading.textContent).not.toContain('untrusted')
     } finally {
       vi.useRealTimers()
     }

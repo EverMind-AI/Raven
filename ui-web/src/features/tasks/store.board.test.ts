@@ -838,4 +838,14 @@ describe('moving a group on', () => {
 
     expect(store.takeMoveOn('s1', answered)).toEqual({ text: answered, moveOn: 'g_1' })
   })
+
+  it('keeps a quote boundary at a blank line when there are no typed words', async () => {
+    const { quotedMessage, withQuote } = await import('../../lib/quote')
+    const raw = withQuote('', { answer: 1, text: 'First answer' })
+    store.moveOn('s1', fix)
+
+    const moved = store.takeMoveOn('s1', raw)
+    expect(moved).toEqual({ text: `On "Fix bug A":\n\n${raw}`, moveOn: 'g_1' })
+    expect(quotedMessage(moved!.text)).toEqual({ body: 'On "Fix bug A":', quote: { answer: 1, text: 'First answer' } })
+  })
 })

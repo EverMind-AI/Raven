@@ -11,6 +11,7 @@
  */
 
 import type { ImageSize } from '../../lib/attachments'
+import type { Quote } from '../../lib/quote'
 import type { SnapshotRow } from '../dag/nodes'
 import type { DagNode } from '../dag/types'
 
@@ -200,6 +201,7 @@ export interface AskData {
      find where a turn began reads it -- see collapse() and foldRuns(). */
   midTurn?: boolean
   body: string
+  quote?: Quote
   atts: string[]
   imageSizes?: ReadonlyMap<string, ImageSize>
   when: string
@@ -485,6 +487,8 @@ export interface TranscriptSource {
   clean(text: unknown): string
   okOf(name: string, preview: string): boolean
   branch?: (text: string) => void
+  quote?: (lane: Lane, answer: AnswerData, selection?: string) => void
+  revealQuote?: (quote: Quote) => void
   /* `dag.get`'s own `run.files` rows, unreduced. They were being mapped down to
      four fields on the way in, which is why a restored card could never show a
      dependency or a prompt: the adapter (features/dag/nodes.ts) reads the wire

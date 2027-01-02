@@ -1,0 +1,122 @@
+{
+  "cases": [
+    {
+      "name": "no tail",
+      "after": "",
+      "accepted": true
+    },
+    {
+      "name": "image annotation after one newline",
+      "after": "\n[Image: shot.png (path: /w/shot.png) | 1x1px]",
+      "accepted": true
+    },
+    {
+      "name": "image annotation after a blank line",
+      "after": "\n\n[Image: shot.png (path: /w/shot.png) | 1x1px]",
+      "accepted": true
+    },
+    {
+      "name": "attachment annotation after a blank line",
+      "after": "\n\n[Attachment: notes.pdf (path: /w/notes.pdf) - use the tool to read it]",
+      "accepted": true
+    },
+    {
+      "name": "several annotations",
+      "after": "\n\n[Image: a.png (path: /w/a.png) | 1x1px]\n[Attachment: b.pdf (path: /w/b.pdf)]",
+      "accepted": true
+    },
+    {
+      "name": "composer attachment note",
+      "after": "\n\n[attachments, saved in the workspace]\n- uploads/a.txt",
+      "accepted": true
+    },
+    {
+      "name": "arbitrary heading with path lines",
+      "after": "\n\n[files]\n- a.txt",
+      "accepted": true
+    },
+    {
+      "name": "attachment note with runtime line and blank line",
+      "after": "\n\n[attachments]\n\n- a.md\n[Image: a.md (path: /w/a.md) | 1x1px]",
+      "accepted": true
+    },
+    {
+      "name": "trailing newline after the note",
+      "after": "\n",
+      "accepted": true
+    },
+    {
+      "name": "two blank lines",
+      "after": "\n\n",
+      "accepted": false
+    },
+    {
+      "name": "prose after one newline",
+      "after": "\nnext",
+      "accepted": false
+    },
+    {
+      "name": "prose after attachment note",
+      "after": "\n\n[attachments]\n- a.md\nprose",
+      "accepted": false
+    },
+    {
+      "name": "runtime-looking line without path",
+      "after": "\n[Image: whatever]",
+      "accepted": false
+    },
+    {
+      "name": "runtime-looking line with trailing prose",
+      "after": "\n[Image: shot (path: /w/shot.png)] trailing prose",
+      "accepted": false
+    },
+    {
+      "name": "heading without path",
+      "after": "\n\n[files]",
+      "accepted": false
+    },
+    {
+      "name": "heading after one newline",
+      "after": "\nplain heading\n- a.txt",
+      "accepted": false
+    },
+    {
+      "name": "quote only after an image placeholder",
+      "body": "",
+      "placeholder": true,
+      "after": "\n\n[Image: shot.png (path: /w/shot.png) | 1x1px]",
+      "accepted": true
+    },
+    {
+      "name": "body after an image placeholder",
+      "placeholder": true,
+      "after": "\n\n[attachments]\n- uploads/a.png\n\n[Image: a.png (path: /w/uploads/a.png) | 1x1px]",
+      "accepted": true
+    },
+    {
+      "name": "literal image prefix with a composer attachment note",
+      "prefix": "[image] ",
+      "after": "\n\n[attachments, saved in the workspace]\n- uploads/a.txt",
+      "accepted": true
+    },
+    {
+      "name": "literal image prefix with a runtime attachment annotation",
+      "prefix": "[image] ",
+      "after": "\n\n[attachments, saved in the workspace]\n- uploads/a.txt\n\n[Attachment: a.txt (path: /w/uploads/a.txt)]",
+      "accepted": true
+    },
+    {
+      "name": "literal image prefix with an un-inlined image annotation",
+      "prefix": "[image] ",
+      "after": "\n\n[Image: a.png (path: /w/a.png)]",
+      "accepted": true
+    },
+    {
+      "name": "placeholder with trailing prose",
+      "body": "",
+      "placeholder": true,
+      "after": "\nnext",
+      "accepted": false
+    }
+  ]
+}

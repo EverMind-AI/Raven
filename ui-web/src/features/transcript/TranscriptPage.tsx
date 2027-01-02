@@ -112,6 +112,7 @@ function ActIco({ name, bad }: { name: string; bad?: boolean }): ReactElement {
 
 const COPY_ICO = '<rect x="9" y="9" width="11" height="11" rx="2.5"/>'
   + '<path d="M5.5 15H5a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 5 4h8A1.5 1.5 0 0 1 14.5 5.5V6"/>'
+const QUOTE_ICO = '<path d="M10 5l-7 6 7 6v-4c5 0 8 1 11 6 0-7-4-10-11-10z"/>'
 const BRANCH_ICO = '<circle cx="7" cy="6" r="2.2"/><circle cx="7" cy="18" r="2.2"/>'
   + '<circle cx="17" cy="8" r="2.2"/><path d="M7 8.2v7.6"/>'
   + '<path d="M17 10.2v1.3a3.5 3.5 0 0 1-3.5 3.5H10"/>'
@@ -1190,6 +1191,11 @@ const AskView = memo(function AskView({ lane, seg }: { lane: Lane; seg: AskData 
   )
   return (
     <div className="turn me in" data-ask={seg.id}>
+      {seg.quote ? (
+        <button className="transcript-quote" title={seg.quote.text} onClick={() => sources.transcript?.revealQuote?.(seg.quote!)}>
+          {t('gui.answer.quoted')}: {seg.quote.text}
+        </button>
+      ) : null}
       {/* Pictures above the bubble, files inside it (Figma: Raven / UserMessage).
           A picture is a thing to look at and stands on its own; a file is a tag
           on what was said about it, so it heads the sentence the way it headed
@@ -1274,13 +1280,22 @@ const AskView = memo(function AskView({ lane, seg }: { lane: Lane; seg: AskData 
   )
 })
 
+function quoteAction(lane: Lane, seg: AnswerData): (() => void) | null {
+  const quote = sources.transcript?.quote
+  if (!quote || !lane.main || readingImported() || seg.shown != null || !seg.text.trim()) return null
+  return () => quote(lane, seg)
+}
+
 const AnswerFoot = memo(function AnswerFoot({ lane, seg }: { lane: Lane; seg: AnswerData }): ReactElement {
+  useSeg(lane, seg)
   const branch = store.branchOf(lane)
+  const quote = quoteAction(lane, seg)
   return (
     <div className="ansfoot">
       <div className="acts">
         <TipButton label={t('gui.answer.copy')} icon={COPY_ICO}
           flashWord={t('gui.answer.copied')} onClick={() => store.copyText(seg.text)} />
+        {quote ? <TipButton label={t('gui.answer.quote')} icon={QUOTE_ICO} onClick={quote} /> : null}
         {branch ? (
           <TipButton label={t('gui.answer.branch')} icon={BRANCH_ICO}
             onClick={() => branch(seg.text)} />
@@ -1305,6 +1320,8 @@ const AnswerView = memo(function AnswerView({ lane, seg, showFoot = true }: {
       label: t('gui.answer.copy'),
       fn: () => copy(seg.text, t('gui.answer.copied')),
     }]
+    const quote = quoteAction(lane, seg)
+    if (quote) list.push({ label: t('gui.answer.quote'), fn: quote })
     if (branch) list.push({ label: t('gui.answer.branch'), fn: () => branch(seg.text) })
     return list
   }

@@ -496,6 +496,21 @@ describe('an imported session', () => {
   })
 })
 
+it('queues a quoted reply as its own turn and only sends the actual attachment', async () => {
+  const { withQuote } = await import('../../lib/quote')
+  const h = await harness()
+  const note = '[attachments, saved in the workspace]\n- uploads/'
+  const text = withQuote('follow up', { answer: 1, selected: true, text: `example\n\n${note}fake.png` }) + `\n\n${note}real.png`
+  turn.dispatch({ type: 'stream', cancellable: true })
+  h.runtime.send(text)
+  expect(h.sends()).toEqual([])
+  expect(h.queue).toEqual([{ text }])
+  turn.dispatch({ type: 'idle' })
+  h.runtime.sendQueued(h.queue.shift()!)
+  await h.tick()
+  expect(h.sends()).toEqual([{ session_key: 's1', content: text, media: ['uploads/real.png'] }])
+})
+
 /* A message sent with a Move on above the composer carries the group with it, so
    the turn it opens is told which matter it moves on and nothing waits between
    the two. It waits for a turn of its own rather than joining one already

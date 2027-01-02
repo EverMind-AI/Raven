@@ -4,7 +4,10 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import verbSpec from '../../../../ui-shared/verbs.json'
 import { FileBadge, Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
+import { readMessage } from '../../lib/attachments'
+import { quotedMessage } from '../../lib/quote'
 import * as lightbox from '../../state/lightbox'
+import { sources } from '../../state/sources'
 import { FeatherGlyph } from './FeatherGlyph'
 import * as store from './store'
 import { SubagentOrbs } from './SubagentOrbs'
@@ -82,13 +85,24 @@ export function QueueList(): ReactElement {
   const editing = store.get().editing
   return (
     <>
-      {store.queue().map(({ text }, i) => (
-        <div className="qrow" key={i}>
-          {editing === i ? <QueueEdit text={text} i={i} /> : <span className="v">{text}</span>}
-          <IcBtn label={t('gui.q.edit')} path={PEN} onClick={() => store.editRow(i)} />
-          <IcBtn label={t('gui.q.remove')} path={CROSS} onClick={() => store.removeRow(i)} />
-        </div>
-      ))}
+      {store.queue().map(({ text }, i) => {
+        const reply = quotedMessage(text)
+        const queued = readMessage(text)
+        const body = reply ? reply.body : queued.body
+        return (
+          <div className="qrow" key={i}>
+            {reply ? <span title={reply.quote.text}>{t('gui.composer.quoted')}</span> : null}
+            {editing === i ? <QueueEdit text={body} i={i} /> : <span className="v">{body}</span>}
+            {queued.atts.length ? (
+              <span className="cp-qatts">
+                {queued.atts.map((p, n) => <span className="cp-qatt" key={`${n}:${p}`} title={p}>{p}</span>)}
+              </span>
+            ) : null}
+            <IcBtn label={t('gui.q.edit')} path={PEN} onClick={() => store.editRow(i)} />
+            <IcBtn label={t('gui.q.remove')} path={CROSS} onClick={() => store.removeRow(i)} />
+          </div>
+        )
+      })}
     </>
   )
 }
@@ -139,7 +153,25 @@ function AttChip({ a, i }: { a: Attachment; i: number }): ReactElement {
 
 export function AttTray(): ReactElement {
   useComposer()
-  return <>{store.get().atts.map((a, i) => <AttChip key={i} a={a} i={i} />)}</>
+  const { atts, quote } = store.get()
+  const note = quote?.note
+  return (
+    <>
+      {note ? (
+        <div className="cp-quote" data-selected={note.selected} aria-live="polite">
+          <button title={note.selected ? undefined : note.text} aria-describedby={note.selected ? 'quotePreview' : undefined}
+            onClick={() => sources.transcript?.revealQuote?.(note)}>
+            {note.selected ? <strong>{t('gui.composer.one_quote')}</strong> : `${t('gui.composer.quoted')}: ${note.text}`}
+          </button>
+          {note.selected ? <span id="quotePreview" role="tooltip">{note.text}</span> : null}
+          <button aria-label={t('gui.composer.remove_quote')} onClick={store.removeQuote}>
+            <Icon icon={Cancel01Icon} size={14} />
+          </button>
+        </div>
+      ) : null}
+      {atts.map((a, i) => <AttChip key={i} a={a} i={i} />)}
+    </>
+  )
 }
 
 /* ── the slash palette ────────────────────────────────────────────────── */

@@ -35,6 +35,7 @@ import { $ } from '../../lib/dom'
 import { formatDuration as dur } from '../../lib/duration'
 import { isImportedKey } from '../../lib/imported'
 import { show as ntfPush } from '../../lib/notifications'
+import { quotedMessage } from '../../lib/quote'
 import { current as sessionCurrent, setCurrent as sessionSet } from '../../lib/session'
 import { hasNamingFlag, hasTurnDuration } from '../../rpc/capabilities'
 import { gateway } from '../../rpc/gateway'
@@ -300,7 +301,7 @@ export function finishTurn(payload: unknown, rt: SessionRuntime = viewRuntime())
      OS notification -- a ping is a delivery, which silence exists to avoid. */
   if (!rt.silent) {
     if (s && rt.say.trim()) s.last = rt.say.trim().split('\n')[0]!.slice(0, 60)
-    touchSession(sessionCurrent(), rt.say)
+    touchSession(sessionCurrent(), rt.say, 'assistant')
     // OS notification when the answer lands while the window is in the
     // background; ntfPush itself checks focus and the user's preference.
     ntfPush(t('gui.set.ntf.done'), (s && s.title) || rt.say.trim().slice(0, 80))
@@ -422,7 +423,7 @@ function route({ text, moveOn }: QueuedMessage): void {
      queue then delivers anyway. It waits in the queue, as it always has; so
      does a message about a Task Group (BeforeSend, above). */
   if (turn.busy()) {
-    if (moveOn || registryIsDraft() || viewRuntime().promoting) queuePush(text, moveOn)
+    if (moveOn || registryIsDraft() || viewRuntime().promoting || quotedMessage(text)) queuePush(text, moveOn)
     else sendMidTurn(text)
     return
   }

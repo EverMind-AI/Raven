@@ -985,6 +985,46 @@
       "en": "Copy",
       "zh": "复制"
     },
+    "gui.answer.quote": {
+      "en": "Quote answer",
+      "zh": "引用回答"
+    },
+    "gui.answer.quote_selection": {
+      "en": "Quote selection",
+      "zh": "引用所选文字"
+    },
+    "gui.answer.quote_too_long": {
+      "en": "Selection too long to quote (max 4000 characters)",
+      "zh": "所选文字过长，无法引用（最多 4000 个字符）"
+    },
+    "gui.answer.quoted": {
+      "en": "Quoted answer",
+      "zh": "引用的回答"
+    },
+    "gui.answer.missing": {
+      "en": "This answer is no longer available.",
+      "zh": "此回答已不可用。"
+    },
+    "gui.composer.one_quote": {
+      "en": "1 quote",
+      "zh": "1 条引用"
+    },
+    "gui.composer.quoted": {
+      "en": "Quoted answer",
+      "zh": "引用的回答"
+    },
+    "gui.composer.missing": {
+      "en": "This answer is no longer available. Remove the quote or select another answer.",
+      "zh": "此回答已不可用。请移除引用或选择其他回答。"
+    },
+    "gui.composer.remove_quote": {
+      "en": "Remove quote",
+      "zh": "移除引用"
+    },
+    "gui.composer.quote_command": {
+      "en": "Remove the quote before running a command.",
+      "zh": "请先移除引用，再执行命令。"
+    },
     "gui.answer.regen": {
       "en": "Regenerate",
       "zh": "重新生成"

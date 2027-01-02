@@ -8,6 +8,7 @@
  */
 
 import { t } from '../../i18n/t'
+import { startsWithQuote } from '../../lib/quote'
 import { current as sessionCurrent } from '../../lib/session'
 import { sources } from '../../state/sources'
 import { makeStore } from '../../state/store'
@@ -447,7 +448,8 @@ export function takeMoveOn(sessionKey: string | null, text: string): { text: str
   if (!held) return null
   clearMoveOn()
   const head = t('gui.tasks.board.answer_head', { title: held.title })
-  return { text: text.includes(head) ? text : `${head}\n${text}`, moveOn: held.groupId }
+  if (text.includes(head)) return { text, moveOn: held.groupId }
+  return { text: `${head}\n${startsWithQuote(text) ? '\n' : ''}${text}`, moveOn: held.groupId }
 }
 
 const newestFirst = (a: TaskGroup, b: TaskGroup): number => b.updated_at - a.updated_at

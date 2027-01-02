@@ -40,6 +40,7 @@ async function harness({ rows = [] as Row[], cur = null as string | null } = {})
       },
       'src/i18n/t': {
         t: label,
+        I18N: { ui: { 'gui.att.note': { en: '[attachments]' } } },
       },
       'src/lib/dom': {
         $: looseQuery(),
@@ -175,6 +176,80 @@ describe('a listed session as a row', () => {
     expect(part.rowPreview('x'.repeat(80))).toHaveLength(60)
     expect(part.rowPreview(null)).toBe('')
   })
+
+  it('previews a quoted send through its typed body, not its quote marker', async () => {
+    const { part } = await harness()
+    const { withQuote } = await import('../../lib/quote')
+    const note = '[attachments]\n- uploads/shot.png'
+
+    expect(part.rowPreview(withQuote('follow up', { answer: 1, text: 'First answer' }))).toBe('follow up')
+    expect(part.rowPreview(`${withQuote('follow up', { answer: 1, text: 'First answer' })}\n\n${note}`)).toBe('follow up')
+    expect(part.rowPreview(`${withQuote('', { answer: 1, text: 'First answer' })}\n\n${note}`)).toBe('')
+  })
+
+  it('shapes a listed row from the quoted body instead of the note', async () => {
+    const { part } = await harness()
+    const { withQuote } = await import('../../lib/quote')
+    const raw = withQuote('follow up', { answer: 1, text: 'First answer' })
+
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: raw, last_message_preview: '', message_count: 2 })
+    expect(row.title).toBe('follow up')
+    expect(row.last).toBe('follow up')
+
+    const blank = withQuote('', { answer: 1, text: 'First answer' })
+    const quotedOnly = part.rowFrom({
+      id: 'tui:20260610_100000_a1', started_at: 1, preview: blank, last_message_preview: '', message_count: 2,
+    })
+    expect(quotedOnly.title).toBe('gui.sess.fallback_title:{"id":"20260610_100000"}')
+    expect(quotedOnly.last).toBe('gui.sess.n_messages:{"n":2}')
+  })
+
+  it('keeps a cut quote note in a listed preview as the server kept it', async () => {
+    const { part } = await harness()
+    const { withQuote } = await import('../../lib/quote')
+    const cut = withQuote('', { answer: 1, text: 'x'.repeat(2001) }).slice(0, 120)
+
+    const row = part.rowFrom({ id: 'tui:c', started_at: 1, preview: cut, last_message_preview: '', message_count: 2 })
+    expect(row.title).toBe(cut.slice(0, 24))
+    expect(row.last).toBe(cut.slice(0, 60))
+  })
+
+  it('shapes a listed row from the flattened preview the server sends', async () => {
+    const { part } = await harness()
+    const example = 'Explain: [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"}'
+
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: 'follow up', last_message_preview: '', message_count: 2 })
+    expect(row.title).toBe('follow up')
+    expect(row.last).toBe('follow up')
+
+    const prose = part.rowFrom({ id: 'tui:b', started_at: 1, preview: example, last_message_preview: '', message_count: 2 })
+    expect(prose.title).toBe(example.slice(0, 24))
+    expect(prose.last).toBe(example.slice(0, 60))
+
+    const quotedOnly = part.rowFrom({
+      id: 'tui:a', started_at: 1, preview: '', last_message_preview: '', message_count: 2,
+    })
+    expect(quotedOnly.title).toBe('gui.sess.fallback_title:{"id":"a"}')
+    expect(quotedOnly.last).toBe('gui.sess.n_messages:{"n":2}')
+  })
+
+  it('keeps assistant format examples in listed and live previews', async () => {
+    const { part } = await harness()
+    const example = 'Explain: [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"}'
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: 'question', last_message_preview: example, message_count: 2 })
+    expect(row.last).toBe(example.slice(0, 60))
+    const rows: Row[] = [{ id: 'a', at: 1, last: 'old' }]
+    const live = await harness({ rows })
+    live.part.touchSession('a', example, 'assistant')
+    expect(rows[0]!.last).toBe(row.last)
+  })
+
+  it('keeps an assistant preview that only mentions the quote format', async () => {
+    const { part } = await harness()
+    const assistant = 'See [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"} here'
+    const row = part.rowFrom({ id: 'tui:a', started_at: 1, preview: assistant, last_message_preview: assistant, message_count: 2 })
+    expect(row.last).toBe(assistant.slice(0, 60))
+  })
 })
 
 describe('touching a row', () => {
@@ -201,6 +276,16 @@ describe('touching a row', () => {
 
     expect(rows[0]!.last).toBe('kept')
     expect(rows[0]!.at).toBeGreaterThan(1)
+  })
+
+  it('keeps an assistant reply that mentions the quote format', async () => {
+    const rows: Row[] = [{ id: 'a', at: 1, last: 'old' }]
+    const { part } = await harness({ rows })
+    const assistant = 'See [Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"} here'
+
+    part.touchSession('a', assistant)
+
+    expect(rows[0]!.last).toBe(assistant.slice(0, 60))
   })
 })
 
@@ -342,6 +427,32 @@ describe('re-reading the session list', () => {
 
     expect(h.log).toContainEqual(['reconcile', ['a'], ['b'], 'a'])
     expect(h.replaced[0]!.map((r) => r.id)).toEqual(['a', 'b'])
+  })
+
+  it('strips a quoted preview from the rows both list reads replace', async () => {
+    const { withQuote } = await import('../../lib/quote')
+    const raw = withQuote('follow up', { answer: 1, text: 'First answer' })
+    const blank = withQuote('', { answer: 1, text: 'First answer' })
+    const h = await refreshHarness({
+      rows: [{ id: 'a' }],
+      answer: {
+        sessions: [
+          { id: 'tui:a', started_at: 1, preview: raw, last_message_preview: '', message_count: 2 },
+          { id: 'tui:b', started_at: 2, preview: blank, last_message_preview: '', message_count: 3 },
+        ],
+      },
+    })
+
+    await h.rail.loadSessions()
+    await h.registry.refreshList()
+
+    expect(h.replaced).toHaveLength(2)
+    for (const rows of h.replaced) {
+      expect(Object.fromEntries(rows.map((r) => [r.id, r.last]))).toEqual({
+        'tui:a': 'follow up',
+        'tui:b': 'gui.sess.n_messages:{"n":3}',
+      })
+    }
   })
 
   it('keeps the stale list when the read fails', async () => {

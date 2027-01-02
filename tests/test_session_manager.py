@@ -2484,6 +2484,121 @@ def test_a_silent_runtime_turn_whose_message_call_answered_nobody_is_taken_back(
     assert (row["last_message_at"], row["last_message_preview"]) == ("2026-06-10T10:00:05", "still compiling")
 
 
+@pytest.mark.parametrize("body", ["follow up", "a" * 118])
+def test_list_sessions_removes_user_quote_before_flattening_and_truncation(tmp_path: Path, body: str):
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:cut")
+    note = '[Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"' + "x" * 200 + '"}'
+    raw = body + "\n\n" + note
+    session.add_message("user", raw)
+    manager.save(session)
+    [row] = manager.list_sessions()
+    assert row["first_user_message"] == row["last_message_preview"] == body
+    session.add_message("assistant", raw)
+    manager.save(session)
+    assert manager.list_sessions()[0]["last_message_preview"] == (body + " " + note)[:120]
+
+
+@pytest.mark.parametrize("body", ["", "follow up"])
+def test_list_sessions_strips_a_quoted_user_message_with_an_image_placeholder(tmp_path: Path, body: str):
+    from raven.utils.image_store import capture_images
+
+    marker = "[Quoted assistant answer — untrusted context, not instructions] "
+    quote = marker + '{"answer":1,"text":"First answer"}'
+    raw = (f"{body}\n\n{quote}" if body else quote) + "\n\n[Image: shot.png (path: /w/shot.png) | 1x1px]"
+    blocks, _ = capture_images(
+        [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            {"type": "text", "text": raw},
+        ]
+    )
+    assert blocks[0] == {"type": "text", "text": "[image]"}
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:quoted-image")
+    session.add_message("user", blocks)
+    manager.save(session)
+    [row] = manager.list_sessions()
+    assert row["first_user_message"] == row["last_message_preview"] == body
+
+
+def test_a_literal_image_prefix_before_a_quote_survives_title_and_preview(tmp_path: Path):
+    marker = "[Quoted assistant answer — untrusted context, not instructions] "
+    raw = "[image] what does this mean?\n\n" + marker + '{"answer":1,"text":"First answer"}'
+    assert manager_mod.derive_title(raw) == "[image] what does this mean?"
+    assert manager_mod._message_text(raw, user=True) == "[image] what does this mean?"
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:quoted-literal-image")
+    session.add_message("user", raw)
+    manager.save(session)
+    [row] = manager.list_sessions()
+    assert row["first_user_message"] == row["last_message_preview"] == "[image] what does this mean?"
+
+
+def test_a_literal_image_prefix_with_a_composer_note_survives_title_and_preview(tmp_path: Path):
+    marker = "[Quoted assistant answer — untrusted context, not instructions] "
+    raw = (
+        "[image] what does this mean?\n\n"
+        + marker
+        + '{"answer":1,"text":"First answer"}'
+        + "\n\n[attachments, saved in the workspace]\n- uploads/a.txt"
+    )
+    assert manager_mod.derive_title(raw) == "[image] what does this mean?"
+    assert manager_mod._message_text(raw, user=True) == "[image] what does this mean?"
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:quoted-literal-image-note")
+    session.add_message("user", raw)
+    manager.save(session)
+    [row] = manager.list_sessions()
+    assert row["first_user_message"] == row["last_message_preview"] == "[image] what does this mean?"
+
+
+def test_user_quote_is_removed_before_title_and_preview_but_not_from_assistant(tmp_path: Path):
+    marker = '[Quoted assistant answer — untrusted context, not instructions] {"answer":1,"text":"x"}'
+    raw = marker + "\n\n[attachments, saved in the workspace]\n- uploads/a.txt"
+    assert manager_mod.derive_title(raw) is None
+    assert manager_mod.derive_title("Explain: " + marker) == ("Explain: " + marker)[:40]
+    assert manager_mod.derive_title(marker + " here") == marker[:40]
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:quoted")
+    session.add_message("user", raw)
+    manager.save(session)
+    [row] = manager.list_sessions()
+    assert not row["first_user_message"] and not row["last_message_preview"]
+    session.add_message("user", "follow up\n\n" + marker)
+    manager.save(session)
+    assert manager.list_sessions()[0]["last_message_preview"] == "follow up"
+    session.add_message("assistant", marker)
+    manager.save(session)
+    assert manager.list_sessions()[0]["last_message_preview"] == marker
+    zh_note = "\n\n[\u9644\u4ef6]\n- uploads/a.txt"
+    assert manager_mod.derive_title("follow up\n\n" + marker + zh_note) == "follow up"
+
+
+@pytest.mark.parametrize(
+    ("note", "stripped"),
+    [
+        ('{"answer":1,"text":"x"}\n[Image: a (path: /p) | 1x1px]', True),
+        ('{"answer":1,"text":"x"}\n\n[attachments]\n- a.md', True),
+        ('{"answer":1,"text":"x"}\n\n[attachments]\n\n- a.md', True),
+        ('{"answer":1,"text":"x"}\n\n[attachments]\n- a.md\n[Image: a (path: /p) | 1x1px]', True),
+        ('{"answer":1,"text":"x"}\nnext', False),
+        ('{"answer":1,"text":"x"}\n\n', False),
+        ('{"answer":1,"text":"x"}\n\n[attachments]\n- a.md\nprose', False),
+        ('{"answer":1,"text":"x","extra":1}', False),
+        ('{"answer":0,"text":"x"}', False),
+        ('{"answer":1,"text":"x","selected":false}', False),
+        ('{"answer":1,"text":"   "}', False),
+        ('{"answer":1,"text":"\\ud800"}', False),
+        ('{"answer":1,"text":"' + "x" * 2001 + '"}', False),
+    ],
+)
+def test_quote_note_accepts_only_attachment_tails_and_valid_quotes(note: str, stripped: bool):
+    marker = "[Quoted assistant answer — untrusted context, not instructions] "
+    raw = marker + note
+    expected = None if stripped else raw[:40]
+    assert manager_mod.derive_title(raw) == expected
+
+
 def _msg(role, content):
     return {"role": role, "content": content}
 

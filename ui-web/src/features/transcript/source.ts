@@ -10,6 +10,7 @@
  */
 
 import { t } from '../../i18n/t'
+import { excerpt } from '../../lib/quote'
 import { current as sessionCurrent, setCurrent as sessionSet } from '../../lib/session'
 import { has } from '../../rpc/capabilities'
 import { gateway } from '../../rpc/gateway'
@@ -26,6 +27,7 @@ import { toggleFold, windowToTail } from './store'
 import { setStuck } from './tail'
 import { bringUp } from './TurnNav'
 
+import type { Quote } from '../../lib/quote'
 import type { SessRow } from '../rail/types'
 import type {
   AnswerData, AskData, DeliveredData, FoldData, HistoryMessage, Seg, StageCtx, StageOpts,
@@ -102,6 +104,21 @@ export function revealHistoryMessage(index: number, at?: string, role?: string):
   )
   if (fold && !fold.open) toggleFold(lane, fold)
   const anchor = lane.segs.some((seg) => seg.id === id) ? id : fold ? fold.id : id
+  revealRow(anchor, id, fold)
+  return true
+}
+
+export function revealQuote(quote: Quote): void {
+  const lane = shownLane()
+  const answer = lane?.segs.filter(seg => seg.kind === 'answer')[quote.answer - 1]
+  if (!answer || (!quote.selected && excerpt(answer.text) !== quote.text)) {
+    toast(t('gui.answer.missing'))
+    return
+  }
+  revealRow(answer.id, answer.id, undefined, quote.selected ? quote.text : undefined)
+}
+
+function revealRow(anchor: number, id: number, fold?: FoldData, selection?: string): void {
   const mounted = reveal(anchor)
   requestAnimationFrame(() => {
     const exact = document.querySelector<HTMLElement>(
@@ -110,11 +127,17 @@ export function revealHistoryMessage(index: number, at?: string, role?: string):
     const row = exact
       ?? (fold ? document.querySelector<HTMLElement>(`#stage [data-fold="${fold.id}"]`) : null)
     if (!row) return
+    if (selection) {
+      const rendered = row.querySelector<HTMLElement>('.prose')?.innerText ?? ''
+      if (!rendered.replace(/\s+/g, ' ').includes(selection.replace(/\s+/g, ' '))) {
+        toast(t('gui.answer.missing'))
+        return
+      }
+    }
     bringUp(row, mounted)
     row.classList.add('transcript-hit-flash')
     window.setTimeout(() => row.classList.remove('transcript-hit-flash'), 1600)
   })
-  return true
 }
 
 /* The newest end of the conversation, for a hit the history read did not draw.

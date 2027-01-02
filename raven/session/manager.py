@@ -22,6 +22,7 @@ from loguru import logger
 
 from raven.contracts.context import SessionRevision
 from raven.session import history_window
+from raven.session.quote_note import user_body as _user_body
 from raven.session.search import forget_cached_transcript
 from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
 from raven.session.transcript import parse_transcript_record, transcript_records
@@ -101,16 +102,19 @@ _CACHE_LIMIT = 64
 _SCAN_CACHE_LIMIT = 2048
 
 
-def _message_text(content: Any, cap: int = 120) -> str:
+def _message_text(content: Any, cap: int = 120, *, user: bool = False) -> str:
     """Flatten a message's content to one line of plain text (capped).
 
     Content is either a string or a list of blocks whose text blocks carry
     a ``text`` field; anything else contributes nothing.
     """
-    if isinstance(content, list):
+    blocks = isinstance(content, list)
+    if blocks:
         content = " ".join(
             str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") in (None, "text")
         )
+    if user and isinstance(content, str):
+        content = _user_body(content, flattened=blocks)
     text = " ".join(str(content or "").split())
     return text[:cap]
 
@@ -161,7 +165,7 @@ def derive_title(content: Any) -> str | None:
     thing on a screen that shows both."""
     if not isinstance(content, str):
         return None
-    stripped = content.strip()
+    stripped = _user_body(content).strip()
     if not stripped:
         return None
     collapsed = " ".join(stripped.splitlines()[0].split())
@@ -1838,10 +1842,12 @@ class SessionManager:
                         elif step is TakeBackStep.TAKES_BACK:
                             latest_preview, last_ts = before_runtime_turn
                         role = data.get("role")
+                        if role not in {"user", "assistant"}:
+                            continue
+                        text = _message_text(data.get("content"), user=role == "user")
                         if role == "user" and not first_user:
-                            first_user = _message_text(data.get("content"))
-                        if role in {"user", "assistant"} and data.get("silent") is not True:
-                            text = _message_text(data.get("content"))
+                            first_user = text
+                        if data.get("silent") is not True:
                             if text:
                                 latest_preview = text
                             ts = data.get("timestamp")
