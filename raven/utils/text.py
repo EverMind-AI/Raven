@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-_FM_OPEN_RE = re.compile(r"\A---[ \t]*\r?\n")
+_FM_OPEN_RE = re.compile(r"\A\ufeff?---[ \t]*\r?\n")
 _FM_CLOSE_RE = re.compile(r"^---[ \t]*(?:\r?\n|$)", re.MULTILINE)
 _YAML_MAX_CHARS = 16 * 1024
 _YAML_MAX_DEPTH = 32

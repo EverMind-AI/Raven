@@ -571,6 +571,11 @@ All notable changes to Raven are documented here.
   out instead of raising `UnicodeDecodeError`, and a UTF-16 token counts as a
   credential.
 
+- `parse_frontmatter` and `agent_plugins.skills.split_frontmatter` now accept a
+  leading UTF-8 BOM (`\ufeff`) before the opening `---` delimiter, so `SKILL.md`
+  and memory Markdown files saved with a UTF-8 BOM retain their YAML
+  frontmatter and have `always` flags stripped on import.
+
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
   newest configured tool exchanges whole
